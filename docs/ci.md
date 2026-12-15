@@ -38,20 +38,18 @@ Require these status checks on `main` (the job ids of the workflow):
 - `viewer`
 - `msi`
 - `spdx`
+- `license/cla` (CLA Assistant, below)
 
-Add `license/cla` (CLA Assistant, below) once it is set up. `image` is not in the list; add it if you want the image
+`image` is not in the list; add it if you want the image
 build to block merging. Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
 ## CLA Assistant
 
-CONTRIBUTING.md requires a signed CLA, but only a required status check enforces it. Set it up once:
-
-1. Install the CLA Assistant GitHub app on abt-nz/it-support.
-2. Point it at the text of `CLA.md` (for example a gist containing a copy of `CLA.md`; keep the two in sync).
-3. Add its status check, `license/cla`, to the required checks on `main` (the list above).
-
-Until step 3 is done, a pull request without a signed CLA can be merged.
+CONTRIBUTING.md requires a signed CLA; the required status check `license/cla` enforces it. CLA Assistant is linked
+to abt-nz/it-support with a gist copy of `CLA.md`
+(https://gist.github.com/abt-hub/9f1b65e9f8218496f1917c542b12d5c3): when `CLA.md` changes, update the gist too.
+On a new pull request the CLA Assistant bot asks the author to sign once; the check turns green after signing.
 
 ## What CI cannot test: Windows stall detection
 

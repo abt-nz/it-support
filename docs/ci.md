@@ -48,7 +48,7 @@ rule is updated.
 
 CONTRIBUTING.md requires a signed CLA; the required status check `license/cla` enforces it. CLA Assistant is linked
 to abt-nz/it-support with a gist copy of `CLA.md`
-(https://gist.github.com/abt-hub/f4b358e0173f238d5cd8edf14e314ae3): when `CLA.md` changes, update the gist too.
+(https://gist.github.com/abt-hub/9f1b65e9f8218496f1917c542b12d5c3): when `CLA.md` changes, update the gist too.
 On a new pull request the CLA Assistant bot asks the author to sign once; the check turns green after signing.
 
 ## What CI cannot test: Windows stall detection

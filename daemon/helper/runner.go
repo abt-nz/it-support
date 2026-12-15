@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+package helper
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net"
+	"path"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/abt-nz/it-support/daemon/brand"
+)
+
+// Run connects to the service's §E pipe and serves one support session
+// until the pipe closes, ctx is cancelled, or the local operator hits
+// Abort. It is the one entry point main.go calls as
+// `<exe> --helper --pipe <name>`.
+func Run(ctx context.Context, pipe string) error {
+	conn, err := dialWithRetry(ctx, pipe)
+	if err != nil {
+		return fmt.Errorf("helper: dial %s: %w", pipe, err)
+	}
+	return RunConn(ctx, conn, sessionIDFromPipe(pipe))
+}
+
+// RunConn serves one support session over an already connected §E connection and closes it on return.
+// Run dials the service's pipe and calls it; the quick-support exe (core/quick) has no separate helper
+// process and calls it with one end of an in-process net.Pipe.
+func RunConn(ctx context.Context, conn net.Conn, sessionID string) error {
+	return runConn(ctx, conn, sessionID, newBackend())
+}
+
+// RunConnWith is RunConn with the indicator drawn on surface instead of the backend's own indicator window:
+// the quick-support exe passes its single status window. The rest of the backend (capture, input,
+// clipboard, consent) is the platform's. A nil surface is RunConn.
+func RunConnWith(ctx context.Context, conn net.Conn, sessionID string, surface IndicatorSurface) error {
+	var backend Backend
+	if surface != nil {
+		// the quick exe keeps its original consent prompt layout
+		backend = &surfaceBackend{Backend: newQuickBackend(), surface: surface}
+	} else {
+		backend = newBackend()
+	}
+	return runConn(ctx, conn, sessionID, backend)
+}
+
+// surfaceBackend routes the indicator calls of a Backend to an IndicatorSurface.
+type surfaceBackend struct {
+	Backend
+	surface IndicatorSurface
+}
+
+func (b *surfaceBackend) ShowIndicator(ops []IndicatorOperator) error {
+	return b.surface.ShowIndicator(ops)
+}
+func (b *surfaceBackend) HideIndicator()             { b.surface.HideIndicator() }
+func (b *surfaceBackend) AbortChan() <-chan struct{} { return b.surface.AbortChan() }
+
+func runConn(ctx context.Context, conn net.Conn, sessionID string, backend Backend) error {
+	defer conn.Close()
+	defer backend.Close()
+
+	r := &runner{
+		conn:      &safeConn{c: conn},
+		backend:   backend,
+		sessionID: sessionID,
+	}
+	return r.run(ctx)
+}
+
+// dialWithRetry tolerates the short window between the service creating the
+// helper process (CreateProcessAsUser) and the pipe server instance already
+// accepting — the helper is started as soon as the process exists, not
+// necessarily after the server's first ConnectNamedPipe.
+func dialWithRetry(ctx context.Context, pipe string) (net.Conn, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	var lastErr error
+	for {
+		conn, err := dialPipe(ctx, pipe)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if time.Now().After(deadline) {
+			return nil, lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// sessionIDFromPipe extracts <session_id> from a pipe name shaped like
+// §E's `\\.\pipe\<product>-<session_id>` (Windows) or this package's own
+// non-Windows stub transport path `.../<product>-<session_id>.sock`.
+func sessionIDFromPipe(pipe string) string {
+	base := path.Base(strings.ReplaceAll(pipe, `\`, "/"))
+	base = strings.TrimSuffix(base, ".sock")
+	base = strings.TrimPrefix(base, brand.PipePrefix())
+	return base
+}
+
+// safeConn serializes writes from the several goroutines that share one
+// pipe connection (the main dispatch loop, the streaming loop, the consent
+// goroutine, the monitors poller, the abort watcher).
+type safeConn struct {
+	mu sync.Mutex
+	c  net.Conn
+}
+
+func (s *safeConn) WriteJSON(v interface{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return WriteJSON(s.c, v)
+}
+
+func (s *safeConn) WriteBinary(frame []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return WriteBinary(s.c, frame)
+}
+
+type runner struct {
+	conn      *safeConn
+	backend   Backend
+	sessionID string
+
+	monMu          sync.Mutex
+	monitors       []Monitor
+	currentMonitor int
+
+	streamMu     sync.Mutex
+	streamCancel context.CancelFunc
+	streamCur    *streamHandle // the running stream (nil when none), for in-place fps/quality changes
+	seq          uint32
+
+	// indicatorUp is true only between a successful ShowIndicator and the
+	// next indicator_hide. Fail closed: while it is false, stream_start,
+	// input, screenshot and clipboard messages are ignored, so nothing is
+	// captured, injected or read without the on-screen indicator.
+	indicatorUp atomic.Bool
+	// cancelRun ends this helper's run (set by run()); used when the
+	// indicator cannot be shown.
+	cancelRun context.CancelFunc
+
+	// desk is the thread-locked desktop worker (deskworker.go) that runs ALL capture, SendInput, cursor and
+	// clipboard work; set by run() before anything is dispatched. nil (a runner a test drives without run()) means
+	// "run the job inline on the caller's goroutine".
+	desk *deskWorker
+}
+
+// errDeskStopped is what a desktop job reports when the worker has already been stopped (the run is ending).
+var errDeskStopped = errors.New("helper: desktop worker stopped")
+
+// deskDo runs fn on the desktop worker thread and waits for it. It reports false when the worker is stopped.
+func (r *runner) deskDo(fn func()) bool {
+	if r.desk == nil {
+		fn()
+		return true
+	}
+	return r.desk.Do(fn)
+}
+
+// deskPost queues fn on the desktop worker thread without waiting (input: order preserved, the pipe reader is
+// not held up by a slow capture job).
+func (r *runner) deskPost(fn func()) {
+	if r.desk == nil {
+		fn()
+		return
+	}
+	r.desk.Post(fn)
+}
+
+// capture is Backend.CaptureMonitor on the desktop worker thread.
+func (r *runner) capture(monitor int) (img *image.RGBA, err error) {
+	if !r.deskDo(func() { img, err = r.backend.CaptureMonitor(monitor) }) {
+		return nil, errDeskStopped
+	}
+	return img, err
+}
+
+func (r *runner) run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.cancelRun = cancel
+
+	pid, desktop, monitors := r.backend.Hello()
+	monitors = MarkPrimary(monitors)
+	r.setMonitors(monitors)
+	if err := r.conn.WriteJSON(HelloMsg{T: "hello", Pid: pid, SessionID: r.sessionID, Desktop: desktop, Monitors: monitors}); err != nil {
+		return fmt.Errorf("helper: hello: %w", err)
+	}
+
+	// The desktop worker starts after the hello: its first attach is compared with hello.desktop, a difference is
+	// reported as H→S `desktop`. Only a backend that can attach (Windows) follows; the stub just serialises.
+	follower, _ := r.backend.(DesktopFollower)
+	r.desk = newDeskWorker(follower, desktop, r.sendDesktop, deskPollEvery)
+	defer r.desk.Stop()
+
+	go r.watchAbort(ctx, cancel)
+	go r.pollMonitors(ctx)
+	// ReadFrame blocks on the pipe and cannot see ctx: closing the conn on
+	// cancel (caller's ctx or local Abort) is what unblocks it.
+	go func() {
+		<-ctx.Done()
+		_ = r.conn.c.Close()
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		kind, payload, err := ReadFrame(r.conn.c)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err // pipe closed or malformed: this session's helper run is over
+		}
+		if kind != frameKindJSON {
+			continue // §E lists no binary S→H message; ignore an unexpected one rather than fail the session
+		}
+		r.dispatch(ctx, payload)
+	}
+}
+
+func (r *runner) dispatch(ctx context.Context, payload []byte) {
+	var env Envelope
+	if err := json.Unmarshal(payload, &env); err != nil {
+		return
+	}
+	switch env.T {
+	case "consent_request":
+		var msg ConsentRequestMsg
+		if json.Unmarshal(payload, &msg) == nil {
+			go r.handleConsentRequest(ctx, msg)
+		}
+	case "indicator_show":
+		var msg IndicatorShowMsg
+		if json.Unmarshal(payload, &msg) == nil {
+			r.showIndicator(msg)
+		}
+	case "indicator_hide":
+		r.indicatorUp.Store(false)
+		r.stopStream() // no indicator, no stream
+		r.backend.HideIndicator()
+	case "stream_start":
+		var msg StreamStartMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			r.startStream(ctx, msg)
+		}
+	case "stream_stop":
+		r.stopStream()
+	case "input":
+		var msg InputMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			r.handleInput(msg)
+		}
+	case "screenshot":
+		var msg ScreenshotMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			go r.handleScreenshot(msg)
+		}
+	case "probe_windows":
+		var msg ProbeWindowsMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			go r.handleProbeWindows(ctx, msg)
+		}
+	case "probe_shot":
+		var msg ProbeShotMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			go r.handleScreenshot(ScreenshotMsg{T: "screenshot", Monitor: msg.Monitor, TransferID: msg.TransferID})
+		}
+	case "clip_get":
+		if r.indicatorUp.Load() {
+			go r.handleClipGet()
+		}
+	case "clip_set":
+		var msg ClipSetMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			// synchronous: a clip_get right behind it must see this text
+			r.deskDo(func() { _ = r.backend.SetClipboardText(msg.Text) })
+		}
+	}
+}
+
+// showIndicator shows (or re-labels) the indicator. Fail closed: when the
+// backend cannot show it, the helper tells the service with the §E `abort`
+// message (the one H→S "end this session" message the contract has, which
+// the service maps to a client abort), stops any stream and ends its own
+// run. The service never gets to stream or inject input without it.
+func (r *runner) showIndicator(msg IndicatorShowMsg) {
+	if err := r.backend.ShowIndicator(msg.List()); err != nil {
+		r.indicatorUp.Store(false)
+		r.stopStream()
+		// indicator_state first so the service fails the open with the reason,
+		// then abort, then this run ends.
+		_ = r.conn.WriteJSON(IndicatorStateMsg{T: "indicator_state", Shown: false, Error: err.Error()})
+		_ = r.conn.WriteJSON(AbortMsg{T: "abort"})
+		if r.cancelRun != nil {
+			r.cancelRun()
+		}
+		return
+	}
+	r.indicatorUp.Store(true)
+	// The service serves nothing until it reads this (confirmIndicator). Sent
+	// on every indicator_show: first open, respawned helper, re-label.
+	_ = r.conn.WriteJSON(IndicatorStateMsg{T: "indicator_state", Shown: true})
+}
+
+func (r *runner) setMonitors(m []Monitor) {
+	r.monMu.Lock()
+	defer r.monMu.Unlock()
+	r.monitors = m
+}
+
+func (r *runner) monitorsSnapshot() []Monitor {
+	r.monMu.Lock()
+	defer r.monMu.Unlock()
+	return r.monitors
+}
+
+func (r *runner) setCurrentMonitor(i int) {
+	r.monMu.Lock()
+	defer r.monMu.Unlock()
+	r.currentMonitor = i
+}
+
+func (r *runner) getCurrentMonitor() int {
+	r.monMu.Lock()
+	defer r.monMu.Unlock()
+	return r.currentMonitor
+}
+
+func (r *runner) watchAbort(ctx context.Context, cancel context.CancelFunc) {
+	select {
+	case <-ctx.Done():
+	case <-r.backend.AbortChan():
+		_ = r.conn.WriteJSON(AbortMsg{T: "abort"})
+		cancel() // local Abort ends this helper's run for the session (edge case)
+	}
+}
+
+// pollMonitors detects hot-plug (edge case: "monitor hot-plug sends
+// a new monitors list") by re-enumerating every 2s and comparing against
+// what was last reported.
+func (r *runner) pollMonitors(ctx context.Context) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cur, err := r.backend.CurrentMonitors()
+		if err != nil {
+			continue
+		}
+		cur = MarkPrimary(cur)
+		if monitorsEqual(cur, r.monitorsSnapshot()) {
+			continue
+		}
+		r.setMonitors(cur)
+		_ = r.conn.WriteJSON(MonitorsMsg{T: "monitors", List: cur})
+	}
+}
+
+func monitorsEqual(a, b []Monitor) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg) {
+	countdown := NewConsentCountdown()
+	r.backend.ShowConsentDialog(msg, countdown)
+	timeout := ConsentWait(msg.TimeoutS)
+	result := countdown.Wait(ctx, timeout)
+	r.backend.CloseConsentDialog()
+	_ = r.conn.WriteJSON(ConsentResultMsg{T: "consent_result", Result: string(result)})
+}
+
+func (r *runner) handleInput(msg InputMsg) {
+	resolved, err := ResolveInputEvents(r.monitorsSnapshot(), r.getCurrentMonitor(), msg.Ev)
+	if err != nil {
+		return
+	}
+	r.deskPost(func() { _ = r.backend.SendInputEvents(resolved) })
+}
+
+// sendDesktop tells the service the input desktop changed (called on the desktop worker thread).
+func (r *runner) sendDesktop(kind string) {
+	_ = r.conn.WriteJSON(DesktopMsg{T: "desktop", Desktop: kind})
+}
+
+func (r *runner) handleClipGet() {
+	var text string
+	var err error
+	if !r.deskDo(func() { text, err = r.backend.GetClipboardText() }) {
+		err = errDeskStopped
+	}
+	if err != nil {
+		text = ""
+	}
+	if len(text) > MaxClipBytes {
+		_ = r.conn.WriteJSON(ClipMsg{T: "clip", Error: "too_large"})
+		return
+	}
+	_ = r.conn.WriteJSON(ClipMsg{T: "clip", Text: text})
+}
+
+// handleScreenshot captures one full frame, PNG-encodes it and sends it as
+// §B CHUNK frames (PROTOCOL.md §E payload rule: a 0x01/0x02-prefixed payload
+// IS a §B frame — the design choice that lets a screenshot travel
+// helper→service with no new JSON message type).
+func (r *runner) handleScreenshot(msg ScreenshotMsg) {
+	img, err := r.capture(msg.Monitor)
+	if err != nil {
+		return
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return
+	}
+	tid, err := uuid.Parse(msg.TransferID)
+	if err != nil {
+		return
+	}
+	tidBytes := [16]byte(tid)
+
+	data := buf.Bytes()
+	for offset := 0; offset < len(data) || offset == 0; offset += ChunkMaxPayload {
+		end := offset + ChunkMaxPayload
+		if end > len(data) {
+			end = len(data)
+		}
+		last := end >= len(data)
+		var flags uint8
+		if last {
+			flags = ChunkFlagLast
+		}
+		frame, err := EncodeChunk(ChunkHeader{Flags: flags, TransferID: tidBytes, Offset: uint64(offset)}, data[offset:end])
+		if err != nil {
+			return
+		}
+		if err := r.conn.WriteBinary(frame); err != nil {
+			return
+		}
+		if last {
+			break
+		}
+	}
+}

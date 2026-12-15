@@ -1,0 +1,936 @@
+{
+ "doc": "Gateway identity vectors made by the signer's reference code (see README.md). Times are fixed: verify with clock=now, started_at=started_at.",
+ "keys": {
+  "pubkey_b64": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=",
+  "kid": "65b60673d6ed884b",
+  "other_pubkey_b64": "JUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0=",
+  "other_kid": "03396219237f75a6",
+  "seed_b64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+  "note": "test keys, public on purpose"
+ },
+ "now": 1800000000,
+ "started_at": 1799996400,
+ "project": "1901",
+ "audience": "support",
+ "users": {
+  "alice": "11111111-1111-4111-8111-111111111111",
+  "bob": "22222222-2222-4222-8222-222222222222"
+ },
+ "company": "c0c0c0c0-0000-4000-8000-000000000001",
+ "agent_id": "support-main",
+ "signatures": [
+  {
+   "name": "post_mcp_tools_list",
+   "note": "POST /mcp, Task-Id and Run-Id absent (empty in the canonical bytes)",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-575a8ecb016a97e0598b;sig=FOq6y_bpZ8Wd47bYw8_HMQ_sQHRRKHKQdyoeWClFK_BTA2TV5l6GNKIHO71hPH0gqik5fY7VqfPVEC_yQxRoDw"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-575a8ecb016a97e0598b",
+   "expect": "ok"
+  },
+  {
+   "name": "post_root_tools_list",
+   "note": "POST /: signed with its own path, not /mcp",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-be4760798a7c8f937087;sig=rD5V4U8tM5jjIWD13FSa8kugaUS6izGsTcPGKcrg0d3FQDoUS2V7AbULlrP_fBG8YaqbjTi_XrYOF-KboFrDCg"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-be4760798a7c8f937087",
+   "expect": "ok"
+  },
+  {
+   "name": "post_mcp_all_headers",
+   "note": "every signed header present",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Task-Id",
+     "task-1"
+    ],
+    [
+     "X-ABT-Run-Id",
+     "run-1"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-039adf81c9b9c3078e26;sig=84Rg7gWiC-KxQceWHf2Bg-_81LqMUlOQIhsHaMQW8n6I7bFOt_Q7nrjS0VQbEaMDAgSfIw9nroNOHC73DmE4Aw"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\ntask-1\nrun-1\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-039adf81c9b9c3078e26",
+   "expect": "ok"
+  },
+  {
+   "name": "post_mcp_tools_call",
+   "note": "the request that carries the delegated token below",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"support_list_pcs\",\"arguments\":{}}}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-a10c70d98a855fd6b400;sig=utfJX5lWq74jR_LVxa5yIRLnThli4_ZFxDYxRAtitcUwCgoGWdcskNONwnA8SPi2MiI28AfPm8EWDJ1zMnV-BQ"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\n59bf8c3a336f582997f8434c88ded5d081f882fbdd96b5da4baa11f0c4853a92\n1800000000\nn-a10c70d98a855fd6b400",
+   "expect": "ok"
+  },
+  {
+   "name": "post_mcp_tools_call_upper_user",
+   "note": "uuid header in upper case, token claims lower",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"support_list_pcs\",\"arguments\":{}}}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-c6edd9c889327cccafcd;sig=5PWax6VnkdtmygW3Z2Kg80i7LUAjRcNdQPWBAaSLNZzDp9hXxMhx-HHkW3_4qhKJMxiy038msLYUIknBrz-iBg"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\n59bf8c3a336f582997f8434c88ded5d081f882fbdd96b5da4baa11f0c4853a92\n1800000000\nn-c6edd9c889327cccafcd",
+   "expect": "ok"
+  },
+  {
+   "name": "post_mcp_query_not_signed",
+   "note": "the query string is not part of the signed path",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp?x=1",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-0112a4b7c5404fd2e674;sig=sFgg8l6GSd-JsGb6_NP0JSmaRitjWAHdDpJLb8qCmqcuvgnc4CYtvelwOY9sUK99kEHRECtB1JPnmmrbt4EJAA"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-0112a4b7c5404fd2e674",
+   "expect": "ok"
+  },
+  {
+   "name": "get_mcp_empty_body",
+   "note": "empty body: sha256 of the empty string",
+   "now": 1800000000,
+   "method": "GET",
+   "path": "/mcp",
+   "body": "",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-2abb560acfe073ce784d;sig=p5UpQmVtHiiDKXmaSCopitjAdW_tF8WCSaj8MZBnomy8LAzLvvTQEP_sQAKC-JSQJGqF828Q1_KyeBUZx_sICA"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nGET\n/mcp\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1800000000\nn-2abb560acfe073ce784d",
+   "expect": "ok"
+  },
+  {
+   "name": "neg_duplicate_user_header",
+   "note": "signed once, sent twice: refused whatever the signature says",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-User-Id",
+     "22222222-2222-4222-8222-222222222222"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-20ec47f0f4d47fc46c75;sig=4jhvQGgLWKeU21vYZLdQsS6gKpDYsTtgGYVdDklNDD9cXxum8W83sAftFGLN9Sqg4TFODF4igHoZFq67bJDOCw"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-20ec47f0f4d47fc46c75",
+   "expect": "duplicate_header"
+  },
+  {
+   "name": "neg_wrong_audience",
+   "note": "signed for another audience",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-41954b16d16f68b16554;sig=faVaDOeF_DLXh6lXlWjDfNiQxhLizncRBgPGojB-tOI1ZhlhRoQk9jGTEWme9BGXxWFGQBuckuBObwZeGOKECQ"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nother\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-41954b16d16f68b16554",
+   "expect": "bad_signature"
+  },
+  {
+   "name": "neg_wrong_project",
+   "note": "validly signed for another instance",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "9999"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-9d762c370cb2cc95eb95;sig=HyvvuBp6O8ZML9J6gId8WukWNbW2V3X27rSmKGeZxElO8C43F-f1Bk8gWlHozUNpBfuhSO1NuE_Um2SxOSV1Cg"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n9999\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-9d762c370cb2cc95eb95",
+   "expect": "wrong_project"
+  },
+  {
+   "name": "neg_body_tampered",
+   "note": "signed over another body",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"support_list_pcs\",\"arguments\":{}}}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-6cbd30baa58b325135a0;sig=0Uob_3wFQs2-0_CoSARFdSX4Xn_TihJHTp10TOFxTdnqzSGgYeo6GG7bft8rT6sjwrrFJJ3oJAsR5IJju-evAA"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-6cbd30baa58b325135a0",
+   "expect": "bad_signature"
+  },
+  {
+   "name": "neg_method_tampered",
+   "note": "signed GET, sent POST",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-64f850dd05a0470a1c20;sig=KZuYw_CdjaPUc6VhNsy_If1EspVtfguV9uEDWw702RHnPbjHYECycO3FY0fGGJ-X04iWqnPKa6AXEu_ouzaaCA"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nGET\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-64f850dd05a0470a1c20",
+   "expect": "bad_signature"
+  },
+  {
+   "name": "neg_path_tampered",
+   "note": "signed for /, sent to /mcp",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000000;nonce=n-83c3a0b87a4935346a72;sig=wiL3Uz6iBNoI1Yo3hpsW-URbCJcoFgIqYakP2aB_FwMaLYjS1XvuF65gLYqC8tNnNsm_BaaPxCZszCbGCMmGCg"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-83c3a0b87a4935346a72",
+   "expect": "bad_signature"
+  },
+  {
+   "name": "neg_unknown_kid",
+   "note": "signed by a key the relay does not hold",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=03396219237f75a6;ts=1800000000;nonce=n-42d85636f9842f03eaa5;sig=GMxvoCnrHADUxGfNd2-t13RgTvq4vOLUTtmjCcaui6vc8_l-yuuyXF6l3fusWgAjIvwWStXvdZoSKBsFKaLbDA"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000000\nn-42d85636f9842f03eaa5",
+   "expect": "unknown_key"
+  },
+  {
+   "name": "neg_expired",
+   "note": "older than the 60 s skew",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1799999880;nonce=n-285a0c9867b8bf77c5d4;sig=JBX7RLD8vDGjuLF71e4V5Px770ZozuTGZ_fA45fEZYoWkouDeoBH1uIiiaPrMjnDzY3a1Lmvcj7UIZ3sZ1GuBw"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1799999880\nn-285a0c9867b8bf77c5d4",
+   "expect": "expired"
+  },
+  {
+   "name": "neg_future",
+   "note": "newer than the 60 s skew",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1800000120;nonce=n-aaf32ad8841363f7e858;sig=lHLOdq2LF29etWRfxHfYh5TGdXfTO-WtLcXlFDVUHrOPop4zGdZGgO2viqpeLOhjryzUQ9oQpV1pTfBGuPBWAQ"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1800000120\nn-aaf32ad8841363f7e858",
+   "expect": "future"
+  },
+  {
+   "name": "neg_before_process_start",
+   "note": "signed before the relay process started",
+   "now": 1800000000,
+   "method": "POST",
+   "path": "/mcp",
+   "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+   "headers": [
+    [
+     "X-ABT-Project-Num",
+     "1901"
+    ],
+    [
+     "X-ABT-Company-Id",
+     "c0c0c0c0-0000-4000-8000-000000000001"
+    ],
+    [
+     "X-ABT-User-Id",
+     "11111111-1111-4111-8111-111111111111"
+    ],
+    [
+     "X-ABT-Agent",
+     "support"
+    ],
+    [
+     "X-ABT-Gateway-Signature",
+     "v1;kid=65b60673d6ed884b;ts=1799996399;nonce=n-f171f44b716cdbc085e2;sig=gSaW_gEc7YNK9X-EzP9B4IAXAGa_0rqKIzM5ts07Quv8aY3IkpPWaaN8-_hcVHHYBYKxK-fbZ-JxUfWq9BYNBg"
+    ]
+   ],
+   "canonical": "abt-gw-sig/1\nsupport\n1901\nc0c0c0c0-0000-4000-8000-000000000001\n11111111-1111-4111-8111-111111111111\n\n\nsupport\nPOST\n/mcp\nb9e9dd030c7c21f7951be2c67c4f74cf2ef76960e7355887b6afa33c074df553\n1799996399\nn-f171f44b716cdbc085e2",
+   "expect": "before_start"
+  }
+ ],
+ "tokens": [
+  {
+   "name": "delegated_ok",
+   "note": "",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjg1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLTIzM2Q4YTU2YTE4Yjk1NzNjY2RkIiwia2luZCI6ImRlbGVnYXRlZCIsInBhcmVudF9qdGkiOiJwLWU0NzEyNTk2OGIzYjcxMDQ5ZmJjIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=g8mlnf37zHJFxSDuz3byT1dVLRfDLHp1SoZbeDkUX-Kn16n73G3WEGT5E7PJXD5ZEDPjKNeKZigYZzcwJZ3LCA",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": {
+    "iss": "gateway",
+    "kind": "delegated",
+    "aud": "support",
+    "project": "1901",
+    "iat": 1799999995,
+    "exp": 1800000685,
+    "jti": "j-233d8a56a18b9573ccdd",
+    "user": "11111111-1111-4111-8111-111111111111",
+    "company": "c0c0c0c0-0000-4000-8000-000000000001",
+    "agent_id": "support-main",
+    "agent_queue": "support",
+    "adm": false,
+    "parent_jti": "p-e47125968b3b71049fbc"
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "delegated_upper_case_user_header_ok",
+   "note": "token.user is lower case, the signed X-ABT-User-Id upper case: equal",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjg1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLTIzM2Q4YTU2YTE4Yjk1NzNjY2RkIiwia2luZCI6ImRlbGVnYXRlZCIsInBhcmVudF9qdGkiOiJwLWU0NzEyNTk2OGIzYjcxMDQ5ZmJjIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=g8mlnf37zHJFxSDuz3byT1dVLRfDLHp1SoZbeDkUX-Kn16n73G3WEGT5E7PJXD5ZEDPjKNeKZigYZzcwJZ3LCA",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call_upper_user",
+   "headers": null,
+   "claims": {
+    "iss": "gateway",
+    "kind": "delegated",
+    "aud": "support",
+    "project": "1901",
+    "iat": 1799999995,
+    "exp": 1800000685,
+    "jti": "j-233d8a56a18b9573ccdd",
+    "user": "11111111-1111-4111-8111-111111111111",
+    "company": "c0c0c0c0-0000-4000-8000-000000000001",
+    "agent_id": "support-main",
+    "agent_queue": "support",
+    "adm": false,
+    "parent_jti": "p-e47125968b3b71049fbc"
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "delegated_unknown_claim_ignored",
+   "note": "a claim the relay does not know is ignored (the reference verifier would refuse it: hand-built with its signing primitive)",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjg1LCJmdXR1cmVfY2xhaW0iOiJ4IiwiaWF0IjoxNzk5OTk5OTk1LCJpc3MiOiJnYXRld2F5IiwianRpIjoiai11bmtub3duLWNsYWltLTAwMDEiLCJraW5kIjoiZGVsZWdhdGVkIiwicGFyZW50X2p0aSI6InAtZTQ3MTI1OTY4YjNiNzEwNDlmYmMiLCJwcm9qZWN0IjoiMTkwMSIsInVzZXIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEifQ;sig=_mQ8XFdv2UBws4y4s7sde40uAUzZx5WnZmBvTqC6GPhlLOLe7D0mVNygXSzuCjuhVcuOwsH7Wklfn6JRtRmJDw",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": {
+    "iss": "gateway",
+    "kind": "delegated",
+    "aud": "support",
+    "project": "1901",
+    "iat": 1799999995,
+    "exp": 1800000685,
+    "jti": "j-unknown-claim-0001",
+    "user": "11111111-1111-4111-8111-111111111111",
+    "company": "c0c0c0c0-0000-4000-8000-000000000001",
+    "agent_id": "support-main",
+    "agent_queue": "support",
+    "adm": false,
+    "parent_jti": "p-e47125968b3b71049fbc",
+    "future_claim": "x"
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "operator_push_ok",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLTBiNzQ0NDc2YjQxYWQ2OTU2OTJiIiwia2luZCI6Im9wZXJhdG9yIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=ssgN1FqdxjybROOdzHBtJF5EcgCGpFuYBtfXROcEiJNVWeV1wL10u0Unb3lWnxIkec3sjCO8P-qWMSFTcfacCw",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": {
+    "iss": "gateway",
+    "kind": "operator",
+    "aud": "support",
+    "project": "1901",
+    "iat": 1799999995,
+    "exp": 1800000595,
+    "jti": "j-0b744476b41ad695692b",
+    "user": "11111111-1111-4111-8111-111111111111",
+    "company": "c0c0c0c0-0000-4000-8000-000000000001",
+    "agent_id": "support-main",
+    "agent_queue": "support",
+    "adm": false
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "operator_reply_ok",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "reply",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwMDU1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXJlcGx5LXNob3J0LTAwMDEiLCJraW5kIjoib3BlcmF0b3IiLCJwcm9qZWN0IjoiMTkwMSIsInVzZXIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEifQ;sig=UN0nB5U0AJjoVgTEzW54lnSny7cIOrdh12dkeYZLm6EZwi8ymG_XbTSuKG9UL6snMb0q32fuI-8TQXQk2M_sAQ",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": {
+    "iss": "gateway",
+    "kind": "operator",
+    "aud": "support",
+    "project": "1901",
+    "iat": 1799999995,
+    "exp": 1800000055,
+    "jti": "j-reply-short-0001",
+    "user": "11111111-1111-4111-8111-111111111111",
+    "company": "c0c0c0c0-0000-4000-8000-000000000001",
+    "agent_id": "support-main",
+    "agent_queue": "support",
+    "adm": false
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "operator_non_canonical_claim_bytes_ok",
+   "note": "signed over pretty-printed claim bytes: the verifier checks the received bytes, it does not re-serialise",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=ewogImlzcyI6ICJnYXRld2F5IiwKICJraW5kIjogIm9wZXJhdG9yIiwKICJhdWQiOiAic3VwcG9ydCIsCiAicHJvamVjdCI6ICIxOTAxIiwKICJpYXQiOiAxNzk5OTk5OTk1LAogImV4cCI6IDE4MDAwMDA1OTUsCiAianRpIjogImotbm9uY2Fub25pY2FsLTAwMDEiLAogInVzZXIiOiAiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwKICJjb21wYW55IjogImMwYzBjMGMwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsCiAiYWdlbnRfaWQiOiAic3VwcG9ydC1tYWluIiwKICJhZ2VudF9xdWV1ZSI6ICJzdXBwb3J0IiwKICJhZG0iOiBmYWxzZQp9;sig=mV63a6jmFyVcty-JPRxjwtJe5Uy0xzySJ6SInRylg5Jwv1ARFjMrs86YWE0mvhAXdDEJ-9ULhdGbqDhZNG4bBw",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": {
+    "iss": "gateway",
+    "kind": "operator",
+    "aud": "support",
+    "project": "1901",
+    "iat": 1799999995,
+    "exp": 1800000595,
+    "jti": "j-noncanonical-0001",
+    "user": "11111111-1111-4111-8111-111111111111",
+    "company": "c0c0c0c0-0000-4000-8000-000000000001",
+    "agent_id": "support-main",
+    "agent_queue": "support",
+    "adm": false
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "neg_token_reserialised_claims",
+   "note": "same claims, other bytes, signature of the original bytes",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=ewogImFkbSI6IGZhbHNlLAogImFnZW50X2lkIjogInN1cHBvcnQtbWFpbiIsCiAiYWdlbnRfcXVldWUiOiAic3VwcG9ydCIsCiAiYXVkIjogInN1cHBvcnQiLAogImNvbXBhbnkiOiAiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwKICJleHAiOiAxODAwMDAwNTk1LAogImlhdCI6IDE3OTk5OTk5OTUsCiAiaXNzIjogImdhdGV3YXkiLAogImp0aSI6ICJqLXJlc2VyaWFsaXNlZC0wMDAxIiwKICJraW5kIjogIm9wZXJhdG9yIiwKICJwcm9qZWN0IjogIjE5MDEiLAogInVzZXIiOiAiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIgp9;sig=SPqI1AMHlj1YfZVBnl_ZQ2U1W4HHIdjjMxReNXfagaAQPtjPJZGOfxA9fclt7pcUdLq9zFgj8iNbrKOYPgsbCw",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "bad_signature"
+  },
+  {
+   "name": "neg_token_wrong_audience",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6Im90aGVyIiwiY29tcGFueSI6ImMwYzBjMGMwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImV4cCI6MTgwMDAwMDU5NSwiaWF0IjoxNzk5OTk5OTk1LCJpc3MiOiJnYXRld2F5IiwianRpIjoiai13cm9uZy1hdWQtMDAwMSIsImtpbmQiOiJvcGVyYXRvciIsInByb2plY3QiOiIxOTAxIiwidXNlciI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSJ9;sig=wG3y2CivX86b8ZjwQbYnM9JLwmBg3CkvH_8Ondyzek1OsUSuG6mhQDJVp-sig1FnnE7VOandL3pr_eOWEdkYAg",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "wrong_audience"
+  },
+  {
+   "name": "neg_token_wrong_project",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXdyb25nLXByb2otMDAxIiwia2luZCI6Im9wZXJhdG9yIiwicHJvamVjdCI6Ijk5OTkiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=6TxCs_LrLRDUzA91-36tpnyL9ZS54Wn3xu1XZZFsXUEDECOBwdd1jIvSVaOiKjiX0FJg9RU9G3wsQlq2iX2PBQ",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "wrong_project"
+  },
+  {
+   "name": "neg_delegated_token_wrong_project_for_signed_request",
+   "note": "",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjg1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXdyb25nLXByb2otMDAyIiwia2luZCI6ImRlbGVnYXRlZCIsInBhcmVudF9qdGkiOiJwLWU0NzEyNTk2OGIzYjcxMDQ5ZmJjIiwicHJvamVjdCI6Ijk5OTkiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=_-wCvRHID9826FUUoOv1yeMSA4apvbjOYKTCS6HRYNwuX_ptzM4I1pszsSXky2kszr4sbQny39EWLj6A63t6CA",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": null,
+   "expect": "wrong_project"
+  },
+  {
+   "name": "neg_operator_token_in_delegated_slot",
+   "note": "",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXdyb25nLWtpbmQtMDAxIiwia2luZCI6Im9wZXJhdG9yIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=BfjHjR31qw6axXFnMGd6oXPpp4ZnPcG6Y5k7SmsE34NlApRQMStyiiYtzpsaMGB7K-BzDPhbzZTKAr8CGPqrBg",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": null,
+   "expect": "wrong_kind"
+  },
+  {
+   "name": "neg_delegated_token_in_operator_slot",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXdyb25nLWtpbmQtMDAyIiwia2luZCI6ImRlbGVnYXRlZCIsInBhcmVudF9qdGkiOiJwLWU0NzEyNTk2OGIzYjcxMDQ5ZmJjIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=LCkMYTaUWFK2esKSKbF83AGn8Ze0rMSHLBrmURa9pP1-CJrXxBa4Mie5S3NdgKzrQcoZqcRzrR2QwPcWTf0PDQ",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "wrong_kind"
+  },
+  {
+   "name": "neg_token_unknown_kid",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=03396219237f75a6;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXVua25vd24ta2lkLTAwMSIsImtpbmQiOiJvcGVyYXRvciIsInByb2plY3QiOiIxOTAxIiwidXNlciI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSJ9;sig=gCRc9qx-SnfL4v0oSjnenkW_G0D_4jEucfCmYg4zb9tI0LGg7h3mCqNgpwpsiFCPsQgZaq9FjOCPjBXcEnehDA",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "unknown_key"
+  },
+  {
+   "name": "neg_token_empty_agent_id",
+   "note": "the reference signer refuses an empty agent_id: hand-built with its signing primitive",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6IiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjg1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWVtcHR5LWFnZW50LTAxIiwia2luZCI6ImRlbGVnYXRlZCIsInBhcmVudF9qdGkiOiJwLWU0NzEyNTk2OGIzYjcxMDQ5ZmJjIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=pOaaOAp17oBDr6jONDG6lIo6qgNzTpAAQFtaucKEncMdC_tarAcfT2Iia04McggeoIT641VKU8HsGDVmy8vnBA",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": null,
+   "expect": "agent_id_missing"
+  },
+  {
+   "name": "neg_delegated_user_differs_from_signed_header",
+   "note": "",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjg1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLXVzZXItbWlzbS0wMDEiLCJraW5kIjoiZGVsZWdhdGVkIiwicGFyZW50X2p0aSI6InAtZTQ3MTI1OTY4YjNiNzEwNDlmYmMiLCJwcm9qZWN0IjoiMTkwMSIsInVzZXIiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIifQ;sig=nrEDR9WHiHojlEGiBS0ID2TPwweLiQRG6OXI7SaFJliMyuuarSEHad4YSNWHKyiDajvDb0W1j2jrt2NgMiaICw",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": null,
+   "expect": "user_mismatch"
+  },
+  {
+   "name": "neg_delegated_company_differs_from_signed_header",
+   "note": "",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwiZXhwIjoxODAwMDAwNjg1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWNvbXAtbWlzbS0wMDEiLCJraW5kIjoiZGVsZWdhdGVkIiwicGFyZW50X2p0aSI6InAtZTQ3MTI1OTY4YjNiNzEwNDlmYmMiLCJwcm9qZWN0IjoiMTkwMSIsInVzZXIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEifQ;sig=YVVSLXoMYhtviDQmaD83djblHnVtuWujv4L1l1-NRcQZJngSyzH_sZRFzYHGG9Bi4dBX1qDP2MmNjLWiVhDhCA",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": null,
+   "expect": "company_mismatch"
+  },
+  {
+   "name": "neg_delegated_lifetime_over_700",
+   "note": "",
+   "now": 1800000000,
+   "kind": "delegated",
+   "use": "delegated",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNjk2LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWxvbmctZGVsZWctMDAxIiwia2luZCI6ImRlbGVnYXRlZCIsInBhcmVudF9qdGkiOiJwLWU0NzEyNTk2OGIzYjcxMDQ5ZmJjIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=TIKdnhl5r_7HiJAQqOhvDCaMZesC9yqXpMNolfGuQSkT4DaRC5cMNynb7aF2kN_xzosUIQJtEwiB1eQ6cKe_Bw",
+   "token_header": "X-ABT-Delegated-Token",
+   "signature_case": "post_mcp_tools_call",
+   "headers": null,
+   "claims": null,
+   "expect": "lifetime"
+  },
+  {
+   "name": "neg_operator_lifetime_over_600",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk2LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWxvbmctb3Blci0wMDAxIiwia2luZCI6Im9wZXJhdG9yIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=SJdTAGskKfpms8ZyEth-YYWI-ACYUo7KSP9m6Jp2YmsMhGYD1-u3D6vBZiAHZ1LxSXbr7DdmgOFHryFlZcb1DQ",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "lifetime"
+  },
+  {
+   "name": "neg_reply_token_longer_than_60",
+   "note": "a valid push token (600 s) is refused on /bot/reply",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "reply",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxODAwMDAwNTk1LCJpYXQiOjE3OTk5OTk5OTUsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWxvbmctcmVwbHktMDAxIiwia2luZCI6Im9wZXJhdG9yIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=OBPmtrQucbtc2pMqh_FmseyLwJyUBED2jaGgX-gAIXs0gzqsc5sXsoFgLXxrXJhuHr0LFHGKJEoDcSzWKxf9CQ",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "lifetime"
+  },
+  {
+   "name": "neg_token_issued_before_process_start",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxNzk5OTk2NTkwLCJpYXQiOjE3OTk5OTYzOTAsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWJlZm9yZS1zdGFydC0xIiwia2luZCI6Im9wZXJhdG9yIiwicHJvamVjdCI6IjE5MDEiLCJ1c2VyIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0;sig=Mmimca1YmfVl6wzYPb5WrYbseZjVn_-TWlvIQrO2YdqVpwQ0e7glapmvJ_Tkb--b8QoOGRY0KGGxIdjcRysIAw",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "before_start"
+  },
+  {
+   "name": "neg_token_expired",
+   "note": "",
+   "now": 1800000000,
+   "kind": "operator",
+   "use": "push",
+   "token": "v1;kid=65b60673d6ed884b;c=eyJhZG0iOmZhbHNlLCJhZ2VudF9pZCI6InN1cHBvcnQtbWFpbiIsImFnZW50X3F1ZXVlIjoic3VwcG9ydCIsImF1ZCI6InN1cHBvcnQiLCJjb21wYW55IjoiYzBjMGMwYzAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiZXhwIjoxNzk5OTk5OTAwLCJpYXQiOjE3OTk5OTkzMDAsImlzcyI6ImdhdGV3YXkiLCJqdGkiOiJqLWV4cGlyZWQtMDAwMDEiLCJraW5kIjoib3BlcmF0b3IiLCJwcm9qZWN0IjoiMTkwMSIsInVzZXIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEifQ;sig=ZcW7lcCcY0f8dy_RoZjbIlL8tjq6ksP-cbhyctxqP3icpL3skEsGfGpoQBTR0N0ZOjTh2Sw0qy7H-wKMVJRcCg",
+   "token_header": "X-ABT-Identity-Token",
+   "signature_case": null,
+   "headers": null,
+   "claims": null,
+   "expect": "expired"
+  }
+ ]
+}

@@ -1,0 +1,140 @@
+# it-support
+
+Remote support for Windows PCs, driven by AI agents over [MCP](https://modelcontextprotocol.io). A support engineer
+asks Claude (or any MCP client) to look at a PC, run a command, click, type, move a file; the agent does it through
+this relay, with the PC user's consent, in plain sight, and with every session journaled and recorded.
+
+- **`server/`** is the relay: a Python MCP server (`it_support`) with the daemon tunnel, a web viewer, the journal and
+  recorder, the MSI builder and an OAuth 2.1 authorization server for operators.
+- **`daemon/`** is the Windows side (Go): a service plus a per-session helper in one exe, built and updated by you.
+- **`installer/`** and **`tools/`** assemble the MSI on the relay and sign and publish daemon releases.
+
+There is no hosted service and no vendor key: you run the relay, you build the daemon, you hold the release signing
+key. The default build carries a neutral brand (`it-support`); https://abt.nz/it-support/en/docs/branding/ shows how to ship your own names.
+
+## Documentation
+
+The user documentation lives at <https://abt.nz/it-support/en/docs/>. Start with:
+
+- [Getting started](https://abt.nz/it-support/en/docs/getting-started/): what the relay does and how to try it.
+- [Deploy](https://abt.nz/it-support/en/docs/deploy/): run the relay behind a TLS reverse proxy.
+- [Install the agent](https://abt.nz/it-support/en/docs/install-agent/): put the Windows service on a PC.
+- [MCP clients](https://abt.nz/it-support/en/docs/mcp-clients/): connect Claude Code, claude.ai or Claude Desktop.
+- [Security](https://abt.nz/it-support/en/docs/security/): consent, recording and what the agent cannot skip.
+
+## Security model
+
+These are rules of the product, enforced by the relay and the daemon, not options the agent can skip.
+
+- **Consent.** In the default `ask` mode the PC user sees a dialog and only an explicit "Allow" starts the session. No answer,
+  "Deny", a crashed dialog or any unexpected answer refuses it (the relay also treats anything but an explicit grant as a denial).
+  A second or third operator joining a running session is asked again.
+- **A visible indicator.** Every session, in every mode, shows an always-on-top indicator naming who is connected (an AI
+  session says so), with an Abort button. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
+  command is served.
+- **Abort.** The PC user ends the session at any moment with one click; nothing leaves the PC afterwards. Logging off ends it too.
+- **Journal.** Every action is written to a per-PC journal *before* it is performed. If the line cannot be written, the action
+  is not performed and the session ends. Typed text is logged by length and a hash prefix, clipboard content by length only.
+- **Recording.** Every session is recorded as video on the relay, with or without a viewer. No ffmpeg, low disk or a failing
+  recorder refuses or ends the session.
+- **Signed updates.** The daemon installs a new build only if its manifest carries a valid ed25519 signature from a key
+  compiled into the running daemon, and never an older version. The relay signs nothing, so a compromised relay cannot push
+  code to your fleet. See https://abt.nz/it-support/en/docs/releases/.
+- **Operator access.** Only operators you create can use `/mcp`: bearer tokens, or OAuth for claude.ai and Claude Desktop.
+  Revoking a token or disabling an operator takes effect on the next call and ends their sessions. See https://abt.nz/it-support/en/docs/operators-and-tokens/.
+- **Removal works normally.** Uninstalling the MSI removes the service. The daemon uses no other persistence and no hiding.
+
+Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data.
+
+## Quickstart
+
+You need a host with Docker and a DNS name for it (`support.example.com` below), and, for the daemon, Go 1.24 and Python 3
+with `cryptography` on a build machine.
+
+**1. Run the relay.**
+
+```sh
+git clone <this repository> && cd it-support/deploy
+cp .env.example .env            # set IT_SUPPORT_PUBLIC_URL=https://support.example.com
+mkdir -p dist
+docker compose up -d --build
+```
+
+Put a TLS reverse proxy in front: `deploy/Caddyfile.example` is a complete Caddy configuration (https://abt.nz/it-support/en/docs/deploy/ covers the
+paths that must be reachable, other proxies and backups). Check `https://support.example.com/healthz`.
+
+**2. Create an operator and a token.**
+
+```sh
+docker compose exec relay it-support operators add --name "Ada Operator" --label laptop
+```
+
+The token (`its_...`) is printed once. Store it.
+
+**3. Build, sign and publish the daemon.** Make your release signing key once, build the daemon with its public half, and publish.
+Run this from the repository root (`cd ..`).
+
+```sh
+pip install ./server && it-support keys init --out ~/support-release-key      # prints the public key
+SUPPORT_RELEASE=1 RELEASE_PUBKEY=<public key> daemon/build.sh
+tools/publish.sh --key ~/support-release-key/release-signing.key --dist-dir deploy/dist
+```
+
+Keep the private key off the relay and out of the repository. Details, key rotation and where the key lives: https://abt.nz/it-support/en/docs/releases/.
+
+**4. Install on a PC.** In a chat with the agent, ask for an installer link (`support_installer_link`), or download the MSI
+that the relay assembles from your release: `https://support.example.com/dist/installer?k=<download ticket>`. Run it on the PC;
+the PC enrolls itself and appears in `support_list_pcs`. For a one-off session without installing anything there is
+`support_quick_link`.
+
+**5. Connect your agent.**
+
+Claude Code:
+
+```sh
+claude mcp add --transport http it-support https://support.example.com/mcp --header "Authorization: Bearer its_..."
+```
+
+claude.ai and Claude Desktop: add a custom connector with the URL `https://support.example.com/mcp` and sign in through the
+OAuth page the connector opens (you paste an operator token once and approve). https://abt.nz/it-support/en/docs/mcp-clients/ explains both.
+
+Then ask: "List my PCs", "Open a session on RECEPTION-PC to check why Outlook will not start". The PC user gets the consent
+dialog; you get a viewer link to watch along.
+
+## Further reading
+
+| | |
+|---|---|
+| [deploy](https://abt.nz/it-support/en/docs/deploy/) | reverse proxy, public paths, restricting `/mcp`, backups, recordings disk |
+| [operators and tokens](https://abt.nz/it-support/en/docs/operators-and-tokens/) | operators, tokens, revocation |
+| [MCP clients](https://abt.nz/it-support/en/docs/mcp-clients/) | connecting Claude Code, claude.ai and Claude Desktop, OAuth |
+| [configuration](https://abt.nz/it-support/en/docs/configuration/) | every setting: environment variable, default, meaning |
+| [releases](https://abt.nz/it-support/en/docs/releases/) | release signing key, build, publish, self-update, key rotation |
+| [branding](https://abt.nz/it-support/en/docs/branding/) | your own product and service names; fleets that are already installed |
+| `docs/ci.md` | what CI runs, required checks for branch protection |
+| [notifications](https://abt.nz/it-support/en/docs/notifications/) | the notify webhook: payload and signature |
+| [pools](https://abt.nz/it-support/en/docs/pools/) | per-agent PC pools: the admin API, orphans, `migrate-legacy`, the migration and why there is no downgrade |
+| `PROTOCOL.md` | the contract between relay, daemon and viewer |
+| `server/README.md`, `daemon/README.md` | the two components, for developers |
+
+## Development
+
+```sh
+cd server && pip install -e '.[test]' && python -m pytest        # relay tests (a fake daemon in Python)
+cd daemon && go test ./... && GOOS=windows go build ./...        # daemon
+npm ci && tools/ci/viewer-tests.sh                              # viewer (jsdom from the root package.json)
+```
+
+## License
+
+it-support is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`).
+Copyright (c) 2026 Andrei Shvechkov.
+
+- **Commercial license.** If you cannot or do not want to meet the AGPL obligations (for example to keep your
+  modifications private or to embed it in a proprietary product or service), a commercial license is available:
+  see [COMMERCIAL.md](COMMERCIAL.md).
+- **Contributions** require agreeing to the [CLA](CLA.md), signed through CLA Assistant on the pull request:
+  see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **AGPL section 13 (network use).** Whoever runs a MODIFIED version of the server and lets users interact with it
+  over a network must offer those users the source code of that modified version. The server has no feature for
+  this: providing the source is the operator's responsibility.

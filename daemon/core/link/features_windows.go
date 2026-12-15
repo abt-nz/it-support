@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+//go:build windows
+
+package link
+
+// "job_stall": the daemon detects stalled background jobs (a job idle for a minute that owns a visible window) and serves
+// job_report / job_shot. Only Windows builds have the job accounting and the window probes, so only they advertise it.
+func init() { DefaultFeatures = append(DefaultFeatures, "job_stall") }

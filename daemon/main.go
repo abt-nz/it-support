@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+// The remote-support daemon for Windows PCs. Names (service, exe, state dir,
+// environment prefix) come from package brand.
+//
+// One binary, five modes:
+//
+//	(no flags, started by the SCM)  the branded Windows service
+//	--helper --pipe <name> [--ui-lang <tag>] [--crash-log <file>]  the per-session helper in the user's session
+//	--tray --pipe <name> [--ui-lang <tag>]    the resident tray host (icon, chat window; user token), started by the service
+//	--install-service | --uninstall-service | --version   CLI (MSI fallback)
+//	(no flags, not the SCM, a quick trailer appended to the exe)  quick support: core/quick
+//
+// The mode order is fixed: CLI flags, then "started by the SCM" (the service ALWAYS wins, so an installed
+// exe can never become quick), then the quick trailer, then the plain foreground run.
+//
+// Off Windows (headless dev build) the default mode runs the service
+// logic in the foreground, configured by <prefix>ENROLL_URL,
+// <prefix>INSTALL_KEY and <prefix>STATE_DIR (IT_SUPPORT_ by default; and --allow-insecure for
+// a plain ws:// dev relay).
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/abt-nz/it-support/daemon/brand"
+	"github.com/abt-nz/it-support/daemon/core"
+	"github.com/abt-nz/it-support/daemon/core/crashlog"
+	"github.com/abt-nz/it-support/daemon/core/link"
+	"github.com/abt-nz/it-support/daemon/core/quick"
+	"github.com/abt-nz/it-support/daemon/core/svchost"
+	"github.com/abt-nz/it-support/daemon/helper"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	fs := flag.NewFlagSet(brand.ProductName, flag.ContinueOnError)
+	var (
+		helperMode    = fs.Bool("helper", false, "run the per-session helper (started by the service)")
+		trayMode      = fs.Bool("tray", false, "run the resident tray host (started by the service)")
+		pipe          = fs.String("pipe", "", "helper / tray: the service's pipe name")
+		uiLang        = fs.String("ui-lang", "", "helper / tray: the PC user's UI language resolved by the service (e.g. ru-RU)")
+		install       = fs.Bool("install-service", false, "register and start the "+brand.ServiceName+" service")
+		uninstall     = fs.Bool("uninstall-service", false, "stop and remove the "+brand.ServiceName+" service")
+		version       = fs.Bool("version", false, "print the version")
+		crashLog      = fs.String("crash-log", "", "helper: file that receives the Go runtime's crash trace (set by the service)")
+		stateDir      = fs.String("state-dir", "", "state directory (default: the platform one)")
+		allowInsecure = fs.Bool("allow-insecure", false, "allow ws:// / http:// to a non-loopback relay (dev/test only)")
+	)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	switch {
+	case *version:
+		fmt.Println(core.Version)
+		return 0
+	case *helperMode:
+		if *pipe == "" {
+			fmt.Fprintln(os.Stderr, "--helper needs --pipe")
+			return 2
+		}
+		if *uiLang != "" {
+			helper.SetUILanguage(*uiLang)
+		}
+		if *crashLog != "" {
+			// Best-effort: the helper has no stdio, so this file is the only trace of a Go fatal error.
+			if err := crashlog.Install(*crashLog); err != nil {
+				fmt.Fprintln(os.Stderr, "helper: crash log:", err)
+			}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := helper.Run(ctx, *pipe); err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintln(os.Stderr, "helper:", err)
+			return 1
+		}
+		return 0
+	case *trayMode:
+		if *pipe == "" {
+			fmt.Fprintln(os.Stderr, "--tray needs --pipe")
+			return 2
+		}
+		if *uiLang != "" {
+			helper.SetUILanguage(*uiLang)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := helper.RunTray(ctx, *pipe); err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintln(os.Stderr, "tray:", err)
+			return 1
+		}
+		return 0
+	case *install:
+		if err := svchost.InstallService(); err != nil {
+			fmt.Fprintln(os.Stderr, "install-service:", err)
+			return 1
+		}
+		fmt.Println(brand.ServiceName + " service installed and started")
+		return 0
+	case *uninstall:
+		if err := svchost.UninstallService(); err != nil {
+			fmt.Fprintln(os.Stderr, "uninstall-service:", err)
+			return 1
+		}
+		fmt.Println(brand.ServiceName + " service removed")
+		return 0
+	}
+	return runMode(*stateDir, *allowInsecure, svchost.IsService, quick.ReadTrailer, quick.Run, runDaemon)
+}
+
+// runMode picks between the service / foreground daemon and quick support. The service check comes first;
+// only then is the exe's own tail read for a quick trailer. A trailer that carries the magic but is
+// malformed is an error (exit 2), never a silent fall-through into the daemon, which would write a state
+// dir. The collaborators are parameters so the order is testable.
+func runMode(
+	stateDir string, allowInsecure bool,
+	isService func() bool,
+	readTrailer func(path string) (*quick.Trailer, error),
+	runQuick func(t *quick.Trailer, allowInsecure bool) int,
+	daemon func(stateDir string, allowInsecure bool) int,
+) int {
+	if isService() {
+		return daemon(stateDir, allowInsecure)
+	}
+	if exe, err := os.Executable(); err == nil {
+		t, terr := readTrailer(exe)
+		if terr != nil {
+			fmt.Fprintln(os.Stderr, brand.ProductName+":", terr)
+			return 2
+		}
+		if t != nil {
+			return runQuick(t, allowInsecure)
+		}
+	}
+	return daemon(stateDir, allowInsecure)
+}
+
+func runDaemon(stateDir string, allowInsecure bool) int {
+	if stateDir == "" {
+		stateDir = link.DefaultStateDir()
+	}
+	if err := link.EnsureStateDir(stateDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	logf := svchost.NewFileLog(stateDir).Logf
+	enrollURL, _, err := link.ReadMSIRegistry()
+	if err != nil {
+		logf("main: read the MSI settings: %v", err)
+	}
+	agent, err := svchost.NewAgent(svchost.Options{
+		Version:   core.Version,
+		StateDir:  stateDir,
+		EnrollURL: enrollURL,
+		InstallKey: func() string {
+			_, key, _ := link.ReadMSIRegistry()
+			return key
+		},
+		AllowInsecure: allowInsecure,
+		Logf:          logf,
+	})
+	if err != nil {
+		logf("main: %v", err)
+		return 1
+	}
+	logf("main: %s %s starting (state %s)", brand.ProductName, core.Version, stateDir)
+	if err := agent.Boot(); errors.Is(err, svchost.ErrRestart) {
+		logf("main: a failed update was rolled back; exiting for the SCM restart")
+		return 1
+	}
+	if svchost.IsService() {
+		if err := svchost.RunService(agent, logf); err != nil {
+			logf("main: service: %v", err)
+			return 1 // non-zero: SCM recovery restarts the (swapped) binary
+		}
+		return 0
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := agent.Run(ctx); err != nil {
+		logf("main: %v", err)
+		return 1
+	}
+	return 0
+}

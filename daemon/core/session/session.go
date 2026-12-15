@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+// Package session is the daemon's support-session state machine (PROTOCOL.md
+// §A, service side of §E). It is the one place that enforces the
+// PC user's safeguards, and every one of them fails closed:
+//
+//   - consent: `ask` is the default mode (a missing or unknown mode asks).
+//     Only an explicit consent_result "granted" grants; "timeout", our own
+//     timer, a lost helper, an Abort, or ANY other value refuses the session.
+//   - indicator: after consent the helper must confirm the on-screen
+//     indicator (operator name + Abort) with `indicator_state {shown:true}`
+//     within IndicatorTimeout. Until it does, the relay gets no `res ok`, no
+//     tile, no cursor, and no input/exec/file/clipboard request is served.
+//     A helper that dies mid-session is respawned; the indicator must be
+//     confirmed again within RespawnTimeout or the session ends.
+//   - Abort on the PC ends the session at once, for every connected operator
+//     (session_ended client_abort).
+//   - parallel sessions (feature "multi_session", TargetLauncher only): up to MaxSessions sessions at once, one per
+//     Windows session, each with its own helper, consent, indicator, stream (tiles carry the session's stream
+//     number), jobs and uploads. A plain launcher keeps one session.
+//   - several operators (feature "multi_operator"): per session, up to
+//     MaxOperators participants. A joiner is asked like the opener (`ask`
+//     mode: the same consent dialog, marked as a join and listing who is
+//     already connected), one prompt at a time; the indicator names every
+//     connected operator and is re-confirmed with the full list BEFORE the
+//     join is answered ok.
+//   - logon screen (feature "logon_screen", ConsoleLauncher only; follow.go): a `logon:true` start opens the console's
+//     logon or lock screen of a PC with nobody at it as a no_prompt session, FOLLOWS the console (a user signing
+//     in, another session taking the console, a logoff: the helper goes there) and reports where it is
+//     (session_target, res.screen); Ctrl+Alt+Del ({k:"sas"} in input) is stripped and sent by the service itself.
+//   - a user logoff, a console switch, the service stopping, or the tunnel
+//     dropping ends the session; nothing keeps running without the relay
+//     (which owns the forced journal and recording).
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/abt-nz/it-support/daemon/core/ipc"
+	"github.com/abt-nz/it-support/daemon/core/ops"
+	"github.com/abt-nz/it-support/daemon/core/winusers"
+)
+
+// Uplink is what the manager needs from the relay tunnel (*link.Link).
+type Uplink interface {
+	Send(v any) error
+	// SendBinary writes one §B frame; a SCREEN_TILE may block on the
+	// flow-control window (at most 4 unacked frames).
+	SendBinary(frame []byte) error
+	ResetScreenWindow()
+}
+
+// Helper is one launched helper process with its PID-verified pipe.
+type Helper interface {
+	PID() int
+	// OSSession is the Windows session id the helper runs in.
+	OSSession() uint32
+	Send(v any) error
+	Recv() (ipc.Frame, error)
+	// Close closes the pipe and terminates the helper process.
+	Close() error
+}
+
+// Launcher starts helpers in the active console session.
+type Launcher interface {
+	// UserPresent reports whether a user is logged on to the active session
+	// (ask mode needs somebody to answer the consent prompt).
+	UserPresent() bool
+	// Launch starts `<exe> --helper --pipe <name>` for sessionID and
+	// returns its pipe once the launched PID (and only it) has connected.
+	Launch(ctx context.Context, sessionID string) (Helper, error)
+}
+
+// TargetLauncher is a Launcher that can start the helper in a chosen Windows session (multi-user PCs, feature
+// "target_user"; PROTOCOL.md "Target user"). Only the installed Windows service implements it: the quick launcher
+// and the headless build are plain Launchers, so a session_start target is refused there.
+type TargetLauncher interface {
+	Launcher
+	// Users lists the Windows sessions with a user (active or disconnected).
+	Users() []winusers.User
+	// DefaultSession is the session an untargeted start lands in (the console session if active, else the first
+	// active one); ok is false when there is none.
+	DefaultSession() (uint32, bool)
+	// LaunchIn is Launch pinned to the Windows session win. A session that is gone gives ErrNoUser.
+	LaunchIn(ctx context.Context, sessionID string, win uint32) (Helper, error)
+}
+
+// ConsoleLauncher is a TargetLauncher that also knows the physical console's Windows session: the one that shows
+// the logon screen when nobody is signed in. Only the installed Windows service implements it; it is what the hello
+// feature "logon_screen" stands for (PROTOCOL.md "Logon screen"): `logon:true` starts, `session_target`, following
+// the console, `res.screen`.
+type ConsoleLauncher interface {
+	TargetLauncher
+	// ConsoleSession is the console's Windows session id (WTSGetActiveConsoleSessionId); ok is false while there
+	// is none (0xFFFFFFFF during a logoff / switch-user transition) or the session is not there yet.
+	ConsoleSession() (uint32, bool)
+}
+
+// DesktopReporter is implemented by a Helper that follows the input desktop itself and reports each change
+// (H→S `desktop`): a lock or unlock of its Windows session needs no respawn then.
+type DesktopReporter interface {
+	ReportsDesktop() bool
+}
+
+type pinKey struct{}
+
+// WithPin marks ctx for TargetLauncher.LaunchIn: the launch is for a session pinned to the user sid ("" = pinned to
+// a Windows session where nobody was logged on). A launcher must then check that the Windows session still holds
+// exactly that user (winusers.CheckPin) before it starts anything, and fail the launch otherwise.
+func WithPin(ctx context.Context, sid string) context.Context {
+	return context.WithValue(ctx, pinKey{}, sid)
+}
+
+// PinFrom reports the pin WithPin put in ctx.
+func PinFrom(ctx context.Context) (sid string, pinned bool) {
+	sid, pinned = ctx.Value(pinKey{}).(string)
+	return sid, pinned
+}
+
+// ErrNoUser is returned by Launch when there is no session to launch into.
+var ErrNoUser = errors.New("no_user")
+
+// Timeouts are the manager's waits; DefaultTimeouts is the contract.
+type Timeouts struct {
+	Hello        time.Duration // helper hello after launch
+	Indicator    time.Duration // indicator_state after indicator_show
+	Respawn      time.Duration // respawned helper: launch + hello + indicator confirmed
+	ConsentGrace time.Duration // added to consent timeout_s (the helper times out first)
+	Clip         time.Duration
+	Screenshot   time.Duration
+	EOFIdle      time.Duration // a tile run that stops without end-of-frame gets it after this
+	KeyWait      time.Duration // after a keyframe request, delta tiles are dropped at most this long
+
+	// A session that follows the console (logon:true): the console-id poll and the longest wait for a console
+	// session after a logoff / disconnect. 0 = the defaults below.
+	FollowPoll time.Duration
+	FollowWait time.Duration
+}
+
+// DefaultTimeouts per §A/§E (indicator rule: 10 s, a margin over the helper's 5 s show timeout).
+var DefaultTimeouts = Timeouts{
+	Hello:        10 * time.Second,
+	Indicator:    10 * time.Second, // the helper's own show timeout is 5 s; the daemon waits twice that
+	Respawn:      20 * time.Second, // process launch + pipe accept + hello (<=10 s) + indicator (10 s)
+	ConsentGrace: 5 * time.Second,
+	Clip:         10 * time.Second,
+	Screenshot:   25 * time.Second,
+	EOFIdle:      100 * time.Millisecond,
+	KeyWait:      3 * time.Second,
+	FollowPoll:   2 * time.Second,
+	FollowWait:   30 * time.Second,
+}
+
+func (t Timeouts) followPoll() time.Duration {
+	if t.FollowPoll <= 0 {
+		return DefaultTimeouts.FollowPoll
+	}
+	return t.FollowPoll
+}
+
+func (t Timeouts) followWait() time.Duration {
+	if t.FollowWait <= 0 {
+		return DefaultTimeouts.FollowWait
+	}
+	return t.FollowWait
+}
+
+const (
+	DefaultConsentS = 60
+	MaxConsentS     = 120
+	MaxRespawns     = 5
+	// MaxOperators is how many operators (people or AI) may be connected to one session at once; the relay
+	// enforces the same number.
+	MaxOperators = 3
+	// MaxSessions is how many support sessions one PC runs at once (feature multi_session: one per Windows
+	// session, TargetLauncher only); the relay enforces the same number.
+	MaxSessions  = 8
+	MaxClipBytes = 1 << 20
+	maxShotBytes = 64 << 20
+	tileQueueCap = 4096
+)
+
+type state int
+
+const (
+	stStarting   state = iota // launched, consent / indicator pending
+	stActive                  // indicator confirmed: stream, input and ops allowed
+	stRespawning              // helper lost, a new one is being brought up
+	stEnded
+)
+
+// Manager owns up to MaxSessions sessions, one per Windows session (TargetLauncher only; plain launchers: one),
+// each with up to MaxOperators operators.
+type Manager struct {
+	up       Uplink
+	launcher Launcher
+	t        Timeouts
+	logf     func(string, ...any)
+	now      func() time.Time
+	uploads  *ops.Uploads
+
+	mu       sync.Mutex
+	sessions map[string]*sess // live sessions by support session id
+	held     bool             // an update swap holds new sessions off
+
+	// Quick-support policy (SetQuick): one session_start per process lifetime, exec runs with the process's
+	// own rights (never as SYSTEM). All guarded by mu.
+	quick      bool
+	quickUsed  bool
+	quickEnded func(by string)
+
+	stall *StallHooks // background-job stall detection (stall.go); nil = off; guarded by mu
+
+	sas func() error // sends Ctrl+Alt+Del (SendSAS) for the console session; nil = unsupported (guarded by mu)
+
+	teardown teardownGroup // helper teardowns started by end() that have not finished
+	down     bool          // Shutdown is draining: no new sessions (guarded by mu)
+
+	tiles  chan queued
+	closed chan struct{}
+	once   sync.Once
+}
+
+type queued struct {
+	s     *sess
+	frame []byte
+}
+
+// New returns a manager. logf may be nil.
+func New(up Uplink, l Launcher, t Timeouts, logf func(string, ...any)) *Manager {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	m := &Manager{
+		up: up, launcher: l, t: t, logf: logf, now: time.Now,
+		uploads:  ops.NewUploads(),
+		sessions: map[string]*sess{},
+		tiles:    make(chan queued, tileQueueCap),
+		closed:   make(chan struct{}),
+	}
+	m.stall = m.platformStallHooks()
+	go m.tilePump()
+	return m
+}
+
+// EndStartRefused is the `by` the quick callback gets when start() refused the session (no helper, indicator
+// not confirmed, consent denied): no session ever ran. It is never journaled or sent to the relay.
+const EndStartRefused = "start_refused"
+
+// SetQuick puts the manager in quick-support mode (the exe has no service and runs with the user's
+// rights): only the FIRST session_start is accepted (a later one gets busy; joins still work), exec runs as
+// the process itself and run_as=system is refused. onEnded (may be nil) is called, without locks held, each
+// time a session ends, with the end reason ("" = the tunnel was lost). Call it before the link runs.
+func (m *Manager) SetQuick(onEnded func(by string)) {
+	m.mu.Lock()
+	m.quick, m.quickEnded = true, onEnded
+	m.mu.Unlock()
+}
+
+// lookupLocked returns the live session with this id (nil for "" or an ended or unknown one). Caller holds m.mu.
+func (m *Manager) lookupLocked(id string) *sess {
+	if id == "" {
+		return nil
+	}
+	s := m.sessions[id]
+	if s == nil || s.state == stEnded {
+		return nil
+	}
+	return s
+}
+
+// onlyLocked returns the single live session (nil when there are none or several). Caller holds m.mu.
+func (m *Manager) onlyLocked() *sess {
+	if len(m.sessions) != 1 {
+		return nil
+	}
+	for _, s := range m.sessions {
+		return s
+	}
+	return nil
+}
+
+// OperatorNames lists the operators connected to the only running session, opener first (nil when there is no
+// session or several: quick mode and tests, where there is at most one).
+func (m *Manager) OperatorNames() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.onlyLocked()
+	if s == nil || s.state == stEnded {
+		return nil
+	}
+	names := make([]string, 0, len(s.operators))
+	for _, o := range s.operators {
+		names = append(names, o.name)
+	}
+	return names
+}
+
+// Close stops the manager (ending any session as service_stop).
+func (m *Manager) Close() {
+	m.Shutdown("service_stop")
+	m.once.Do(func() { close(m.closed) })
+}
+
+// Active reports whether any session exists (the updater defers while true).
+func (m *Manager) Active() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions) > 0
+}
+
+// HoldIdle implements update.Gate: ok=false while any session exists (the
+// update is deferred); otherwise new sessions are refused (busy) until
+// release is called.
+func (m *Manager) HoldIdle() (release func(), ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.sessions) > 0 || m.held {
+		return nil, false
+	}
+	m.held = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			m.held = false
+			m.mu.Unlock()
+		})
+	}, true
+}
+
+// SessionID returns the id of the only session ("" when there is none or several).
+func (m *Manager) SessionID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.onlyLocked(); s != nil {
+		return s.id
+	}
+	return ""
+}
+
+// liveSnapshot lists the sessions in the map now.
+func (m *Manager) liveSnapshot() []*sess {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*sess, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		out = append(out, s)
+	}
+	return out
+}
+
+// Shutdown ends every session, telling the relay `by`.
+func (m *Manager) Shutdown(by string) {
+	m.mu.Lock()
+	m.down = true // the link is still up: a session_start must not begin a session this call would not end
+	m.mu.Unlock()
+	for _, s := range m.liveSnapshot() {
+		m.end(s, by, true)
+	}
+	m.teardown.Wait() // the helpers are gone when this returns (the service is stopping)
+	m.mu.Lock()
+	m.down = false // Shutdown is a drain (tests and the quick EXE reuse the manager); a start only refused while it ran
+	m.mu.Unlock()
+}
+
+// teardownGroup counts the helper teardowns in flight. It is a sync.WaitGroup that may be reused: end() can still
+// Add while Shutdown waits (the link is up until Shutdown returns), which a WaitGroup turns into a panic when the
+// counter has just returned to zero.
+type teardownGroup struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	n    int
+}
+
+func (g *teardownGroup) Add(n int) {
+	g.mu.Lock()
+	g.n += n
+	g.mu.Unlock()
+}
+
+func (g *teardownGroup) Done() {
+	g.mu.Lock()
+	g.n--
+	if g.n <= 0 && g.cond != nil {
+		g.cond.Broadcast()
+	}
+	g.mu.Unlock()
+}
+
+// Wait blocks until no teardown is in flight.
+func (g *teardownGroup) Wait() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cond == nil {
+		g.cond = sync.NewCond(&g.mu)
+	}
+	for g.n > 0 {
+		g.cond.Wait()
+	}
+}
+
+// opRec is one connected operator of a session (the first is the opener).
+type opRec struct {
+	pid, name, kind string
+}
+
+type sess struct {
+	id, mode, kind, operator, purpose string
+
+	// stream is the relay's number of this session on the tunnel (session_start.stream, feature multi_session;
+	// 0 = none): written into byte 3 of every tile. Immutable once the session is in the map.
+	stream byte
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// guarded by Manager.mu
+	operators   []opRec  // connected operators, opener first; the indicator names all of them
+	joining     bool     // a join prompt is in flight: a concurrent join gets busy
+	leftPids    []string // pids that left without being connected (the relay gave up on a join in its prompt); see hasLeft
+	state       state
+	hc          *helperConn
+	gen         int
+	indicatorOK bool
+	abortReq    bool // the PC user aborted while stStarting: start() refuses after the indicator confirmed
+	cfg         *streamCfg
+	respawns    int
+	shots       map[[16]byte]*shot
+	jobs        jobTable // background jobs (jobs.go); has its own lock
+	lastCursor  [2]int
+	hasCursor   bool
+
+	// The Windows session the helper (and exec as user) is pinned to, with a TargetLauncher: set once in start(),
+	// never re-picked (respawns stay there). targetSID/targetLogin are who was there at the pick ("" = nobody).
+	win         uint32
+	winSet      bool
+	awaitPin    bool // a TargetLauncher start() that has not pinned yet: OS events cannot be attributed, so they are ignored
+	targetSID   string
+	targetLogin string
+
+	// Logon screen (feature logon_screen; follow.go). follow: the session was started with logon:true and tracks the
+	// console. onConsole: the pinned session was the console at the last look. moving: a relocation is running
+	// (one at a time; the 2 s poll catches whatever it missed). desktop: the input desktop the live helper reports
+	// ("default" | "winlogon" | "" = unknown). endNote rides on session_ended as `detail`.
+	follow    bool
+	onConsole bool
+	moving    bool
+	desktop   string
+	endNote   string
+
+	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
+	tgtMu   sync.Mutex
+	sentTgt targetState
+
+	// indMu serialises "build the list, send indicator_show, wait for indicator_state" (join, leave, relabel, respawn): two
+	// of them in flight would read each other's answer and could land on the helper out of order.
+	indMu sync.Mutex
+
+	clipMu sync.Mutex
+	gate   tileGate
+}
+
+type streamCfg struct {
+	Monitor int
+	FPSMax  int
+	Quality int
+}
+
+// helperConn is one generation of helper for a session.
+type helperConn struct {
+	h         Helper
+	gen       int
+	hello     chan helloMsg
+	consent   chan string
+	indicator chan bool
+	clip      chan clipAnswer
+	lost      chan struct{}
+	closeOnce sync.Once
+
+	probeMu sync.Mutex
+	probes  map[string]chan probeAnswer // probe_windows requests in flight, by req
+}
+
+func newHelperConn(h Helper, gen int) *helperConn {
+	return &helperConn{
+		h: h, gen: gen,
+		hello:     make(chan helloMsg, 1),
+		consent:   make(chan string, 1),
+		indicator: make(chan bool, 1),
+		clip:      make(chan clipAnswer, 1),
+		lost:      make(chan struct{}),
+	}
+}
+
+func (hc *helperConn) send(v any) error { return hc.h.Send(v) }
+
+func (hc *helperConn) close() { hc.closeOnce.Do(func() { _ = hc.h.Close() }) }
+
+type helloMsg struct {
+	PID       int             `json:"pid"`
+	SessionID string          `json:"session_id"`
+	Desktop   string          `json:"desktop"`
+	Monitors  json.RawMessage `json:"monitors"`
+}
+
+// clipAnswer is the helper's reply to clip_get: the text, or an error code (e.g. too_large).
+type clipAnswer struct {
+	text string
+	err  string
+}
+
+func offer[T any](ch chan T, v T) {
+	select {
+	case ch <- v:
+	default:
+	}
+}
+
+// cleanText keeps printable text, collapses control characters and caps length.
+func cleanText(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max])
+	}
+	return s
+}

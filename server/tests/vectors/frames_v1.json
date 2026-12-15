@@ -1,0 +1,37 @@
+{
+  "doc": "big-endian binary frames, PROTOCOL.md section B",
+  "screen_tile": {
+    "flags": 3,
+    "monitor": 1,
+    "seq": 16909060,
+    "x": 1,
+    "y": 2,
+    "w": 64,
+    "h": 64,
+    "screen_w": 1920,
+    "screen_h": 1080,
+    "jpeg_hex": "ffd8ffd9",
+    "frame_hex": "0103010001020304000100020040004007800438ffd8ffd9"
+  },
+  "screen_tile_stream": {
+    "flags": 3,
+    "monitor": 1,
+    "stream": 7,
+    "seq": 16909060,
+    "x": 1,
+    "y": 2,
+    "w": 64,
+    "h": 64,
+    "screen_w": 1920,
+    "screen_h": 1080,
+    "jpeg_hex": "ffd8ffd9",
+    "frame_hex": "0103010701020304000100020040004007800438ffd8ffd9"
+  },
+  "chunk": {
+    "transfer_id": "00112233-4455-6677-8899-aabbccddeeff",
+    "offset": 262144,
+    "last": true,
+    "data_hex": "616263",
+    "frame_hex": "0201000000112233445566778899aabbccddeeff0000000000040000616263"
+  }
+}

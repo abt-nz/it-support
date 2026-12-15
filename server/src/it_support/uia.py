@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+"""support_ui_find / support_ui_act, phase 1: UI Automation through a vetted PowerShell script run by the existing `exec` op
+(run_as=user, so it sees the user's desktop). Pure functions, no relay state.
+
+``build_command`` turns (op, args) into the exec command: ONE base64 JSON literal followed by the fixed script
+(``uia/uia.ps1``, package data); nothing the model supplied is spliced into code. ``parse_output`` reads the single
+``@@UIA@@<json>`` line the script prints. ``to_monitor`` turns a UI Automation rectangle into monitor pixels ready for
+support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe when the script could not switch it off)."""
+from __future__ import annotations
+
+import base64
+import functools
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+MARKER = "@@UIA@@"
+OPS = ("find", "act")  # find: the windows (no `window`) or the controls of one
+ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus")
+STATES = ("on", "off")
+ARG_STRING_MAX = 100  # window / name / automation_id / control_type (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
+ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index")
+
+# powershell.exe gets the whole wrapper (the daemon's psWrap: prelude + try/catch around the command as one single-quoted literal)
+# as UTF-16LE base64 on its command line; Windows takes 32767 characters. The wrapper around the command is ~0.7 KB.
+WRAP_OVERHEAD = 800
+MAX_ENCODED = 30000
+
+CAP_WINDOWS = 50
+CAP_ELEMENTS = 100
+CAP_LIST = 50  # any other list (titles, candidates, near, patterns)
+CAP_STRING = 256
+
+_B64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
+
+
+class UiaError(Exception):
+    """A failure with a machine-readable code (the first word of the message): uia_failed, args_too_long, bad_args, or any
+    error code the script reports (window_not_found, no_pattern, ...). ``data`` carries the script's extra fields."""
+
+    def __init__(self, code: str, message: str = "", data: dict[str, Any] | None = None) -> None:
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code
+        self.data = data or {}
+
+
+# a PowerShell string literal: '...' ('' is a quote) or "..." (a backtick escapes); uia.ps1 has no here-string and no multi-line literal
+# (test_uia.py guards it), so a literal never spans a line and the minifier below can tell code from text line by line
+_PS_LITERAL = re.compile(r"""'(?:[^']|'')*'|"(?:[^"`]|`.)*\"""")
+_PS_TIGHT = re.compile(r"[ \t]*([;,{}=|])[ \t]*")  # whitespace around these separators never matters outside a literal
+
+
+def minify(src: str) -> str:
+    """What the PC gets for the repo's uia.ps1: whole-line ``#`` comments, blank lines and indentation dropped, and the spaces
+    around ``; , { } = |`` outside string literals squeezed. The literals themselves are byte-identical. Every character costs
+    ~2.7 characters of the -EncodedCommand line (UTF-16LE, base64), which is limited to 32767."""
+    out = []
+    for ln in src.splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        parts, pos = [], 0
+        for m in _PS_LITERAL.finditer(ln):
+            parts.append(_PS_TIGHT.sub(r"\1", ln[pos:m.start()]))
+            parts.append(m.group())
+            pos = m.end()
+        parts.append(_PS_TIGHT.sub(r"\1", ln[pos:]))
+        out.append("".join(parts).strip(" \t"))
+    return "\n".join(out) + "\n"
+
+
+@functools.lru_cache(maxsize=1)
+def script() -> str:
+    """The script as shipped (``minify`` of uia/uia.ps1); the source with its comments and layout stays in the repo."""
+    return minify((Path(__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8"))
+
+
+def script_sha256() -> str:
+    """The digest the journal records instead of the script body."""
+    return hashlib.sha256(script().encode("utf-8")).hexdigest()
+
+
+def ps_quote(s: str) -> str:
+    """The daemon's psQuote: every character the PowerShell tokenizer treats as a single quote is doubled."""
+    for ch in ("'", "‘", "’", "‚", "‛"):
+        s = s.replace(ch, ch + ch)
+    return s
+
+
+def encoded_length(command: str) -> int:
+    """Estimated length of the -EncodedCommand argument the daemon builds for ``command`` (quoted, wrapped, UTF-16LE, base64)."""
+    units = len(ps_quote(command).encode("utf-16-le")) // 2 + WRAP_OVERHEAD
+    return -(-units * 2 // 3) * 4
+
+
+def build_command(op: str, args: dict[str, Any]) -> str:
+    """The exec command (PowerShell source) for one UI Automation op. ``args`` keys are limited to ARG_KEYS; the whole dict
+    travels as one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
+    if op not in OPS:
+        raise UiaError("bad_args", f"unknown op {op!r}")
+    payload: dict[str, Any] = {"op": op}
+    for k, v in args.items():
+        if k not in ARG_KEYS:
+            raise UiaError("bad_args", f"unknown argument {k!r}")
+        if v is not None and v != "":
+            payload[k] = v[:ARG_STRING_MAX] if isinstance(v, str) else v
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    b64 = base64.b64encode(raw).decode("ascii")
+    if not _B64_RE.match(b64):  # cannot happen; the literal is the only thing placed in code, so it is checked anyway
+        raise UiaError("bad_args", "encoding failed")
+    command = f"$uiaArgs='{b64}'\n{script()}"
+    if encoded_length(command) > MAX_ENCODED:
+        raise UiaError("args_too_long", "the arguments are too long for one command line; shorten window/name/automation_id")
+    return command
+
+
+# -- output
+
+def _clean(v: Any, key: str | None = None, depth: int = 0) -> Any:
+    """Cap what the PC sent: strings to 256 chars, windows to 50, elements to 100, any other list to 50; depth to 8."""
+    if depth > 8:
+        return None
+    if isinstance(v, str):
+        return v[:CAP_STRING]
+    if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+        return v
+    if isinstance(v, list):
+        cap = CAP_WINDOWS if key == "windows" else CAP_ELEMENTS if key == "elements" else CAP_LIST
+        return [_clean(x, key, depth + 1) for x in v[:cap]]
+    if isinstance(v, dict):
+        return {str(k)[:64]: _clean(x, str(k), depth + 1) for k, x in list(v.items())[:64]}
+    return None
+
+
+def parse_output(stdout: str) -> dict[str, Any]:
+    """The JSON object of the LAST ``@@UIA@@`` line of the script's stdout, capped. No marker line, or JSON that is not an
+    object -> UiaError(uia_failed). An error object of the script (``ok`` false / ``error``) raises UiaError(<its code>) with the
+    whole object in ``.data``."""
+    line = None
+    for ln in str(stdout or "").splitlines():
+        t = ln.strip().lstrip("﻿")
+        if t.startswith(MARKER):
+            line = t[len(MARKER):]
+    if line is None:
+        raise UiaError("uia_failed", "the PC script printed no result")
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        raise UiaError("uia_failed", "the PC script printed an unreadable result") from None
+    if not isinstance(obj, dict):
+        raise UiaError("uia_failed", "the PC script printed an unreadable result")
+    obj = _clean(obj)
+    if obj.get("ok") is False or (obj.get("error") and not obj.get("ok")):
+        code = obj.get("error")
+        code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,32}", code) else "uia_failed"
+        detail = obj.get("detail") or obj.get("message")
+        raise UiaError(code, detail if isinstance(detail, str) else "", obj)
+    return obj
+
+
+# -- geometry
+
+def _rect(rect: Any) -> tuple[float, float, float, float] | None:
+    """{x,y,w,h} (what the script prints) or [x,y,w,h] as four floats; None when it is neither or empty."""
+    try:
+        if isinstance(rect, dict):
+            x, y, w, h = (float(rect[k]) for k in ("x", "y", "w", "h"))
+        elif isinstance(rect, (list, tuple)) and len(rect) == 4:
+            x, y, w, h = (float(v) for v in rect)
+        else:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(abs(v) < 1e7 for v in (x, y, w, h)) or w <= 0 or h <= 0:
+        return None
+    return x, y, w, h
+
+
+def _mon(m: dict[str, Any]) -> tuple[int, int, int, int, int] | None:
+    try:
+        i, x, y, w, h = int(m["i"]), int(m["x"]), int(m["y"]), int(m["w"]), int(m["h"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (i, x, y, w, h) if w > 0 and h > 0 else None
+
+
+def estimate_scale(desktop: Any, monitors: list[dict[str, Any]]) -> float:
+    """The factor from the script's coordinates to monitor pixels when the script could not become DPI aware: the width of the
+    virtual desktop it sees (UI Automation root rectangle) against the one the hello monitors give. 1.0 when unknown or implausible."""
+    r = _rect(desktop)
+    mons = [m for m in (_mon(x) for x in monitors or []) if m]
+    if r is None or not mons:
+        return 1.0
+    total_w = max(m[1] + m[3] for m in mons) - min(m[1] for m in mons)
+    scale = total_w / r[2]
+    if not 0.5 <= scale <= 4.0 or abs(scale - 1.0) < 0.02:
+        return 1.0
+    return round(scale, 3)
+
+
+def to_monitor(rect: Any, monitors: list[dict[str, Any]], scale: float = 1.0) -> dict[str, Any] | None:
+    """{x,y,w,h, monitor, click {x,y}} in monitor pixels for a UI Automation rectangle {x,y,w,h} (``scale`` undoes DPI
+    virtualisation). The monitor is the one the rectangle overlaps most; x,y,w,h is the visible part there, relative to the
+    monitor's origin (so it is also a valid support_find_text region), and ``click`` its centre. None when the rectangle is
+    empty or on no monitor (minimised)."""
+    r = _rect(rect)
+    if r is None:
+        return None
+    x, y, w, h = (v * scale for v in r)
+    best: tuple[float, tuple[int, int, int, int, int], tuple[float, float, float, float]] | None = None
+    for m in (_mon(q) for q in monitors or []):
+        if m is None:
+            continue
+        _i, mx, my, mw, mh = m
+        ix0, iy0 = max(x, mx), max(y, my)
+        ix1, iy1 = min(x + w, mx + mw), min(y + h, my + mh)
+        if ix1 - ix0 < 1 or iy1 - iy0 < 1:
+            continue
+        area = (ix1 - ix0) * (iy1 - iy0)
+        if best is None or area > best[0]:
+            best = (area, m, (ix0, iy0, ix1, iy1))
+    if best is None:
+        return None
+    _a, (i, mx, my, mw, mh), (ix0, iy0, ix1, iy1) = best
+    bx, by = round(ix0) - mx, round(iy0) - my
+    bw, bh = max(1, round(ix1) - round(ix0)), max(1, round(iy1) - round(iy0))
+    cx, cy = min(max(bx + bw // 2, 0), mw - 1), min(max(by + bh // 2, 0), mh - 1)
+    return {"x": bx, "y": by, "w": bw, "h": bh, "monitor": i, "click": {"x": cx, "y": cy}}

@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (c) 2026 Andrei Shvechkov -->
+<!--
+  Support daemon MSI (wixl dialect, msitools). Contract: PROTOCOL.md §F, repo copy
+  PROTOCOL.md.
+
+  Built on demand by the relay (the brand values are the relay's brand_* settings, https://abt.nz/it-support/en/docs/branding/):
+    wixl -a x64 -D InstallKey=<install key> -D EnrollUrl=<https://.../support> \
+         -D ProductVersion=<a.b.c> -D FileVersion=<exe VERSIONINFO a.b.c.d> \
+         -D BinDir=<dir holding the exe> \
+         -D ProductName=<display name, e.g. "IT Support"> -D Manufacturer=<company> \
+         -D ServiceName=<Windows service name> -D ExeName=<exe file name> \
+         -D UpgradeCode=<GUID> -D ServiceComponentGuid=<GUID> -D EnrollComponentGuid=<GUID> \
+         -D RegistryProduct=<registry subkey below SOFTWARE\<Manufacturer>, default = ProductName> -o out.msi support.wxs
+  Silent install: msiexec /i <name>.msi /qn
+
+  The brand variables must match the daemon's build (daemon/brand, daemon/build.sh): ServiceName and ExeName
+  are what the exe registers and reads; the registry key below is
+  SOFTWARE\<Manufacturer>\<RegistryProduct> (brand.RegistryKey(): RegistryProduct, else the display name). It is its own
+  variable because an installed fleet's exes read a fixed key; the SupportEnroll component keeps its GUID and
+  KeyPath, so the key must not move between versions of one brand.
+
+  UpgradeCode is FIXED forever per brand (changing it makes a second, side-by-side product). The default
+  of the it-support brand is 5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C (relay setting brand_upgrade_code); a
+  rebranded fleet keeps passing the code its installed MSIs already carry (https://abt.nz/it-support/en/docs/branding/).
+  Recorded in PROTOCOL.md.
+  The two component GUIDs (ServiceComponentGuid, EnrollComponentGuid) are FIXED forever per brand too: the upgrade
+  below relies on the old and the new product sharing them (reference-counted components). Different brands must not
+  share them (the same GUID with another key path corrupts reference counting), so the relay derives them from the
+  brand's UpgradeCode (server/src/it_support/config.py, Brand.component_guids). Every brand (the default one too) gets a pair
+  derived from its UpgradeCode; an already installed fleet passes the pair its installed MSI used through brand_service_component_guid /
+  brand_enroll_component_guid (https://abt.nz/it-support/en/docs/branding/).
+
+  Upgrade (MajorUpgrade, matches only a STRICTLY LOWER installed version: wixl has no
+  AllowSameVersionUpgrades; the relay, support MCP msi.py, makes ProductVersion strictly increase for
+  every differing MSI of this relay). RemoveExistingProducts runs AFTER the new product is installed
+  (InstallExecute -> RemoveExistingProducts -> InstallFinalize, one transaction): the old product's
+  uninstall then finds the shared components still used by the new product and leaves the exe, the
+  service and the registry values alone. Do NOT move it before InstallInitialize: Windows Installer
+  decides per component BEFORE RemoveExistingProducts runs; a component it skips because the keyfile
+  on disk is not older (equal version, a self-updated exe, an unversioned package entry) is then
+  deleted by the early uninstall and never installed: no exe, no service, exit code 0 (2026-11-11,
+  26.11.1 -> 26.11.2 on Windows 11).
+  The exe replaces the installed one by file version: FileVersion MUST be the exe's own VERSIONINFO
+  file version (build.sh stamps yy.m.d.HHMM). wixl does not read it from the PE, an empty File.Version
+  makes the package entry unversioned, and an unversioned file never replaces a versioned one.
+  An older or equal packaged exe leaves a newer self-updated exe in place (no rollback by reinstall).
+  Uninstall stops and deletes the service.
+  The daemon's state directory below %ProgramData% (sealed device key) is created by the exe, not by this package, and is
+  left alone on uninstall on purpose: a reinstall keeps the pc_id.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="$(var.ProductName)"
+           Language="1033"
+           Version="$(var.ProductVersion)"
+           Manufacturer="$(var.Manufacturer)"
+           UpgradeCode="$(var.UpgradeCode)">
+
+    <Package Description="$(var.ProductName) remote support service"
+             Manufacturer="$(var.Manufacturer)"
+             InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed." />
+    <!-- wixl ignores MajorUpgrade/@Schedule (always afterInstallValidate), hence the explicit rows. -->
+    <InstallExecuteSequence>
+      <InstallExecute After="PublishProduct" />
+      <RemoveExistingProducts After="InstallExecute" />
+    </InstallExecuteSequence>
+    <MediaTemplate EmbedCab="yes" />
+
+    <Condition Message="$(var.ProductName) needs 64-bit Windows.">VersionNT64</Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="$(var.ProductName)" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="SupportService" Guid="$(var.ServiceComponentGuid)" Win64="yes">
+        <File Id="SupportExe" Name="$(var.ExeName)" DefaultVersion="$(var.FileVersion)" Source="$(var.BinDir)/$(var.ExeName)" KeyPath="yes" />
+        <ServiceInstall Id="SupportServiceInstall"
+                        Name="$(var.ServiceName)"
+                        DisplayName="$(var.ProductName)"
+                        Description="$(var.ProductName) remote support service"
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem" />
+        <ServiceControl Id="SupportServiceControl"
+                        Name="$(var.ServiceName)"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+
+      <Component Id="SupportEnroll" Guid="$(var.EnrollComponentGuid)" Win64="yes">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\$(var.Manufacturer)\$(var.RegistryProduct)" Name="EnrollUrl" Type="string" Value="$(var.EnrollUrl)" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\$(var.Manufacturer)\$(var.RegistryProduct)" Name="EnrollKey" Type="string" Value="$(var.InstallKey)" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Complete" Title="$(var.ProductName)" Level="1">
+      <ComponentRef Id="SupportService" />
+      <ComponentRef Id="SupportEnroll" />
+    </Feature>
+  </Product>
+</Wix>

@@ -1,0 +1,27 @@
+# Caddy 2 in front of the relay: automatic TLS for support.example.com, WebSocket proxying, client address handling.
+# Replace the host name. Caddy runs on the same host as the relay (compose publishes 127.0.0.1:8130).
+# Paths that must reach the relay from the internet: /tunnel /enroll /dist /view* /viewer/ws /mcp /oauth /.well-known
+# (https://abt.nz/it-support/en/docs/deploy/). Everything else gets no route here. Delete the matcher to pass the whole host through.
+support.example.com {
+	# Not for /mcp: GET /mcp is a Server-Sent Events stream (MCP push) and must reach the client chunk by chunk, never compressed or buffered.
+	@compressible not path /mcp
+	encode @compressible zstd gzip
+
+	@relay path /tunnel /enroll /dist/* /view /view/* /viewer/* /mcp /oauth/* /.well-known/*
+	handle @relay {
+		# Caddy upgrades WebSocket connections (/tunnel, /viewer/ws) by itself; nothing extra is needed for them.
+		# A recorded session streams for hours: do not add a response timeout here.
+		reverse_proxy 127.0.0.1:8130 {
+			# X-Forwarded-For: the relay believes it only from a peer inside IT_SUPPORT_TRUSTED_PROXIES. Caddy 2.x overwrites
+			# an X-Forwarded-For sent by an untrusted client with the client's address, which is what the relay needs; these
+			# two lines state it explicitly: nothing the client sent is passed on.
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# /admin/* (the admin API) is not in @relay on purpose: it is for automation on a private network, never the internet.
+	handle {
+		respond 404
+	}
+}

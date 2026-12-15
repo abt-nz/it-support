@@ -1,0 +1,325 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+"""UI Automation helper (uia.py): command building, output parsing, coordinate mapping, error mapping.
+
+Interface assumed from the design (section B/D): build_command(op, args) -> str (PowerShell source for exec),
+parse_output(stdout) -> dict (raises UiaError with .code), to_monitor(rect, monitors, scale) -> rect dict,
+UiaError(code, message).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from it_support import uia
+
+HOSTILE = ["it's", "$(Remove-Item C:\\ -Recurse)", 'say "hi"', "line1\nline2", "@@UIA@@{\"ok\":true}", "`$(x)", "a'; calc; '"]
+
+
+def _args(op, name):
+    if op == "find":
+        return {"window": name, "name": name, "control_type": "Button", "automation_id": name, "limit": 30, "timeout_s": 15}
+    return {"window": name, "name": name, "control_type": "CheckBox", "automation_id": name, "index": 0, "action": "toggle", "state": "on", "timeout_s": 15}
+
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+@pytest.mark.parametrize("op", ["find", "act"])
+def test_hostile_names_never_appear_raw(op, name):
+    cmd = uia.build_command(op, _args(op, name))
+    assert isinstance(cmd, str)
+    assert name not in cmd
+    for frag in ("Remove-Item", "calc;", "line1\nline2"):
+        if frag in name:
+            assert frag not in cmd
+
+
+def test_hostile_name_survives_as_data_in_embedded_json():
+    # the only channel for args is one base64 JSON literal; decoding it must give the name back intact
+    name = "it's $(x) \"q\"\n@@UIA@@"
+    cmd = uia.build_command("find", {"window": name})
+    import re
+    found = False
+    for m in re.finditer(r"[A-Za-z0-9+/]{16,}={0,2}", cmd):
+        try:
+            data = json.loads(base64.b64decode(m.group(0)).decode("utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("window") == name:
+            found = True
+    assert found
+
+
+@pytest.mark.parametrize("op", ["find", "act"])
+def test_encoded_length_under_limit_at_max_args(op):
+    big = "ы" * 200 + "\"'$" * 20  # non-ASCII + quoting characters, long
+    args = {"window": big, "name": big, "control_type": "CheckBox", "automation_id": big, "index": 99, "action": "toggle", "state": "off", "limit": 100, "timeout_s": 60}
+    cmd = uia.build_command(op, args)
+    enc = base64.b64encode(cmd.encode("utf-16-le"))
+    assert len(enc) < 30000
+
+
+def _line(obj):
+    return "@@UIA@@" + json.dumps(obj)
+
+
+def test_parse_output_last_marker_wins():
+    out = "noise\n" + _line({"ok": True, "n": 1}) + "\nmore noise\n" + _line({"ok": True, "n": 2}) + "\n"
+    assert uia.parse_output(out)["n"] == 2
+
+
+def test_parse_output_ignores_trailing_junk_after_marker():
+    out = _line({"ok": True, "n": 5}) + "\r\nWARNING: something\r\n"
+    assert uia.parse_output(out)["n"] == 5
+
+
+@pytest.mark.parametrize("out", ["", "no marker here", "@@UIA@@not json", "@@UIA@@", "@@UIA@@[1,2]", "garbage\n@@UIA@@{broken"])
+def test_parse_output_junk_is_an_error(out):
+    with pytest.raises(uia.UiaError) as e:
+        uia.parse_output(out)
+    assert getattr(e.value, "code", None) == "uia_failed" or "uia_failed" in str(e.value)
+
+
+def test_parse_output_caps():
+    wins = [{"title": f"w{i}", "rect": {"x": 0, "y": 0, "w": 1, "h": 1}} for i in range(80)]
+    r = uia.parse_output(_line({"ok": True, "windows": wins}))
+    assert len(r["windows"]) == 50
+    els = [{"name": f"e{i}", "type": "Button"} for i in range(150)]
+    r = uia.parse_output(_line({"ok": True, "elements": els}))
+    assert len(r["elements"]) == 100
+    r = uia.parse_output(_line({"ok": True, "elements": [{"name": "x" * 1000, "type": "Button"}]}))
+    assert len(r["elements"][0]["name"]) <= 256
+
+
+MON2 = [{"i": 0, "x": 0, "y": 0, "w": 1920, "h": 1080, "primary": True}, {"i": 1, "x": -1280, "y": 0, "w": 1280, "h": 1024, "primary": False}]
+
+
+def _box(r):
+    if isinstance(r, dict):
+        return r["x"], r["y"], r["w"], r["h"]
+    return tuple(r[:4])
+
+
+def test_to_monitor_primary_and_negative_x_monitor():
+    out = uia.to_monitor({"x": 100, "y": 50, "w": 40, "h": 20}, MON2, 1.0)
+    assert _box(out)[:2] == (100, 50)
+    out = uia.to_monitor({"x": -1000, "y": 200, "w": 100, "h": 40}, MON2, 1.0)
+    # on monitor 1: coordinates relative to that monitor's origin (x=-1280)
+    assert _box(out) == (280, 200, 100, 40)
+
+
+def test_to_monitor_estimated_rescale():
+    out = uia.to_monitor({"x": 100, "y": 50, "w": 40, "h": 20}, MON2, 1.5)
+    assert _box(out) == (150, 75, 60, 30)
+
+
+@pytest.mark.parametrize("code", ["not_enabled", "elevated_window", "no_pattern", "uia_unavailable", "window_not_found",
+                                  "window_ambiguous", "element_not_found", "element_ambiguous"])
+def test_error_codes_are_mapped_through(code):
+    with pytest.raises(uia.UiaError) as e:
+        uia.parse_output(_line({"ok": False, "error": code, "message": "m", "click": {"x": 1, "y": 2}}))
+    assert e.value.code == code
+
+
+def test_script_is_small_and_checks_language_mode_before_touching_any_type():
+    src = uia.script()
+    assert len(src.encode("utf-8")) <= 9250
+    # constrained language mode blocks static calls on non-core types: the check comes before Stopwatch / Add-Type / [Windows.Automation...]
+    first_try = src.index("try{\nif($LM -ne \"FullLanguage\")")
+    head = src[:first_try]
+    assert "StartNew" not in head and "Add-Type" not in head
+    assert src.index("StartNew") > first_try
+    # Emit must not need [Console] / [Environment] outside full language mode
+    emit = src[src.index("function Emit"):src.index("function Rc(")]
+    assert emit.index('-ne "FullLanguage"') < emit.index("[Console]") and emit.index("exit 0") < emit.index("[Environment]")
+
+
+def test_script_matches_automation_id_case_sensitively_and_guards_every_element_call():
+    src = uia.script()
+    assert "AutomationId -cne $id" in src
+    # element calls that can throw ElementNotAvailable are inside try
+    assert "else{try{if($TW.GetFirstChild($e))" in src
+    assert "try{$h=EI $r.hit[$i]" in src
+
+
+# Default aliases of Windows PowerShell 5.1 (Get-Alias on Windows 11 build 26100, PowerShell 5.1.26100). An alias
+# outranks a function of the same name, so a helper called `GP` silently ran Get-ItemProperty on an AutomationElement
+# («Не удается найти путь "C:\Users\...\System.Windows.Automation.AutomationElement"») and every ui_find that matched a
+# window failed with uia_failed.
+PS51_DEFAULT_ALIASES = set(
+    "% ? ac asnp cat cd cfs chdir clc clear clhy cli clp cls clv cnsn compare copy cp cpi cpp curl cvpa dbp del diff dir "
+    "dnsn ebp echo epal epcsv epsn erase etsn exsn fc fhx fl foreach ft fw gal gbp gc gci gcm gcs gdr ghy gi gjb gl gm gmo "
+    "gp gps gpv group gsn gsnp gsv gu gv gwmi h history icm iex ihy ii ipal ipcsv ipmo ipsn irm ise iwmi iwr kill lp ls man "
+    "md measure mi mount move mp mv nal ndr ni nmo npssc nsn nv ogv oh popd ps pushd pwd r rbp rcjb rcsn rd rdr ren ri rjb "
+    "rm rmdir rmo rni rnp rp rsn rsnp rujb rv rvpa rwmi sajb sal saps sasv sbp sc select set shcm si sl sleep sls sort sp "
+    "spjb spps spsv start sujb sv swmi tee trcm type wget where wjb write".split()
+)
+
+
+def test_script_functions_are_not_shadowed_by_powershell_aliases():
+    import re
+    from importlib import resources
+
+    src = resources.files("it_support").joinpath("uia/uia.ps1").read_text(encoding="utf-8")
+    names = re.findall(r"(?im)^\s*function\s+([\w-]+)", src) + re.findall(r"(?i)[;{]\s*function\s+([\w-]+)", src)
+    assert names, "no function found in uia.ps1"
+    shadowed = sorted({n for n in names if n.lower() in PS51_DEFAULT_ALIASES})
+    assert not shadowed, f"uia.ps1 functions named like a PowerShell alias (the alias wins): {shadowed}"
+
+
+def test_script_reports_selection_state_without_reading_values():
+    src = uia.script()
+    # selection state: IsSelected of an item (a radio keeps its toggle on/off), Name of GetSelection() items of a container
+    sel = src[src.index("function Sel("):src.index("function EI(")]
+    assert 'SelectionItem' in sel and ".IsSelected" in sel and '$h["selected"]=$true' in sel
+    assert '$t -ne "RadioButton"' in sel
+    assert '"Selection"' in sel and ".GetSelection()" in sel and '$h["selection"]=' in sel and "$x.Current.Name" in sel
+    assert "try{Sel $e $t $h}catch{}" in src[src.index("function EI("):]
+    # privacy: no ValuePattern, no Value read, no TextPattern anywhere in the script
+    raw = (Path(uia.__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
+    for text in (src, raw):
+        assert not re.search(r"ValuePattern|TextPattern|\.Current\.Value\b|\"Value\"", text)
+
+
+def test_script_ships_without_whole_line_comments():
+    src = uia.script()
+    assert not any(ln.lstrip().startswith("#") for ln in src.splitlines())
+    assert "Never reads Value" not in src and "function Sel(" in src
+
+
+def test_script_marks_selection_null_when_the_pattern_reports_nothing():
+    src = uia.script()
+    sel = src[src.index("function Sel("):src.index("function Ss(")]
+    # SelectionPattern present but GetSelection() empty or throwing (own try) -> selection null + note, never omitted
+    assert 'try{foreach($x in $p.Current.GetSelection())' in sel and "}catch{}" in sel
+    assert '$h["selection"]=$null;$h["selection_note"]="not_reported"' in sel
+
+
+def test_script_act_reads_state_before_and_after_the_action():
+    src = uia.script()
+    act = src[src.index("$ch=("):]
+    before, rest = act.split("switch($act){", 1)
+    after = rest[:rest.rindex("Fin $res")]
+    # before the switch: item state and the container's selection (nearest ancestor with SelectionPattern, <= 4 up)
+    assert "$sb=Ss $el $t" in before and "$cb=Cs $el" in before
+    # after it (not while an invoke is still pending): the same reads again
+    tail = after[after.index('if($ch -and -not $res["pending"])'):]
+    assert '$res["state"]=@{b=$sb;a=(Ss $el $t)}' in tail and "$ca=Cs $el" in tail and '$res["container"]=@{name=$cb.name;b=$cb.sel;a=$ca.sel}' in tail
+    ss = src[src.index("function Ss("):src.index("function Cs(")]
+    assert '"selected"' in ss and '"not selected"' in ss and "Tog $e $t" in ss
+    cs = src[src.index("function Cs("):src.index("function EI(")]
+    assert "GetParent" in cs and '"Selection"' in cs and "$i -lt 4" in cs
+
+
+# -- the command line limit: a schema-valid call must always fit
+
+def _schema_max_args(op):
+    """Every argument of the tool at the largest value its input schema allows: strings at maxLength made of Cyrillic (2 bytes each in
+    the JSON, the worst case), integers at maximum, enums at their longest member."""
+    from it_support import mcp_tools
+    props = next(t for t in mcp_tools.TOOLS if t["name"] == f"support_ui_{op}")["inputSchema"]["properties"]
+    out = {}
+    for k, sch in props.items():
+        if k == "session_id":
+            continue
+        if "enum" in sch:
+            out[k] = max(sch["enum"], key=len)
+        elif sch["type"] == "string":
+            out[k] = "ж" * sch["maxLength"]
+        elif sch["type"] == "integer":
+            out[k] = sch["maximum"]
+    assert set(out) <= set(uia.ARG_KEYS)
+    return out
+
+
+@pytest.mark.parametrize("op", ["find", "act"])
+def test_schema_valid_call_at_every_maximum_fits_the_command_line(op):
+    args = _schema_max_args(op)
+    assert len(args["window"]) == uia.ARG_STRING_MAX == len(args["name"]) == len(args["automation_id"])
+    cmd = uia.build_command(op, args)  # raises args_too_long when it does not fit
+    assert uia.encoded_length(cmd) <= uia.MAX_ENCODED
+
+
+def test_command_line_margin_and_ceiling_case():
+    # Windows CreateProcess takes 32767 characters: -EncodedCommand's base64 plus `powershell.exe -NoProfile ... -EncodedCommand ` (~250)
+    assert uia.MAX_ENCODED <= 32767 - 2000
+    # the unreachable ceiling: all four strings at ARG_STRING_MAX (control_type is 32 in the schema and an ASCII token in the tool)
+    args = {"window": "ж" * uia.ARG_STRING_MAX, "name": "ж" * uia.ARG_STRING_MAX, "automation_id": "ж" * uia.ARG_STRING_MAX,
+            "control_type": "ж" * uia.ARG_STRING_MAX, "action": "collapse", "state": "off", "index": 49, "limit": 100, "timeout_s": 60}
+    assert uia.encoded_length(uia.build_command("act", args)) <= uia.MAX_ENCODED
+
+
+def test_a_command_over_the_limit_is_still_refused(monkeypatch):
+    monkeypatch.setattr(uia, "MAX_ENCODED", 20000)
+    with pytest.raises(uia.UiaError) as e:
+        uia.build_command("find", {"window": "w"})
+    assert e.value.code == "args_too_long"
+
+
+# -- the minifier: shipped = uia.ps1 without comments / layout, string literals untouched
+
+_SRC = Path(uia.__file__).with_name("uia") / "uia.ps1"
+
+
+def _literals(text):
+    return [m.group() for m in uia._PS_LITERAL.finditer(text)]
+
+
+def test_minifier_guard_source_has_no_here_string_no_multiline_literal_no_inline_comment():
+    raw = _SRC.read_text(encoding="utf-8")
+    assert raw.isascii(), "a non-ASCII char (a smart quote is a PowerShell quote) would break the literal scan"
+    assert not re.search(r"@[\"'][ \t]*$", raw, re.M), "here-string"
+    for ln in raw.splitlines():
+        if ln.lstrip().startswith("#"):
+            continue
+        code = uia._PS_LITERAL.sub("", ln)
+        assert "#" not in code, f"inline comment (kept by the minifier): {ln!r}"
+        assert code.count('"') == 0 and code.count("'") == 0, f"unterminated or multi-line literal: {ln!r}"
+    assert "`" not in re.sub(r"\"(?:[^\"`]|`.)*\"", "", raw)  # a backtick outside a double-quoted literal (line continuation)
+
+
+def test_minifier_keeps_every_string_literal_byte_identical_and_only_squeezes_separators():
+    raw = "\n".join(ln for ln in _SRC.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+    shipped = uia.script()
+    assert _literals(raw) == _literals(shipped)
+    assert len(_literals(shipped)) > 50
+    # outside literals nothing but whitespace differs
+    mask = lambda t: re.sub(r"\s+", "", uia._PS_LITERAL.sub("L", t))
+    assert mask(raw) == mask(shipped)
+    assert not any(ln != ln.strip() for ln in shipped.splitlines()) and "\n\n" not in shipped
+    # no space left around the separators outside literals
+    assert not re.search(r"[ \t][;,{}=|]|[;,{}=|][ \t]", uia._PS_LITERAL.sub("L", shipped))
+
+
+def test_minify_squeezes_but_never_touches_a_literal():
+    out = uia.minify("# c\n  $a = 'x ; y' ; if($b){ $c = \"p , q\" }\n\n    $d | % { $_ }  \n")
+    assert out == "$a='x ; y';if($b){$c=\"p , q\"}\n$d|%{$_}\n"
+
+
+# -- the act result: a read that throws is "not read", never "unchanged"
+
+def test_script_act_tolerates_a_failing_read_and_says_not_read():
+    src = uia.script()
+    act = src[src.index("$ch=("):]
+    # before-read of the item and of the container: two own try blocks
+    before = act[:act.index("switch($act)")]
+    assert "try{$sb=Ss $el $t}catch{$NR.x=1}" in before and "try{if($ei.patterns -contains \"SelectionItem\"){$cb=Cs $el}}catch{$NR.x=1}" in before
+    # after-read of the item and of the container: two own try blocks, neither swallows the other
+    tail = act[act.index('if($ch -and -not $res["pending"])'):]
+    assert 'try{$res["state"]=@{b=$sb;a=(Ss $el $t)}}catch{$NR.x=1}' in tail
+    assert "if($cb){try{$ca=Cs $el;if($ca){$res[\"container\"]=" in tail and tail.count("catch{$NR.x=1}") == 2
+    assert 'if($NR.x){$res["changed_note"]="not_read"}' in tail and tail.index("changed_note") < tail.index("Fin $res")
+    # toggle / select / expand / collapse read back inside the action: a failing read does not turn into act_failed, and never re-toggles
+    body = act[act.index("switch($act)"):act.index('if($ch -and -not $res["pending"])')]
+    assert body.count("catch{$NR.x=1") >= 4
+    assert "-and -not $NR.x;$i++" in body and 'if($af -ne $want -and -not $NR.x){Fail "toggle_failed"' in body
+
+
+def test_script_type_name_keeps_the_tolerant_replace_form():
+    src = uia.script()
+    tn = src[src.index("function Tn("):src.index("function Pat(")]
+    assert '-replace "^ControlType\\.",""' in tn and "Substring" not in tn  # Substring(12) throws on an empty ProgrammaticName and skips whole subtrees

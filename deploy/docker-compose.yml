@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+# it-support relay. From this directory:
+#   cp .env.example .env      # set IT_SUPPORT_PUBLIC_URL (and review the rest)
+#   mkdir -p dist             # the signed daemon release goes here (https://abt.nz/it-support/en/docs/releases/)
+#   docker compose up -d --build
+# The build context is the repository root. Put a TLS reverse proxy in front (Caddyfile.example); https://abt.nz/it-support/en/docs/deploy/.
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: it-support:local
+    restart: unless-stopped
+    env_file: .env
+    # Published on the loopback only: the reverse proxy on this host terminates TLS and forwards to it. If the proxy runs in
+    # another container of this compose project, drop `ports` and reach `relay:8130` over the compose network instead.
+    ports:
+      - "127.0.0.1:8130:8130"
+    volumes:
+      - data:/var/lib/it-support/data        # sqlite databases (operators, PCs, sessions), built MSIs: back this up
+      - storage:/var/lib/it-support/storage  # journal and recordings: grows with use
+      # The signed daemon release. A host directory: tools/publish.sh writes into ./dist on the host, the relay only reads it.
+      - ./dist:/var/lib/it-support/dist:ro
+
+volumes:
+  data:
+  storage:

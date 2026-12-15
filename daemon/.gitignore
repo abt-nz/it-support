@@ -1,0 +1,7 @@
+# Published self-update artifacts (tools/publish.sh output when run inside the checkout; a release is normally
+# published into the relay's dist directory, never committed).
+/publish/
+# build.sh output (published through ../tools/publish.sh, never committed)
+/dist/
+/rsrc_windows_*.syso
+/brand/*.env

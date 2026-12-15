@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+// Command confhelper is a minimal, contract-conforming support helper for the end-to-end tests: it speaks
+// §E to the service over the unix socket the headless launcher dials (README: IT_SUPPORT_HELPER_CMD), and
+// confirms the indicator with `indicator_state` exactly as the service's README says a helper must.
+//
+// Behaviour switches, all by environment:
+//
+//	CONFHELPER_CONSENT     granted (default) | denied | timeout | silent
+//	CONFHELPER_INDICATOR   shown (default) | hidden | silent
+//	CONFHELPER_ABORT_FILE  when this file appears the helper sends `abort` (the PC user pressed Abort)
+//	CONFHELPER_LOG         file that receives one line per message the service sent
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"net"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/abt-nz/it-support/daemon/core/ipc"
+	"github.com/abt-nz/it-support/daemon/core/link"
+
+	"github.com/abt-nz/it-support/daemon/brand"
+)
+
+func main() {
+	var helperMode bool
+	var pipe string
+	flag.BoolVar(&helperMode, "helper", false, "")
+	flag.StringVar(&pipe, "pipe", "", "")
+	flag.Parse()
+	if !helperMode || pipe == "" {
+		fmt.Fprintln(os.Stderr, "confhelper: --helper --pipe <path> required")
+		os.Exit(2)
+	}
+	c, err := net.Dial("unix", pipe)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "confhelper: dial:", err)
+		os.Exit(1)
+	}
+	conn := &wconn{c: c, rd: ipc.NewConn(c, os.Getpid())}
+	sessionID := sessionFromPipe(pipe)
+	env := func(k, def string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return def
+	}
+	logf := func(m map[string]any) {
+		p := os.Getenv("CONFHELPER_LOG")
+		if p == "" {
+			return
+		}
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		b, _ := json.Marshal(m)
+		f.Write(append(b, '\n'))
+	}
+	_ = conn.Send(map[string]any{"t": "hello", "pid": os.Getpid(), "session_id": sessionID, "desktop": "default",
+		"monitors": []map[string]any{{"i": 0, "x": 0, "y": 0, "w": 1280, "h": 720, "primary": true}}})
+
+	if af := os.Getenv("CONFHELPER_ABORT_FILE"); af != "" {
+		go func() {
+			for {
+				if _, err := os.Stat(af); err == nil {
+					_ = conn.Send(map[string]any{"t": "abort"})
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}()
+	}
+
+	var mu sync.Mutex
+	clip := ""
+	var stop chan struct{}
+	for {
+		fr, err := conn.rd.Recv()
+		if err != nil {
+			return
+		}
+		if fr.Kind != ipc.KindJSON {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal(fr.Payload, &m) != nil {
+			continue
+		}
+		logf(m)
+		switch m["t"] {
+		case "consent_request":
+			switch r := env("CONFHELPER_CONSENT", "granted"); r {
+			case "silent":
+			default:
+				_ = conn.Send(map[string]any{"t": "consent_result", "result": r})
+			}
+		case "indicator_show":
+			switch env("CONFHELPER_INDICATOR", "shown") {
+			case "shown":
+				_ = conn.Send(map[string]any{"t": "indicator_state", "shown": true})
+			case "hidden":
+				_ = conn.Send(map[string]any{"t": "indicator_state", "shown": false, "error": "cannot create the window"})
+			}
+		case "stream_start":
+			if stop != nil {
+				close(stop)
+			}
+			stop = make(chan struct{})
+			fps, _ := m["fps_max"].(float64)
+			if fps < 1 {
+				fps = 2
+			}
+			go stream(conn, time.Duration(float64(time.Second)/fps), stop)
+		case "stream_stop", "indicator_hide":
+			if stop != nil {
+				close(stop)
+				stop = nil
+			}
+		case "clip_set":
+			mu.Lock()
+			clip, _ = m["text"].(string)
+			mu.Unlock()
+		case "clip_get":
+			mu.Lock()
+			t := clip
+			mu.Unlock()
+			_ = conn.Send(map[string]any{"t": "clip", "text": t})
+		}
+	}
+}
+
+// sessionFromPipe: the pipe is <dir>/<product>-<session_id>[.sock] (§E: \\.\pipe\<product>-<session_id>).
+func sessionFromPipe(p string) string {
+	base := path.Base(strings.ReplaceAll(p, `\`, "/"))
+	base = strings.TrimSuffix(base, ".sock")
+	return strings.TrimPrefix(base, brand.PipePrefix())
+}
+
+func stream(conn *wconn, every time.Duration, stop chan struct{}) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	t := time.NewTicker(every)
+	defer t.Stop()
+	n := 0
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		n++
+		for y := 0; y < 64; y++ {
+			for x := 0; x < 64; x++ {
+				img.Set(x, y, color.RGBA{uint8(n * 20), uint8(x * 4), uint8(y * 4), 255})
+			}
+		}
+		var buf bytes.Buffer
+		_ = jpeg.Encode(&buf, img, nil)
+		fl := link.TileFlagKeyframe | link.TileFlagEndOfFrame
+		fr := link.EncodeTile(link.Tile{Flags: fl, Seq: uint32(n), W: 64, H: 64, ScreenW: 1280, ScreenH: 720, JPEG: buf.Bytes()})
+		if err := conn.SendBinary(fr); err != nil {
+			return
+		}
+	}
+}
+
+// wconn serialises JSON and binary writes on one socket (ipc.Conn only serialises its own JSON writes).
+type wconn struct {
+	mu sync.Mutex
+	c  net.Conn
+	rd *ipc.Conn
+}
+
+func (w *wconn) Send(v any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return ipc.WriteJSON(w.c, v)
+}
+
+func (w *wconn) SendBinary(f []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return ipc.WriteBinary(w.c, f)
+}

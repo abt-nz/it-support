@@ -1,0 +1,286 @@
+# Support daemon (`it-support.exe` by default; the names come from `brand/`, see https://abt.nz/it-support/en/docs/branding/)
+
+The Windows side of it-support, an operator-run remote-support product. An administrator installs it with an MSI
+on the PCs it supports. The relay (`server/`, `PROTOCOL.md` at the repository root) is the
+server side. Release tooling: `tools/` (`sign_manifest.py`, `publish.sh`).
+
+## What the PC user can rely on
+
+These are product rules, not options. Each one fails closed. On an installed PC two things run in the user's
+session and they are separate: the consent prompt, the indicator and the Abort button are windows of the
+SYSTEM `--helper` (compact, anchored near the tray, topmost); the chat with support is the tray host's own
+window, which runs under the user's own token and is not topmost (see "The tray host (chat) and the helper
+windows"). The rules below apply to the helper's windows. A quick-support exe keeps its own single window.
+
+- **Consent is the default.** A session in `ask` mode, or with a missing or unknown mode, shows a
+  consent dialog on the PC. Only an explicit "Allow" grants the session. No answer within the timeout,
+  "Deny", Abort, a crashed dialog, or any unexpected answer refuses it.
+- **An indicator is always visible.** Every session shows an always-on-top indicator, in every mode,
+  `no_prompt` included. It names the operator ("AI on behalf of <operator>" for an AI session) and
+  has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen. Until it
+  does, the service sends the relay no "session open" answer, no screen tile and no cursor, and serves
+  no input, command, file or clipboard request. If the indicator cannot be shown, the session is not
+  started. If the helper dies mid-session, it is restarted and must confirm the indicator again, otherwise
+  the session ends. The daemon waits 10 s for that confirmation (the helper's own show timeout is 5 s)
+  and 20 s in all for a respawn (process launch, pipe accept, hello, indicator).
+- **Abort ends the session at once.** The relay is told (`session_ended client_abort`). Nothing
+  leaves the PC after that.
+- **Every session is journaled and recorded on the server.** The relay owns the journal and the
+  video recording. If the tunnel to the relay drops, the session ends on the PC too.
+- **Updates are signed.** A self-update installs only a manifest that carries a valid ed25519
+  signature from a release key compiled into the binary. An unsigned update, a bad signature, or a
+  build with no key compiled in is never installed. A signed manifest whose version is older than the
+  running one is refused too (anti-rollback, see Build). A failed new version is rolled back.
+- **Removal works normally.** Uninstalling the MSI ("Apps & features", or `msiexec /x`) removes the
+  service. The program uses no other persistence, no hiding and no anti-removal.
+- **Logoff ends the session.** A logoff or disconnect of the target user's Windows session (the user who
+  consented) ends the session (`user_logoff`). On a multi-user PC (RDS) other users logging on or connecting
+  do not end it; on a PC with one user a console switch away from that user does, because the session gets
+  its disconnect.
+- **On a multi-user PC every Windows user's support session is separate.** With several users (RDS) the PC runs
+  one support session per Windows session at the same time (feature `multi_session`, up to 8). Each has its own
+  helper running in that user's Windows session, its own consent prompt, indicator, screen stream, recording,
+  journal and background jobs. Ending or aborting one (Abort, logoff, a lock, a failed helper, support stopping
+  it) never touches another, nothing of one session lands in another user's Windows session, and a second
+  session cannot stop or take over the first one's helper. A second support session for a Windows session that
+  already has one is refused (`busy`) before anything is shown.
+- **Two separate windows, same fail-closed rules.** The SYSTEM helper's consent prompt and indicator are
+  compact (about 360 logical px wide, DPI aware) windows anchored to the bottom-right corner of the work area
+  of the monitor that holds the notification area (the primary monitor when there is none), fully on screen,
+  always on top. When a join prompt and the indicator are up together, the prompt sits directly above the
+  indicator without overlap. During the prompt, [X], Esc and Alt+F4 count as Deny. During a session they do
+  nothing: the indicator cannot be minimized or hidden, stays on top, and is shown again if something hides
+  it. It reports "shown" only once it is visible, not minimized, entirely on screen and on top, with the
+  operator lines drawn. The chat window is a different window of a different process (the user's), is NOT
+  topmost, and never covers or replaces the consent or the indicator. The helper runs as SYSTEM while the tray
+  host and the user's programs run at the user's integrity level, so UIPI stops them from clicking Allow or
+  sending input to the helper's windows. The tray host has no consent, indicator or session role at all: it
+  never dials a session pipe, and killing or crashing it changes nothing about a running session.
+- **The chat with support is a separate channel.** The tray icon is there for every logged-on user, always, and
+  the PC user can write to support at any time, with no session. What goes to the support team is shown in
+  the window: the messages, the name the user typed, the PC name and the Windows login. Messages are shown
+  as plain text (no links, no formatting). A support reply never starts a session and never grants anything.
+- **The tray host is started only by the service, under the user's own token.** There is no Run key and no
+  scheduled task: the service is the only autostart, and the program still uses no other persistence. The
+  service starts one tray host per logged-on Windows session (at service start and on logon, connect and
+  unlock) with that user's own (filtered, never elevated) token, ends it at logoff and at service stop, and the
+  tray host exits by itself when the service's pipe closes. The menu has an Exit item: the tray host ends and the
+  service does not start it again in that session until the next logon (an unexpected exit is respawned with a
+  backoff). The full name and the company the user typed are written by the tray host into that user's own
+  registry hive (`HKCU\Software\<Manufacturer>\<RegistryProduct>\SupportRequests`, values `FullName` and
+  `Company`, both REG_SZ). It is user data in the
+  user's profile and **stays there after the MSI is uninstalled**; the service itself writes nothing to any
+  user hive and validates both values every time they are reported.
+
+## Modes of the one binary
+
+| Invocation | What runs |
+|---|---|
+| started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
+| `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
+| `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role. Never used by the quick-support exe |
+| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights) |
+| `--version` | prints the build stamp |
+
+Off Windows, the default mode runs the service logic in the foreground. That is the headless
+dev build, which uses the helper stub. It is configured by `IT_SUPPORT_ENROLL_URL`,
+`IT_SUPPORT_INSTALL_KEY`, `IT_SUPPORT_STATE_DIR` (the prefix is the brand's `EnvPrefix`) and `--allow-insecure` (needed only for plain
+`ws://` to a non-loopback relay). `IT_SUPPORT_HELPER_CMD`, honoured only in that headless build,
+runs another helper program for integration tests.
+
+## Code map
+
+| Path | What |
+|---|---|
+| `main.go` | mode dispatch |
+| `brand/` | every name the daemon shows or registers (service, exe, state dir, window titles, env prefix); overridable at link time |
+| `core/version.go` | `core.Version`, stamped by `build.sh` |
+| `core/link/` | WSS tunnel, enrollment, proof of possession, device key, §B frame codec (`PROTOCOL.md`), flow-control window |
+| `core/update/` | signed manifest check, download, swap, rollback |
+| `core/session/` | the session state machine (§A): consent, the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events. The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
+| `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
+| `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
+| `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
+| `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
+| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
+| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
+
+### Exec on Windows
+
+`core/ops/exec_windows.go` calls `CreateProcess` (`run_as:system`) or `CreateProcessAsUser`
+(`run_as:user`) itself, not `os/exec`:
+
+- `run_as:user` takes the token of the target user of the support session (the user whose Windows session the helper runs in; without a target, the console session's user, else the first active one) (`WTSQueryUserToken`), that user's environment block
+  (`CreateEnvironmentBlock`), the profile directory as working directory and
+  `StartupInfo.Desktop = winsta0\default`. Without a desktop the child would get the service's
+  window station, which does not exist in the user's session, and programs that load user32 would
+  fail to start (`0xC0000142`).
+- Every command is created SUSPENDED, put into its own kill job, and only then resumed. Nothing it
+  starts can escape the timeout or session-end kill. If it cannot be put into the job, it is
+  terminated before it runs (`exec_error`).
+- Only stdin (`NUL`) and the two output pipes are inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
+  A background program the command started on purpose may keep the pipes open: the answer is sent
+  2 s after the command itself exits, with the output read so far.
+
+`clip_get` answers `too_large` for clipboard text over 1 MiB, the same limit as `clip_set`.
+
+## Service ↔ helper additions to §E
+
+§E is the service-helper pipe section of `PROTOCOL.md`. The service needs one H→S message that it does not list: `indicator_state {shown:bool,
+error?}`. The helper sends `shown:true` once the indicator window is actually up. It sends
+`shown:false` (or `abort`) when the window cannot be shown. The service treats a missing
+`indicator_state` as "not shown".
+
+Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `probe_shot {req, monitor, transfer_id}` and H→S
+`probe_windows_result {req, windows, desktops, monitors, error?}` (PROTOCOL.md §A "Stall detection", §E). The helper answers
+only while the indicator is up; `probe_shot` is a `screenshot` (CHUNK frames) the service keeps in memory until the relay asks
+for it with `job_shot`. The window walk is `core/winprobe`; the thresholds are `ops.DefaultStallConfig`.
+
+## Service ↔ tray host pipe
+
+`--tray` hosts speak `PROTOCOL.md` "Service ↔ tray host pipe" on `\\.\pipe\<ProductName>-tray-<wts_session_id>-<32 hex random>` (framing as §E).
+The suffix is fresh per launch and passed on the command line; the tray host is the user's own process, so the
+pipe proves only "some process of this user in this session". Daemon-side rules:
+
+- The pipe is created BEFORE the process starts, first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` (a clash
+  fails the launch and goes to backoff). ACL: SYSTEM full, exactly the session user's SID read/write without
+  `FILE_CREATE_PIPE_INSTANCE`, network logons denied. The SID is validated (`^S-1-[0-9-]{3,180}$`) before it goes
+  into the SDDL. The service accepts only the launched PID whose process runs in that WTS session; the tray host
+  checks `GetNamedPipeServerSessionId == 0` before it sends anything and takes its own session from
+  `ProcessIdToSessionId`, not from the pipe name.
+- The service resolves SID and login of the tray's user itself (`WTSQueryUserToken` + token user,
+  `WTSQuerySessionInformation`); nothing a tray host or the user sends can name another account.
+- Everything from the tray host is untrusted: at most 64 KiB a frame (a larger one closes the pipe and the host
+  is terminated and respawned), unknown `t` and bad JSON ignored, `cmid` a uuid, text by the relay rules,
+  `profile_set` (both `full_name` and `company` must be valid) at most 10 a minute and `chat_open` at most one `request_sync` per 5 s per SID, `tray_state.error`
+  capped at 200 characters. `daemon.log` never holds a message text, a name or a company, only lengths and error codes.
+- `tray_hello` must arrive within 10 s, from the launched PID and for its own session, else the process is
+  terminated. An unexpected exit is respawned after 2, 4, .. 60 s, at most 10 times an hour per session, then
+  not until the next logon/connect event (logged in `daemon.log`).
+- The tray host reports its stored name in `tray_hello.full_name` and its stored company in
+  `tray_hello.company`; the service keeps each in memory per SID only when `ValidName` / `ValidCompany` passes
+  (1..100 characters, no control characters), and `tray_config.full_name` / `tray_config.company` are `null`
+  for a missing or invalid value. An older tray host sends no `company`: it is read as none.
+- The company is a REQUIRED plain free-text field next to the full name, with no prefill (nothing derives it:
+  no domain, no list, no default). A user upgraded from a build without it sees the form with the name filled
+  and the company empty and cannot send until it is entered. `chat_send` without a valid company is refused
+  locally with `chat_ack.error = company_required` (checked after `name_required`). `profile_set` carries
+  `{full_name, company}` and `profile_result` answers with both. The company is captured per message at
+  `chat_send` time and travels in `request_msg.company`; a relay that does not know the field ignores it, and a
+  relay that gets none from an older daemon treats it as an empty company (`PROTOCOL.md`).
+- The tray host never serves a support session: the classic SYSTEM `--helper` is spawned for every session, as
+  before. No frame of the tray pipe can abort, close or deny a session.
+- The feature `support_requests` is listed in the hello of the installed service only (`link.Config.ExtraFeatures`;
+  `link.DefaultFeatures` and the quick hello never list it). `request_*` frames are routed before the session
+  manager. Old relay (no `welcome.features`): the tray and the window work, the chat says it is not available.
+- Off Windows and in quick mode there is no tray manager (tests inject a platform).
+
+## The tray host (chat) and the helper windows
+
+`helper/tray.go` runs the tray host: hello (with the stored `FullName` and `Company`), `tray_config` into the chat model, the
+user's events into `chat_send` / `profile_set` / `chat_open`. A `profile_result ok` is written to
+`HKCU\...\SupportRequests\FullName` and `...\Company` (a failed write is only logged locally, without the values).
+The profile form (`nameForm`) has two fields, "Full name" and "Company"; Enter in either saves, both must pass
+the 1..100 rule, and "Change" fills both with the stored values. An answer relayed from the support bot (support message
+`kind:"bot"`) is labelled "<Name> (support)" (localised on a Russian UI); an older tray shows the name only. The chat window
+(`supportwin_windows.go`) is compact, anchored to the bottom-right of the work area of the tray's monitor, NOT
+topmost, hidden until opened, and [X] and Esc hide it; its tooltip is the product name. A `chat_thread` that holds
+a support message with `shown:false` this tray host has not signalled yet sets the unread icon and shows ONE
+balloon; a `chat_msg` signals once per reply. A message of the user's with the `cmid` of a local pending or
+failed line replaces that line. The status under a message is "Waiting for connection…" only while
+`tray_config.chat` is `offline`, otherwise "Sending…". The icon is re-added when Explorer restarts (walk's form
+window procedure handles `TaskbarCreated` for every `NotifyIcon`; a same-integrity process receives it
+normally), shows an unread variant, and its menu has "Chat with support" and "Exit".
+
+The SYSTEM helper's consent dialog and indicator (`ui_windows.go`) are separate compact windows (about 360
+logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure geometry is unit tested) at the
+bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator.
+
+Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvPrefix>LANG`) are in
+`helper/texts.go` and `helper/texts_chat.go`.
+
+### Manual checklist (Windows, not automated)
+
+1. Install the MSI, log on: the icon appears in the notification area with no session running. Log on as a
+   second user (RDP or fast user switching): that user gets an icon of their own tray host, and Task Manager
+   shows each tray host running as that user, not as SYSTEM.
+2. Left-click the icon: the chat window opens in the bottom-right corner of the work area next to the tray, fully
+   on screen (try the taskbar at the bottom, top, left, with 100/150/200 % scaling and a second monitor). It is
+   not topmost (another window can cover it). The menu (right click) opens once and shows "Chat with support" and
+   "Exit"; Exit removes the icon, and it comes back only after the next logon. Esc and [X] hide the window. The tooltip is the product name.
+3. First chat open asks the full name and the company (both required; the company field is empty, not prefilled;
+   after saving only the name the Send button stays disabled; "Change" edits both and the header reads
+   "You: <name>, <company>"); write a message: "Sending…" then "Delivered, awaiting reply". Stop the relay:
+   the next message says "Waiting for connection…" (and only then; with the relay up and a message queued behind
+   another it says "Sending…"); start it: it is delivered once. A reply from an agent shows the unread icon and
+   one balloon; opening the chat clears it. Restart the tray host (end it in Task Manager; the service restarts it)
+   with an unread reply stored meanwhile: one balloon, the mark again. Close the request on the relay: "Closed by
+   support"; an idle or PC-removed close says "Closed"; the next message opens a new one.
+4. Open a support session in `ask` mode: the helper's consent prompt appears at the bottom-right corner, on top,
+   as its own window, with the chat window (if open) below it. Deny, [X], Esc, Alt+F4 and waiting out the
+   countdown each refuse. Allow: the indicator (same corner, same width) names the operator, Abort ends the
+   session at once. During the session [X], Esc, Alt+F4 do nothing and the indicator cannot be minimized (try
+   Win+D). Add a second operator: the join prompt shows directly above the indicator without overlapping it, and
+   moves up when the indicator grows with a second operator line. Try to click Allow or send keys to the helper's
+   windows from a user program: nothing happens (UIPI).
+5. Kill the tray host process mid-consent and mid-session: the session is NOT affected (consent still answerable,
+   the session continues, the indicator stays), and the tray host comes back after the backoff. Restart Explorer:
+   the icon comes back. Stop the service: the tray hosts disappear. Log off: the tray of that session ends; log
+   on: the thread history returns, but replies already handed to any tray host of that user count as shown, so their unread mark is not restored.
+6. Parallel sessions (RDS or two interactive users, both active): open a session for user A and, while it runs, one
+   for user B. Each user sees only their own consent prompt and indicator; each helper runs in its own Windows
+   session (Task Manager: two helpers, one per session). Both streams are watched at once, each showing its own
+   user's screen only (check the recordings too). Abort in A: only A's session ends, B's indicator, stream and
+   input go on. Lock and unlock B's session: only B's helper restarts. Log A off: only A's session ends. Open for
+   B again while B's session runs: the relay joins it (a second operator line in B's indicator, nothing in A's).
+   Stop the service: both end.
+7. At the logon screen (nobody logged on) a `no_prompt` session uses the classic helper with its indicator at
+   the primary monitor's corner.
+8. Uninstall: the service and trays are gone; `HKCU\Software\<Manufacturer>\<RegistryProduct>\SupportRequests`
+   (values `FullName` and `Company`) stay in each user's profile. There is no Run key and no scheduled task at any time
+   (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `schtasks /query`).
+
+## Build
+
+```bash
+SUPPORT_RELEASE=1 RELEASE_PUBKEY=<b64 32-byte ed25519 pubkey> ./daemon/build.sh   # a release build
+tools/publish.sh --key <private key file> --dist-dir <the relay's dist dir>      # sign + publish
+```
+
+`build.sh` cross-builds `dist/it-support-windows-amd64.exe` (manifest embedded through a pinned
+go-winres) and `dist/it-support-linux-amd64` (the stem is the brand's `ExeName`; `BRAND_FILE=<file>` rebrands, see https://abt.nz/it-support/en/docs/branding/), plus `dist/VERSION` and `dist/SHA256SUMS`. The version
+stamp is `-X github.com/abt-nz/it-support/daemon/core.Version=<snap>-<YYYYMMDDHHMM UTC>-<sha>`
+(`<snap>` is `YYMM01` of the build month unless `SUPPORT_SNAPSHOT` is set).
+
+- **A release build is `SUPPORT_RELEASE=1`** (`SUPPORT_REQUIRE_RELEASE_KEY=1` is the same switch).
+  It fails without `RELEASE_PUBKEY` (`RELEASE_PUBKEY_NEXT` is the second slot, for key rotation), and with a version the anti-rollback cannot order.
+  Every build you publish must be a release build. `publish.sh` also refuses an exe that lacks the
+  signing key's public half. A build without the switch is a dev build and only warns; one without any key warns
+  loudly that self-update is disabled. The key pair comes from `it-support keys init`, the whole flow is in
+  https://abt.nz/it-support/en/docs/releases/.
+- **Anti-rollback.** The daemon refuses a signed manifest whose version is lower than its own
+  (`core/update/version.go`). Versions are ordered by the build stamp first, then by the snapshot
+  number. The trailing sha is never compared. A running `dev` build has no floor. A release build
+  refuses a manifest version that it cannot order.
+- **To roll back to old code, rebuild it.** The rebuild gets a newer stamp and is accepted.
+  Re-publishing the old artifact, or an old snapshot's `dist/` as it is, is refused on every PC
+  that already runs a newer version.
+
+Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...`.
+
+## On the PC
+
+- The state directory is `%ProgramData%\it-support\` (the brand's `StateDirName`) (SYSTEM and Administrators only). It holds the
+  DPAPI-sealed device key, the enrollment state, the update state and `daemon.log`. The log holds
+  events only: no keys and no command output.
+- The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
+  the install key is sealed into the state directory and removed from the registry.
+- `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
+  reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
+  same device key, and dials the `ws_url` it gets back.
+- **`pc_exists` (PC offline).** The sealed device key may not open: DPAPI failed, or the image was
+  cloned. The service then makes a new key and enrolls again. The relay refuses that with 409
+  `pc_exists`, because it holds this `machine_id` with the old key. The service logs
+  `PC OFFLINE (pc_exists)` once and retries once an hour. Recovery: the operator removes the PC
+  (`support_pc_remove`) and rotates the install key, then the MSI is reinstalled on the PC.

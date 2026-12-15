@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+package helper
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/abt-nz/it-support/daemon/core/winprobe"
+)
+
+// Frame kinds, per PROTOCOL.md §E: "Payload byte0 0x00 means JSON follows. A
+// payload starting with 0x01 or 0x02 is a §B frame."
+const (
+	frameKindJSON  byte = 0x00
+	frameKindTile  byte = 0x01 // §B SCREEN_TILE, forwarded as-is
+	frameKindChunk byte = 0x02 // §B CHUNK, forwarded as-is
+	maxFrameBytes       = 8 << 20
+)
+
+// Envelope is the JSON shape every §E text message uses: a "t" discriminator
+// plus free-form fields. PROTOCOL.md does not spell out the envelope's own
+// field name (only each message's field set); "t" mirrors §A's own
+// convention (`{"t":<type>,...}`) — a design choice, not a §E quote.
+type Envelope struct {
+	T string `json:"t"`
+}
+
+// ReadFrame reads one length-prefixed frame (u32 big-endian length + payload)
+// and classifies it. For a JSON frame, payload is the JSON bytes (the 0x00
+// marker byte is stripped). For a binary frame (tile or chunk), payload is
+// the whole §B frame, marker byte included, since the §B frame already
+// starts with its own type byte.
+func ReadFrame(r io.Reader) (kind byte, payload []byte, err error) {
+	var lenBuf [4]byte
+	if _, err = io.ReadFull(r, lenBuf[:]); err != nil {
+		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n == 0 {
+		return 0, nil, fmt.Errorf("helper: empty frame")
+	}
+	if n > maxFrameBytes {
+		return 0, nil, fmt.Errorf("helper: frame too large: %d bytes", n)
+	}
+	buf := make([]byte, n)
+	if _, err = io.ReadFull(r, buf); err != nil {
+		return 0, nil, err
+	}
+	switch buf[0] {
+	case frameKindJSON:
+		return frameKindJSON, buf[1:], nil
+	case frameKindTile, frameKindChunk:
+		return buf[0], buf, nil
+	default:
+		return 0, nil, fmt.Errorf("helper: unknown frame marker 0x%02x", buf[0])
+	}
+}
+
+// WriteJSON marshals v and writes it as a JSON frame (0x00 marker).
+func WriteJSON(w io.Writer, v interface{}) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	payload := make([]byte, 1+len(b))
+	payload[0] = frameKindJSON
+	copy(payload[1:], b)
+	return writeFrame(w, payload)
+}
+
+// WriteBinary writes a complete §B frame (SCREEN_TILE or CHUNK, built by
+// EncodeScreenTile/EncodeChunk) as-is, length-prefixed.
+func WriteBinary(w io.Writer, frame []byte) error {
+	if len(frame) == 0 || (frame[0] != frameKindTile && frame[0] != frameKindChunk) {
+		return fmt.Errorf("helper: WriteBinary: not a §B frame")
+	}
+	return writeFrame(w, frame)
+}
+
+func writeFrame(w io.Writer, payload []byte) error {
+	if len(payload) > maxFrameBytes {
+		return fmt.Errorf("helper: outgoing frame too large: %d bytes", len(payload))
+	}
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(payload)))
+	if _, err := w.Write(lenBuf[:]); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+// ---- §E message bodies (S→H) ----
+
+type ConsentRequestMsg struct {
+	T        string `json:"t"` // "consent_request"
+	Operator string `json:"operator"`
+	Mode     string `json:"mode"` // "ask" | "no_prompt"
+	Kind     string `json:"kind"` // "manual" | "ai"
+	Purpose  string `json:"purpose"`
+	TimeoutS int    `json:"timeout_s"`
+	// Join marks a request from one more operator to the session that is already running; Connected names who is
+	// connected now. Both absent: the session's first consent prompt.
+	Join      bool     `json:"join,omitempty"`
+	Connected []string `json:"connected,omitempty"`
+}
+
+// IndicatorOperator is one connected operator named by the indicator.
+type IndicatorOperator struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"` // "manual" | "ai"
+}
+
+type IndicatorShowMsg struct {
+	T        string `json:"t"` // "indicator_show"
+	Operator string `json:"operator"`
+	Kind     string `json:"kind"`
+	// Operators is every connected operator (up to 3), the first one is Operator/Kind. A service that predates
+	// several operators sends only Operator/Kind.
+	Operators []IndicatorOperator `json:"operators,omitempty"`
+}
+
+// List is the operators the indicator must name: Operators, or the single Operator/Kind of an older service.
+func (m IndicatorShowMsg) List() []IndicatorOperator {
+	if len(m.Operators) > 0 {
+		return m.Operators
+	}
+	return []IndicatorOperator{{Name: m.Operator, Kind: m.Kind}}
+}
+
+type IndicatorHideMsg struct {
+	T string `json:"t"` // "indicator_hide"
+}
+
+type StreamStartMsg struct {
+	T       string `json:"t"` // "stream_start"
+	Monitor int    `json:"monitor"`
+	FPSMax  int    `json:"fps_max"`
+	Quality int    `json:"quality"`
+	// Keyframe false (with a stream already running on the same monitor) changes fps/quality in place, without
+	// restarting from a keyframe. Absent or true: restart (the first frame is a keyframe).
+	Keyframe *bool `json:"keyframe,omitempty"`
+}
+
+type StreamStopMsg struct {
+	T string `json:"t"` // "stream_stop"
+}
+
+type InputMsg struct {
+	T  string       `json:"t"` // "input"
+	Ev []InputEvent `json:"ev"`
+}
+
+type ScreenshotMsg struct {
+	T          string `json:"t"` // "screenshot"
+	Monitor    int    `json:"monitor"`
+	TransferID string `json:"transfer_id"` // uuid string form
+}
+
+// ProbeWindowsMsg asks which windows the given processes own on the user's desktops (stall report of a background
+// job). Req is echoed in the answer.
+type ProbeWindowsMsg struct {
+	T    string `json:"t"` // "probe_windows"
+	Req  string `json:"req"`
+	PIDs []int  `json:"pids"`
+}
+
+// ProbeShotMsg asks for a PNG of one monitor, like `screenshot` (same CHUNK path), tagged with the probe's Req.
+type ProbeShotMsg struct {
+	T          string `json:"t"` // "probe_shot"
+	Req        string `json:"req"`
+	Monitor    int    `json:"monitor"`
+	TransferID string `json:"transfer_id"`
+}
+
+type ClipGetMsg struct {
+	T string `json:"t"` // "clip_get"
+}
+
+type ClipSetMsg struct {
+	T    string `json:"t"` // "clip_set"
+	Text string `json:"text"`
+}
+
+// ---- §E message bodies (H→S) ----
+
+type HelloMsg struct {
+	T         string    `json:"t"` // "hello"
+	Pid       int       `json:"pid"`
+	SessionID string    `json:"session_id"`
+	Desktop   string    `json:"desktop"` // "default" | "winlogon"
+	Monitors  []Monitor `json:"monitors"`
+}
+
+// DesktopMsg is H→S `desktop`: the input desktop the helper follows changed (hello.desktop is the first value).
+// Additive: a service that does not know it ignores it.
+type DesktopMsg struct {
+	T       string `json:"t"`       // "desktop"
+	Desktop string `json:"desktop"` // "default" | "winlogon"
+}
+
+type ConsentResultMsg struct {
+	T      string `json:"t"`      // "consent_result"
+	Result string `json:"result"` // "granted" | "denied" | "timeout"
+}
+
+// IndicatorStateMsg is the H→S answer to every `indicator_show` (README
+// "Service ↔ helper additions to §E"; the service's confirmIndicator waits
+// for it). Shown is deliberately NOT omitempty: `shown:false` must reach the
+// wire, and the service treats a missing or false value as "not shown".
+type IndicatorStateMsg struct {
+	T     string `json:"t"` // "indicator_state"
+	Shown bool   `json:"shown"`
+	Error string `json:"error,omitempty"`
+}
+
+// ProbeWindowsResultMsg answers probe_windows. Monitors are the indexes of the monitors that hold a visible window (what a
+// picture should cover). Error is set when the windows could not be looked at.
+type ProbeWindowsResultMsg struct {
+	T        string             `json:"t"` // "probe_windows_result"
+	Req      string             `json:"req"`
+	Windows  []winprobe.Window  `json:"windows"`
+	Desktops []winprobe.Desktop `json:"desktops"`
+	Monitors []int              `json:"monitors"`
+	Error    string             `json:"error,omitempty"`
+}
+
+type AbortMsg struct {
+	T string `json:"t"` // "abort"
+}
+
+type ClipMsg struct {
+	T    string `json:"t"` // "clip"
+	Text string `json:"text"`
+	// Error is "too_large" when the clipboard text is over MaxClipBytes (Text is then empty).
+	Error string `json:"error,omitempty"`
+}
+
+// MaxClipBytes caps clipboard text sent to the service (same as the daemon's clip limit).
+const MaxClipBytes = 1 << 20
+
+// CursorMsg is the pointer position in MONITOR-LOCAL physical pixels of the
+// streamed monitor (the same space as the tiles and the viewer overlay).
+// session_id is included because the relay's cursor handler keys on it.
+type CursorMsg struct {
+	T         string `json:"t"` // "cursor"
+	SessionID string `json:"session_id,omitempty"`
+	X         int    `json:"x"`
+	Y         int    `json:"y"`
+}
+
+type MonitorsMsg struct {
+	T    string    `json:"t"` // "monitors"
+	List []Monitor `json:"list"`
+}

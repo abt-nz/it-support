@@ -1,0 +1,14 @@
+.git
+.claude
+**/__pycache__
+**/*.egg-info
+**/.pytest_cache
+daemon
+docs
+deploy
+tools
+server/tests
+node_modules
+.github
+package.json
+package-lock.json

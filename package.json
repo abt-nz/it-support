@@ -1,0 +1,9 @@
+{
+  "name": "it-support-tests",
+  "private": true,
+  "description": "Test-only tooling of the repository root: jsdom for the viewer DOM tests (server/src/it_support/viewer/viewer.test.js resolves it from here). Nothing here ships.",
+  "engines": { "node": ">=20" },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}

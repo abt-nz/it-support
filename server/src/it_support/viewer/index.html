@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (c) 2026 Andrei Shvechkov -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Сеанс поддержки</title>
+<link rel="stylesheet" href="view/viewer.css">
+</head>
+<body>
+<header class="bar">
+  <div class="title">
+    <strong id="pcName">Сеанс поддержки</strong>
+    <span id="who" class="muted"></span>
+    <span id="participants" class="muted hidden" aria-label="Подключённые операторы"></span>
+    <span id="kindBadge" class="badge hidden"></span>
+    <span id="screenBadge" class="badge screen-badge hidden" role="status"></span>
+  </div>
+  <div id="banner" class="banner" role="status" aria-live="polite">Подключение…</div>
+  <button type="button" id="reopenBtn" class="hidden">Запросить новый сеанс</button>
+  <div class="menu-wrap" id="tools">
+    <button type="button" id="menuBtn" class="menu-btn" aria-label="Меню" aria-haspopup="true" aria-expanded="false" aria-controls="menu"><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+<div class="menu hidden" id="menu" role="group" aria-label="Управление сеансом">
+    <label class="tool">Экран
+      <select id="monitor" disabled></select>
+    </label>
+    <label class="tool">Качество
+      <select id="quality" disabled>
+        <option value="40">Низкое</option>
+        <option value="60" selected>Среднее</option>
+        <option value="80">Высокое</option>
+      </select>
+    </label>
+    <button type="button" id="kbdBtn" disabled><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span class="lbl">Клавиатура</span></button>
+    <button type="button" id="sasBtn" class="hidden" disabled><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span class="lbl">Ctrl+Alt+Del</span></button>
+    <button type="button" id="clipToggle" disabled><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9z"/></svg><span class="lbl">Буфер обмена</span></button>
+    <button type="button" id="uploadBtn" disabled><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg><span class="lbl">Отправить файл</span></button>
+    <button type="button" id="downloadToggle" disabled><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg><span class="lbl">Скачать файл</span></button>
+    <button type="button" id="endBtn" class="danger" disabled><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><span class="lbl">Завершить</span></button>
+  </div>
+  </div>
+</header>
+
+  <input type="file" id="fileInput" class="hidden" multiple>
+
+
+<section class="panel hidden" id="clipPanel" aria-label="Буфер обмена">
+  <textarea id="clipText" rows="3" placeholder="Текст для буфера обмена ПК или полученный с ПК"></textarea>
+  <div class="row">
+    <button type="button" id="clipSend">Отправить на ПК</button>
+    <button type="button" id="clipFetch">Получить с ПК</button>
+  </div>
+</section>
+
+<section class="panel hidden" id="downloadPanel" aria-label="Скачать файл">
+  <div class="row">
+    <input type="text" id="downloadPath" placeholder="Путь на ПК, например C:\Users\Public\log.txt" autocomplete="off" spellcheck="false">
+    <button type="button" id="downloadGo">Скачать</button>
+  </div>
+</section>
+
+<section class="panel hidden" id="uploadPanel" aria-label="Отправка файла">
+  <input type="text" id="destDir" placeholder="Папка на ПК (по умолчанию Рабочий стол пользователя)" autocomplete="off" spellcheck="false">
+</section>
+
+<main class="stage" id="stage">
+  <div class="screen-wrap" id="screenWrap">
+    <canvas id="screen" width="640" height="360" tabindex="0" aria-label="Экран удалённого ПК"></canvas>
+    <div id="remoteCursor" class="remote-cursor hidden" aria-hidden="true"></div>
+    <div id="dropHint" class="drop-hint hidden">Отпустите файл, чтобы отправить его на ПК</div>
+    <div id="focusHint" class="focus-hint hidden">Нажмите на экран, чтобы управлять клавиатурой</div>
+  </div>
+  <input type="text" id="kbd" class="kbd" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-hidden="true" tabindex="-1">
+</main>
+
+<ul class="transfers" id="transfers" aria-label="Передача файлов"></ul>
+
+<script src="view/viewer.js"></script>
+</body>
+</html>

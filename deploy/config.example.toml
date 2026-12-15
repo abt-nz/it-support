@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+# it-support relay settings. Point IT_SUPPORT_CONFIG at a copy of this file.
+# Every key is also an environment variable: IT_SUPPORT_<KEY IN UPPER CASE>. The environment overrides this file.
+# An unknown key is an error (the removed key `bot_url` is only warned about and ignored). Values below are the defaults.
+
+# Identifier of this relay; the daemons see it as `project_num` on the wire and it names the downloads (it-support-<id>.msi).
+# 1 to 32 characters: letters, digits, '.', '_' or '-', starting with a letter or digit.
+instance_id = "1"
+
+# sqlite database and built MSIs.
+data_dir = "/var/lib/it-support/data"
+# Journal, recordings and the per-user tmp slot of the MCP file hand-off.
+storage_dir = "/var/lib/it-support/storage"
+# Where the forced journal is kept (absolute path). Empty = under storage_dir (support/journal). Set it to keep the journal OFF the storage tree
+# that is shared with other tools (the per-user tmp slot lives there). Changing it does not move what is already written: the relay warns at start
+# when the old location holds data (https://abt.nz/it-support/en/docs/pools/, "Storage").
+journal_dir = ""
+# Where the session recordings are kept (absolute path). Empty = under storage_dir (support/recordings); same advice and same warning as journal_dir.
+# With it set, support_recordings lists no paths and copies one recording into the caller's tmp slot on request.
+recordings_dir = ""
+# Signed daemon release (manifest.json, manifest.sig, EXE) that installers are built from.
+dist_dir = "/var/lib/it-support/dist"
+# Web viewer assets; unset = the copy packaged with the relay.
+# viewer_dir = "/app/viewer"
+# wixl source of the MSI installer.
+wxs_path = "/app/installer/support.wxs"
+
+# Public base URL of the relay as PCs and browsers reach it, e.g. "https://support.example.com" (no trailing slash; required).
+public_url = ""
+# Base for viewer links when it differs from public_url (e.g. a web site proxying the viewer); empty = public_url.
+web_base = ""
+# Webhook that receives event notices (quick support starts, ...; see https://abt.nz/it-support/en/docs/notifications/); an http(s) URL with a host; empty = notices are skipped.
+notify_webhook_url = ""
+# Optional secret: when set, every notice is signed (X-It-Support-Signature, HMAC-SHA256).
+notify_webhook_secret = ""
+
+# CIDRs allowed to reach /mcp and the OAuth endpoints /oauth/*, /.well-known/oauth-* (others get 403 before any auth); empty = everyone.
+mcp_allowed_networks = []
+# Admin HTTP API (https://abt.nz/it-support/en/docs/operators-and-tokens/, "Admin API"): the sha256 of the admin token, 64 hex characters (printf %s "$TOKEN" | sha256sum). Empty = the API is off (404).
+admin_token_sha256 = ""
+# CIDRs allowed to call /admin/* (others get 403 before the token is looked at). Empty = nobody, so the API stays unreachable until you list a network.
+admin_allowed_networks = []
+# Support bot (https://abt.nz/it-support/en/docs/notifications/, "Support bot"): the bearer token of the operator bot for POST /bot/reply, 32 to 512 visible ASCII
+# characters (openssl rand -hex 32). Empty = the endpoint is off (404). A separate credential: it is not an operator or admin token.
+bot_token = ""
+# Authentication modes of /mcp and POST /bot/reply (https://abt.nz/it-support/en/docs/operators-and-tokens/, "Gateway identity"): bearer (operator tokens, OAuth, bot_token; the default),
+# bearer,gateway (both; a request that carries any gateway header is checked as a gateway request only, never as a bearer one) or gateway
+# (only the signed gateway identity: operator tokens, OAuth, bot_token and token issuing by the admin API answer 401/404).
+auth_modes = "bearer"
+# Public keys of the gateway whose signed identity the relay accepts: standard base64 of each raw 32-byte ed25519 key, comma-separated
+# (two keys while one is rotated out). Empty = every gateway request is refused. A malformed value stops the relay at start.
+identity_pubkeys = ""
+# Longest life of one SSE stream opened with an operator identity token, in seconds (the stream also ends 30 s after the token's expiry).
+identity_stream_max_s = 600.0
+# Clock skew in seconds accepted on the timestamp of a request signature (up to 300).
+identity_skew_s = 60.0
+# Clock skew in seconds accepted on both ends of an identity token's validity (up to 300).
+identity_token_skew_s = 30.0
+# Entries each replay store holds (signature nonces; token ids). When it is full of unexpired entries the relay refuses new gateway
+# requests; it never drops an entry to make room.
+identity_store_max = 50000
+# Cap on the agents-mode `support_request` notices of ONE pool per rolling hour; 0 = no cap. A pool over it is not told again until the hour passes
+# (its requests stay in the queue; the bot-mode events of a pool that has responsible operators are never capped).
+pool_notice_max_per_hour = 0
+# CIDRs of reverse proxies whose X-Forwarded-For is believed; empty = the client is the socket peer.
+# MUST be set when the relay runs behind a reverse proxy (public_url is https): without it every client looks like the proxy, so rate
+# limits are shared and the journal records the proxy's address; the relay warns at startup. The proxy must overwrite (or append to) the
+# X-Forwarded-For header it receives, never pass a client-supplied one through unchanged, and only these addresses may reach the relay.
+trusted_proxies = []
+
+# OAuth (claude.ai / Claude Desktop connectors; needs public_url): client registrations per IP per hour.
+oauth_register_per_hour = 30
+# Wrong operator tokens at the OAuth login page per IP per 10 minutes before the page refuses.
+oauth_login_fail_per_10min = 5
+# Cap on registered OAuth clients.
+oauth_max_clients = 1000
+
+# ffmpeg binary used for the forced session recording.
+ffmpeg = "ffmpeg"
+# wixl binary (msitools) that builds the MSI.
+wixl = "wixl"
+# Tesseract languages of support_find_text (OCR of the PC screen): codes joined by "+"; the relay image ships eng and rus.
+ocr_lang = "eng+rus"
+
+# Brand of the MSI installer and the downloads (see https://abt.nz/it-support/en/docs/branding/). The defaults match the daemon's default build (daemon/brand);
+# a rebranded daemon needs the same values here. Values reach the MSI and file names: letters, digits, space, '.', '_', '(', ')', '-'.
+
+# MSI product name, install directory (below Program Files) and service display name.
+brand_product = "IT Support"
+# Company name in the MSI and the registry key SOFTWARE\<manufacturer>\<registry subkey>.
+brand_manufacturer = "it-support"
+# Windows service name (letters, digits, '_').
+brand_service = "ItSupport"
+# Exe file name in the MSI; its stem (without .exe) prefixes the offered file names (<stem>-<instance_id>.msi).
+brand_exe = "it-support.exe"
+# MSI UpgradeCode GUID. Changing it makes a second, side-by-side product: a fleet that is already installed must keep its code.
+brand_upgrade_code = "5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C"
+# Registry subkey below SOFTWARE\<manufacturer> that the MSI writes the enrollment values to. Empty = brand_product. An installed
+# fleet whose exes read another subkey (for example "Support") must set it, or new installs never enroll (https://abt.nz/it-support/en/docs/branding/).
+# brand_registry_key = ""
+# GUID of the MSI component that holds the exe and the service. Empty = derived from brand_upgrade_code. A rebrand of an
+# already installed fleet must pin the GUID its installed MSI used (https://abt.nz/it-support/en/docs/branding/); the relay logs a warning otherwise.
+# brand_service_component_guid = ""
+# GUID of the MSI component that holds the enrollment registry values. Empty = derived from brand_upgrade_code; see brand_service_component_guid.
+# brand_enroll_component_guid = ""
+
+# Seconds between tunnel heartbeats sent to the daemon.
+heartbeat_s = 20.0
+# Seconds of tunnel silence after which the PC is considered gone.
+dead_after_s = 60.0
+# Seconds a new tunnel has to send its hello.
+hello_timeout_s = 15.0
+# Seconds a daemon has to answer the proof-of-possession challenge.
+proof_timeout_s = 5.0
+# Seconds the PC user has to answer the consent prompt.
+consent_timeout_s = 60.0
+# Seconds session_start waits for the PC; must exceed consent_timeout_s + 20. Unset = consent_timeout_s + 30.
+# open_wait_s = 90.0
+# Seconds without operator activity after which a session ends.
+idle_s = 1800.0
+# Hard cap on one session's length in seconds.
+max_session_s = 28800.0
+# Seconds the PC has to start streaming after the session opens.
+stream_start_s = 20.0
+# Lifetime of a viewer ticket in seconds.
+ticket_ttl_s = 600.0
+# Seconds a viewer link stays reusable after its viewer last disconnected (same browser and IP only); 0 = single-use links.
+link_reuse_window_s = 3600.0
+# Lifetime of an installer download link in seconds.
+installer_ticket_ttl_s = 86400.0
+# Lifetime of a quick-support link in seconds.
+quick_ticket_ttl_s = 86400.0
+# Unused quick-support links one operator may hold at once.
+quick_max_pending = 5
+# Downloads allowed per quick-support link.
+quick_max_downloads = 3
+# Seconds after enroll before a quick PC that never opened a tunnel or session is revoked.
+quick_orphan_s = 120.0
+
+# Maximum simultaneous daemon tunnels.
+max_tunnels = 1000
+# Maximum tunnels connected but not yet authenticated.
+max_preauth = 200
+# Enroll requests per minute per client IP.
+enroll_per_min = 20
+# Tunnel handshakes per minute per client IP.
+handshake_per_min = 120
+# Wrong install keys / quick tickets per 10 minutes per IP before enroll is blocked.
+enroll_bad_key_per_10min = 5
+# Free disk space (MB) required where recordings are written (recordings_dir, else storage_dir) to start a recorded session.
+min_free_mb = 200
+# Seconds between recorded frames.
+recorder_interval_s = 0.5
+# Seconds after which an unchanged screen is re-recorded as a keepalive frame.
+recorder_keepalive_s = 2.0
+# Seconds an operation on the PC (exec, file, clipboard) may take.
+op_timeout_s = 30.0
+# Largest file the relay transfers to or from a PC, in bytes.
+file_max_bytes = 104857600
+# Seconds between the relay's session watchdog sweeps.
+watchdog_s = 2.0
+# Seconds an MCP session (made by `initialize`) lives without a request and without an open `GET /mcp` stream; also the longest an unread push event is kept.
+mcp_session_ttl_s = 3600.0
+# MCP sessions one operator may hold at once; a new one past the limit drops the oldest.
+mcp_sessions_per_operator = 16
+# Push events kept per MCP session for `Last-Event-ID` replay; older ones are dropped.
+mcp_event_buffer = 256
+# Seconds between the keep-alive comments on an open `GET /mcp` stream.
+mcp_sse_ping_s = 15.0
+
+# Timeout in seconds of a background exec job (`support_exec background=true`) that gives none. The job is killed when it runs out.
+job_default_timeout_s = 1800
+# The longest timeout a background job may ask for (the synchronous `support_exec` stays at 600 s).
+job_max_timeout_s = 7200
+# Background jobs one session may have running at once (the PC's agent enforces the same number).
+job_max_per_session = 4
+
+# Messages kept per support request (the PC user's chat with support); older ones are deleted, message ids keep growing.
+request_ring = 200
+# User messages one Windows user may send per minute from one PC; more get `rate_limited`.
+request_rate_per_min = 10
+# Replies one operator may send per minute to one support request; more get `rate_limited`.
+request_reply_rate_per_min = 10
+# Open support requests one PC may have at once; more get `too_many_requests`.
+request_max_open_per_pc = 20
+# An open support request with no message for this many seconds (7 days) is closed with the reason `idle`.
+request_idle_close_s = 604800.0
+# Days a closed support request and its messages are kept before they are purged (the journal stays).
+request_retention_days = 90
+# Subscribe every new MCP session to the shared `it-support://requests` resource at `initialize`, so the client is told when a PC user writes (`resources/unsubscribe` opts out).
+requests_autosubscribe = true

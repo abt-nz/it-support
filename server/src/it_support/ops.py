@@ -1,0 +1,351 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+"""Operations on a live session shared by the MCP tools and the viewer: exec, screenshot, file transfer, clipboard,
+desktop folder. Every function takes the Session (state/tunnel guarded by ``require_active``) and raises OpError."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+import uuid
+from typing import Any, Callable, Iterable
+
+from . import frames
+from .sessions import Session
+from .tunnel import TunnelClosed
+
+OP_TIMEOUT_S = 30.0
+TRANSFER_TIMEOUT_S = 300.0
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class OpError(Exception):
+    """A failed PC operation. ``maybe_sent``: the request left the relay but no answer came (timeout, tunnel lost), so the PC may have acted."""
+
+    maybe_sent = False
+
+
+def _fail(res: dict[str, Any], default: str) -> OpError:
+    return OpError(str(res.get("error") or default))
+
+
+def _unanswered(msg: str) -> OpError:
+    e = OpError(msg)
+    e.maybe_sent = True
+    return e
+
+
+async def _req(s: Session, t_name: str, timeout: float, **fields: Any) -> dict[str, Any]:
+    tun = s.require_active()
+    try:
+        return await tun.request(t_name, timeout, session_id=s.id, **fields)
+    except asyncio.TimeoutError:
+        raise _unanswered("timeout: the PC did not answer (asleep, busy or offline)") from None
+    except TunnelClosed:
+        raise _unanswered("PC went offline") from None
+
+
+async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s: int) -> dict[str, Any]:
+    res = await _req(s, "exec", timeout_s + 15, shell=shell, command=command, run_as=run_as, timeout_s=timeout_s, max_output=1048576)
+    if not res.get("ok"):
+        raise _fail(res, "exec failed")
+    return res
+
+
+# -- background jobs (PROTOCOL.md §A "Background jobs"); the daemon needs the `jobs` feature
+JOB_REQ_TIMEOUT_S = 15.0
+
+
+async def job_start(s: Session, job_id: str, participant_id: str, command: str, shell: str, run_as: str, timeout_s: int) -> dict[str, Any]:
+    res = await _req(s, "job_start", OP_TIMEOUT_S, job_id=job_id, participant_id=participant_id, shell=shell, command=command, run_as=run_as,
+                     timeout_s=timeout_s, max_output=1048576)
+    if not res.get("ok"):
+        raise _fail(res, "job_start failed")
+    return res
+
+
+async def job_status(s: Session, job_id: str) -> dict[str, Any]:
+    res = await _req(s, "job_status", JOB_REQ_TIMEOUT_S, job_id=job_id)
+    if not res.get("ok"):
+        raise _fail(res, "job_status failed")
+    return res
+
+
+async def job_output(s: Session, job_id: str, stream: str, offset: int, max_bytes: int) -> dict[str, Any]:
+    res = await _req(s, "job_output", JOB_REQ_TIMEOUT_S, job_id=job_id, stream=stream, offset=offset, max_bytes=max_bytes)
+    if not res.get("ok"):
+        raise _fail(res, "job_output failed")
+    return res
+
+
+async def job_kill(s: Session, job_id: str, reason: str) -> None:
+    res = await _req(s, "job_kill", JOB_REQ_TIMEOUT_S, job_id=job_id, reason=reason)
+    if not res.get("ok"):
+        raise _fail(res, "job_kill failed")
+
+
+async def job_release(s: Session, job_id: str) -> None:
+    await _req(s, "job_release", JOB_REQ_TIMEOUT_S, job_id=job_id)
+
+
+async def resolve_desktop(s: Session) -> str:
+    if s.desktop_dir:
+        return s.desktop_dir
+    s.log("EXEC", "internal: resolve the logged-on user's Desktop folder")
+    res = await _req(s, "exec", 30, shell="powershell", command="[Environment]::GetFolderPath('Desktop')", run_as="user", timeout_s=15, max_output=4096)
+    out = str(res.get("stdout") or "").strip()
+    if not res.get("ok") or not out or "\n" in out or len(out) > 1024:
+        raise OpError("no_user: cannot find the logged-on user's Desktop; pass dest_dir")
+    s.desktop_dir = out
+    return out
+
+
+def join_win(directory: str, name: str) -> str:
+    return directory.rstrip("\\/") + "\\" + name
+
+
+async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **fields: Any) -> tuple[bytes, int, int]:
+    """A request whose answer is a PNG: the res (w, h, size, sha256) and the CHUNKs of ``transfer_id``. Checks size and hash. Used by the
+    screenshot and by the pictures of a stall report (job_shot)."""
+    tun = s.require_active()
+    tid = str(uuid.uuid4())
+    buf = bytearray()
+    tr = tun.expect_transfer(tid, buf.extend, max_bytes)
+    try:
+        res = await _req(s, t_name, 30, transfer_id=tid, **fields)
+        if not res.get("ok"):
+            raise _fail(res, f"{what} failed")
+        size = int(res.get("size") or 0)
+        if size > max_bytes:
+            raise OpError(f"{what} is {size} bytes, over the {max_bytes} limit")
+        if size and not tr.done.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(tr.done), OP_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                raise OpError(f"timeout: the {what} did not arrive") from None
+            except (ValueError, TunnelClosed) as exc:
+                raise OpError(f"{what} transfer failed: {exc}") from None
+        elif tr.done.done() and tr.done.exception():
+            raise OpError(f"{what} transfer failed: {tr.done.exception()}")
+        data = bytes(buf)
+        if size and len(data) != size:
+            raise OpError(f"{what} size mismatch")
+        if res.get("sha256") and hashlib.sha256(data).hexdigest() != str(res["sha256"]).lower():
+            raise OpError(f"{what} sha256 mismatch")
+        return data, int(res.get("w") or 0), int(res.get("h") or 0)
+    finally:
+        tun.transfers.pop(tid, None)
+
+
+async def screenshot(s: Session, monitor: int) -> tuple[bytes, int, int]:
+    return await _fetch_png(s, "screenshot", 64 << 20, "screenshot", monitor=monitor)
+
+
+STALL_SHOT_MAX_BYTES = 16 << 20
+
+
+async def job_report(s: Session, job_id: str, stall_seq: int) -> dict[str, Any]:
+    """The stall report the PC holds for the job (PROTOCOL.md §A job_report)."""
+    res = await _req(s, "job_report", JOB_REQ_TIMEOUT_S, job_id=job_id, stall_seq=stall_seq)
+    if not res.get("ok"):
+        raise _fail(res, "job_report failed")
+    rep = res.get("report")
+    if not isinstance(rep, dict):
+        raise OpError("bad job_report from the PC")
+    return rep
+
+
+async def job_shot(s: Session, job_id: str, stall_seq: int, index: int) -> tuple[bytes, int, int]:
+    """One picture of a stall report: the PNG (≤16 MiB), its width and height."""
+    return await _fetch_png(s, "job_shot", STALL_SHOT_MAX_BYTES, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
+
+
+async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int) -> tuple[int, str]:
+    """file_get: stream the PC file into ``sink``; verifies size and sha256 against the daemon's res."""
+    tun = s.require_active()
+    tid = str(uuid.uuid4())
+    tr = tun.expect_transfer(tid, sink, max_bytes)
+    try:
+        res = await _req(s, "file_get", 60, transfer_id=tid, path=path, max_bytes=max_bytes)
+        if not res.get("ok"):
+            raise _fail(res, "file_get failed")
+        size = int(res.get("size") or 0)
+        if size > max_bytes:
+            raise OpError(f"file is {size} bytes; the transfer limit is {max_bytes}")
+        if size == 0 and not tr.done.done():
+            return 0, hashlib.sha256(b"").hexdigest()
+        try:
+            got, sha = await asyncio.wait_for(asyncio.shield(tr.done), TRANSFER_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            raise OpError("timeout: the file did not arrive") from None
+        except (ValueError, TunnelClosed) as exc:
+            raise OpError(f"transfer failed: {exc}") from None
+        if got != size:
+            raise OpError("size mismatch")
+        if res.get("sha256") and str(res["sha256"]).lower() != sha:
+            raise OpError("sha256 mismatch")
+        return got, sha
+    finally:
+        tun.transfers.pop(tid, None)
+
+
+async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool) -> str:
+    """file_put: send the request, stream CHUNKs (R->D), wait for the res."""
+    tun = s.require_active()
+    tid = str(uuid.uuid4())
+    try:
+        rid, fut = await tun.send_request("file_put", session_id=s.id, transfer_id=tid, path=dest_path, size=size, sha256=sha256, overwrite=overwrite)
+    except TunnelClosed:
+        raise OpError("PC went offline") from None
+    try:
+        offset = 0
+        for data in chunks:
+            if fut.done():
+                break
+            offset += len(data)
+            await tun.send_bytes(frames.encode_chunk(tid, offset - len(data), data, offset >= size))
+            await asyncio.sleep(0)
+        if size == 0 and not fut.done():
+            await tun.send_bytes(frames.encode_chunk(tid, 0, b"", True))
+        try:
+            res = await asyncio.wait_for(fut, TRANSFER_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            raise OpError("timeout: the PC did not confirm the file") from None
+        except TunnelClosed:
+            raise OpError("PC went offline") from None
+    except TunnelClosed:
+        raise OpError("PC went offline") from None
+    finally:
+        tun.drop_request(rid)
+    if not res.get("ok"):
+        raise _fail(res, "file_put failed")
+    return str(res.get("path") or dest_path)
+
+
+class Upload:
+    """Viewer -> PC upload: the viewer sends CHUNK frames after its ``file_put`` message; the relay forwards them one by
+    one (same bytes, validated) and awaits the daemon's res."""
+
+    def __init__(self, s: Session, transfer_id: str, dest_path: str, size: int, rid: str, fut: asyncio.Future) -> None:
+        self.s, self.transfer_id, self.dest_path, self.size = s, transfer_id, dest_path, size
+        self.rid, self.fut = rid, fut
+        self.offset = 0
+        self.finished = False
+
+    @classmethod
+    async def start(cls, s: Session, transfer_id: str, dest_path: str, size: int, sha256: str, overwrite: bool) -> "Upload":
+        tun = s.require_active()
+        try:
+            rid, fut = await tun.send_request("file_put", session_id=s.id, transfer_id=transfer_id, path=dest_path, size=size, sha256=sha256, overwrite=overwrite)
+        except TunnelClosed:
+            raise OpError("PC went offline") from None
+        return cls(s, transfer_id, dest_path, size, rid, fut)
+
+    async def forward(self, raw: bytes, chunk: frames.Chunk) -> bool:
+        """Forward one viewer chunk. Returns True when it was the last one."""
+        if self.finished or self.fut.done():
+            return True
+        if chunk.offset != self.offset or self.offset + len(chunk.data) > self.size:
+            raise OpError("upload chunk out of order or over the declared size")
+        self.offset += len(chunk.data)
+        last = chunk.last or self.offset >= self.size
+        if last and self.offset != self.size:
+            raise OpError("upload ended before the declared size")
+        out = raw if (chunk.last == last) else frames.encode_chunk(chunk.transfer_id, chunk.offset, chunk.data, last)
+        try:
+            await self.s.tunnel.send_bytes(out)
+        except TunnelClosed:
+            raise OpError("PC went offline") from None
+        if last:
+            self.finished = True
+        return last
+
+    async def result(self) -> str:
+        try:
+            res = await asyncio.wait_for(self.fut, TRANSFER_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            raise OpError("timeout: the PC did not confirm the file") from None
+        except TunnelClosed:
+            raise OpError("PC went offline") from None
+        finally:
+            self.s.tunnel.drop_request(self.rid)
+        if not res.get("ok"):
+            raise _fail(res, "file_put failed")
+        return str(res.get("path") or self.dest_path)
+
+    def abort(self) -> None:
+        self.s.tunnel.drop_request(self.rid)
+
+
+async def clip_get(s: Session) -> str:
+    res = await _req(s, "clip_get", OP_TIMEOUT_S)
+    if not res.get("ok"):
+        raise _fail(res, "clip_get failed")
+    return str(res.get("text") or "")
+
+
+async def clip_set(s: Session, text: str) -> None:
+    res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text)
+    if not res.get("ok"):
+        raise _fail(res, "clip_set failed")
+
+
+async def file_list(s: Session, path: str) -> list[dict[str, Any]]:
+    res = await _req(s, "file_list", OP_TIMEOUT_S, path=path)
+    if not res.get("ok"):
+        raise _fail(res, "file_list failed")
+    return [e for e in (res.get("entries") or []) if isinstance(e, dict)]
+
+
+async def send_input(s: Session, events: list[dict[str, Any]]) -> None:
+    tun = s.require_active()
+    if any(e.get("k") == "sas" for e in events) and not tun.logon_screen:  # Ctrl+Alt+Del: only a daemon that knows `sas` gets it
+        raise OpError("unsupported: Ctrl+Alt+Delete needs a newer program on the PC (feature logon_screen)")
+    if any(e.get("k") == "sas" for e in events):
+        s.last_error = None  # a fresh attempt: an older sas_failed must not be read as the answer to this one
+    try:
+        await tun.send_json({"t": "input", "session_id": s.id, "ev": events})
+    except TunnelClosed:
+        raise OpError("PC went offline") from None
+
+
+_KEYS = {"move", "down", "up", "wheel", "key", "text", "sas"}
+_BUTTONS = {"left", "right", "middle"}
+
+
+def sanitize_events(raw: Any) -> list[dict[str, Any]]:
+    """Validate viewer input events (PROTOCOL.md §A). Raises OpError on anything malformed."""
+    if not isinstance(raw, list) or len(raw) > 256:
+        raise OpError("ev must be a list of at most 256 events")
+    out: list[dict[str, Any]] = []
+    for e in raw:
+        if not isinstance(e, dict) or e.get("k") not in _KEYS:
+            raise OpError("bad input event")
+        k = e["k"]
+        if k == "move":
+            out.append({"k": k, "x": _int(e.get("x")), "y": _int(e.get("y"))})
+        elif k in ("down", "up"):
+            if e.get("b") not in _BUTTONS:
+                raise OpError("bad mouse button")
+            out.append({"k": k, "b": e["b"]})
+        elif k == "wheel":
+            out.append({"k": k, "dy": _int(e.get("dy"))})
+        elif k == "sas":
+            out.append({"k": k})
+        elif k == "key":
+            code = e.get("code")
+            if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{1,24}", code) or not isinstance(e.get("down"), bool):
+                raise OpError("bad key event")
+            out.append({"k": k, "code": code, "down": e["down"]})
+        else:
+            text = e.get("s")
+            if not isinstance(text, str) or len(text) > 4096:
+                raise OpError("bad text event")
+            out.append({"k": k, "s": text})
+    return out
+
+
+def _int(v: Any) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or abs(v) > 1_000_000:
+        raise OpError("bad coordinate")
+    return int(v)

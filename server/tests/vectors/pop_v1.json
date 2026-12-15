@@ -1,0 +1,20 @@
+{
+  "doc": "PoP v1: sig = ed25519(seed) over 'abt-support-pop-v1:' || nonce || utf8(pc_id) || 0x0A || utf8(project_num)",
+  "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "pubkey_b64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+  "nonce_b64": "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM=",
+  "cases": [
+    {
+      "pc_id": "pc_abcdefghijklmnopqrstuvwxyz",
+      "project_num": "1901",
+      "message_hex": "6162742d737570706f72742d706f702d76313a6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828370635f6162636465666768696a6b6c6d6e6f707172737475767778797a0a31393031",
+      "sig_b64": "89dj+ZZ1GVP/O2TOMy9iTdxJXv22GBbT9Z0EnOB5EMSnAYKt0tULdzt+pmo/wAgpav57JOyAs5fQCR9+wuf2BQ=="
+    },
+    {
+      "pc_id": "pc_234567abcdefghijklmnopqrst",
+      "project_num": "0",
+      "message_hex": "6162742d737570706f72742d706f702d76313a6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828370635f3233343536376162636465666768696a6b6c6d6e6f70717273740a30",
+      "sig_b64": "e+e2Uhadrtfo2LNDb9AokZOU06qrL6nHHr4ocBsY+aehoSkTipV0nd4buv9A9QtcAVGcc1wcpmR4j+oWUiDKBg=="
+    }
+  ]
+}

@@ -136,6 +136,7 @@ class FakeDaemon:
         self.job_shot_fail: str | None = None
         self.exec_result: dict = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
         self.desktop = "C:\\Users\\alice\\Desktop"
+        self.desktop_result: dict | None = None
         self.frames_sent = 0
         self.stream_enabled = True
         self.stream_allowed = True
@@ -318,7 +319,12 @@ class FakeDaemon:
             self.inputs.extend(m["ev"])
         elif t == "exec":
             self.last_exec = m
-            await self._res(m, **self.exec_result) if not (m["run_as"] == "user" and "Desktop" in m["command"]) else await self._res(m, exit_code=0, stdout=self.desktop + "\r\n", stderr="", truncated=False, duration_ms=3)
+            if not (m["run_as"] == "user" and "Desktop" in m["command"]):
+                await self._res(m, **self.exec_result)
+            elif self.desktop_result is not None:  # a test's own answer to the Desktop lookup
+                await self._res(m, **self.desktop_result)
+            else:
+                await self._res(m, exit_code=0, stdout=self.desktop + "\r\n", stderr="", truncated=False, duration_ms=3)
         elif t in ("job_start", "job_status", "job_output", "job_kill", "job_release", "job_report", "job_shot"):
             self.job_requests.append(m)
             await getattr(self, "_" + t)(m)

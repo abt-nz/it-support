@@ -218,6 +218,142 @@ def test_viewer_file_upload_default_desktop_and_dest_dir(env):
     run(go())
 
 
+async def put(d, v, name, dest=None):
+    """One viewer upload of b"abc": ("done", path) after the file arrived, or ("error", reason) when the relay refused file_put."""
+    tid, errors = str(uuid.uuid4()), len(v.of("error"))
+    msg = {"t": "file_put", "transfer_id": tid, "name": name, "size": 3, "sha256": hashlib.sha256(b"abc").hexdigest()}
+    if dest:
+        msg["dest_dir"] = dest
+    await v.send(msg)
+    await v.wait(lambda: tid in d.uploads or len(v.of("error")) > errors)
+    if tid not in d.uploads:
+        assert v.of("error")[-1]["ref"] == "file_put"
+        return "error", v.of("error")[-1]["reason"]
+    await v.ws.send(frames.encode_chunk(tid, 0, b"abc", True))
+    await v.wait(lambda: any(m.get("transfer_id") == tid for m in v.of("file_done")))
+    done = [m for m in v.of("file_done") if m["transfer_id"] == tid][0]
+    assert done["ok"] is True, done
+    return "done", done["path"]
+
+
+def execs(d):
+    return [m for m in d.received if m["t"] == "exec"]
+
+
+def desktop_answer(stdout="", stderr="", exit_code=0):
+    return {"exit_code": exit_code, "stdout": stdout, "stderr": stderr, "truncated": False, "duration_ms": 3}
+
+
+def test_viewer_desktop_lookup_command(env):
+    async def go():
+        d, pc_id, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        assert await put(d, v, "a.bin") == ("done", "C:\\Users\\alice\\Desktop\\a.bin")
+        assert await put(d, v, "b.bin") == ("done", "C:\\Users\\alice\\Desktop\\b.bin")
+        assert len(execs(d)) == 1  # resolved once per session
+        m = execs(d)[0]
+        assert m["shell"] == "powershell" and m["run_as"] == "user" and m["max_output"] == 262144
+        cmd = m["command"]
+        assert cmd.index("try") < cmd.index("[Environment]::GetFolderPath('Desktop')") < cmd.index("catch")
+        fallback = cmd[cmd.index("catch"):]
+        assert "Get-ItemProperty" in fallback
+        assert "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders" in fallback
+        assert "Desktop" in fallback
+        assert "[" not in fallback and "::" not in fallback  # no .NET call and no cast: Constrained Language Mode blocks them
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_viewer_desktop_lookup_keeps_the_agent_error_and_retries(env):
+    async def go():
+        d, pc_id, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        for n, error in enumerate(("no_user: nobody is logged on", "exec_failed: the shell did not start"), 1):
+            d.desktop_result = {"ok": False, "error": error}
+            assert await put(d, v, "a.bin") == ("error", error)
+            assert len(execs(d)) == n  # a failure is not cached, and there is no second attempt with another shell
+        assert not any(m["t"] == "file_put" for m in d.received)
+        d.desktop_result = None
+        assert await put(d, v, "a.bin") == ("done", "C:\\Users\\alice\\Desktop\\a.bin")
+        assert len(execs(d)) == 3
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+_SECRET = "PCOUTPUT7f3a"
+_CLM_ID = "MethodInvocationNotSupportedInConstrainedLanguage"
+_CLM_ERR = f"{_SECRET}\r\n    + FullyQualifiedErrorId : {_CLM_ID}\r\n"
+_CLM_CLIXML = ('#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">'
+               f'{_SECRET}_x000D__x000A_</S><S S="Error">    + FullyQualifiedErrorId : {_CLM_ID[:41]}_x000D__x000A_</S><S S="Error">'
+               f'{_CLM_ID[41:]}_x000D__x000A_</S></Objs>')
+
+
+@pytest.mark.parametrize("answer, restricted", [
+    (desktop_answer(""), False),
+    (desktop_answer("  \r\n"), False),
+    (desktop_answer(f"C:\\{_SECRET}\r\nC:\\{_SECRET}\\Desktop\r\n"), False),
+    (desktop_answer("C:\\" + _SECRET + "a" * (1022 - len(_SECRET)) + "\r\n"), False),  # 1025 characters
+    (desktop_answer(f"C:\\{_SECRET}\\Desktop\r\n", f"{_SECRET} failed", exit_code=1), False),
+    (desktop_answer(f"{_SECRET}\\Desktop\r\n"), False),
+    (desktop_answer(f"\\{_SECRET}\\Desktop\r\n"), False),
+    (desktop_answer(f"C:{_SECRET}\r\n"), False),
+    (desktop_answer(f"\\\\{_SECRET}\r\n"), False),  # a server without a share
+    (desktop_answer(f"%USERPROFILE%\\{_SECRET}\r\n"), False),
+    (desktop_answer("", _CLM_ERR, exit_code=1), True),
+    (desktop_answer("", _CLM_ERR), True),
+    (desktop_answer("", _CLM_CLIXML, exit_code=1), True),
+    (desktop_answer("", _SECRET + "x" * 8000 + "\r\n" + _CLM_ERR, exit_code=1), True),
+], ids=["empty", "blank", "two-lines", "too-long", "nonzero-exit", "relative", "no-drive", "drive-relative", "no-share", "unexpanded",
+        "clm", "clm-exit-0", "clm-clixml", "clm-far-into-stderr"])
+def test_viewer_desktop_unknown(env, answer, restricted):
+    async def go():
+        d, pc_id, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        d.desktop_result = answer
+        kind, reason = await put(d, v, "a.bin")
+        assert kind == "error" and reason.startswith("desktop_unknown: "), reason
+        assert "Desktop" in reason and "destination folder" in reason.lower()
+        assert ("Constrained Language Mode" in reason) is restricted
+        assert _SECRET not in reason and "NotSupportedIn" not in reason and "USERPROFILE" not in reason
+        assert len(execs(d)) == 1 and not any(m["t"] == "file_put" for m in d.received)
+        d.desktop_result = None  # nothing was cached: the next upload asks again
+        assert await put(d, v, "a.bin") == ("done", "C:\\Users\\alice\\Desktop\\a.bin")
+        assert len(execs(d)) == 2
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_viewer_desktop_on_a_network_share(env):
+    async def go():
+        d, pc_id, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        d.desktop = "\\\\fileserver\\profiles\\alice\\Desktop"
+        assert await put(d, v, "a.bin") == ("done", "\\\\fileserver\\profiles\\alice\\Desktop\\a.bin")
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_viewer_upload_with_dest_dir_does_not_ask_for_the_desktop(env):
+    async def go():
+        d, pc_id, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        d.desktop_result = {"ok": False, "error": "no_user: nobody is logged on"}
+        assert await put(d, v, "a.bin", "D:\\in") == ("done", "D:\\in\\a.bin")
+        assert not execs(d)
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
 def test_viewer_upload_validation(env):
     async def go():
         d, pc_id, data = await open_session(env)

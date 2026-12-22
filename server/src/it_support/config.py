@@ -187,6 +187,9 @@ class Settings:
     dead_after_s: float = 60.0
     hello_timeout_s: float = 15.0
     proof_timeout_s: float = 5.0
+    # Refuse every session, join and logon-screen session on an installed PC that the PC user did not allow (mode=no_prompt -> consent_required).
+    # A quick-support PC is exempt: its user started the program.
+    require_consent: bool = False
     consent_timeout_s: float = 60.0
     # Must exceed the daemon's worst case for session_start: helper hello 10 s + consent + grace 5 s + indicator 10 s
     # = consent + 25 s. from_env derives it as consent_timeout_s + 30 s and refuses an override <= consent + 20 s.

@@ -495,6 +495,7 @@ def test_restart_with_a_retry_that_is_due_sends_it_at_startup(env_factory, tmp_p
         a = await cmsg(d, "m1")
         rid = a["request_id"]
         await until(lambda: is_parked(env1, rid))
+        await env1.stop_bot_worker()
         r = row(env1, rid, 1)
         now = time.time()
         store(env1).update_delivery(rid, 1, "retrying", now, bot_next_at=now + 1.0)  # due about one second from now

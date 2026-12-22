@@ -467,6 +467,7 @@ def test_agents_are_told_of_parked_messages_of_closed_requests(renv, monkeypatch
         d, _ = await rdaemon(env)
         ra = await _closed_request_with_message_accepted_in_bot_mode(env, d, sid_n(1))
         await until(lambda: states(env, ra) == ["sent", "sent"])
+        await env.stop_bot_worker()
         now = time.time()
         st.update_delivery(ra, 2, "queued", now)
         rows, dropped = st.pending_to_hold(now)
@@ -1290,6 +1291,7 @@ def test_pending_to_hold_bumps_the_request_cursor_only_when_the_agents_have_some
         d, _ = await rdaemon(env)
         ra = await _closed_request_with_message_accepted_in_bot_mode(env, d, sid_n(1))
         await until(lambda: states(env, ra) == ["sent", "sent"])
+        await env.stop_bot_worker()
         now = time.time()
         c0 = st.cursor()
         assert st.pending_to_hold(now) == ([], 0) and st.cursor() == c0  # nothing waits: no bump

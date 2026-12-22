@@ -1176,3 +1176,71 @@ def test_ui_error_click_falls_back_to_the_window_when_the_control_has_none(env):
         assert '"click": {"x": 140, "y": 212, "monitor"' in r["text"]
         await d.close()
     run(go())
+
+
+# Constrained Language Mode: the daemon's wrapper fails before the script starts, so there is no marker, only a CLIXML error on stderr
+CLM_STDERR = ('#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">'
+              '<S S="Error">\ufffd\ufffd\ufffd \ufffd\ufffd_x000D__x000A_</S><S S="Error">    + FullyQualifiedErrorId : MethodInvocationNotSupportedInCons_x000D__x000A_</S>'
+              '<S S="Error">trainedLanguage_x000D__x000A_</S></Objs>')
+CLM_EXEC = {"exit_code": 1, "stdout": "", "stderr": CLM_STDERR, "truncated": False, "duration_ms": 50}
+UI_CALLS = [("support_ui_find", {"window": "Setup"}), ("support_ui_act", {"window": "Setup", "name": "Install", "action": "invoke"})]
+
+
+@pytest.mark.parametrize("exit_code", [1, 0])
+@pytest.mark.parametrize("tool,args", UI_CALLS, ids=["find", "act"])
+def test_ui_constrained_language_stderr_is_uia_unavailable(env, tool, args, exit_code):
+    async def go():
+        d, pc_id, sid = await session(env)
+        d.exec_result = dict(CLM_EXEC, exit_code=exit_code)
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert r["isError"] and "uia_unavailable" in r["text"] and "support_find_text" in r["text"], r["text"]
+        assert "uia_failed" not in r["text"] and "CLIXML" not in r["text"] and "\ufffd" not in r["text"]
+        j = env.journal()
+        assert "error=uia_unavailable" in j and f"exit_code={exit_code}" in j
+        # the same answer as when the script itself reports the language mode
+        d.exec_result = _uia_out({"ok": False, "error": "uia_unavailable", "detail": "language mode ConstrainedLanguage"})
+        own = await env.tool(tool, {"session_id": sid, **args})
+        assert own["isError"] and own["text"] == r["text"]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool,args", UI_CALLS, ids=["find", "act"])
+def test_ui_timeout_and_script_answers_win_over_constrained_language_stderr(env, tool, args):
+    async def go():
+        d, pc_id, sid = await session(env)
+        d.exec_result = dict(CLM_EXEC, exit_code=None, timed_out=True)
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert r["isError"] and "timeout" in r["text"] and "uia_unavailable" not in r["text"], r["text"]
+        d.exec_result = dict(_uia_out({"ok": False, "error": "element_not_found"}), stderr=CLM_STDERR)
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert r["isError"] and "element_not_found" in r["text"] and "uia_unavailable" not in r["text"], r["text"]
+        ok = {"ok": True, "window": {"title": "Setup", "process": "setup.exe", "pid": 7, "rect": R}, "elements": [UIA_EL]} if tool == "support_ui_find" else {"ok": True, "done": True, "action": "invoke", "element": UIA_EL}
+        d.exec_result = dict(_uia_out(ok), stderr=CLM_STDERR)
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert not r["isError"], r["text"]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool,args", UI_CALLS, ids=["find", "act"])
+def test_ui_bad_json_after_the_marker_with_constrained_language_stderr_stays_uia_failed(env, tool, args):
+    async def go():
+        d, pc_id, sid = await session(env)
+        d.exec_result = dict(CLM_EXEC, stdout="@@UIA@@{broken\n")
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert r["isError"] and "uia_failed" in r["text"] and "uia_unavailable" not in r["text"], r["text"]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool,args", UI_CALLS, ids=["find", "act"])
+def test_ui_other_wrapper_failure_stays_uia_failed_with_the_stderr_head(env, tool, args):
+    async def go():
+        d, pc_id, sid = await session(env)
+        d.exec_result = dict(CLM_EXEC, stderr="The term frobnicate is not recognized")
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert r["isError"] and "uia_failed" in r["text"] and "The term frobnicate is not recognized" in r["text"], r["text"]
+        assert "uia_unavailable" not in r["text"]
+        await d.close()
+    run(go())

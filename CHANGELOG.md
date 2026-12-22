@@ -1,0 +1,21 @@
+# Changelog
+
+Changes that users of it-support can see. Versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.1.0]
+
+First release.
+
+- **Relay.** A self-hosted MCP server through which an AI agent views the screen of a Windows PC, runs commands, clicks,
+  types and moves files. It has a web viewer and builds the MSI installer for your PCs.
+- **Consent and visibility.** By default the PC user must click "Allow" before a session starts. Every session shows an
+  indicator with an Abort button.
+- **Journal and recording.** Every action is journaled before it is performed, and every session is recorded as video.
+- **Operators.** Bearer tokens, or OAuth for claude.ai and Claude Desktop.
+- **Signed updates.** The daemon installs a new build only when it is signed with your release key.
+- **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).
+- **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
+  [releases](https://abt.nz/it-support/en/docs/releases/).
+
+Start with [getting started](https://abt.nz/it-support/en/docs/getting-started/) and
+[deploy](https://abt.nz/it-support/en/docs/deploy/).

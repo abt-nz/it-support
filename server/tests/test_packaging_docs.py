@@ -24,6 +24,8 @@ PUBLIC_DOCS = ["README.md", "PROTOCOL.md", "CLAUDE.md", "server/README.md", "dae
 ALLOWED = ("abt-support-pop-v1", "ABTQK1", "github.com/abt-nz/it-support", "InstallKey",
            # the public documentation site
            "abt.nz/it-support",
+           # the server's name in the MCP Registry
+           "io.github.abt-nz/it-support",
            # the public page of sessions
            "abt.nz/sessions/en/",
            # gateway identity wire constants (the "Gateway identity" section of the operators-and-tokens page)

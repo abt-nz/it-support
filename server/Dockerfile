@@ -34,6 +34,11 @@ VOLUME ["/var/lib/it-support/data", "/var/lib/it-support/storage", "/var/lib/it-
 
 EXPOSE 8130
 
+# The MCP Registry accepts this image for the server named here (the `name` in server.json); ghcr.io links the package
+# to the repository named in the source label.
+LABEL io.modelcontextprotocol.server.name="io.github.abt-nz/it-support"
+LABEL org.opencontainers.image.source="https://github.com/abt-nz/it-support"
+
 # Build provenance stamp. TAIL placement is a cache invariant, not style: an ARG invalidates every layer below it.
 # The `unknown` default is deliberate.
 ARG GIT_SHA=unknown

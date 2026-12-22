@@ -30,9 +30,13 @@ import (
 //     by psWrap's try without any preference. An explicit -ErrorAction on a
 //     cmdlet still wins; a command's own $ErrorActionPreference no longer
 //     changes what the guard sees for cmdlets.
+//   - in Constrained Language Mode the default is set by index, into the
+//     dictionary the session already has: assigning a hashtable to the
+//     variable converts it to DefaultParameterDictionary, not a core type,
+//     which that mode refuses (the script would go on without Stop).
 //   - $global:LASTEXITCODE=$null / $global:supLastOk=$true: a value left from
 //     before the command is never reported.
-const psPrelude = "$supClm=\"$($ExecutionContext.SessionState.LanguageMode)\" -eq 'ConstrainedLanguage';if(-not $supClm){[Console]::OutputEncoding=[System.Text.Encoding]::UTF8};$ProgressPreference='SilentlyContinue';$PSDefaultParameterValues=@{'*:ErrorAction'='Stop'};$global:LASTEXITCODE=$null;$global:supLastOk=$true;"
+const psPrelude = "$supClm=\"$($ExecutionContext.SessionState.LanguageMode)\" -eq 'ConstrainedLanguage';if(-not $supClm){[Console]::OutputEncoding=[System.Text.Encoding]::UTF8};$ProgressPreference='SilentlyContinue';if(-not $supClm){$PSDefaultParameterValues=@{'*:ErrorAction'='Stop'}}else{$PSDefaultParameterValues['*:ErrorAction']='Stop'};$global:LASTEXITCODE=$null;$global:supLastOk=$true;"
 
 // psCLM ends line 1 of the wrapper: the branch for Constrained Language Mode
 // (AppLocker, App Control, __PSLockdownPolicy), which blocks

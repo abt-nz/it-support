@@ -184,6 +184,22 @@ func TestPwshUIAHelperReportsUnavailableInCLM(t *testing.T) {
 	}
 }
 
+// canonUIA sorts the keys of the helper's JSON line: uia.ps1 builds plain
+// hashtables, which pwsh serializes in an order that differs between processes.
+func canonUIA(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if j, ok := strings.CutPrefix(l, "@@UIA@@"); ok {
+			var v any
+			if json.Unmarshal([]byte(j), &v) == nil {
+				b, _ := json.Marshal(v)
+				lines[i] = "@@UIA@@" + string(b)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Outside CLM the new wrapper does exactly what the old one did.
 func TestPwshFullModeMatchesTheOldWrapper(t *testing.T) {
 	pwsh := pwshPath(t)
@@ -210,6 +226,7 @@ func TestPwshFullModeMatchesTheOldWrapper(t *testing.T) {
 			t.Parallel()
 			was := runScript(t, pwsh, frozenPSWrap(c.cmd))
 			now := runScript(t, pwsh, psWrap(c.cmd))
+			was.stdout, now.stdout = canonUIA(was.stdout), canonUIA(now.stdout)
 			if now != was {
 				t.Errorf("new %+q\nold %+q", now, was)
 			}

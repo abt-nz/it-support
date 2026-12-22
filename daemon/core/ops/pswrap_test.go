@@ -242,6 +242,9 @@ const clmPre = "$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage
 const (
 	specCLMDetect = `$supClm="$($ExecutionContext.SessionState.LanguageMode)" -eq 'ConstrainedLanguage';`
 	specUTF8      = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8"
+	specStop      = "$PSDefaultParameterValues=@{'*:ErrorAction'='Stop'}"
+	// Constrained Language Mode refuses the assignment, not the index
+	specGuardedStop = "if(-not $supClm){" + specStop + "}else{$PSDefaultParameterValues['*:ErrorAction']='Stop'};"
 )
 
 var specCLMBranch = regexp.MustCompile("^" +
@@ -292,7 +295,11 @@ func TestPSWrapLine1WithoutCLMPartsIsTheOldPrelude(t *testing.T) {
 		if !strings.HasPrefix(rest, guarded) {
 			t.Fatalf("the UTF-8 setting is not guarded by the mode check: %q", rest)
 		}
-		if got := specUTF8 + ";" + strings.TrimPrefix(rest, guarded); got != frozenPrelude {
+		if !strings.Contains(rest, specGuardedStop) {
+			t.Fatalf("the Stop default is not set the specified way: %q", rest)
+		}
+		got := specUTF8 + ";" + strings.TrimPrefix(rest, guarded)
+		if got = strings.Replace(got, specGuardedStop, specStop+";", 1); got != frozenPrelude {
 			t.Errorf("line 1 without the CLM parts = %q, want %q", got, frozenPrelude)
 		}
 	}

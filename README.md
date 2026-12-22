@@ -1,5 +1,7 @@
 # it-support
 
+[![it-support MCP server](https://glama.ai/mcp/servers/abt-nz/it-support/badges/score.svg)](https://glama.ai/mcp/servers/abt-nz/it-support)
+
 Remote support for Windows PCs, driven by AI agents over [MCP](https://modelcontextprotocol.io). A support engineer
 asks Claude (or any MCP client) to look at a PC, run a command, click, type, move a file; the agent does it through
 this relay, with the PC user's consent, in plain sight, and with every session journaled and recorded.

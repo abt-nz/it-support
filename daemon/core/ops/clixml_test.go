@@ -30,6 +30,15 @@ func progressElem(body string) string {
 		`<MS><I64 N="SourceId">1</I64><PR N="Record"><AV>` + body + `</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj>`
 }
 
+// informationElem is the record that Write-Host leaves on stderr.
+func informationElem(text string) string {
+	return `<Obj S="information" RefId="0"><TN RefId="0"><T>System.Management.Automation.InformationRecord</T><T>System.Object</T></TN>` +
+		`<ToString>` + text + `</ToString><Props><Obj N="MessageData" RefId="1"><TN RefId="1"><T>System.Management.Automation.HostInformationMessage</T><T>System.Object</T></TN>` +
+		`<ToString>` + text + `</ToString><Props><S N="Message">` + text + `</S><B N="NoNewLine">false</B></Props></Obj>` +
+		`<S N="Source">Write-Host</S><Obj N="Tags" RefId="2"><TN RefId="2"><T>System.Collections.ObjectModel.Collection</T><T>System.Object</T></TN>` +
+		`<LST><S>PSHOST</S></LST></Obj></Props></Obj>`
+}
+
 func checkCLIXML(t *testing.T, name, in, want string) {
 	t.Helper()
 	for _, chunks := range chunkings([]byte(in)) {
@@ -51,6 +60,7 @@ func TestCLIXMLToText(t *testing.T) {
 			"WARNING: careful\nVERBOSE: looking\nDEBUG: value\n"},
 		{"progress dropped", xmlOpen + progressElem("Preparing modules.") + errElem("e") + progressElem("x") + xmlClose, "e"},
 		{"nested progress dropped", xmlOpen + nested + errElem("e") + xmlClose, "e"},
+		{"information dropped", "#< CLIXML\r\n" + xmlOpen + informationElem("hi") + errElem("e") + informationElem("bye") + xmlClose, "e"},
 		{"entities", xmlOpen + errElem(`&lt;a&gt; &amp; &quot;q&quot; &apos;s&apos; &amp;lt;`) + xmlClose, `<a> & "q" 's' &lt;`},
 		{"escapes", xmlOpen + errElem(`a_x005F_x000D_ b_x005F_c _xD83D__xDE00_ _x0416__x0009_| a_b`) + xmlClose, "a_x000D_ b_c 😀 Ж\t| a_b"},
 		{"warning escapes", xmlOpen + `<S S="warning">&lt;w&gt;_x0416_</S>` + xmlClose, "WARNING: <w>Ж\n"},

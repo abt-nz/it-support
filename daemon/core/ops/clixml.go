@@ -62,7 +62,7 @@ func (c *clixmlText) token(b []byte, out *[]byte) int {
 			return 0
 		}
 	}
-	const objs, str, progress, end = "<Objs ", `<S S="`, `<Obj S="progress"`, "</Objs>"
+	const objs, str, obj, end = "<Objs ", `<S S="`, `<Obj S="`, "</Objs>"
 	switch {
 	case hasPrefix(b, objs):
 		gt := bytes.IndexByte(b, '>')
@@ -82,9 +82,11 @@ func (c *clixmlText) token(b []byte, out *[]byte) int {
 		return len(end)
 	case hasPrefix(b, str):
 		return clixmlString(b, len(str), out)
-	case hasPrefix(b, progress):
+	// An object of a stream (progress, information) is dropped: what the user
+	// is meant to see of it, Write-Host's text included, is on stdout.
+	case hasPrefix(b, obj):
 		return clixmlElementEnd(b)
-	case cutOff(b, end), cutOff(b, str), cutOff(b, progress):
+	case cutOff(b, end), cutOff(b, str), cutOff(b, obj):
 		return 0
 	}
 	*out = append(*out, b[0])

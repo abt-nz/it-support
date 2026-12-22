@@ -129,7 +129,8 @@ runs another helper program for integration tests.
   plain text (`core/ops/clmout.go`, `clixml.go`), before output is counted, capped or paged. Without
   the mark no byte is changed. Limits there: a program that always writes UTF-8 shows wrong non-ASCII
   characters, a character outside the OEM page becomes `?`, and `stderr` read before the mark would
-  stay as it came. `shell=cmd` is not wrapped.
+  stay as it came. `shell=cmd` is not wrapped. Not verified on Windows PowerShell 5.1, see
+  `docs/ci.md`.
 
 `clip_get` answers `too_large` for clipboard text over 1 MiB, the same limit as `clip_set`.
 

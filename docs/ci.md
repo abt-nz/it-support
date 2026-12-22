@@ -91,7 +91,7 @@ Before a release that touches the wrapper or the output decoding, on a PC with t
 
 1. `$ExecutionContext.SessionState.LanguageMode` prints `ConstrainedLanguage`, and no mark is visible.
 2. `Get-Item C:\nope; 'after'`: exit code 1, a readable localised `stderr`, no `CLIXML`, no `after`.
-3. `exit 7`; `cmd /c exit 3`; `if ( {`; `[Console]::Beep()`.
+3. `exit 7`; `cmd /c exit 3`; `if ( {`; `[Console]::Beep()`; `Write-Host hi` (`hi` in `stdout`, nothing in `stderr`).
 4. `Get-Service | Select -First 3` and `ipconfig`: readable non-ASCII text. The same as a background job, read while it
    runs.
 5. `support_ui_find`: `uia_unavailable`, with the new daemon and with an old one.

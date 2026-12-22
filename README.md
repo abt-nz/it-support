@@ -126,6 +126,8 @@ cd daemon && go test ./... && GOOS=windows go build ./...        # daemon
 npm ci && tools/ci/viewer-tests.sh                              # viewer (jsdom from the root package.json)
 ```
 
+it-support is developed with [sessions](https://abt.nz/sessions/en/), a shared memory and task list for AI agents.
+
 ## License
 
 it-support is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`).

@@ -348,7 +348,7 @@ def test_clm_blocked_id_split_by_the_host(cut):
 
 def test_clm_blocked_clixml_garbage_and_id_far_into_stderr():
     # the default error view prefixes the whole script text, so the id can lie tens of KB in
-    err = _CLIXML + "\ufffd\ufffd\ufffd \ufffd\ufffd_x000D__x000A_</S><S S=\"Error\">" * 700
+    err = _CLIXML + "\ufffd\ufffd\ufffd \ufffd\ufffd_x000D__x000A_</S><S S=\"Error\">" * 900
     assert len(err) > 30000
     assert uia.clm_blocked("", err + CLM_IDS[1] + "_x000D__x000A_</S></Objs>") is True
 

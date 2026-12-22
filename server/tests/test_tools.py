@@ -1200,7 +1200,9 @@ def test_ui_constrained_language_stderr_is_uia_unavailable(env, tool, args, exit
         # the same answer as when the script itself reports the language mode
         d.exec_result = _uia_out({"ok": False, "error": "uia_unavailable", "detail": "language mode ConstrainedLanguage"})
         own = await env.tool(tool, {"session_id": sid, **args})
-        assert own["isError"] and own["text"] == r["text"]
+        # each call wraps `detail` with its own random marker id
+        mine, theirs = (re.sub(r'id=\\"[0-9a-f]+\\"', "id", x["text"]) for x in (r, own))
+        assert own["isError"] and mine == theirs
         await d.close()
     run(go())
 

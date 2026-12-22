@@ -10,7 +10,7 @@ import re
 import uuid
 from typing import Any, Callable, Iterable
 
-from . import frames
+from . import frames, uia
 from .sessions import Session
 from .tunnel import TunnelClosed
 
@@ -88,14 +88,25 @@ async def job_release(s: Session, job_id: str) -> None:
     await _req(s, "job_release", JOB_REQ_TIMEOUT_S, job_id=job_id)
 
 
+# GetFolderPath is a .NET call that Constrained Language Mode blocks: the catch reads the registry with a cmdlet only (no .NET, no cast);
+# Get-ItemProperty expands REG_EXPAND_SZ.
+DESKTOP_CMD = ("try { [Environment]::GetFolderPath('Desktop') } catch { (Get-ItemProperty -LiteralPath "
+               "'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders').Desktop }")
+WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|\\\\[^\\\r\n]+\\[^\\\r\n]+)[^\r\n]*")  # one line: X:\... or \\server\share...
+
+
 async def resolve_desktop(s: Session) -> str:
     if s.desktop_dir:
         return s.desktop_dir
     s.log("EXEC", "internal: resolve the logged-on user's Desktop folder")
-    res = await _req(s, "exec", 30, shell="powershell", command="[Environment]::GetFolderPath('Desktop')", run_as="user", timeout_s=15, max_output=4096)
+    # An older agent prints the whole wrapper script on stderr before the CLM error id: a small max_output would cut the id off.
+    res = await _req(s, "exec", 30, shell="powershell", command=DESKTOP_CMD, run_as="user", timeout_s=15, max_output=uia.CLM_SCAN_MAX)
+    if not res.get("ok"):
+        raise _fail(res, "exec failed")
     out = str(res.get("stdout") or "").strip()
-    if not res.get("ok") or not out or "\n" in out or len(out) > 1024:
-        raise OpError("no_user: cannot find the logged-on user's Desktop; pass dest_dir")
+    if res.get("exit_code") or len(out) > 1024 or not WIN_PATH_RE.fullmatch(out):
+        why = " (PowerShell on the PC is restricted: Constrained Language Mode)" if uia.clm_blocked(res.get("stdout"), res.get("stderr")) else ""
+        raise OpError(f"desktop_unknown: the user's Desktop folder could not be found{why}; give a destination folder (dest_dir)")
     s.desktop_dir = out
     return out
 

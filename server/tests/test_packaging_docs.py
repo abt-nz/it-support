@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PUBLIC_DOCS = ["README.md", "PROTOCOL.md", "CLAUDE.md", "server/README.md", "daemon/README.md",
                "deploy/docker-compose.yml", "deploy/Caddyfile.example", "deploy/.env.example", "deploy/config.example.toml", "server/Dockerfile"]
 # Wire constants and the module path are not internal references (PROTOCOL.md fixes them).
-ALLOWED = ("abt-support-pop-v1", "ABTQK1", "github.com/abt-nz/it-support", "InstallKey",
+ALLOWED = (# the Glama listing of the server (README badge)
+           "glama.ai/mcp/servers/abt-nz/it-support",
+           "abt-support-pop-v1", "ABTQK1", "github.com/abt-nz/it-support", "InstallKey",
            # the public documentation site
            "abt.nz/it-support",
            # the public page of sessions

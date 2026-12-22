@@ -4,7 +4,11 @@
 package ops
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -183,6 +187,184 @@ func TestPSArgsFitCommandLineLimit(t *testing.T) {
 		line := len(app) + 1 + len(strings.Join(psArgs(c), " "))
 		if line > 32767 {
 			t.Errorf("%s: 8000-char command gives a %d-char command line (limit 32767)", name, line)
+		}
+	}
+}
+
+// frozenPrelude, frozenPSWrap and frozenPSQuote are the wrapper as it was
+// before the Constrained Language Mode branch. Full mode must stay what it was:
+// never edit them to follow pswrap.go.
+const frozenPrelude = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$ProgressPreference='SilentlyContinue';$PSDefaultParameterValues=@{'*:ErrorAction'='Stop'};$global:LASTEXITCODE=$null;$global:supLastOk=$true;"
+
+func frozenPSWrap(command string) string {
+	return frozenPrelude + "\n" +
+		"try{\n" +
+		"$supBlock=[scriptblock]::Create('" + frozenPSQuote(command) + "\n;$global:supLastOk=$?');\n" +
+		"& $supBlock\n" +
+		"}catch{\n" +
+		"$supMsg=($_|Out-String -Width 4096).TrimEnd();\n" +
+		"if($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage'){[Console]::Error.WriteLine($supMsg)}else{Write-Error $supMsg -ErrorAction Continue};\n" +
+		"exit 1\n" +
+		"}\n" +
+		"if(-not $global:supLastOk -and $LASTEXITCODE){exit $LASTEXITCODE}\n" +
+		"exit 0"
+}
+
+func frozenPSQuote(s string) string {
+	return strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201A", "\u201A\u201A", "\u201B", "\u201B\u201B").Replace(s)
+}
+
+var wrapShapes = []string{
+	"",
+	"X",
+	`$u='https://x'; Write-Output "v=$u"`,
+	"Get-Date\r\nWrite-Output 'a'\n'@\n\"@",
+	"Write-Output \u2018smart\u2019 \u201Equotes\u201B ü 日本語 😀",
+	"Write-Output \u201Ax\u201A '' ''' \u2018\u2018",
+	"try { Get-Item nope } catch { 'handled' }",
+	"return 5",
+	"'",
+	"x '",
+	"\n\n\n",
+	"a\n\n\nb\n\n",
+	"日本語のコマンド",
+	"😀😀😀",
+	"x # trailing comment",
+	"[scriptblock]::Create(1);\n& $supBlock",
+	strings.Repeat("'ж😀\n", 700),
+	strings.Repeat("a", 8000),
+}
+
+// clmPre is how the tests put a session into Constrained Language Mode.
+const clmPre = "$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage';"
+
+// The Constrained Language Mode parts of line 1, as specified.
+const (
+	specCLMDetect = `$supClm="$($ExecutionContext.SessionState.LanguageMode)" -eq 'ConstrainedLanguage';`
+	specUTF8      = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8"
+)
+
+var specCLMBranch = regexp.MustCompile("^" +
+	regexp.QuoteMeta("if($supClm){'") + "(\x1esup-clm [0-9a-f]{16})" +
+	regexp.QuoteMeta("';Start-Sleep -Milliseconds 100;$supSrc=$MyInvocation.MyCommand.Definition;try{&{Invoke-Expression (Invoke-Expression $supSrc.Substring(") +
+	`(\d{4})` + regexp.QuoteMeta(",$supSrc.Length-") + `(\d{4})` +
+	regexp.QuoteMeta(")) -ErrorAction Continue}}catch{throw};if(-not $global:supLastOk -and $LASTEXITCODE){exit $LASTEXITCODE};exit 0}") +
+	"$")
+
+// clmParts splits line 1 into the prelude and the CLM branch that ends it and
+// returns the branch's mark and two offsets.
+func clmParts(t *testing.T, script string) (prelude, mark string, first, second int) {
+	t.Helper()
+	line, _, ok := strings.Cut(script, "\n")
+	i := strings.Index(line, "if($supClm){")
+	if !ok || i < 0 {
+		t.Fatalf("no CLM branch on line 1: %q", line)
+	}
+	m := specCLMBranch.FindStringSubmatch(line[i:])
+	if m == nil {
+		t.Fatalf("CLM branch differs from the specified one: %q", line[i:])
+	}
+	first, _ = strconv.Atoi(m[2])
+	second, _ = strconv.Atoi(m[3])
+	return line[:i], m[1], first, second
+}
+
+func TestPSWrapFullModeIsUnchangedFromLine2(t *testing.T) {
+	for _, c := range wrapShapes {
+		_, was, _ := strings.Cut(frozenPSWrap(c), "\n")
+		// line 1 has no newline, so the first one ends it in both
+		for _, w := range []string{psWrap(c), psWrapScript(clmPre, c)} {
+			if _, got, _ := strings.Cut(w, "\n"); got != was {
+				t.Errorf("command %.60q: text from line 2 on changed:\n%.2000q\n--- was ---\n%.2000q", c, got, was)
+			}
+		}
+	}
+}
+
+func TestPSWrapLine1WithoutCLMPartsIsTheOldPrelude(t *testing.T) {
+	for _, c := range wrapShapes {
+		prelude, _, _, _ := clmParts(t, psWrap(c))
+		rest, ok := strings.CutPrefix(prelude, specCLMDetect)
+		if !ok {
+			t.Fatalf("line 1 does not start with the mode check: %q", prelude)
+		}
+		guarded := "if(-not $supClm){" + specUTF8 + "};"
+		if !strings.HasPrefix(rest, guarded) {
+			t.Fatalf("the UTF-8 setting is not guarded by the mode check: %q", rest)
+		}
+		if got := specUTF8 + ";" + strings.TrimPrefix(rest, guarded); got != frozenPrelude {
+			t.Errorf("line 1 without the CLM parts = %q, want %q", got, frozenPrelude)
+		}
+	}
+}
+
+func TestPSWrapCLMMark(t *testing.T) {
+	seen := map[string]string{}
+	for _, c := range wrapShapes {
+		sum := sha256.Sum256([]byte(c))
+		want := "\x1esup-clm " + hex.EncodeToString(sum[:])[:16]
+		if got := clmMark(c); got != want {
+			t.Errorf("clmMark(%.40q) = %q, want %q", c, got, want)
+		}
+		w := psWrap(c)
+		if _, mark, _, _ := clmParts(t, w); mark != want {
+			t.Errorf("mark in the wrapper of %.40q = %q, want %q", c, mark, want)
+		}
+		if n := strings.Count(w, "sup-clm "); n != 1 {
+			t.Errorf("the mark occurs %d times in the wrapper of %.40q", n, c)
+		}
+		if other, dup := seen[want]; dup && other != c {
+			t.Errorf("%.40q and %.40q share a mark", c, other)
+		}
+		seen[want] = c
+	}
+}
+
+// The CLM branch cuts the quoted literal out of its own script; PowerShell
+// counts UTF-16 units.
+func TestPSWrapCLMOffsetsCutTheLiteral(t *testing.T) {
+	for _, pre := range []string{"", clmPre, strings.Repeat("$null=1;", 40)} {
+		for _, c := range wrapShapes {
+			w := psWrapScript(pre, c)
+			if !strings.HasPrefix(w, pre) {
+				t.Fatalf("the wrapper does not start with pre %q", pre)
+			}
+			if pre == "" && w != psWrap(c) {
+				t.Fatalf("psWrap differs from psWrapScript with no pre")
+			}
+			_, _, first, second := clmParts(t, w)
+			u := utf16.Encode([]rune(w))
+			length := len(u) - second
+			if first < 0 || length < 2 || first+length > len(u) {
+				t.Fatalf("%.40q: Substring(%d, %d) is outside the script of %d", c, first, length, len(u))
+			}
+			want := "'" + frozenPSQuote(c) + "\n;$global:supLastOk=$?'"
+			if got := string(utf16.Decode(u[first : first+length])); got != want {
+				t.Errorf("pre %q, %.40q: the offsets cut %.200q, want %.200q", pre, c, got, want)
+			}
+			// the command is carried once: the branch does not repeat it
+			if n := strings.Count(w, want); n != 1 {
+				t.Errorf("%.40q: the literal occurs %d times", c, n)
+			}
+		}
+	}
+	const once = "Write-Output 'zq-marker-zq'"
+	if n := strings.Count(psWrap(once), "zq-marker-zq"); n != 1 {
+		t.Errorf("the command occurs %d times", n)
+	}
+}
+
+// The relay's size estimate leaves room for a wrapper of this size.
+func TestPSWrapSizeWithoutCommand(t *testing.T) {
+	for _, c := range wrapShapes {
+		n := len(utf16.Encode([]rune(psWrap(c)))) - len(utf16.Encode([]rune(frozenPSQuote(c))))
+		if n > 1700 {
+			t.Errorf("%.40q: the wrapper without the command is %d characters (limit 1700)", c, n)
+		}
+	}
+	for i, r := range psWrap("X") {
+		if r > 0x7f {
+			t.Fatalf("non-ASCII wrapper text at %d: the offsets would not be UTF-16 units", i)
 		}
 	}
 }

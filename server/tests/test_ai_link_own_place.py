@@ -7,11 +7,13 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 import websockets
 
 from conftest import OP_ALICE, OP_BOB, new_daemon, run
 from test_multi_operator import ALICE, OP_CAROL, more_members, open_as, sess, until  # noqa: F401  (more_members: autouse fixture)
-from test_quick import assert_ended, launch, live_session, qenv, row  # noqa: F401  (qenv: fixture)
+from it_support.sessions import SessionError
+from test_quick import assert_ended, launch, live_session, qenv, qenv_consent, row  # noqa: F401  (qenv, qenv_consent: fixtures)
 from test_viewer import Viewer, attach, ticket_of
 
 
@@ -440,6 +442,83 @@ def test_R5_manual_place_with_another_credential_appearing_meanwhile_falls_back_
         v, a = await watch(env, ticket_of(ai))
         assert a["kind"] == "ai" and a["participant_id"] == sess(env, sid).participant_for(OP_ALICE, "ai").pid, a
         assert not v.of("error")
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ setting require_consent: a viewer link never adds a place without a prompt
+
+def test_require_consent_ai_link_attaches_to_the_ai_place_and_ends_with_it(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        ai = await ai_open(env, pc_id, mode="ask")
+        sid = ai["session_id"]
+        pid = sess(env, sid).participant_for(OP_ALICE, "ai").pid
+        v, a = await watch(env, ticket_of(ai))
+        assert a["kind"] == "ai" and a["participant_id"] == pid, a
+        assert not v.of("error") and d.joins == [] and [p.kind for p in live(env, sid)] == ["ai"]
+        await close_ai(env, sid)
+        await v.wait(lambda: any(m["state"] == "ended" for m in v.of("state")))
+        await until(lambda: sess(env, sid).state == "ended")
+        assert d.joins == []
+        await d.close()
+    run(go())
+
+
+def test_require_consent_ai_link_still_uses_an_allowed_manual_place(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        m = await open_as(env, OP_ALICE, pc_id, kind="manual")
+        assert not m["isError"], m["text"]
+        sid = m["data"]["session_id"]
+        ai = await ai_open(env, pc_id, mode="ask")
+        assert [j["mode"] for j in d.joins] == ["ask"]
+        v, a = await watch(env, ticket_of(ai))
+        assert a["kind"] == "manual" and a["participant_id"] == sess(env, sid).participant_for(OP_ALICE, "manual").pid
+        assert len(d.joins) == 1 and len(live(env, sid)) == 2
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_require_consent_blocks_the_own_place_join_itself(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        ai = await ai_open(env, pc_id, mode="ask")
+        sid = ai["session_id"]
+        mgr = env.relay.sessions
+        s = sess(env, sid)
+        p = s.participant_for(OP_ALICE, "ai")
+        with pytest.raises(SessionError) as e:  # the one join that does not come through support_session_open
+            await env.on_relay_loop(lambda: mgr._join_own_manual(s, p))
+        assert e.value.code == "consent_required"
+        assert d.joins == [] and [q.kind for q in live(env, sid)] == ["ai"]
+        await d.close()
+    run(go())
+
+
+def test_require_consent_quick_link_ai_issuer_still_gets_an_own_place(qenv_consent):
+    env = qenv_consent
+
+    async def go():
+        d, pc_id, _ = await launch(env, kind="ai", dkw={"quick": True})
+        s = await live_session(env, pc_id)
+        await until(lambda: len(env.notes) >= 1)
+        url = env.notes[0]["body"]["viewer_url"]
+        v, a = await watch(env, url.split("#k=", 1)[1])
+        assert a["kind"] == "manual", a
+        assert d.join_prompts == 0
+        assert sorted(p.kind for p in s.live_participants()) == ["ai", "manual"]
         await v.ws.close()
         await d.close()
     run(go())

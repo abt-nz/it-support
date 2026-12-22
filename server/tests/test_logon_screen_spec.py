@@ -468,3 +468,41 @@ def test_typed_text_has_no_hash_on_the_logon_and_lock_screen_but_keeps_it_on_a_d
         assert "length=5 sha256=" in last
         await d.close()
     run(go())
+
+
+# ------------------------------------------------------------------ setting require_consent
+
+CONSENT_ONLY_TEXT = "only with the PC user's consent"
+
+
+@pytest.mark.parametrize("users", [[], [U21], [U21, U(31, 1005, "EXAMPLE\\half", "disconnected")], [LOCKED], [LOCKED, U21]])
+def test_require_consent_never_opens_the_logon_or_lock_screen(env_factory, users):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        for feats in (FEATS, LFEATS):  # an old program too: consent_required, not daemon_outdated (an update would not help)
+            d, pc_id = await tdaemon(env, users, features=feats)
+            text = refused(await open_for(env, pc_id, mode="no_prompt"), "consent_required")
+            assert "mode=ask" in text
+            text = refused(await open_for(env, pc_id, mode="ask"), "nobody_logged_in")
+            assert CONSENT_ONLY_TEXT in text and "no_prompt" not in text  # it must not send the caller back to no_prompt
+            assert [u["login"] for u in users_in(text)] == [u["login"] for u in users]
+            assert d.starts == [] and env.relay.sessions.for_pc(pc_id) is None
+            await d.close()
+    run(go())
+
+
+def test_require_consent_join_while_the_screen_is_locked(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await tdaemon(env, [U9], features=LFEATS)
+        await open_ok(env, pc_id, mode="ask")
+        await d.send_session_target(None, "locked")
+        await until(lambda: session_of(env, pc_id).screen == "locked")
+        text = refused(await open_for(env, pc_id, OP_BOB, mode="ask"), "nobody_logged_in")
+        assert CONSENT_ONLY_TEXT in text and "no_prompt" not in text
+        refused(await open_for(env, pc_id, OP_BOB, mode="no_prompt"), "consent_required")
+        assert d.joins == [] and len(session_of(env, pc_id).live_participants()) == 1
+        await d.close()
+    run(go())

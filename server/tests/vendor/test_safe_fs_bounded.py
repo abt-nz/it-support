@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import struct
 import tracemalloc
 from pathlib import Path
@@ -32,8 +33,21 @@ UID = "4b045fdf-f700-48da-b3b6-c8bdf4ec51ed"
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-def open_fd_count() -> int:
-    return len(os.listdir("/proc/self/fd"))
+def open_dir_fds() -> set[tuple[int, int, int]]:
+    """``(fd, st_dev, st_ino)`` of every directory this process holds open. A set, not a count: unrelated descriptors
+    that close during the call neither fail a test nor hide a leak."""
+    found = set()
+    for name in os.listdir("/proc/self/fd"):
+        fd = int(name)
+        try:
+            st = os.fstat(fd)  # not readlink: the chain is far longer than PATH_MAX
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                raise
+            continue  # closed since the listing (the listing's own fd)
+        if stat.S_ISDIR(st.st_mode):
+            found.add((fd, st.st_dev, st.st_ino))
+    return found
 
 
 def build_chain(root: Path, depth: int, old: float) -> None:
@@ -98,7 +112,7 @@ def _peak(fn):
 
 
 def test_latest_mtime_fd_on_a_3000_level_chain_is_bounded(chain):
-    fds = open_fd_count()
+    fds = open_dir_fds()
     fd = os.open(chain / "top", _DIR)
     try:
         def run():
@@ -111,7 +125,7 @@ def test_latest_mtime_fd_on_a_3000_level_chain_is_bounded(chain):
         os.close(fd)
     assert peak < MAX_PEAK, f"latest_mtime_fd peaked at {peak} bytes on a {DEPTH}-level chain"
     assert newest is None or newest >= OLD
-    assert open_fd_count() == fds, "latest_mtime_fd leaked a directory fd"
+    assert not open_dir_fds() - fds, "latest_mtime_fd leaked a directory fd"
 
 
 def test_latest_mtime_fd_still_finds_the_newest_entry_below(tmp_path):
@@ -133,7 +147,7 @@ def test_latest_mtime_fd_still_finds_the_newest_entry_below(tmp_path):
 
 
 def test_rmtree_at_removes_a_3000_level_chain_without_recursion_error(chain):
-    fds = open_fd_count()
+    fds = open_dir_fds()
     parent = os.open(chain, _DIR)
     try:
         _, peak = _peak(lambda: safe_fs.rmtree_at(parent, "top"))
@@ -141,7 +155,33 @@ def test_rmtree_at_removes_a_3000_level_chain_without_recursion_error(chain):
         os.close(parent)
     assert not os.path.lexists(chain / "top")
     assert peak < MAX_PEAK, f"rmtree_at peaked at {peak} bytes"
-    assert open_fd_count() == fds, "rmtree_at leaked a directory fd"
+    assert not open_dir_fds() - fds, "rmtree_at leaked a directory fd"
+
+
+def test_open_dir_fds_reports_a_directory_left_open(tmp_path):
+    before = open_dir_fds()
+    fd = os.open(tmp_path, _DIR)
+    try:
+        st = os.fstat(fd)
+        added = open_dir_fds() - before
+        assert [e for e in added if e[0] == fd] == [(fd, st.st_dev, st.st_ino)]
+    finally:
+        os.close(fd)
+
+
+def test_open_dir_fds_difference_ignores_descriptors_closed_in_between(tmp_path):
+    (tmp_path / "f.bin").touch()
+    fds = []
+    try:
+        fds.append(os.open(tmp_path / "f.bin", os.O_RDONLY))
+        fds.append(os.open(tmp_path, _DIR))
+        before = open_dir_fds()
+        while fds:
+            os.close(fds.pop())
+        assert not open_dir_fds() - before
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 # --- long non-ASCII names ----------------------------------------------------------------------------------------------

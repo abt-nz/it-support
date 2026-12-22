@@ -800,6 +800,7 @@ def test_restart_recovery_sends_queued_once_and_resends_sending(env_factory, tmp
         st = env1.relay.requests.store
         rid = a["request_id"]
         await until(lambda: [m["bot_state"] for m in st.messages(rid)] == ["sent", "sent", "sent"])
+        await env1.stop_bot_worker()
         now = time.time()
         st.set_bot_state(rid, 1, "queued", now)    # never attempted: sent
         st.set_bot_state(rid, 2, "sending", now)   # the outcome is unknown: resent (at least once)

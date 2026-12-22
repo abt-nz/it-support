@@ -525,6 +525,7 @@ def test_an_event_sending_at_restart_is_resent_with_its_delivery_id(env_factory,
         await reply(env1, rid, "the echo")
         await cmsg(d, "m3")
         await until(lambda: states(env1, rid) == ["sent", "sent", "sent"])
+        await env1.stop_bot_worker()
         now = time.time()
         # the relay died in the middle of attempts at messages 1 and 2: the outcome is unknown
         assert store(env1).update_delivery(rid, 1, "sending", now, bot_delivery_id="dlv-user-1", bot_first_at=now - 5, bot_attempts=1)
@@ -566,6 +567,7 @@ def test_closed_request_with_an_event_sending_at_restart_is_still_resent(env_fac
         await until(lambda: states(env1, rid) == ["sent"])
         await reply(env1, rid, "goodbye", close=True)
         await until(lambda: states(env1, rid) == ["sent", "sent"])
+        await env1.stop_bot_worker()
         now = time.time()
         store(env1).update_delivery(rid, 2, "sending", now, bot_delivery_id="dlv-bye", bot_first_at=now - 2, bot_attempts=1)
         await d.close()
@@ -684,6 +686,7 @@ def test_restart_sends_a_queued_message_of_a_closed_request_behind_a_retrying_he
         await cmsg(d, "m3")
         await until(lambda: states(env1, rid) == ["sent", "sent", "sent"])
         st = store(env1)
+        await env1.stop_bot_worker()
         now = time.time()
         # the state the relay was left in: m2 retrying (parked for an hour), m3 queued behind it, then the request was closed
         st.update_delivery(rid, 2, "retrying", now, bot_delivery_id="dlv-2", bot_first_at=now - 5, bot_attempts=3, bot_next_at=now - 1)
@@ -1190,6 +1193,7 @@ def test_relay_over_an_old_database_resends_legacy_sending_sends_queued_and_a_le
         for t in ("m2", "m3", "m4"):
             await cmsg(d, t)
         await until(lambda: states(env1, rid) == ["sent"] * 4)
+        await env1.stop_bot_worker()
         now = time.time()
         for mid, state in ((1, "failed"), (2, "sending"), (3, "queued"), (4, "sent")):
             assert store(env1).update_delivery(rid, mid, state, now)

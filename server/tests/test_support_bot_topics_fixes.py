@@ -306,6 +306,7 @@ def test_after_a_restart_queued_messages_of_closed_requests_are_sent_too(env_fac
         ra, rb = a["request_id"], b["request_id"]
         await until(lambda: [m["bot_state"] for m in st.messages(ra) + st.messages(rb)] == ["sent", "sent"])
         await ok(env1, "support_request_close", {"request_id": ra})
+        await env1.stop_bot_worker()
         now = time.time()
         for r in (ra, rb):  # never attempted when the relay went down: no delivery id
             st.update_delivery(r, 1, "queued", now, bot_delivery_id=None, bot_first_at=None, bot_attempts=0)
@@ -508,6 +509,7 @@ def test_after_a_restart_in_agents_mode_queued_messages_moved_to_hold_are_announ
         d, _ = await rdaemon(env1)
         a = await cmsg(d, "m1")
         rid = a["request_id"]
+        await env1.stop_bot_worker()
         env1.relay.requests.store.set_bot_state(rid, 1, "queued", time.time())  # never attempted when the relay went down
         await d.close()
         return rid

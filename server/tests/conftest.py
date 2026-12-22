@@ -191,6 +191,10 @@ class Env:
         fut = asyncio.run_coroutine_threadsafe(coro_fn(), self.loop)
         return await asyncio.wrap_future(fut)
 
+    async def stop_bot_worker(self) -> None:
+        """Stop the relay's background bot worker: it must not handle the delivery rows a test is about to edit by hand."""
+        await self.on_relay_loop(self.relay.requests.bot.stop)
+
     def journal(self) -> str:
         parts = list((self.root / "storage" / "support" / "journal").glob("*.log"))
         return "\n".join(p.read_text() for p in parts)

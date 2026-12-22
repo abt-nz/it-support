@@ -117,6 +117,11 @@ const FeatureMultiSession = "multi_session"
 // does not echo it.
 const FeatureLogonScreen = "logon_screen"
 
+// FeatureConsentRequired is the hello feature of "this PC admits nobody without its user's Allow" (PROTOCOL.md
+// "Consent required by the PC"). It is a hint: the daemon's own refusal is the authority. Listed only by the installed
+// Windows service while the requirement is on, decided at every hello; the welcome does not echo it.
+const FeatureConsentRequired = "consent_required"
+
 // UpdateHint is welcome.update: unsigned, a TRIGGER only. The update package decides from the signed
 // manifest, never from this.
 type UpdateHint struct {

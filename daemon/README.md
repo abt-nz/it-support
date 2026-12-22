@@ -15,6 +15,10 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 - **Consent is the default.** A session in `ask` mode, or with a missing or unknown mode, shows a
   consent dialog on the PC. Only an explicit "Allow" grants the session. No answer within the timeout,
   "Deny", Abort, a crashed dialog, or any unexpected answer refuses it.
+- **The PC can require consent.** With the registry policy `RequireConsent` (see "On the PC") the installed
+  service admits nobody without an explicit "Allow", whatever mode the relay sends: a `no_prompt` session or join
+  is asked, the logon screen is refused, and running sessions that somebody was not allowed into are ended. The one
+  exception is the second place (viewer or AI) of a connected operator the user already allowed in this session.
 - **An indicator is always visible.** Every session shows an always-on-top indicator, in every mode,
   `no_prompt` included. It names the operator ("AI on behalf of <operator>" for an AI session) and
   has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen. Until it
@@ -97,12 +101,12 @@ runs another helper program for integration tests.
 | `core/version.go` | `core.Version`, stamped by `build.sh` |
 | `core/link/` | WSS tunnel, enrollment, proof of possession, device key, §B frame codec (`PROTOCOL.md`), flow-control window |
 | `core/update/` | signed manifest check, download, swap, rollback |
-| `core/session/` | the session state machine (§A): consent, the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events. The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
+| `core/session/` | the session state machine (§A): consent, the PC's consent policy (`consent.go`: a latch checked at every start and join, again before activation and admission, and polled), the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events. The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
 | `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
 | `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
-| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
+| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
 | `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
@@ -249,6 +253,11 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
 8. Uninstall: the service and trays are gone; `HKCU\Software\<Manufacturer>\<RegistryProduct>\SupportRequests`
    (values `FullName` and `Company`) stay in each user's profile. There is no Run key and no scheduled task at any time
    (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `schtasks /query`).
+9. Consent policy: open a `no_prompt` session without the policy. Set it
+   (`reg add "HKLM\SOFTWARE\Policies\it-support\IT Support" /v RequireConsent /t REG_DWORD /d 1 /f /reg:64`): the running
+   session ends within about 15 s and `daemon.log` shows the policy on with its full path. A new `no_prompt` session
+   shows the consent prompt; a session at the logon screen is refused. Delete the value: the prompt still comes until
+   the service is restarted; after the restart a session on the logon screen opens again.
 
 ## Build
 
@@ -285,6 +294,14 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   events only: no keys and no command output.
 - The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
   the install key is sealed into the state directory and removed from the registry.
+- **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,
+  default DisplayName>`, value `RequireConsent` (REG_DWORD, 64-bit view), set by the PC's administrator or by Group
+  Policy; the MSI and the relay never write it. No value or 0 is off; anything else, or a read error, is on.
+  `daemon.log` has `consent policy: <path>: on|off (...)` at start and on every change. It comes on without a restart.
+  To remove it: take it out of the Group Policy if it came from there, delete the value, then restart the service
+  (the requirement stays on until then, and the restart ends running sessions):
+  `reg delete "HKLM\SOFTWARE\Policies\it-support\IT Support" /v RequireConsent /f /reg:64`, then
+  `Restart-Service ItSupport` in PowerShell (default brand names).
 - `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.

@@ -69,6 +69,7 @@ func (m *Manager) join(req joinReq) {
 		timeoutS = MaxConsentS
 	}
 	mode := normalizeMode(req.Mode)
+	m.CheckConsentPolicy() // may end this very session: the join is then busy, as for any ended one
 
 	m.mu.Lock()
 	s := m.lookupLocked(req.SessionID)
@@ -77,6 +78,9 @@ func (m *Manager) join(req joinReq) {
 		// whatever mode the relay sent (defence in depth beside the relay's own rule). The one exception is the OPENER's
 		// second place (the issuer's viewer of its AI place): the session was started no_prompt, the name is the opener's,
 		// its first place is still connected and the join is of the OTHER kind.
+		mode = "ask"
+	}
+	if m.consentOn && mode == "no_prompt" && (s == nil || !s.grantedSecondPlace(name, kind)) {
 		mode = "ask"
 	}
 	if s == nil || s.state != stActive || !s.indicatorOK || s.hc == nil ||
@@ -113,7 +117,7 @@ func (m *Manager) join(req joinReq) {
 		s.joining = false
 		m.mu.Unlock()
 	}()
-	m.logf("session %s: join requested mode=%s kind=%s operator=%q", s.id, mode, kind, name)
+	m.logf("session %s: join requested mode=%s requested=%q kind=%s operator=%q", s.id, mode, cleanText(req.Mode, 20), kind, name)
 
 	consent := "not_required"
 	if mode == "ask" {
@@ -144,6 +148,9 @@ func (m *Manager) join(req joinReq) {
 		consent = "granted"
 	}
 
+	if consent != "granted" {
+		m.CheckConsentPolicy() // it may have come on while the join was being served
+	}
 	m.mu.Lock()
 	if s.state != stActive || s.hc != hc || !s.indicatorOK || len(s.operators) >= MaxOperators {
 		m.mu.Unlock()
@@ -156,7 +163,15 @@ func (m *Manager) join(req joinReq) {
 		m.replyErr(req.ID, "busy")
 		return
 	}
-	s.operators = append(s.operators, opRec{pid: pid, name: name, kind: kind})
+	granted := consent == "granted"
+	covered := granted || s.grantedSecondPlace(name, kind) // the other place may have left since the mode was decided
+	if m.consentOn && !covered {
+		m.mu.Unlock()
+		m.logf("session %s: join refused: this PC requires consent and its user was not asked", s.id)
+		m.replyErrDetail(req.ID, "denied", detailNotAsked)
+		return
+	}
+	s.operators = append(s.operators, opRec{pid: pid, name: name, kind: kind, granted: granted, covered: covered})
 	m.mu.Unlock()
 
 	// The indicator names the new operator BEFORE the relay hears ok; without that confirmation the join is undone.

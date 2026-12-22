@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/abt-nz/it-support/daemon/brand"
 	"github.com/abt-nz/it-support/daemon/core/link"
@@ -67,6 +68,10 @@ type Options struct {
 	// tray injects the tray platform (tests; the service on Windows builds its own, the headless build and
 	// quick mode have none).
 	tray trayPlatform
+	// consent injects the PC's consent policy (tests; the Windows service builds its own, the headless build has
+	// none, quick mode reads none). consentPoll is how often it is re-read (tests; 0 = session.DefaultConsentPoll).
+	consent     *session.ConsentPolicy
+	consentPoll time.Duration
 }
 
 // Agent is one running daemon.
@@ -144,6 +149,23 @@ func NewAgent(opt Options) (*Agent, error) {
 			}
 		}
 	}
+	var consent *session.ConsentPolicy
+	if !opt.Quick { // launching the quick EXE is the consent: it never reads the policy
+		if consent = opt.consent; consent == nil {
+			consent = platformConsentPolicy()
+		}
+	}
+	if consent != nil {
+		hello, extra := cfg.Hello, cfg.ExtraFeatures
+		cfg.Hello = func() link.HelloInfo {
+			h := hello()
+			if a.Session.CheckConsentPolicy() { // a.Session is set before Run dials
+				features := append([]string(nil), link.DefaultFeatures...)
+				h.Features = append(append(features, extra...), link.FeatureConsentRequired)
+			}
+			return h
+		}
+	}
 	l, err := link.New(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("svchost: link: %w", err)
@@ -171,6 +193,9 @@ func NewAgent(opt Options) (*Agent, error) {
 	}
 	if opt.Quick {
 		a.Session.SetQuick(opt.OnSessionEnded)
+	}
+	if consent != nil {
+		a.Session.SetConsentPolicy(*consent)
 	}
 	if opt.NoUpdate {
 		return a, nil
@@ -269,6 +294,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.users != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.users.Run(ctx) }()
+	}
+	if !a.opt.Quick {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.Session.WatchConsentPolicy(ctx, a.opt.consentPoll) }()
 	}
 	if a.tray != nil {
 		a.tray.Start(ctx)

@@ -63,6 +63,10 @@ func PipePrefix() string { return ProductName + "-" }
 // installer/support.wxs builds the same path from the same names (-D RegistryProduct).
 func RegistryKey() string { return `SOFTWARE\` + Manufacturer + `\` + RegistrySubkey() }
 
+// PolicyKey is the HKLM subkey of the PC administrator's policy values (RequireConsent):
+// SOFTWARE\Policies\<Manufacturer>\<RegistrySubkey>. Nothing of ours writes it.
+func PolicyKey() string { return `SOFTWARE\Policies\` + Manufacturer + `\` + RegistrySubkey() }
+
 // RegistrySubkey is the effective subkey below the manufacturer: RegistryProduct, else DisplayName.
 func RegistrySubkey() string {
 	if RegistryProduct != "" {

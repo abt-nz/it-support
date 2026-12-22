@@ -253,7 +253,8 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
 8. Uninstall: the service and trays are gone; `HKCU\Software\<Manufacturer>\<RegistryProduct>\SupportRequests`
    (values `FullName` and `Company`) stay in each user's profile. There is no Run key and no scheduled task at any time
    (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `schtasks /query`).
-9. Consent policy: open a `no_prompt` session without the policy. Set it
+9. Consent policy (needs a relay with `require_consent` off; with it on, `no_prompt` is refused before the PC sees it): open a
+   `no_prompt` session without the policy. Set it
    (`reg add "HKLM\SOFTWARE\Policies\it-support\IT Support" /v RequireConsent /t REG_DWORD /d 1 /f /reg:64`): the running
    session ends within about 15 s and `daemon.log` shows the policy on with its full path. A new `no_prompt` session
    shows the consent prompt; a session at the logon screen is refused. Delete the value: the prompt still comes until

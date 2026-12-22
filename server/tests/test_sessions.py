@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from urllib.parse import urlparse
@@ -13,6 +14,7 @@ from urllib.parse import urlparse
 import pytest
 
 from conftest import OP_ALICE, OP_BOB, OP_EVE, FakeRecorder, new_daemon, run
+from test_target_user_spec import refused
 
 
 async def open_session(env, d, pc_id, **extra):
@@ -538,3 +540,46 @@ def test_helper_blocked_text_follows_the_brand():
     text = error_text("helper_blocked", Brand(product="Acme Help", exe="acme-help.exe"))
     assert '"C:\\Program Files\\Acme Help\\acme-help.exe"' in text
     assert error_text("denied", Brand()) == "the user on the PC denied access"
+
+
+# ------------------------------------------------------------------ setting require_consent
+
+@pytest.mark.parametrize("kind", ["manual", "ai"])
+def test_require_consent_refuses_no_prompt_before_anything_reaches_the_pc(env_factory, caplog, kind):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        with caplog.at_level(logging.INFO, logger="support.audit"):
+            r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "silent fix", "mode": "no_prompt", "kind": kind})
+        text = refused(r, "consent_required")
+        assert "mode=ask" in text
+        rows = [json.loads(rec.getMessage()) for rec in caplog.records if rec.name == "support.audit"]
+        rows = [x for x in rows if x.get("event") == "tool"]
+        assert len(rows) == 1 and rows[0]["tool"] == "support_session_open" and rows[0]["outcome"] == "consent_required", rows
+        assert env.relay.sessions.for_pc(pc_id) is None
+        assert "SESSION_OPEN" not in env.journal()
+        # asking the PC user still works, with the mode given and by default; no place was left reserved by the refusal
+        for extra in ({"mode": "ask"}, {}):
+            r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "asked fix", "kind": kind, **extra})
+            assert not r["isError"], r["text"]
+            assert r["data"]["consent"] == "granted"
+            c = await env.tool("support_session_close", {"session_id": r["data"]["session_id"]})
+            assert not c["isError"], c["text"]
+            await wait_gone(env, pc_id)
+        starts = [m for m in d.received if m["t"] == "session_start"]
+        assert [m["mode"] for m in starts] == ["ask", "ask"]  # the refused call sent none
+        await d.close()
+    run(go())
+
+
+def test_require_consent_answers_an_offline_pc_the_same_way(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await new_daemon(env)  # never connected
+        refused(await env.tool("support_session_open", {"pc": pc_id, "purpose": "silent fix", "mode": "no_prompt"}), "consent_required")
+        refused(await env.tool("support_session_open", {"pc": pc_id, "purpose": "asked fix", "mode": "ask"}), "pc_offline")
+        await d.close()
+    run(go())

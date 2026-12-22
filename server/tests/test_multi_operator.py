@@ -1027,3 +1027,36 @@ def test_session_level_fields_name_a_present_operator_after_the_opener_left(env)
         assert re.search(r"Bob \| TEST_LINE", env.journal()) and not re.search(rf"{ALICE} \| TEST_LINE", env.journal())
         await d.close()
     run(go())
+
+
+# ------------------------------------------------------------------ setting require_consent
+
+def test_require_consent_refuses_a_no_prompt_join_and_a_no_prompt_reopen(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        a = await open_as(env, OP_ALICE, pc_id, kind="manual")
+        assert not a["isError"], a["text"]
+        sid = a["data"]["session_id"]
+
+        async def refuse(user, **extra):
+            r = await open_as(env, user, pc_id, mode="no_prompt", **extra)
+            assert r["isError"] and "consent_required:" in r["text"], r["text"]
+            assert sess(env, sid).state == "active"
+
+        await refuse(OP_BOB)  # another operator
+        assert d.joins == [] and [p.name for p in sess(env, sid).live_participants()] == [ALICE]
+        b = await open_as(env, OP_BOB, pc_id, mode="ask")
+        assert not b["isError"], b["text"]
+        assert b["data"]["joined"] is True and b["data"]["consent"] == "granted"
+        assert [j["mode"] for j in d.joins] == ["ask"]
+        await refuse(OP_ALICE, kind="manual")  # the place she already holds: one rule, no special case
+        again = await open_as(env, OP_ALICE, pc_id, kind="manual", mode="ask")
+        assert not again["isError"], again["text"]
+        assert again["data"]["joined"] is False and again["data"]["session_id"] == sid
+        await refuse(OP_ALICE, kind="ai")  # a second place of the same operator
+        assert len(d.joins) == 1 and len(sess(env, sid).live_participants()) == 2
+        await d.close()
+    run(go())

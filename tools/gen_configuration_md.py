@@ -42,6 +42,7 @@ SECTIONS: list[tuple[str, str, list[str]]] = [
     ("Brand", "The names of the MSI and the downloads; a rebranded daemon needs the same values (https://abt.nz/it-support/en/docs/branding/).",
      ["brand_product", "brand_manufacturer", "brand_service", "brand_exe", "brand_upgrade_code", "brand_registry_key",
       "brand_service_component_guid", "brand_enroll_component_guid"]),
+    ("Consent", "See https://abt.nz/it-support/en/docs/security/.", ["require_consent"]),
     ("Session timing", "", ["heartbeat_s", "dead_after_s", "hello_timeout_s", "proof_timeout_s", "consent_timeout_s", "open_wait_s", "idle_s",
                             "max_session_s", "stream_start_s", "ticket_ttl_s", "link_reuse_window_s", "installer_ticket_ttl_s"]),
     ("Quick support", "One-shot EXE for a PC without the service (`PROTOCOL.md`, \"Quick support\").",

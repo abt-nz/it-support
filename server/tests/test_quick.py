@@ -1053,3 +1053,33 @@ def test_store_quick_ticket_atomic_consume_and_expiry(qenv):
 def test_is_quick_helper():
     assert is_quick({"machine_id": "quick:abc"}) and not is_quick({"machine_id": "abc"}) and not is_quick(None) and not is_quick({})
     assert not is_quick({"machine_id": "xquick:abc"})
+
+
+# ------------------------------------------------------------------ setting require_consent: a quick PC is exempt (its user started the program)
+
+@pytest.fixture()
+def qenv_consent(env_factory):
+    """`qenv` with require_consent on."""
+    e = env_factory(settings={"idle_s": 1200.0, "require_consent": True})
+    publish(e)
+    e.notes = add_notify_route(e)
+    return e
+
+
+def test_require_consent_leaves_the_quick_auto_open_and_the_forced_ask_alone(qenv_consent):
+    env = qenv_consent
+
+    async def go():
+        d, pc_id, _ = await launch(env)
+        s = await live_session(env, pc_id)
+        start = [m for m in d.received if m["t"] == "session_start"]
+        assert len(start) == 1 and start[0]["mode"] == "no_prompt" and s.state == "active"
+        # the issuer asking for no_prompt again is not refused
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt"})
+        assert not r["isError"], r["text"]
+        # anybody else is forced to ask, not refused
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "bob joins", "mode": "no_prompt"}, user=OP_BOB)
+        assert not r["isError"], r["text"]
+        assert r["data"]["joined"] is True and [j["mode"] for j in d.joins] == ["ask"]
+        await d.close()
+    run(go())

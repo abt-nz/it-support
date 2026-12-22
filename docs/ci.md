@@ -96,6 +96,8 @@ Before a release that touches the wrapper or the output decoding, on a PC with t
    runs.
 5. `support_ui_find`: `uia_unavailable`, with the new daemon and with an old one.
 6. Remove the variable and repeat 2 to 4: the same as before the change.
+7. With the variable set, send a file from the viewer without a destination folder: with a new daemon it lands on the
+   user's Desktop, with an old one the answer is `desktop_unknown`.
 
 ## Local equivalents
 

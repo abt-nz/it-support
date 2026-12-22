@@ -2,6 +2,12 @@
 
 Changes that users of it-support can see. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
+  on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
+  an AI place adds no place of its own. Quick-support PCs behave as before.
+
 ## [0.1.0]
 
 First release.

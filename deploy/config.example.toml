@@ -113,6 +113,10 @@ dead_after_s = 60.0
 hello_timeout_s = 15.0
 # Seconds a daemon has to answer the proof-of-possession challenge.
 proof_timeout_s = 5.0
+# Refuse every session on an installed PC that its user did not allow: mode=no_prompt, which skips the prompt and opens the Windows logon screen,
+# is answered consent_required and nothing is sent to the PC; a viewer link never adds a place without a prompt. Quick-support PCs are exempt
+# (their user started the program). false = an operator may ask for no_prompt.
+require_consent = false
 # Seconds the PC user has to answer the consent prompt.
 consent_timeout_s = 60.0
 # Seconds session_start waits for the PC; must exceed consent_timeout_s + 20. Unset = consent_timeout_s + 30.

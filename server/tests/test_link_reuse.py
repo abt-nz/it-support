@@ -366,6 +366,26 @@ def test_ai_link_reopens_as_manual_place(env):
     run(go())
 
 
+def test_require_consent_ai_link_still_reopens_as_manual_place(env_factory):
+    # the link stayed on the AI place (no own place was made); the dialog for a person connecting must not announce an AI
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id, data = await open_pc(env, kind="ai")
+        t, secret, old = await ended_link(env, d, data)
+        v = await attach(env, t, secret)
+        await v.wait(lambda: v.of("link_ended"))
+        await v.send({"t": "reopen"})
+        await v.wait(lambda: v.of("attached"))
+        a = v.of("attached")[0]
+        assert a["kind"] == "manual" and a["session_id"] != old
+        start = [m for m in d.received if m["t"] == "session_start"][-1]
+        assert start["kind"] == "manual" and start["mode"] == "ask"
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
 def test_revoked_operator_cannot_reopen(env):
     async def go():
         d, pc_id, data = await open_pc(env, user=OP_BOB)

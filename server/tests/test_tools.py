@@ -14,6 +14,8 @@ import httpx
 import pytest
 
 from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from it_support import app as srv
+from it_support import mcp_tools
 
 SPEC_TOOLS = [
     "support_list_pcs", "support_session_open", "support_session_link", "support_session_status", "support_session_close",
@@ -633,6 +635,36 @@ def test_tool_descriptions_state_the_facts_callers_need(env):
         assert "absent with changed_note=not_read = the action ran but its effect was not read" in d["support_ui_act"]
         assert d["support_ui_act"].endswith("invoke/toggle/select change the PC (selecting a list item changes the setting): never use them to read a value, read selection from support_ui_find.")
         assert "does not read the screen" in d["support_find_text"] and "ocr_executor_describe_image" in d["support_find_text"]
+    run(go())
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_tool_list_and_instructions_follow_require_consent(env_factory, on):
+    env = env_factory(settings={"require_consent": on})
+
+    async def go():
+        async with httpx.AsyncClient() as c:
+            h = env.headers()
+            init = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).json()["result"]
+            lst = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).json()["result"]
+        text = init["instructions"]
+        opener = next(t for t in lst["tools"] if t["name"] == "support_session_open")
+        mode = opener["inputSchema"]["properties"]["mode"]
+        said = json.dumps(opener)
+        assert 0 < len(text) <= 2250
+        if on:
+            assert mode["enum"] == ["ask"]
+            assert "consent_required" in text and "consent_required" in opener["description"]
+            assert "own manual place" not in said and "only when the operator says so" not in said
+        else:
+            assert text == srv.INSTRUCTIONS.strip() and lst == srv._tools_list()
+            assert mode["enum"] == ["ask", "no_prompt"]
+            assert "consent_required" not in text and "consent_required" not in said
+            assert "own manual place" in said
+        # the validation schema and the default list keep both modes: a client with a cached list gets consent_required, not invalid_arguments
+        assert mcp_tools.TOOL_SCHEMAS["support_session_open"]["properties"]["mode"]["enum"] == ["ask", "no_prompt"]
+        full = next(t for t in mcp_tools.TOOLS if t["name"] == "support_session_open")
+        assert full["inputSchema"]["properties"]["mode"]["enum"] == ["ask", "no_prompt"]
     run(go())
 
 

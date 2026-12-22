@@ -448,6 +448,21 @@ def test_request_id_targets_the_windows_user_who_wrote_it(env):
     run(go())
 
 
+def test_require_consent_applies_to_a_request_id_open_too(env_factory):
+    env = env_factory(settings={"require_consent": True})
+
+    async def go():
+        d, pc_id = await req_daemon(env, RDS)
+        a = await d.request_msg(sid(1002), "my printer is broken", login="EXAMPLE\\alice", full_name="Am")
+        refused(await open_for(env, pc_id, request_id=a["request_id"], mode="no_prompt"), "consent_required")
+        assert d.starts == []
+        await open_ok(env, pc_id, request_id=a["request_id"], mode="ask")
+        assert len(d.starts) == 1 and d.starts[-1]["mode"] == "ask"
+        assert d.starts[-1]["target"] == {"sid": sid(1002), "win_session": 18}
+        await d.close()
+    run(go())
+
+
 def test_request_of_a_closed_request_is_still_accepted(env):
     async def go():
         d, pc_id = await req_daemon(env, RDS)

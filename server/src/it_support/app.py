@@ -76,6 +76,13 @@ INSTRUCTIONS = """\
 - No install: support_quick_link -> give the operator the URL; viewer link follows. quick:true PC: one-shot, run_as=user only; never remove it.
 """
 
+# The instructions when require_consent is on.
+INSTRUCTIONS_CONSENT = mcp_tools.swap_text(INSTRUCTIONS, [
+    ("mode `ask` (default; PC user confirms), `no_prompt` ONLY if the operator says so.",
+     "mode: always `ask` (PC user confirms); this relay refuses `no_prompt` (consent_required)."),
+    ("(nobody signed in, mode=no_prompt)", "(the user locked the PC)"),
+])
+
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 
@@ -234,6 +241,8 @@ class Relay:
                              "(shared rate limits, wrong IPs in the journal). Set trusted_proxies (IT_SUPPORT_TRUSTED_PROXIES) to the "
                              "proxy's address; the proxy must overwrite or append X-Forwarded-For")
         self._warn_moved_dirs()
+        if st.require_consent:
+            self.log.info("require_consent is on: a session on an installed PC needs the PC user's Allow")
         if "gateway" in st.auth_mode_set:
             if self.identity.kids:
                 self.log.info("gateway identity on (auth_modes=%s), key ids %s", st.auth_modes, ",".join(self.identity.kids))
@@ -315,9 +324,9 @@ def _negotiate_protocol_version(raw: dict[str, Any]) -> str:
     return requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
 
 
-def _tools_list() -> dict[str, Any]:
+def _tools_list(require_consent: bool = False) -> dict[str, Any]:
     tools = []
-    for t in mcp_tools.TOOLS:
+    for t in mcp_tools.TOOLS_CONSENT if require_consent else mcp_tools.TOOLS:
         ann = dict(_ANN_READ if t["rw"] == "read" else _ANN_WRITE)
         if t["name"] in _DESTRUCTIVE:
             ann["destructiveHint"] = True
@@ -714,13 +723,13 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             created = r.mcp_push.create(op)
             if r.settings.requests_autosubscribe:
                 created.subscribe(REQUESTS_URI)  # the queue of PC-user support requests (of the caller's pool; resources/unsubscribe opts out)
-            return _initialize_response(raw, INSTRUCTIONS, created)
+            return _initialize_response(raw, INSTRUCTIONS_CONSENT if r.settings.require_consent else INSTRUCTIONS, created)
         if method.startswith("notifications/"):
             return Response(status_code=202)
         if method == "ping":
             return _jsonrpc_result(raw, {})
         if method == "tools/list":
-            return _jsonrpc_result(raw, _tools_list())
+            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent))
         if method == "tools/call":
             return _jsonrpc_result(raw, await _tools_call(r, request, raw.get("params") or {}, op, mcp_session))
         if method.startswith("resources/"):
@@ -745,13 +754,13 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         a push session (resources, GET, DELETE) is the operator identity token's."""
         rid = _request_id(raw)
         if method == "initialize":
-            return _initialize_response(raw, INSTRUCTIONS, None)
+            return _initialize_response(raw, INSTRUCTIONS_CONSENT if r.settings.require_consent else INSTRUCTIONS, None)
         if method.startswith("notifications/"):
             return Response(status_code=202)
         if method == "ping":
             return _jsonrpc_result(raw, {})
         if method == "tools/list":
-            return _jsonrpc_result(raw, _tools_list())
+            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent))
         if method == "tools/call":
             token = gate.delegated(request, auth, rpc_id=rid)
             if isinstance(token, Response):

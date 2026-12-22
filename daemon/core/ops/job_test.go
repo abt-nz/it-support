@@ -5,6 +5,8 @@ package ops
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -250,5 +252,139 @@ func TestSyncExecStillCapsFirstBytesOnly(t *testing.T) {
 	res, err := Exec(context.Background(), ExecRequest{Command: "printf 'abcdefghij'", MaxOutput: 4, TimeoutS: 10})
 	if err != nil || res.Stdout != "abcd" || !res.Truncated {
 		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// clmStub is a command for the shell stub that prints what PowerShell would in
+// Constrained Language Mode: the mark and stdout, then (after the wrapper's
+// pause) stderr. A command cannot contain its own mark, so it prints files.
+func clmStub(t *testing.T, tail string, stdout, stderr []byte) (command string) {
+	t.Helper()
+	dir := t.TempDir()
+	outF, errF := filepath.Join(dir, "out"), filepath.Join(dir, "err")
+	command = "cat '" + outF + "'; sleep 0.3; cat '" + errF + "' >&2" + tail
+	for name, data := range map[string][]byte{outF: append([]byte(clmMark(command)+"\n"), stdout...), errF: stderr} {
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return command
+}
+
+func clixmlError(msg []byte) []byte {
+	b := append([]byte("#< CLIXML\r\n"+xmlOpen+`<S S="Error">`), msg...)
+	return append(b, "_x000A_</S>"+xmlClose...)
+}
+
+func TestExecCLMOutputIsDecoded(t *testing.T) {
+	injectOEM(t, cp866)
+	cmd := clmStub(t, "; exit 5", toCP866("Привет\n"), clixmlError(toCP866("Ошибка")))
+	res, err := Exec(context.Background(), ExecRequest{Command: cmd, TimeoutS: 10})
+	if err != nil || res.ExitCode == nil || *res.ExitCode != 5 || res.Stdout != "Привет\n" || res.Stderr != "Ошибка\n" || res.Truncated {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestJobCLMOffsetsCountDecodedText(t *testing.T) {
+	injectOEM(t, cp866)
+	const out, errText = "Привет, мир\n", "Ошибка\n"
+	cmd := clmStub(t, "", toCP866(out), clixmlError(toCP866("Ошибка")))
+	j, err := StartJob(context.Background(), ExecRequest{Command: cmd, TimeoutS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, j, 8*time.Second)
+	sn := j.Snapshot()
+	if sn.StdoutTotal != int64(len(out)) || sn.StderrTotal != int64(len(errText)) || sn.Truncated {
+		t.Fatalf("%+v", sn)
+	}
+	r, err := j.Read("stdout", 0, 1000)
+	if err != nil || r.Data != out || r.NextOffset != int64(len(out)) || r.Total != int64(len(out)) || r.Gap {
+		t.Fatalf("%+v %v", r, err)
+	}
+	off := int64(len("Привет"))
+	r, _ = j.Read("stdout", off, 1000)
+	if r.Data != ", мир\n" || r.Offset != off {
+		t.Fatalf("%+v", r)
+	}
+	if r, _ := j.Read("stderr", 0, 1000); r.Data != errText {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestCLMCapCountsDecodedBytes(t *testing.T) {
+	injectOEM(t, cp866)
+	// 15 bytes from the program, 30 after decoding
+	cmd := clmStub(t, "", toCP866(strings.Repeat("я", 15)), nil)
+	res, err := Exec(context.Background(), ExecRequest{Command: cmd, MaxOutput: 20, TimeoutS: 10})
+	if err != nil || res.Stdout != strings.Repeat("я", 10) || !res.Truncated {
+		t.Fatalf("%+v %v", res, err)
+	}
+	cmd = clmStub(t, "", toCP866(strings.Repeat("я", 100)), nil)
+	j, err := StartJob(context.Background(), ExecRequest{Command: cmd, MaxOutput: 20, TimeoutS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, j, 8*time.Second)
+	if sn := j.Snapshot(); sn.StdoutTotal != 200 || !sn.Truncated {
+		t.Fatalf("%+v", sn)
+	}
+	if r, _ := j.Read("stdout", 0, 1000); r.Data != strings.Repeat("я", 10) || r.NextOffset != 20 {
+		t.Fatalf("head %+v", r)
+	}
+	if r, _ := j.Read("stdout", 20, 1000); !r.Gap || r.Offset != 180 || r.Data != strings.Repeat("я", 10) {
+		t.Fatalf("tail %+v", r)
+	}
+}
+
+// A program outside the killed group keeps the pipes open: what the decoder
+// still holds (here a "<") must be written before the timeout notice.
+func TestJobCLMHeldOutputComesBeforeTheTimeoutNotice(t *testing.T) {
+	injectOEM(t, cp866)
+	cmd := clmStub(t, "; setsid sleep 8 & sleep 30", toCP866("да\n"), append(toCP866("Ошибка "), '<'))
+	j, err := StartJob(context.Background(), ExecRequest{Command: cmd, TimeoutS: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, j, 10*time.Second)
+	if sn := j.Snapshot(); sn.State != JobTimedOut {
+		t.Fatalf("%+v", sn)
+	}
+	r, _ := j.Read("stderr", 0, 1000)
+	if !strings.HasPrefix(r.Data, "Ошибка <") || !strings.Contains(r.Data, "timed out after 1 s") {
+		t.Fatalf("stderr %q", r.Data)
+	}
+	if r, _ := j.Read("stdout", 0, 1000); r.Data != "да\n" {
+		t.Fatalf("stdout %q", r.Data)
+	}
+}
+
+func TestExecHeldOutputIsFlushedWhenABackgroundProgramHoldsThePipes(t *testing.T) {
+	injectOEM(t, cp866)
+	// outside CLM: stdout that could still turn into the mark
+	res, err := Exec(context.Background(), ExecRequest{Command: "printf '\\036sup'; setsid sleep 8 &", TimeoutS: 60})
+	if err != nil || res.Stdout != "\x1esup" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// in CLM: stderr that could still turn into CLIXML
+	cmd := clmStub(t, "; setsid sleep 8 &", nil, []byte("a <"))
+	res, err = Exec(context.Background(), ExecRequest{Command: cmd, TimeoutS: 60})
+	if err != nil || res.Stdout != "" || res.Stderr != "a <" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestExecFullModeAndCmdShellAreNotDecoded(t *testing.T) {
+	injectOEM(t, cp866)
+	const raw = "\x80\x81\xff"
+	res, err := Exec(context.Background(), ExecRequest{Command: "printf '\\200\\201\\377'; printf '\\200\\201\\377' >&2", TimeoutS: 10})
+	if err != nil || res.Stdout != raw || res.Stderr != raw {
+		t.Fatalf("%q %q %v", res.Stdout, res.Stderr, err)
+	}
+	// only PowerShell prints the mark: shell=cmd is not touched
+	cmd := clmStub(t, "", []byte(raw), []byte(raw))
+	res, err = Exec(context.Background(), ExecRequest{Shell: "cmd", Command: cmd, TimeoutS: 10})
+	if err != nil || res.Stdout != clmMark(cmd)+"\n"+raw || res.Stderr != raw {
+		t.Fatalf("%q %q %v", res.Stdout, res.Stderr, err)
 	}
 }

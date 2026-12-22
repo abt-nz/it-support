@@ -13,7 +13,7 @@ the job that needs them.
 | Job | What it checks |
 |---|---|
 | `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed |
-| `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test`, a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
+| `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
 | `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test |
@@ -78,6 +78,24 @@ dialog appears:
    viewer lets the job finish (`resumed` is not pushed, the status turns `stalled:false`).
 6. A password edit control in the dialog: its text is never in the report.
 7. A job that sleeps without any window (`Start-Sleep 300`): no stall, and `probe_error` empty.
+
+## What CI cannot test: Windows PowerShell 5.1 and Constrained Language Mode
+
+The wrapper around a PowerShell command (`daemon/core/ops/pswrap.go`) is run in CI only by PowerShell 7 on Linux, with
+Constrained Language Mode switched on from inside the script. NOT covered: anything on Windows PowerShell 5.1, the CLIXML
+it writes on `stderr`, the console code page, the decoding in `daemon/core/ops/oem_windows.go` at run time, AppLocker and
+App Control. The Constrained Language Mode path on Windows PowerShell 5.1 is not verified until a live check.
+
+Before a release that touches the wrapper or the output decoding, on a PC with the machine variable
+`__PSLockdownPolicy=4`, with a non-English (for example Russian) Windows, with `run_as` `user` and `system`:
+
+1. `$ExecutionContext.SessionState.LanguageMode` prints `ConstrainedLanguage`, and no mark is visible.
+2. `Get-Item C:\nope; 'after'`: exit code 1, a readable localised `stderr`, no `CLIXML`, no `after`.
+3. `exit 7`; `cmd /c exit 3`; `if ( {`; `[Console]::Beep()`; `Write-Host hi` (`hi` in `stdout`, nothing in `stderr`).
+4. `Get-Service | Select -First 3` and `ipconfig`: readable non-ASCII text. The same as a background job, read while it
+   runs.
+5. `support_ui_find`: `uia_unavailable`, with the new daemon and with an old one.
+6. Remove the variable and repeat 2 to 4: the same as before the change.
 
 ## Local equivalents
 

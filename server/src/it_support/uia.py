@@ -25,7 +25,8 @@ ARG_STRING_MAX = 100  # window / name / automation_id / control_type (a Cyrillic
 ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index")
 
 # powershell.exe gets the whole wrapper (the daemon's psWrap: prelude + try/catch around the command as one single-quoted literal)
-# as UTF-16LE base64 on its command line; Windows takes 32767 characters. The wrapper around the command is ~0.7 KB.
+# as UTF-16LE base64 on its command line; Windows takes 32767 characters. WRAP_OVERHEAD is deliberately below the
+# wrapper's size: the 2767 characters above MAX_ENCODED cover the rest (the daemon keeps its wrapper under 1700 characters).
 WRAP_OVERHEAD = 800
 MAX_ENCODED = 30000
 

@@ -712,19 +712,24 @@ def test_job_start_cancelled_after_the_send_keeps_the_job_and_kills_it(env):
         d, pc_id, sid = await ai_session(env)
         d.job_script = {"hold": True}
         orig_res = d._res
+        cancelled = asyncio.Event()
 
-        async def late(req, ok=True, **kw):
+        async def late(req, ok=True, **kw):  # job_start is answered only after the cancel
             if req.get("t") == "job_start":
-                await asyncio.sleep(1.0)
+                await cancelled.wait()
             await orig_res(req, ok, **kw)
         d._res = late
-        s = env.relay.sessions.get(sid)
-        job = env.relay.jobs.reserve(s, s.participant_for(OP_ALICE, "ai"), "x", "powershell", "system", 600)
-        t = asyncio.create_task(env.relay.jobs.launch(s, job))  # the tool call that is cancelled while job_start is out
-        await until(lambda: any(x["t"] == "job_start" for x in d.job_requests))
-        t.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await t
+
+        async def launch_and_cancel():  # on the relay's loop: the kill that the cancel spawns takes the tunnel's send lock
+            s = env.relay.sessions.get(sid)
+            job = env.relay.jobs.reserve(s, s.participant_for(OP_ALICE, "ai"), "x", "powershell", "system", 600)
+            t = asyncio.create_task(env.relay.jobs.launch(s, job))  # the tool call that is cancelled while job_start is out
+            await until(lambda: any(x["t"] == "job_start" for x in d.job_requests))
+            t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t
+        await env.on_relay_loop(launch_and_cancel)
+        cancelled.set()
         j = next(iter(env.relay.jobs.by_id.values()))
         assert j.state == "lost" and j.end_reason == "start_unconfirmed"
         await until(lambda: any(x["t"] == "job_kill" for x in d.job_requests))

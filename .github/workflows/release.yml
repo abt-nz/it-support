@@ -60,6 +60,8 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           CONTAINER: it-support-release-${{ github.run_id }}-${{ github.run_attempt }}
+          # publish-image.sh asks ghcr.io itself whether the version already exists
+          GITHUB_TOKEN: ${{ github.token }}
         run: tools/ci/publish-image.sh "$IMAGE_REPO" "$VERSION" "$GITHUB_SHA" "$CONTAINER"
       - name: Log out of ghcr.io
         if: always()

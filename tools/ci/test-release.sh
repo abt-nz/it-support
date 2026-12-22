@@ -19,6 +19,7 @@ IMG=ghcr.io/abt-nz/it-support
 REPO=$ROOT/repo
 BIN=$ROOT/bin
 export LOG=$ROOT/calls.log
+export CURL_STDIN=$ROOT/curl-stdin.log
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 fails=0 total=0 OUT='' RC=0
 
@@ -32,9 +33,6 @@ cat > "$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
 case "$1 ${2:-}" in
-  'manifest inspect')
-    [[ $MANIFEST == present ]] && { echo '{}'; exit 0; }
-    echo "$MANIFEST" >&2; exit 1 ;;
   'image inspect' | inspect\ *) echo "$IMAGE_REV" ;;
   push\ *) [[ -z ${PUSH_FAIL:-} ]] || { echo 'push refused' >&2; exit 1; } ;;
 esac
@@ -64,6 +62,9 @@ while (($#)); do
     --output) out=$2; shift ;;
     --write-out) fmt=$2; shift ;;
     --fail | --fail-with-body) fail=1 ;;
+    --config | -K)
+      if [[ $2 == - ]]; then cat >> "$CURL_STDIN"; fi
+      shift ;;
     --header | --request | --retry | --retry-delay | --max-time | --connect-timeout) shift ;;
     --*) ;;
     -*)
@@ -84,7 +85,7 @@ else
   body=$(mktemp "${TMPDIR:-/tmp}/curl-body.XXXXXX")
   case $url in
     */token*) code=$TOKEN_CODE; printf '%s' "$TOKEN_BODY" > "$body" ;;
-    */manifests/*) code=$MANIFEST_CODE; echo '{}' > "$body" ;;
+    */manifests/*) code=$MANIFEST_CODE; echo "${MANIFEST_BODY:-none}" > "$body" ;;
     *) code=599; echo "unexpected url $url" >&2 ;;
   esac
 fi
@@ -290,25 +291,32 @@ for v in v0.1.0 0.1 0.1.0-rc1; do latest "$v" v0.1.0; ok "is-latest rejects $v" 
 
 # ---- publish-image.sh: first run and re-runs --------------------------------------------------------------------
 REV=1111111111111111111111111111111111111111
-publish() { # manifest-answer [image-revision]; remote tags are whatever the origin holds
-  : > "$LOG"
-  OUT=$(cd "$REPO" && PATH=$BIN:$PATH MANIFEST=$1 IMAGE_REV=${2:-$REV} \
+publish() { # manifest-status [image-revision] [token-status] [token-body]; remote tags are whatever the origin holds
+  : > "$LOG"; : > "$CURL_STDIN"
+  local body=${4-'{"token":"reg-token"}'}
+  OUT=$(cd "$REPO" && PATH=$BIN:$PATH MANIFEST_CODE=$1 IMAGE_REV=${2:-$REV} TOKEN_CODE=${3:-200} TOKEN_BODY=$body \
+    MANIFEST_BODY='{"errors":[{"code":"REGISTRY-SAYS"}]}' GITHUB_ACTOR=actor GITHUB_TOKEN=job-secret \
     bash tools/ci/publish-image.sh "$IMG" 0.1.0 "$REV" smoke-ctr 2>&1); RC=$?
 }
 pushed_version() { called "^docker (image )?push .*$IMG:0\.1\.0"; }
 pushed_latest() { called "^docker (image )?push .*$IMG:latest"; }
+untouched() { ! called "^docker ((image|buildx) )?(build|push) "; }
 git -C "$REPO" tag v0.1.0
 git -C "$REPO" push -q origin main v0.1.0
 
-for absent in 'manifest unknown' 'name unknown' "no such manifest: $IMG:0.1.0"; do
-  publish "$absent"
-  ok "absent ($absent): exit 0" '((RC == 0))'
-  ok "absent ($absent): built with the revision" 'called "^docker .*build .*GIT_SHA=$REV"'
-  ok "absent ($absent): smoked" 'called "^smoke .*smoke-ctr"'
-  ok "absent ($absent): version and latest pushed" 'pushed_version && pushed_latest'
-done
+publish 404
+ok "absent: exit 0" '((RC == 0))'
+ok "absent: built with the revision" 'called "^docker .*build .*GIT_SHA=$REV"'
+ok "absent: smoked" 'called "^smoke .*smoke-ctr"'
+ok "absent: version and latest pushed" 'pushed_version && pushed_latest'
+ok "absent: the manifest of the tag is requested" 'called "^curl .*/v2/abt-nz/it-support/manifests/0\.1\.0"'
+ok "absent: the token has the scope of a push" 'called "^curl .*scope=repository:abt-nz/it-support:pull,push"'
+ok "absent: credentials and token go on stdin" \
+  'grep -qF "actor:job-secret" "$CURL_STDIN" && grep -qF "Bearer reg-token" "$CURL_STDIN"'
+ok "absent: no secret on a command line or in the output" \
+  '! called "job-secret|reg-token" && ! has "job-secret" && ! has "reg-token"'
 
-publish present
+publish 200
 ok "present: exit 0" '((RC == 0))'
 ok "present: says so" 'has "already exists"'
 ok "present: pulled and smoked" 'called "^docker (image )?pull .*$IMG:0\.1\.0" && called "^smoke .*smoke-ctr"'
@@ -316,40 +324,61 @@ ok "present: not rebuilt" '! called "^docker (buildx )?build "'
 ok "present: version not pushed again" '! pushed_version'
 ok "present: latest pushed" 'pushed_latest'
 
-publish present 2222222222222222222222222222222222222222
+publish 200 2222222222222222222222222222222222222222
 ok "other revision: exit 1" '((RC == 1))'
 ok "other revision: message" 'has "A released version is never overwritten."'
-ok "other revision: nothing built or pushed" '! called "^docker ((image|buildx) )?(build|push) "'
+ok "other revision: nothing built or pushed" 'untouched'
 
-for err in 'denied: denied' 'unauthorized: authentication required' 'dial tcp: i/o timeout'; do
-  publish "$err"
-  ok "inspect error ($err): exit 1" '((RC == 1))'
-  ok "inspect error ($err): message" 'has "cannot tell whether $IMG:0.1.0 exists"'
-  ok "inspect error ($err): nothing built or pushed" '! called "^docker ((image|buildx) )?(build|push) "'
+refused() { # name status request
+  ok "$1: exit 1" '((RC == 1))'
+  ok "$1: status and request" "has 'cannot tell whether $IMG:0.1.0 exists: HTTP $2 from the ghcr.io $3 request'"
+  ok "$1: nothing built or pushed" 'untouched'
+}
+for code in 301 400 401 403 429 500 502 503; do
+  publish "$code"
+  refused "manifest $code" "$code" manifest
+  ok "manifest $code: body printed" 'has "REGISTRY-SAYS"'
 done
+for code in 401 403 404 429 500 503; do
+  publish 404 "$REV" "$code" '{"errors":[{"code":"TOKEN-SAYS"}]}'
+  refused "token $code" "$code" token
+  ok "token $code: body printed" 'has "TOKEN-SAYS"'
+  ok "token $code: the manifest is not requested" '! called "/manifests/"'
+done
+for code in 401 403; do
+  publish 404 "$REV" "$code"
+  ok "token $code: tells the owner what to do" 'has "Manage Actions" && has "never pushed" && has "re-run"'
+done
+publish 000
+refused "manifest network failure" 000 manifest
+publish 404 "$REV" 000
+refused "token network failure" 000 token
+publish 404 "$REV" 200 '{"access_token":"reg-token"}'
+refused "no token in the answer" 200 token
+ok "no token in the answer: body not printed" '! has "reg-token"'
 
 SMOKE_RC=1; export SMOKE_RC
-publish 'manifest unknown'
+publish 404
 ok "smoke failure: exit 1" '((RC == 1))'
 ok "smoke failure: nothing pushed" '! called "^docker (image )?push "'
 unset SMOKE_RC
 
 PUSH_FAIL=1; export PUSH_FAIL
-publish 'manifest unknown'
+publish 404
 ok "push failure: exit 1" '((RC == 1))'
 unset PUSH_FAIL
 
 git -C "$REPO" tag v0.2.0-rc1
 git -C "$REPO" push -q origin v0.2.0-rc1
-publish present
+publish 200
 ok "higher pre-release: latest still pushed" '((RC == 0)) && pushed_latest'
 git -C "$REPO" tag v0.2.0
 git -C "$REPO" push -q origin v0.2.0
-publish present
+publish 200
 ok "higher version tagged: exit 0" '((RC == 0))'
 ok "higher version tagged: message" 'has "a higher version is tagged"'
 ok "higher version tagged: latest not moved" '! pushed_latest'
-publish 'manifest unknown'
+publish 404
 ok "higher version, first push of an old one" '((RC == 0)) && pushed_version && ! pushed_latest'
 
 : > "$LOG"

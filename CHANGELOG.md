@@ -7,6 +7,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
   on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
   an AI place adds no place of its own. Quick-support PCs behave as before.
+- **A PC can require consent itself.** With the registry policy `RequireConsent` the installed Windows agent asks its user before
+  every session and every new operator, whatever mode the relay sends, and refuses the Windows logon screen. Not set: nothing changes.
+  See [security](https://abt.nz/it-support/en/docs/security/).
 
 ## [0.1.0]
 

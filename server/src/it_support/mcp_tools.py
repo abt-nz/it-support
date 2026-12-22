@@ -919,6 +919,8 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         out = uia.parse_output(stdout)
     except uia.UiaError as exc:
         timed_out = bool(res.get("timed_out"))  # the daemon answers ok with partial output when it had to kill the command
+        if not exc.data and not timed_out and uia.clm_blocked(stdout, stderr):
+            exc = uia.UiaError("uia_unavailable", data={"ok": False, "error": "uia_unavailable", "detail": "language mode ConstrainedLanguage"})
         _quiet_log(c, s, event, f"phase=end op={op} error={'timeout' if timed_out and not exc.data else exc.code} exit_code={res.get('exit_code')}")
         if exc.data:  # an error the script itself reported
             mons, scale = _uia_geo(s, exc.data)

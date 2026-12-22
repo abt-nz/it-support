@@ -122,6 +122,14 @@ runs another helper program for integration tests.
 - Only stdin (`NUL`) and the two output pipes are inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
   A background program the command started on purpose may keep the pipes open: the answer is sent
   2 s after the command itself exits, with the output read so far.
+- A PowerShell command is wrapped (`core/ops/pswrap.go`). In Constrained Language Mode the wrapper's
+  first line runs the command through `Invoke-Expression`, which stays in that mode, and ends the
+  script; its first `stdout` line is a mark (0x1E, `sup-clm`, a hash of the command). Seeing the mark,
+  the daemon removes it, decodes both streams from the OEM code page and turns CLIXML on `stderr` into
+  plain text (`core/ops/clmout.go`, `clixml.go`), before output is counted, capped or paged. Without
+  the mark no byte is changed. Limits there: a program that always writes UTF-8 shows wrong non-ASCII
+  characters, a character outside the OEM page becomes `?`, and `stderr` read before the mark would
+  stay as it came. `shell=cmd` is not wrapped.
 
 `clip_get` answers `too_large` for clipboard text over 1 MiB, the same limit as `clip_set`.
 

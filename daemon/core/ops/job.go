@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -87,16 +88,20 @@ func startJob(ctx context.Context, req ExecRequest, syncMode bool) (*Job, error)
 		out: newHeadTail(req.MaxOutput, tail), errB: newHeadTail(req.MaxOutput, tail),
 		killCh: make(chan struct{}), done: make(chan struct{}), state: JobRunning,
 	}
+	var outW, errW io.Writer = j.out, j.errB
+	if req.Shell == "powershell" {
+		outW, errW = newCLMWriters(req.Command, j.out, j.errB)
+	}
 	var drained sync.WaitGroup
 	drained.Add(2)
-	go drain(stdout, j.out, &drained)
-	go drain(stderr, j.errB, &drained)
-	go j.supervise(ctx, stdout, stderr, &drained)
+	go drain(stdout, outW, &drained)
+	go drain(stderr, errW, &drained)
+	go j.supervise(ctx, stdout, stderr, &drained, outW, errW)
 	return j, nil
 }
 
 // supervise waits for the exit, the timeout, a kill or ctx, whichever comes first, then settles the job.
-func (j *Job) supervise(ctx context.Context, stdout, stderr interface{ Close() error }, drained *sync.WaitGroup) {
+func (j *Job) supervise(ctx context.Context, stdout, stderr interface{ Close() error }, drained *sync.WaitGroup, outW, errW io.Writer) {
 	waited := make(chan exitResult, 1)
 	go func() {
 		code, err := j.p.Wait()
@@ -127,6 +132,10 @@ func (j *Job) supervise(ctx context.Context, stdout, stderr interface{ Close() e
 		r = <-waited
 	}
 	waitTimeout(drained, outputGrace)
+	// A background program may still hold a pipe: hand on what is held before the job is read and before the
+	// timeout notice. The writers are locked, a later write is safe.
+	flush(outW)
+	flush(errW)
 	// Closing the read ends unblocks a reader still held by a background program (Go cancels a pending pipe
 	// read on Close). Close waits for that read to return, so it runs off this goroutine.
 	go func() { _ = stdout.Close() }()

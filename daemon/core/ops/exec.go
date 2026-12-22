@@ -121,6 +121,14 @@ func Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 func drain(f *os.File, w io.Writer, wg *sync.WaitGroup) {
 	defer wg.Done()
 	_, _ = io.Copy(w, f)
+	flush(w)
+}
+
+// flush hands on what a decoding writer (clmout.go) still holds.
+func flush(w io.Writer) {
+	if f, ok := w.(interface{ flush() }); ok {
+		f.flush()
+	}
 }
 
 func waitTimeout(wg *sync.WaitGroup, d time.Duration) {

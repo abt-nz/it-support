@@ -34,8 +34,8 @@ func system32(name string) string {
 // commandLine returns the shell binary (from System32 by absolute path, no
 // PATH lookup) and its command line. PowerShell gets the command as
 // -EncodedCommand (UTF-16LE base64) so no quoting can break it, wrapped by
-// psWrap so that an error gives exit code 1 and plain-text stderr (pswrap.go);
-// cmd gets `/d /s /c "chcp 65001>nul & <command>"`.
+// psWrap so that an error gives exit code 1 and plain-text stderr (pswrap.go;
+// in Constrained Language Mode the text is made by clmout.go); cmd gets `/d /s /c "chcp 65001>nul & <command>"`.
 func commandLine(req ExecRequest) (app, line string) {
 	if req.Shell == "cmd" {
 		return system32("cmd.exe"), `cmd.exe /d /s /c "chcp 65001>nul & ` + req.Command + `"`

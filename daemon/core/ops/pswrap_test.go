@@ -118,7 +118,9 @@ func TestPSWrapShape(t *testing.T) {
 		t.Errorf("wrapper sets $ErrorActionPreference (breaks native 2>&1 in 5.1):\n%s", w)
 	}
 	// the script block is created inside the try, so a syntax error is caught
-	try, create, catch := strings.Index(w, "try{"), strings.Index(w, "[scriptblock]::Create("), strings.Index(w, "}catch{")
+	// (line 1 has its own try/catch, for Constrained Language Mode)
+	_, body, _ := strings.Cut(w, "\n")
+	try, create, catch := strings.Index(body, "try{"), strings.Index(body, "[scriptblock]::Create("), strings.Index(body, "}catch{")
 	if !(try >= 0 && try < create && create < catch) {
 		t.Errorf("Create is not inside try:\n%s", w)
 	}

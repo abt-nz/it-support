@@ -5,6 +5,7 @@ package ops
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -42,10 +43,12 @@ func TestSpecWrapperEmbedsEveryCommandShape(t *testing.T) {
 
 func TestSpecWrapperOutsideCommandIsConstant(t *testing.T) {
 	// Hostile text must not be able to change the script around it: with the
-	// command's literal cut out, every wrapper is the same text.
+	// command's literal cut out, every wrapper is the same text but for the
+	// hash in the Constrained Language Mode mark.
+	hash := regexp.MustCompile(`sup-clm [0-9a-f]{16}`)
 	strip := func(c string) string {
 		before, _, after := splitWrap(t, psWrap(c))
-		return before + "P" + after
+		return hash.ReplaceAllString(before, "sup-clm H") + "P" + after
 	}
 	base := strip("X")
 	for _, c := range []string{
@@ -73,11 +76,13 @@ func TestSpecErrorGuard(t *testing.T) {
 		}
 	}
 	// Write-Error only as the Constrained Language Mode fallback of the catch
-	if i := strings.Index(w, "Write-Error"); i >= 0 && i < strings.Index(w, "LanguageMode") {
+	// (line 1 is the branch for a session that starts in that mode)
+	_, body, _ := strings.Cut(w, "\n")
+	if i := strings.Index(body, "Write-Error"); i >= 0 && i < strings.Index(body, "LanguageMode") {
 		t.Errorf("Write-Error outside the CLM fallback:\n%s", w)
 	}
 	// the catch comes before the generic exit-code logic that follows the block
-	if strings.Index(w, "catch") > strings.Index(w, "$LASTEXITCODE") {
+	if strings.Index(body, "catch") > strings.Index(body, "$LASTEXITCODE") {
 		t.Errorf("exit-code logic precedes the catch:\n%s", w)
 	}
 }
@@ -120,7 +125,8 @@ func TestSpecUserCommandParsedInsideGuard(t *testing.T) {
 	// A parse error of the whole script is raised before any try runs; the
 	// user text must therefore be compiled at run time inside the try.
 	w := psWrap("if ( {")
-	try, create, catch := strings.Index(w, "try"), strings.Index(w, "[scriptblock]::Create"), strings.Index(w, "catch")
+	_, body, _ := strings.Cut(w, "\n")
+	try, create, catch := strings.Index(body, "try"), strings.Index(body, "[scriptblock]::Create"), strings.Index(body, "catch")
 	if try < 0 || create < 0 || catch < 0 || !(try < create && create < catch) {
 		t.Errorf("user command is not parsed inside try:\n%s", w)
 	}

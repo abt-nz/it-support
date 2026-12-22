@@ -83,6 +83,9 @@ jobs:
       - name: go vet (windows)
         run: GOOS=windows go vet ./...
       - name: go test
+        # the runner image has pwsh: without it the PowerShell wrapper tests must fail, not skip
+        env:
+          IT_SUPPORT_TEST_REQUIRE_PWSH: "1"
         run: go test ./...
       - name: go build (windows)
         run: GOOS=windows go build ./...

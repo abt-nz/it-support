@@ -35,6 +35,8 @@ jobs:
         run: tools/ci/check-spdx.sh
       - name: Licence header checker self-test
         run: tools/ci/test-check-spdx.sh
+      - name: Release metadata (server.json, pyproject.toml, image label and CHANGELOG.md agree)
+        run: python3 tools/ci/release_meta.py check
 
   python:
     runs-on: ubuntu-24.04

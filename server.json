@@ -1,0 +1,86 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.abt-nz/it-support",
+  "title": "IT Support",
+  "description": "Self-hosted remote support for Windows PCs: screen, commands and files, with user consent.",
+  "version": "0.1.0",
+  "websiteUrl": "https://abt.nz/it-support/en/docs/",
+  "repository": {
+    "url": "https://github.com/abt-nz/it-support",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/abt-nz/it-support:0.1.0",
+      "runtimeHint": "docker",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "-p",
+          "value": "127.0.0.1:8130:8130",
+          "description": "The relay serves plain HTTP on port 8130. PCs and browsers reach it through your TLS reverse proxy at IT_SUPPORT_PUBLIC_URL."
+        },
+        {
+          "type": "named",
+          "name": "-v",
+          "value": "it-support-data:/var/lib/it-support/data",
+          "description": "SQLite databases and built installers. Back it up."
+        },
+        {
+          "type": "named",
+          "name": "-v",
+          "value": "it-support-storage:/var/lib/it-support/storage",
+          "description": "Journal and session recordings. Grows with use."
+        },
+        {
+          "type": "named",
+          "name": "-v",
+          "value": "{dist_dir}:/var/lib/it-support/dist:ro",
+          "description": "The Windows daemon release that you build and sign yourself; no daemon binary is shipped.",
+          "variables": {
+            "dist_dir": {
+              "description": "Host directory that holds your signed daemon release (see https://abt.nz/it-support/en/docs/releases/). It may be empty at first.",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "IT_SUPPORT_PUBLIC_URL",
+          "description": "Public base URL of the relay as PCs and browsers reach it: https, no trailing slash.",
+          "isRequired": true,
+          "placeholder": "https://support.example.com"
+        },
+        {
+          "name": "IT_SUPPORT_TRUSTED_PROXIES",
+          "description": "Comma-separated CIDRs of your reverse proxy, whose X-Forwarded-For is believed. Required behind a proxy.",
+          "placeholder": "172.16.0.0/12"
+        }
+      ],
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:8130/mcp",
+        "headers": [
+          {
+            "name": "Authorization",
+            "value": "Bearer {operator_token}",
+            "description": "Operator token of the relay.",
+            "isRequired": true,
+            "isSecret": true,
+            "variables": {
+              "operator_token": {
+                "description": "Operator token (its_...), printed once by `it-support operators add --name <name> --label <label>` run inside the relay container.",
+                "placeholder": "its_...",
+                "isRequired": true,
+                "isSecret": true
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

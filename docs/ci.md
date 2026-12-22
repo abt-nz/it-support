@@ -1,9 +1,10 @@
 # Continuous integration
 
-One workflow, `.github/workflows/pr.yml` (named `CI`), on GitHub-hosted `ubuntu-24.04` runners only. It runs on pull
-requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
+Two workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
+here, and `.github/workflows/release.yml` (named `Release`, [below](#release)). `CI` runs on pull requests, on pushes to
+`main` and on manual dispatch (`workflow_dispatch`).
 
-It uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
+`CI` uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
 comment next to it). A new push to a pull request cancels the run in progress for that pull request; runs on `main`
 are never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with apt in
 the job that needs them.
@@ -16,11 +17,48 @@ the job that needs them.
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
-| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test |
+| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
 | `image` | Builds `server/Dockerfile` (with `GIT_SHA` set to the commit), starts the image on a random loopback port, probes `GET /healthz` through `tools/ci/image-smoke.sh`, then removes the container and the image |
 
 The `msi` job proves the MSI is well formed and carries the contract's rows. It does not install anything on Windows:
 acceptance on a real Windows 10 or 11 machine stays a manual checklist.
+
+## Release
+
+`.github/workflows/release.yml` publishes a version: the relay image `ghcr.io/abt-nz/it-support`, a GitHub release and
+the record `io.github.abt-nz/it-support` in the [MCP Registry](https://registry.modelcontextprotocol.io/) (described by
+`server.json`). No Windows daemon binary is attached: each owner builds and signs it.
+
+**Trigger.** Only the push of a final tag `vX.Y.Z`. A pre-release tag (`v1.0.0-rc1`) does not start it and there is no
+manual dispatch. The workflow file is the one of the tagged commit.
+
+**Permissions.** The workflow has `contents: read`; a job that publishes adds the one permission it needs. It uses no
+stored secret and no personal access token: ghcr.io and the release take the run's own `GITHUB_TOKEN`, the registry
+takes the run's GitHub OIDC token. Actions are pinned to a commit SHA; `mcp-publisher` is pinned by version and by the
+sha256 of its archive (`MCP_PUBLISHER_VERSION`, `MCP_PUBLISHER_SHA256` in the workflow: change both together).
+
+| Job | Extra permission | What it does | On a re-run |
+|---|---|---|---|
+| `verify` | none | `tools/ci/release_meta.py check --tag --main-ref origin/main`: the tagged commit is on `main`; the tag, `server/pyproject.toml`, `server.json` (version and image tag), the image label and `CHANGELOG.md` agree | checks again |
+| `image` | `packages: write` | `tools/ci/publish-image.sh`: builds the image, smokes it (`tools/ci/image-smoke.sh`), pushes that same image as `X.Y.Z`, then as `latest` | an existing `X.Y.Z` is not rebuilt or overwritten: it is pulled, must come from the tagged commit, and is smoked. `latest` moves only when no higher version is tagged |
+| `release` | `contents: write` | `tools/ci/github-release.sh`: a GitHub release whose notes are the `CHANGELOG.md` section of the version | an existing release is left as it is |
+| `registry` | `id-token: write` | `tools/ci/check-public-image.sh` (the image can be pulled without credentials), `tools/ci/install-mcp-publisher.sh`, `mcp-publisher login github-oidc`, `mcp-publisher publish --skip-existing` | an identical version already in the registry is accepted |
+
+A running release is never cancelled.
+
+**What the owner does.**
+
+1. In a pull request, set the version in `server/pyproject.toml` (and refresh `server/uv.lock` and its exports, see
+   `tools/ci/check-lock.sh`), set `version` and the image tag in `server.json`, and add the `## [X.Y.Z]` section to
+   `CHANGELOG.md`. Merge it.
+2. Tag that commit of `main` and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
+3. After the first push of the image only: ghcr.io may create the package as private, and then `registry` fails and says
+   so. Make the package public (the organisation's Packages, `it-support`, Package settings, Change visibility; the
+   organisation must allow public packages), then re-run the failed jobs.
+
+**How to re-run.** On the run's page, "Re-run failed jobs" (or `gh run rerun <run-id> --failed`); GitHub allows it for
+30 days. A re-run uses the same commit and the same workflow file, so a fault in either needs a new version. A version
+that the registry has accepted cannot be changed or deleted, only marked deprecated.
 
 ## Pull requests from forks
 

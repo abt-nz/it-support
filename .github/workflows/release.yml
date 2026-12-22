@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+# Release of a final tag vX.Y.Z: the relay image on ghcr.io, a GitHub release, the MCP Registry record (see docs/ci.md).
+# Only a tag push starts it. Every job is safe to re-run: what is already published is not overwritten.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# one run per tag at a time, and a running release is never cancelled
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ghcr.io/abt-nz/it-support
+  # MCP Registry publisher: the release archive is checked against this sha256 before it is unpacked and run.
+  MCP_PUBLISHER_VERSION: "1.8.41"
+  MCP_PUBLISHER_SHA256: "19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821"
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on main and agrees with the version, server.json, the image label and CHANGELOG.md
+        id: meta
+        run: python3 tools/ci/release_meta.py check --tag "$GITHUB_REF_NAME" --main-ref origin/main >>"$GITHUB_OUTPUT"
+
+  image:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build, smoke and push the image
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          CONTAINER: it-support-release-${{ github.run_id }}-${{ github.run_attempt }}
+        run: tools/ci/publish-image.sh "$IMAGE_REPO" "$VERSION" "$GITHUB_SHA" "$CONTAINER"
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io
+
+  release:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GitHub release with the CHANGELOG.md section
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci/github-release.sh "$GITHUB_REF_NAME"
+
+  registry:
+    needs: [verify, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The image can be pulled anonymously
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: tools/ci/check-public-image.sh "$IMAGE_REPO:$VERSION"
+      - name: Install mcp-publisher (pinned, checksum verified)
+        run: tools/ci/install-mcp-publisher.sh "$RUNNER_TEMP"
+      - name: Log in to the MCP Registry (GitHub OIDC)
+        run: '"$RUNNER_TEMP/mcp-publisher" login github-oidc'
+      # --skip-existing: a re-run passes when the registry already holds an identical record of this version
+      - name: Publish server.json
+        run: '"$RUNNER_TEMP/mcp-publisher" publish --skip-existing'

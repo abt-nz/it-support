@@ -14,7 +14,8 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 
 ## Documentation
 
-The user documentation lives at <https://abt.nz/it-support/en/docs/>. Start with:
+The project page is <https://abt.nz/it-support/en/>. The user documentation lives at
+<https://abt.nz/it-support/en/docs/>. Start with:
 
 - [Getting started](https://abt.nz/it-support/en/docs/getting-started/): what the relay does and how to try it.
 - [Deploy](https://abt.nz/it-support/en/docs/deploy/): run the relay behind a TLS reverse proxy.

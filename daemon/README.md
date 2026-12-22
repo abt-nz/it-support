@@ -303,6 +303,16 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   (the requirement stays on until then, and the restart ends running sessions):
   `reg delete "HKLM\SOFTWARE\Policies\it-support\IT Support" /v RequireConsent /f /reg:64`, then
   `Restart-Service ItSupport` in PowerShell (default brand names).
+  What it does not protect against:
+  - In an allowed session a command can run as SYSTEM, and such a command can remove the policy. Programs and scheduled
+    tasks left by a command outlive the session.
+  - On a PC with several users, one user's "Allow" gives SYSTEM rights over the whole PC.
+  - The operator name and purpose in the prompt come from the relay. A compromised relay can show false ones and ask
+    again right after "Deny" or a timeout; there is no pause between prompts. Inside an allowed session it can click
+    "Allow" for a further operator through remote input, or add the second place of an allowed operator, which shows no
+    prompt.
+  - Without a session the relay can still send text to the tray chat, see the PC name and the logged-on users, end
+    sessions, trigger a re-enrollment at the same address and trigger an update check. Updates must still be signed.
 - `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.

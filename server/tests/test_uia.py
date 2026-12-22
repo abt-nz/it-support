@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -323,3 +324,65 @@ def test_script_type_name_keeps_the_tolerant_replace_form():
     src = uia.script()
     tn = src[src.index("function Tn("):src.index("function Pat(")]
     assert '-replace "^ControlType\\.",""' in tn and "Substring" not in tn  # Substring(12) throws on an empty ProgrammaticName and skips whole subtrees
+
+
+# -- Constrained Language Mode stops the daemon's wrapper before the script starts: recognised by the error id in stderr
+
+CLM_IDS = ["MethodInvocationNotSupportedInConstrainedLanguage", "PropertySetterNotSupportedInConstrainedLanguage"]
+_CLM_HEAD, _CLM_TAIL = CLM_IDS[0][:41], CLM_IDS[0][41:]  # the cut falls inside "Constrained"
+_CLIXML = '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">'
+
+
+@pytest.mark.parametrize("error_id", CLM_IDS)
+def test_clm_blocked_plain_stderr_with_either_id(error_id):
+    err = ("Cannot invoke method. Method invocation is supported only on core types in this language mode.\r\n"
+           f"    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException\r\n    + FullyQualifiedErrorId : {error_id}\r\n")
+    assert uia.clm_blocked("", err) is True
+
+
+@pytest.mark.parametrize("cut", ["\r\n", "\n    ", '_x000D__x000A_</S><S S="Error">'], ids=["crlf", "indent", "clixml"])
+def test_clm_blocked_id_split_by_the_host(cut):
+    err = _CLIXML + "    + FullyQualifiedErrorId : " + _CLM_HEAD + cut + _CLM_TAIL + "_x000D__x000A_</S></Objs>"
+    assert uia.clm_blocked("", err) is True
+
+
+def test_clm_blocked_clixml_garbage_and_id_far_into_stderr():
+    # the default error view prefixes the whole script text, so the id can lie tens of KB in
+    err = _CLIXML + "\ufffd\ufffd\ufffd \ufffd\ufffd_x000D__x000A_</S><S S=\"Error\">" * 900
+    assert len(err) > 30000
+    assert uia.clm_blocked("", err + CLM_IDS[1] + "_x000D__x000A_</S></Objs>") is True
+
+
+def test_clm_blocked_scans_up_to_the_limit_only():
+    assert uia.CLM_SCAN_MAX == 262144
+    assert uia.clm_blocked("", "x" * (uia.CLM_SCAN_MAX - len(CLM_IDS[0])) + CLM_IDS[0]) is True
+    assert uia.clm_blocked("", "x" * uia.CLM_SCAN_MAX + CLM_IDS[0]) is False
+
+
+@pytest.mark.parametrize("stdout", [_line({"ok": True}), "noise\n" + uia.MARKER + "{broken\n"], ids=["result", "bad_json"])
+def test_clm_blocked_is_false_when_the_script_printed_its_marker(stdout):
+    assert uia.clm_blocked(stdout, CLM_IDS[0]) is False
+
+
+@pytest.mark.parametrize("err", [
+    "",
+    "Get-Process : Cannot find a process with the name \"setup\".\r\n    + FullyQualifiedErrorId : NoProcessFoundForGivenName\r\n",
+    "Constrained Language",
+    "This session runs in ConstrainedLanguage mode.",
+], ids=["empty", "ordinary_error", "bare_words", "mode_name_without_id"])
+def test_clm_blocked_is_false_without_an_id(err):
+    assert uia.clm_blocked("", err) is False
+
+
+def test_clm_blocked_is_false_for_an_echo_of_the_script():
+    assert uia.clm_blocked("", uia.script()) is False
+
+
+@pytest.mark.parametrize("frag", ["<S", "<S ", '<S S="Error"', "</S", "<Objs ", "_x", "_x000", " \n"])
+def test_clm_blocked_handles_hostile_stderr_fast(frag):
+    hostile = (frag * (uia.CLM_SCAN_MAX // len(frag) + 1))[:uia.CLM_SCAN_MAX]
+    t0 = time.process_time()
+    assert uia.clm_blocked("", hostile) is False
+    assert uia.clm_blocked("", hostile[:-len(CLM_IDS[0]) - 1] + "\n" + CLM_IDS[0]) is True
+    # a linear scan takes milliseconds; the bound is wide on purpose and only catches backtracking that grows with the square of the input
+    assert time.process_time() - t0 < 10

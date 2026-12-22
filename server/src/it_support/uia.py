@@ -161,6 +161,21 @@ def parse_output(stdout: str) -> dict[str, Any]:
     return obj
 
 
+# Constrained Language Mode blocks the daemon's PowerShell wrapper before the script starts. Its messages are localised and arrive in the
+# OEM code page (garbled), but the error ids are ASCII. The host cuts lines at the console width and may wrap each piece in CLIXML
+# (<S S="Error">..._x000D__x000A_</S>), so an id can be split anywhere: tags, _xHHHH_ escapes and white space go first.
+_CLM_NOISE = re.compile(r"</?(?:Objs|Obj|S)\b[^<>]*>|_x[0-9A-Fa-f]{4}_|\s+")
+_CLM_ID = re.compile(r"(?:MethodInvocation|PropertySetter)NotSupportedInConstrainedLanguage")
+CLM_SCAN_MAX = 262144
+
+
+def clm_blocked(stdout: str, stderr: str) -> bool:
+    """True when the script never started because PowerShell runs in Constrained Language Mode: no marker in stdout and a CLM error id in stderr."""
+    if MARKER in str(stdout or ""):
+        return False
+    return _CLM_ID.search(_CLM_NOISE.sub("", str(stderr or "")[:CLM_SCAN_MAX])) is not None
+
+
 # -- geometry
 
 def _rect(rect: Any) -> tuple[float, float, float, float] | None:

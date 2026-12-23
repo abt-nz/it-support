@@ -65,6 +65,17 @@ def write_tmp(storage_dir: Path, user_id: str, session_id: str, name: str, data:
     return rel(*parts)
 
 
+def remove_tmp(storage_dir: Path, path: str) -> bool:
+    """Delete a file ``write_tmp`` made (its logical path). Never raises: False = it is still there; a missing file counts as removed."""
+    try:
+        safe_fs.unlink_beneath(storage_dir, *beneath_storage(tuple(path.split("/"))))
+    except FileNotFoundError:
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 class TmpWriter:
     """Streaming writer into the tmp slot (file_pull): .part file, fsync and rename on commit."""
 

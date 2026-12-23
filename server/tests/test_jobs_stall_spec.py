@@ -12,6 +12,7 @@ import time
 
 from conftest import OP_ALICE, OP_BOB, run
 from fake_daemon import DEFAULT_FEATURES, png
+from it_support import jobs as jobsmod
 from test_jobs_spec import bg, journal_lines, read_resource, setup, start, tool  # noqa: F401
 from test_mcp_push_spec import Stream, init, post, rpc  # noqa: F401
 from test_multi_operator import more_members, open_as, sess, until  # noqa: F401  (more_members: autouse fixture)
@@ -148,7 +149,9 @@ def test_without_job_stall_feature_status_says_false_and_event_is_ignored(env):
     run(go())
 
 
-def test_resume_not_pushed_second_stall_pushed_old_shot_gone(env):
+def test_resume_not_pushed_second_stall_pushed_old_shot_gone(env, monkeypatch):
+    monkeypatch.setattr(jobsmod, "STALL_REPORT_EVERY_S", 0)  # the second stall follows at once
+
     async def go():
         d, sid, mcp, s, jid = await stall_setup(env)
         try:

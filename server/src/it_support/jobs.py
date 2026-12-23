@@ -6,6 +6,8 @@ A job is one command the PC's agent runs under the session while the AI keeps wo
 AI place that started it (the indicator on the PC names that AI). The relay keeps the registry (by id, by session), journals every
 start, kill and end, fetches the final output when the PC reports the end, and publishes `it-support://job/<id>` so a subscribed MCP
 client hears about it. Output and everything else that comes from the PC reaches the model wrapped as untrusted, never in a push.
+What a job may take is bounded: how often its stall report is fetched, the space of its pictures, the fetch of its final output, and
+its run time by the relay's own clock.
 
 Jobs do not outlive the session, so nothing is replayed across a tunnel loss: the session end marks every running job `killed` (the PC
 was told to stop) or `lost` (the tunnel is gone: nothing can be confirmed)."""
@@ -16,8 +18,11 @@ import base64
 import hashlib
 import json
 import re
+import shutil
+import struct
 import time
 import uuid
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from . import mcp_push
@@ -26,6 +31,7 @@ from . import storage
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 from .auth import Operator
 from .journal import JournalError
+from .recorder import MPIXEL, reserve_mb
 from .sessions import Participant, Session, SessionError
 from .tunnel import TunnelClosed
 
@@ -36,7 +42,7 @@ URI_PREFIX = "it-support://job/"
 CAPABILITY = "support"
 RETENTION_S = 3600.0  # a finished job stays readable this long
 MAX_FINISHED_PER_OPERATOR = 50
-MAX_CAPTURE_BYTES = 2 << 20  # final output kept per stream
+MAX_CAPTURE_BYTES = 2 << 20  # final output kept per stream, in the stream's own (raw) bytes
 PAGE_BYTES = 262144  # one job_output page
 RESOURCE_HEAD_BYTES = 16384  # what a resource read carries of each stream: the head ...
 RESOURCE_TAIL_BYTES = 8192  # ... and the tail when the output is longer
@@ -48,6 +54,15 @@ PUSH_EVENT = {"exited": "finished", "timed_out": "timed_out", "killed": "killed"
 STALL_FETCH_GRACE_S = 45.0  # the final output waits this long for a stall report still being fetched
 STALL_REPORT_TIMEOUT_S = 20.0
 MAX_STALL_SHOTS = 2
+MAX_SHOT_ERROR = 800  # the PC's reason (300) and the relay's for each picture
+STALL_REPORT_EVERY_S = 30.0  # a job's stall reports are fetched at most this often; only the newest waits
+MAX_STALL_SEQ = 999_999  # what SHOT_URI_RE can address
+FINISHED_SHOTS_BYTES = 64 << 20  # the pictures of a PC's finished jobs, over all its sessions
+MAX_OUTPUT_PAGES = 32  # per stream, of the final output
+OUTPUT_FETCH_S = 120.0  # the final output, both streams together
+JOB_DEADLINE_SLACK_S = 120.0  # this long after timeout_s the relay ends the job itself
+DEADLINE_REASON = "deadline"  # JOB_KILL reason= and the job_kill reason
+KILL_SEND_S = 8.0  # how long an unasked job_kill waits for its answer
 SHOT_URI_RE = re.compile(r"^it-support://job/(j_[0-9a-f]{16})/stall/(\d{1,6})/shot/(\d{1,2})\.png$")
 
 
@@ -75,14 +90,18 @@ def _cut_end(b: bytes) -> int:
 
 class Captured:
     """The final output of one stream as the relay fetched it: segments (start offset, bytes) in the PC's absolute byte offsets. A
-    stream longer than the PC's cap has a head and a tail with a gap between."""
+    stream longer than the PC's cap has a head and a tail with a gap between. A byte that is not UTF-8 arrives as U+FFFD (3 bytes) and
+    is stored as the one byte 0xFF, which decodes to U+FFFD again: a segment is as long as the raw range it stands for."""
 
     def __init__(self) -> None:
         self.segments: list[tuple[int, bytes]] = []
         self.total = 0
 
-    def add(self, start: int, text: str) -> None:
+    def add(self, start: int, text: str, span: int | None = None) -> None:
+        """``span``: the raw length of ``text`` by its offsets. Each replaced byte adds 2 to the encoded length."""
         b = text.encode("utf-8")
+        if span is not None:
+            b = b.replace(b"\xef\xbf\xbd", b"\xff", max(0, (len(b) - span) // 2))[:span]
         if b:
             self.segments.append((start, b))
 
@@ -160,12 +179,18 @@ class Job:
         self.finalizing = False
         # stall detection (PROTOCOL.md §A job_event stalled / job_report / job_shot)
         self.stall_detection = "job_stall" in s.tunnel.features
-        self.stall_seen = 0  # the highest stall_seq handled
+        self.stall_seen = 0  # the highest stall_seq the PC sent
         self.resumed_seen = 0  # the highest stall_seq that resumed
-        self.stalled = False  # a stall is open (reported, not resumed)
-        self.stall: dict[str, Any] | None = None  # the latest stall: {seq, at, report, shots:[{..., png, path}], error}
+        self.resumed_at: float | None = None
+        # the latest stall: {seq, at, report, shots:[{..., png, path, not_saved}], error, removed, resumed}
+        self.stall: dict[str, Any] | None = None
         self.stall_history: list[dict[str, Any]] = []  # {event: stalled|resumed, stall_seq, at}
         self.stall_task: asyncio.Task | None = None
+        self.stall_pending: int | None = None  # the newest stall_seq not handled yet
+        self.stall_arrived = 0.0  # when the event of the newest stall_seq arrived
+        self.stall_next = 0.0  # monotonic: the earliest start of the next report
+        self.stall_timer: asyncio.TimerHandle | None = None
+        self.deadline: float | None = None  # monotonic: when the relay ends the job itself
         self.done = asyncio.Event()
         self._changed_ev = asyncio.Event()
 
@@ -176,6 +201,11 @@ class Job:
     @property
     def running(self) -> bool:
         return self.state == "running"
+
+    @property
+    def stalled(self) -> bool:
+        """A stall is open: reported and not resumed."""
+        return self.stall is not None and self.stall["seq"] > self.resumed_seen
 
     def changed(self) -> None:
         """Wake every long-poll waiter (a state change, here: the end)."""
@@ -206,6 +236,34 @@ def _hex64(v: Any) -> str:
 
 def _int(v: Any, default: int = 0, lo: int = -(2 ** 31), hi: int = 2 ** 31) -> int:
     return max(lo, min(hi, v)) if isinstance(v, int) and not isinstance(v, bool) else default
+
+
+def _page(res: dict[str, Any], max_bytes: int) -> dict[str, Any]:
+    """One job_output answer for a request of ``max_bytes``: the offsets span at most that, and the text holds at most 3 bytes per raw
+    byte (a byte that is not UTF-8 is U+FFFD)."""
+    data, off, nxt, total = res.get("data"), res.get("offset"), res.get("next_offset"), res.get("total")
+    ok = isinstance(data, str) and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (off, nxt, total))
+    if ok:
+        span = nxt - off
+        ok = 0 <= span <= max_bytes and len(data) <= 3 * span and len(data.encode("utf-8")) <= 3 * span
+    if not ok:
+        raise JobError("bad job_output from the PC")
+    return {"data": data, "offset": off, "next_offset": nxt, "total": total, "gap": bool(res.get("gap")), "eof": bool(res.get("eof"))}
+
+
+def _png_size(b: bytes) -> tuple[int, int] | None:
+    """(width, height) by the first 24 bytes (signature, IHDR); the body is not decoded."""
+    if len(b) < 24 or b[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+        return None
+    w, h = struct.unpack(">II", b[16:24])
+    return (w, h) if w and h else None
+
+
+def _add_reason(text: str, reason: str) -> str:
+    """``shot_error`` with one more reason of the relay: what the PC said stays, a reason is named once."""
+    if reason in text:
+        return text
+    return (f"{text}; {reason}" if text else reason)[:MAX_SHOT_ERROR]
 
 
 def _clean_report(rep: dict[str, Any], seq: int) -> dict[str, Any] | None:
@@ -242,14 +300,19 @@ def _clean_report(rep: dict[str, Any], seq: int) -> dict[str, Any] | None:
                      "title": _plain(w.get("title"), 512), "class": _plain(w.get("class"), 128), "rect": rect, "visible": bool(w.get("visible")),
                      "controls": ctl})
     out["windows"] = wins
-    shots = []
+    shot_error = _plain(rep.get("shot_error"), 300)
+    shots: list[dict[str, Any]] = []
     for i, sh in enumerate((rep.get("shots") if isinstance(rep.get("shots"), list) else [])[:MAX_STALL_SHOTS]):
         if isinstance(sh, dict):
-            shots.append({"index": _int(sh.get("index"), i, 0, MAX_STALL_SHOTS - 1), "station": _plain(sh.get("station"), 128),
+            index = _int(sh.get("index"), i, 0, MAX_STALL_SHOTS - 1)
+            if any(x["index"] == index for x in shots):  # one URI and one file name per index
+                shot_error = _add_reason(shot_error, "unavailable: two pictures with the same index")
+                continue
+            shots.append({"index": index, "station": _plain(sh.get("station"), 128),
                           "desktop": _plain(sh.get("desktop"), 128), "w": _int(sh.get("w"), 0, 0, 65536), "h": _int(sh.get("h"), 0, 0, 65536),
                           "size": _int(sh.get("size"), 0, 0, ops.STALL_SHOT_MAX_BYTES), "sha256": _hex64(sh.get("sha256"))})
     out["shots"] = shots
-    out["shot_error"] = _plain(rep.get("shot_error"), 300)
+    out["shot_error"] = shot_error
     out["probe_error"] = _plain(rep.get("probe_error"), 300)
     return out
 
@@ -282,10 +345,11 @@ class JobManager:
         """The owner of a running job is not idle (the watchdog skips it): a job over 30 min must not end the session."""
         return any(j.running and j.owner_pid == pid for j in self.by_id.values())
 
-    def _spawn(self, coro) -> None:
+    def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def prune(self) -> None:
         """Called from the sessions watchdog: finished jobs older than the retention go, and at most 50 finished ones stay per operator."""
@@ -293,7 +357,7 @@ class JobManager:
         finished = [j for j in self.by_id.values() if not j.running]
         for j in finished:
             if now - (j.ended_at or j.created) > RETENTION_S:
-                self.by_id.pop(j.job_id, None)
+                self._forget(j)
         by_op: dict[tuple[str, str], list[Job]] = {}
         for j in self.by_id.values():
             if not j.running:
@@ -301,7 +365,50 @@ class JobManager:
         for jobs in by_op.values():
             jobs.sort(key=lambda j: j.ended_at or j.created)
             for j in jobs[:max(0, len(jobs) - MAX_FINISHED_PER_OPERATOR)]:
-                self.by_id.pop(j.job_id, None)
+                self._forget(j)
+
+    def _forget(self, job: Job) -> None:
+        """The job leaves the registry, and its picture files leave with it."""
+        self.by_id.pop(job.job_id, None)
+        self._drop_pending(job)
+        self._drop_files(job.stall)
+
+    # -- picture files and the space the pictures take
+    def _drop_files(self, record: dict[str, Any] | None) -> None:
+        if record is not None:
+            self._drop_paths([x["path"] for x in record["shots"]])
+
+    def _drop_paths(self, paths: list[str | None]) -> None:
+        """Remove picture files off the loop. Never raises."""
+        held = [p for p in paths if p]
+        if not held:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self._unlink(held)
+        else:
+            self._spawn(asyncio.to_thread(self._unlink, held))
+
+    def _unlink(self, paths: list[str]) -> None:
+        for path in paths:
+            if not storage.remove_tmp(self.relay.settings.storage_dir, path):
+                self.relay.log.warning("job picture %s: delete failed", path)
+
+    def _evict(self, pc_id: str) -> None:
+        """The pictures of a PC's finished jobs are kept up to FINISHED_SHOTS_BYTES, on disk and in memory; a running job keeps those of
+        its latest report."""
+        done = sorted((j for j in self.by_id.values() if j.pc_id == pc_id and not j.running and j.stall and j.stall["shots"]),
+                      key=lambda j: j.ended_at or j.created)
+        held = sum(x["size"] for j in done for x in j.stall["shots"])
+        for j in done:
+            if held <= FINISHED_SHOTS_BYTES:
+                break
+            held -= sum(x["size"] for x in j.stall["shots"])
+            self._drop_files(j.stall)
+            j.stall["shots"] = []
+            j.stall["removed"] = (f"removed: the pictures of finished jobs of a PC are kept up to {FINISHED_SHOTS_BYTES >> 20} MiB, "
+                                  "the oldest go first")
 
     # -- access (the one rule for tools and resources: a participant of the job's session, a past one once it ended)
     def can_read(self, op: Operator, uri_or_job: str | Job) -> bool:
@@ -362,7 +469,7 @@ class JobManager:
     def discard(self, job: Job) -> None:
         """A job that never started (journal or job_start failed)."""
         if job.running and job.starting:
-            self.by_id.pop(job.job_id, None)
+            self._forget(job)
             job.state = "lost"
             job.end_reason = "not_started"
             job.ended_at = time.time()
@@ -376,6 +483,8 @@ class JobManager:
         job.state = "lost"
         job.end_reason = "start_unconfirmed"
         job.ended_at = time.time()
+        self._drop_pending(job)
+        self._evict(job.pc_id)
         job.done.set()
         job.changed()
         try:
@@ -385,7 +494,7 @@ class JobManager:
 
     async def _kill_quietly(self, s: Session, job: Job) -> None:
         try:
-            await asyncio.wait_for(ops.job_kill(s, job.job_id, "start_unconfirmed"), 8)
+            await asyncio.wait_for(ops.job_kill(s, job.job_id, "start_unconfirmed"), KILL_SEND_S)
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
             pass
 
@@ -404,6 +513,7 @@ class JobManager:
             raise
         answered = time.time()
         job.starting = False
+        job.deadline = time.monotonic() + job.timeout_s + JOB_DEADLINE_SLACK_S
         job.pid = res.get("pid") if isinstance(res.get("pid"), int) else None
         at = res.get("started_at")  # the PC's clock: taken only when it falls between the request and its answer by the relay's
         job.started_at = float(at) if (isinstance(at, (int, float)) and not isinstance(at, bool)
@@ -425,35 +535,34 @@ class JobManager:
         event = m.get("event")
         if event in ("exited", "timed_out", "killed") and not job.finalizing:
             job.finalizing = True
+            self._drop_pending(job)
             self._spawn(self._finalize(s, job, str(event), m))
         elif event in ("stalled", "resumed") and not job.finalizing:
             seq = m.get("stall_seq")
-            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+            if not isinstance(seq, int) or isinstance(seq, bool) or not 1 <= seq <= MAX_STALL_SEQ:
                 return
             if event == "stalled":
                 if seq <= job.stall_seen or not job.stall_detection:
                     return
-                job.stall_seen = seq
-                prev = job.stall_task
-                task = asyncio.get_running_loop().create_task(self._stall(s, job, seq, prev))
-                job.stall_task = task
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+                job.stall_seen = job.stall_pending = seq  # it replaces an older one that still waits
+                job.stall_arrived = time.time()
+                self._next_report(s, job)
             else:  # not pushed to MCP: it is kept in the job's history and wakes a long-poll
                 job.resumed_seen = max(job.resumed_seen, seq)
-                job.stalled = job.stall_seen > job.resumed_seen
-                job.stall_history.append({"event": "resumed", "stall_seq": seq, "at": time.time()})
-                del job.stall_history[:-50]
-                job.changed()
+                job.resumed_at = time.time()
+                self._note_resumed(job)
 
     async def _finalize(self, s: Session, job: Job, event: str, m: dict[str, Any]) -> None:
         task = job.stall_task
         if task is not None and not task.done():  # a stall report in flight is fetched before the job is released
             await asyncio.wait({task}, timeout=STALL_FETCH_GRACE_S)
+            if not task.done():  # it must not compete with the output fetch; a cancelled report is not installed
+                task.cancel()
+                await asyncio.wait({task}, timeout=1)
         try:
             await self._fetch_output(s, job, m)
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError) as exc:
-            job.fetch_error = str(exc)[:200]
+            job.fetch_error = (str(exc) or "timeout")[:200]  # never empty: that would read as a whole output
         except Exception as exc:  # noqa: BLE001
             self.relay.log.warning("job %s: final output fetch failed: %r", job.job_id, exc)
             job.fetch_error = "internal error"
@@ -488,26 +597,44 @@ class JobManager:
         self._settled(s, job)
 
     async def _fetch_output(self, s: Session, job: Job, m: dict[str, Any]) -> None:
+        """stderr first, then stdout, both within OUTPUT_FETCH_S. What arrived stays in the job when this raises."""
         for stream, cap in (("stdout", job.stdout), ("stderr", job.stderr)):
-            total = m.get(f"{stream}_total")
-            offset = 0
-            while True:
-                res = await ops.job_output(s, job.job_id, stream, offset, PAGE_BYTES)
-                data = str(res.get("data") or "")
-                off, nxt = res.get("offset"), res.get("next_offset")
-                total = res.get("total", total)
-                cap.total = total if isinstance(total, int) else cap.total
-                if not isinstance(off, int) or not isinstance(nxt, int) or nxt < off:
-                    raise JobError("bad job_output from the PC")
-                if res.get("gap"):
-                    job.truncated = True
-                cap.add(off, data)
-                if cap.held() >= MAX_CAPTURE_BYTES:
-                    job.truncated = True
-                    break
-                if res.get("eof") or nxt >= cap.total or nxt <= offset:
-                    break
-                offset = nxt
+            cap.total = _int(m.get(f"{stream}_total"), 0, 0, 2 ** 53)  # known even when nothing arrives
+        try:
+            async with asyncio.timeout(OUTPUT_FETCH_S):
+                whole = [await self._fetch_stream(s, job, "stderr", job.stderr), await self._fetch_stream(s, job, "stdout", job.stdout)]
+        except TimeoutError:  # this deadline: a single unanswered request is an OpError
+            raise JobError(f"timeout: final output not complete after {OUTPUT_FETCH_S:g} s") from None
+        if not all(whole):
+            raise JobError(f"page limit: final output not complete after {MAX_OUTPUT_PAGES} pages")
+
+    async def _fetch_stream(self, s: Session, job: Job, stream: str, cap: Captured) -> bool:
+        """Page one stream into ``cap``, at most MAX_CAPTURE_BYTES of raw bytes. False: the pages ran out."""
+        offset = raw = 0
+        for _ in range(MAX_OUTPUT_PAGES):
+            want = min(PAGE_BYTES, MAX_CAPTURE_BYTES - raw)
+            page = _page(await ops.job_output(s, job.job_id, stream, offset, want), want)
+            if page["data"] and page["offset"] < offset:
+                raise JobError("bad job_output from the PC")  # it would repeat what is held
+            cap.total = page["total"]
+            if page["gap"]:
+                job.truncated = True
+            if not page["data"]:
+                if offset < page["next_offset"] < page["total"]:  # the agent skipped the rest of a cut rune: what follows is still there
+                    offset = page["next_offset"]
+                    continue
+                job.truncated = job.truncated or page["offset"] < page["total"]
+                return True
+            span = page["next_offset"] - page["offset"]
+            cap.add(page["offset"], page["data"], span)
+            raw += span
+            offset = page["next_offset"]
+            if page["eof"] or offset >= cap.total:  # before the limit: a stream of exactly that size is whole
+                return True
+            if raw >= MAX_CAPTURE_BYTES:
+                job.truncated = True
+                return True
+        return False
 
     def _release_soon(self, s: Session, job: Job) -> None:
         async def go() -> None:
@@ -518,6 +645,8 @@ class JobManager:
         self._spawn(go())
 
     def _settled(self, s: Session, job: Job) -> None:
+        self._drop_pending(job)
+        self._evict(job.pc_id)
         job.done.set()
         job.changed()
         try:
@@ -527,70 +656,149 @@ class JobManager:
             self.relay.log.warning("job %s: publish failed: %r", job.job_id, exc)
 
     # -- stall (a job idle for a minute with a window on screen)
-    async def _stall(self, s: Session, job: Job, seq: int, prev: asyncio.Task | None) -> None:
-        """Fetch the stall report and its pictures from the PC, journal, keep them in the job, then push. Reports of one job are handled
-        in order (``prev``)."""
-        if prev is not None and not prev.done():
-            await asyncio.wait({prev}, timeout=STALL_FETCH_GRACE_S)
+    def _next_report(self, s: Session, job: Job) -> None:
+        """Start the waiting stall report of the job once none is being handled and the pause since the last one is over."""
+        if job.stall_pending is None or not job.running or job.finalizing or (job.stall_task is not None and not job.stall_task.done()):
+            return
+        wait = job.stall_next - time.monotonic()
+        if wait > 0:
+            if job.stall_timer is None:
+                job.stall_timer = asyncio.get_running_loop().call_later(wait, self._report_due, s, job)
+            return
+        seq, job.stall_pending = job.stall_pending, None
+        job.stall_next = time.monotonic() + STALL_REPORT_EVERY_S  # counted from the start of the handling
+        job.stall_task = self._spawn(self._stall(s, job, seq, job.stall_arrived))
+        job.stall_task.add_done_callback(lambda _t: self._next_report(s, job))
+
+    def _report_due(self, s: Session, job: Job) -> None:
+        job.stall_timer = None
+        self._next_report(s, job)
+
+    def _drop_pending(self, job: Job) -> None:
+        job.stall_pending = None
+        if job.stall_timer is not None:
+            job.stall_timer.cancel()
+            job.stall_timer = None
+
+    def _note_resumed(self, job: Job) -> None:
+        """One `resumed` history entry per report, always after its `stalled`."""
+        st = job.stall
+        if st is not None and not st["resumed"] and st["seq"] <= job.resumed_seen:
+            st["resumed"] = True
+            job.stall_history.append({"event": "resumed", "stall_seq": st["seq"], "at": job.resumed_at})
+            del job.stall_history[:-50]
+            job.changed()
+
+    async def _stall(self, s: Session, job: Job, seq: int, arrived: float) -> None:
+        """Fetch the stall report and its pictures from the PC, journal, keep them in the job, then push. One report of a job is handled
+        at a time (``_next_report``). A record that is not installed in the job has its picture files removed."""
         if s.state != "active" or not job.running:
             return  # the session or the job ended meanwhile: nothing is fetched or journaled after the end
         owner = s.participants.get(job.owner_pid)
-        record: dict[str, Any] = {"seq": seq, "at": time.time(), "report": None, "shots": [], "error": None}
+        record: dict[str, Any] = {"seq": seq, "at": arrived, "report": None, "shots": [], "error": None, "removed": "", "resumed": False}
         try:
             try:
-                raw = await asyncio.wait_for(ops.job_report(s, job.job_id, seq), STALL_REPORT_TIMEOUT_S)
-                report = _clean_report(raw, seq)
-                if report is None:
-                    raise JobError("bad job_report from the PC (wrong stall_seq)")
-                record["report"] = report
-            except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError) as exc:
-                record["error"] = (str(exc) or "timeout")[:200]
-            if s.state == "ended":
+                try:
+                    raw = await asyncio.wait_for(ops.job_report(s, job.job_id, seq), STALL_REPORT_TIMEOUT_S)
+                    report = _clean_report(raw, seq)
+                    if report is None:
+                        raise JobError("bad job_report from the PC (wrong stall_seq)")
+                    record["report"] = report
+                except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError) as exc:
+                    record["error"] = (str(exc) or "timeout")[:200]
+                if s.state == "ended":
+                    return
+                titles = hashlib.sha256("\n".join(w["title"] for w in (record["report"] or {}).get("windows", [])).encode()).hexdigest()
+                s.log("JOB_STALL", f"job_id={job.job_id} stall_seq={seq} windows={len((record['report'] or {}).get('windows', []))} titles_sha256={titles}"
+                      + (f" report_error={record['error']!r}" if record["error"] else ""), who=owner)
+                if record["report"] is not None:
+                    await self._fetch_shots(s, job, record, owner)
+            except JournalError:
+                return  # s.log ended the session (fail closed): nothing more is fetched
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self.relay.log.warning("job %s: stall handling failed: %r", job.job_id, exc)
+                record["error"] = record["error"] or "internal error"
+            if self.by_id.get(job.job_id) is not job:
+                return  # forgotten meanwhile
+            old, job.stall = job.stall, record
+            self._drop_files(old)  # the new files are written, the older ones go
+            job.stall_history.append({"event": "stalled", "stall_seq": seq, "at": record["at"]})
+            del job.stall_history[:-50]
+            self._note_resumed(job)
+            job.changed()
+            if not job.running:
+                self._evict(job.pc_id)  # the session ended during the fetch
                 return
-            titles = hashlib.sha256("\n".join(w["title"] for w in (record["report"] or {}).get("windows", [])).encode()).hexdigest()
-            s.log("JOB_STALL", f"job_id={job.job_id} stall_seq={seq} windows={len((record['report'] or {}).get('windows', []))} titles_sha256={titles}"
-                  + (f" report_error={record['error']!r}" if record["error"] else ""), who=owner)
-            if record["report"] is not None:
-                await self._fetch_shots(s, job, record, owner)
-        except JournalError:
-            return  # s.log ended the session (fail closed): nothing more is fetched
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            self.relay.log.warning("job %s: stall handling failed: %r", job.job_id, exc)
-            record["error"] = record["error"] or "internal error"
-        if job.stall is None or job.stall["seq"] < seq:
-            job.stall = record
-        job.stall_history.append({"event": "stalled", "stall_seq": seq, "at": record["at"]})
-        del job.stall_history[:-50]
-        job.stalled = job.resumed_seen < seq
-        job.changed()
-        if job.running:
             try:
                 self.relay.mcp_push.publish(job.uri, {mcp_push.EVENT_META: "stalled", "it-support/session_id": s.id, "it-support/job_id": job.job_id,
                                                       "it-support/stall_seq": seq})
             except Exception as exc:  # noqa: BLE001 — a push must never break the session path
                 self.relay.log.warning("job %s: publish failed: %r", job.job_id, exc)
+        finally:
+            if job.stall is not record:
+                self._drop_files(record)
 
     async def _fetch_shots(self, s: Session, job: Job, record: dict[str, Any], owner: Participant | None) -> None:
-        seq = record["seq"]
-        for meta in record["report"]["shots"][:MAX_STALL_SHOTS]:
+        seq, report = record["seq"], record["report"]
+
+        def refuse(reason: str) -> None:
+            report["shot_error"] = _add_reason(report["shot_error"], reason)
+
+        for meta in report["shots"][:MAX_STALL_SHOTS]:
             idx = meta["index"]
-            s.log("SCREENSHOT", f"source=stall job_id={job.job_id} stall_seq={seq} index={idx} station={meta['station']!r} desktop={meta['desktop']!r}", who=owner)
-            try:
-                png, w, h = await ops.job_shot(s, job.job_id, seq, idx)
-            except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError) as exc:
-                record["report"]["shot_error"] = record["report"]["shot_error"] or ("unavailable: " + (str(exc) or "timeout")[:200])
+            if not meta["size"]:
+                refuse("unavailable: the report gives no picture size")
                 continue
+            async with s.picture_lock:  # one picture of a session travels at a time
+                if s.state != "active":
+                    refuse("unavailable: the session has ended")
+                    break
+                s.log("SCREENSHOT", f"source=stall job_id={job.job_id} stall_seq={seq} index={idx} station={meta['station']!r} desktop={meta['desktop']!r}", who=owner)
+                try:
+                    png, _, _ = await ops.job_shot(s, job.job_id, seq, idx, meta["size"])
+                except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError, ValueError, TypeError) as exc:
+                    refuse("unavailable: " + (str(exc) or "timeout")[:200])
+                    continue
             if meta["sha256"] and hashlib.sha256(png).hexdigest() != meta["sha256"]:
-                record["report"]["shot_error"] = record["report"]["shot_error"] or "unavailable: the picture does not match the report"
+                refuse("unavailable: the picture does not match the report")
                 continue
-            path = None
-            try:  # the same slot support_screenshot writes to: ocr_executor_describe_image reads it
-                path = storage.write_tmp(self.relay.settings.storage_dir, job.owner_user_id, s.id, f"stall-{job.job_id}-{seq}-{idx}.png", png, job.owner_agent_id)
-            except storage.StorageError:
-                pass
-            record["shots"].append({**meta, "w": w or meta["w"], "h": h or meta["h"], "size": len(png), "png": png, "path": path})
+            size = _png_size(png)
+            if size is None:
+                refuse("unavailable: not a PNG")
+                continue
+            w, h = size
+            if w * h > s.max_pixels:
+                refuse(f"unavailable: a {w}x{h} picture is over the limit of {s.max_pixels // MPIXEL} megapixels")
+                continue
+            path, not_saved = await self._save(job, f"stall-{job.job_id}-{seq}-{idx}.png", png)
+            record["shots"].append({**meta, "w": w, "h": h, "size": len(png), "png": png, "path": path, "not_saved": not_saved})
+
+    async def _save(self, job: Job, name: str, png: bytes) -> tuple[str | None, str]:
+        """``_write_shot`` off the loop."""
+        task = self._spawn(asyncio.to_thread(self._write_shot, job, name, png))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:  # the thread goes on: what it writes is removed once it is done
+            task.add_done_callback(lambda t: None if t.cancelled() else self._drop_paths([t.result()[0]]))
+            raise
+
+    def _write_shot(self, job: Job, name: str, png: bytes) -> tuple[str | None, str]:
+        """Write a picture to the slot support_screenshot writes to (ocr_executor_describe_image reads it). Runs in a thread, never
+        raises: (logical path, "") or (None, why it was not saved)."""
+        st = self.relay.settings
+        try:
+            Path(st.storage_dir).mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(st.storage_dir).free  # the disk of storage_dir: recordings may be elsewhere
+        except OSError:
+            return None, "not saved: the free disk space could not be measured"
+        if free < reserve_mb(st.min_free_mb) << 20:
+            return None, "not saved: low disk"
+        try:
+            return storage.write_tmp(st.storage_dir, job.owner_user_id, job.session_id, name, png, job.owner_agent_id), ""
+        except (ValueError, OSError):  # StorageError is a ValueError
+            return None, "not saved: the file could not be written"
 
     # -- ends the PC did not report
     def kill_session(self, s: Session, reason: str) -> None:
@@ -609,6 +817,33 @@ class JobManager:
             except Exception as exc:  # noqa: BLE001 — one job's error never leaves it or the others unsettled
                 self.relay.log.warning("job %s: JOB_END failed: %r", job.job_id, exc)
             self._settled(s, job)
+
+    def check_deadlines(self) -> None:
+        """Called from the sessions watchdog: a job whose end the PC has not reported in time is ended by the relay, once. It only
+        starts that; nothing here waits for the PC."""
+        now = time.monotonic()
+        for job in list(self.by_id.values()):
+            if not job.running or job.finalizing or job.deadline is None or now < job.deadline:
+                continue
+            s = self.relay.sessions.get(job.session_id)
+            if s is None or s.state != "active":
+                continue  # the end of the session settles it
+            job.finalizing = True  # a later job_event is ignored: one end, one push
+            self._drop_pending(job)
+            self._spawn(self._overdue(s, job))
+
+    async def _overdue(self, s: Session, job: Job) -> None:
+        if not job.running:
+            return  # the session ended meanwhile: nothing is journaled after the end
+        try:
+            s.log("JOB_KILL", f"job_id={job.job_id} by=relay reason={DEADLINE_REASON}", who=s.participants.get(job.owner_pid))
+        except JournalError:
+            return  # s.log ended the session, which settles the job
+        try:
+            await asyncio.wait_for(ops.job_kill(s, job.job_id, DEADLINE_REASON), KILL_SEND_S)
+        except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
+            pass
+        await self._finalize(s, job, "timed_out", {})
 
     async def kill_for(self, s: Session, p: Participant, reason: str = "owner_left") -> None:
         """The owning place leaves while others stay: its jobs are killed (an AI-owned process must not run after the AI left)."""
@@ -635,7 +870,7 @@ class JobManager:
 
     async def _send_kill(self, s: Session, job: Job, reason: str) -> None:
         try:
-            await asyncio.wait_for(ops.job_kill(s, job.job_id, reason), 8)
+            await asyncio.wait_for(ops.job_kill(s, job.job_id, reason), KILL_SEND_S)
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
             pass
         self._spawn(self._kill_watch(s, job))
@@ -701,8 +936,11 @@ class JobManager:
                                "processes": len(rep.get("processes", [])), "open": job.stalled and job.running,
                                "shots": [{"index": x["index"], "width": x["w"], "height": x["h"], "size": x["size"],
                                           "uri": f"{job.uri}/stall/{st['seq']}/shot/{x['index']}.png",
-                                          **({"executor_path": x["path"]} if owner and x.get("path") else {})} for x in st.get("shots", [])],
+                                          **({"executor_path": x["path"]} if owner and x.get("path") else {}),
+                                          **({"not_saved": x["not_saved"]} if x.get("not_saved") else {})} for x in st.get("shots", [])],
                                "detail": f"resources/read {job.uri} has the windows, control texts and the pictures"}
+        if st.get("removed"):
+            out["pictures_removed"] = st["removed"]
         if wrap is not None:
             titles = [w["title"] for w in rep.get("windows", []) if w.get("visible") and w.get("title")]
             if titles:
@@ -721,8 +959,7 @@ class JobManager:
             if s is None or s.state != "active":
                 raise JobError("not_active: the session is not active; the output of a running job is read from the PC")
             res = await ops.job_output(s, job.job_id, stream, offset, max_bytes)
-            return {"data": str(res.get("data") or ""), "offset": res.get("offset"), "next_offset": res.get("next_offset"),
-                    "total": res.get("total"), "gap": bool(res.get("gap")), "eof": False, "state": "running"}
+            return {**_page(res, max_bytes), "eof": False, "state": "running"}
         cap = job.stdout if stream == "stdout" else job.stderr
         return {**cap.read(offset, max_bytes), "state": job.state, "output_available": job.output_available}
 
@@ -758,14 +995,15 @@ class JobManager:
             for stream in ("stdout", "stderr"):  # best effort: the head of what the PC holds so far
                 try:
                     r = await asyncio.wait_for(ops.job_output(s, job.job_id, stream, 0, RESOURCE_HEAD_BYTES), 10)
-                    live[stream] = str(r.get("data") or "")
+                    live[stream] = _page(r, RESOURCE_HEAD_BYTES)["data"]
                 except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
                     pass
         for stream, cap in (("stdout", job.stdout), ("stderr", job.stderr)):
             head = live.get(stream, cap.head(RESOURCE_HEAD_BYTES))
             doc[stream] = wrap(head)
             total = doc[f"{stream}_total"]
-            if not job.running and total and cap.held() and len(head.encode()) < cap.held():
+            # both sides in raw bytes: the head shows at most this much of the first segment
+            if not job.running and total and cap.held() and cap.held() > min(RESOURCE_HEAD_BYTES, len(cap.segments[0][1])):
                 doc[f"{stream}_tail"] = wrap(cap.tail(RESOURCE_TAIL_BYTES))
         doc["output_hint"] = "support_job_output pages the full output (offset, max_bytes)"
         pictures: list[dict[str, Any]] = []
@@ -784,6 +1022,8 @@ class JobManager:
                                "history": [{"event": h["event"], "stall_seq": h["stall_seq"], "at": _iso(h["at"])} for h in job.stall_history]}
         if st.get("error"):
             doc["report_error"] = wrap(str(st["error"]))
+        if st.get("removed"):
+            doc["pictures_removed"] = st["removed"]
         if rep is None:
             return doc
         doc["idle_s"] = rep["idle_s"]
@@ -793,7 +1033,8 @@ class JobManager:
         doc["windows"] = [{**w, "station": wrap(w["station"]), "desktop": wrap(w["desktop"]), "title": wrap(w["title"]), "class": wrap(w["class"]),
                            "controls": [{**c, "class": wrap(c["class"]), "text": wrap(c["text"])} for c in w["controls"]]} for w in rep["windows"]]
         doc["shots"] = [{"index": x["index"], "station": wrap(x["station"]), "desktop": wrap(x["desktop"]), "width": x["w"], "height": x["h"], "size": x["size"],
-                         "sha256": x["sha256"], "uri": f"{job.uri}/stall/{st['seq']}/shot/{x['index']}.png"} for x in st.get("shots", [])]
+                         "sha256": x["sha256"], "uri": f"{job.uri}/stall/{st['seq']}/shot/{x['index']}.png",
+                         **({"not_saved": x["not_saved"]} if x.get("not_saved") else {})} for x in st.get("shots", [])]
         if rep.get("shot_error"):
             doc["shot_error"] = wrap(rep["shot_error"])
         if rep.get("probe_error"):

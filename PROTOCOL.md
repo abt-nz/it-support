@@ -39,7 +39,7 @@ Screen:
 - D→R binary SCREEN_TILE.
 - R→D `screen_ack {session_id?, seq}`; the daemon keeps at most 4 frames unacked. `session_id` is omitted for a tile the relay could not route (multi_session only, see "Parallel sessions"); a daemon ignores it either way. The relay may send it up to 5 s late while its recorder is behind; acks are cumulative, and on a `multi_session` tunnel all acks of the connection wait then. A daemon must keep its own timeout above that (15 s).
 - D→R `monitors {session_id?, list:[{i,x,y,w,h,primary}]}`: the monitor list of a session's Windows session (the daemon sends it when the helper reports one). With a `session_id` of a live session of this tunnel only that session's list changes (on RDS every Windows session has its own monitors) and the relay applies the first-non-empty-list rule of §E to that session; an unknown `session_id` is dropped. Without `session_id` (a daemon that predates it) the tunnel's list and the list of every session of the tunnel change. A tunnel without `multi_session` also keeps the list as the tunnel's own for later sessions.
-- D→R `cursor {session_id, x, y}`.
+- D→R `cursor {session_id, x, y}` (`x`, `y`: integers of at most 1,000,000 in absolute value; the relay drops a frame with anything else).
 - D→R `session_target {session_id, target?:{win_session, sid:str|null, login:str|null}, screen:"desktop"|"logon"|"locked"}` (no `id`, no answer; only a daemon with `logon_screen`): the helper moved to another Windows session, a user signed in or out, or the screen changed. See "Logon screen (feature `logon_screen`)".
 - D→R `error {session_id, error:"sas_failed", detail}` (no `id`, no answer; only a daemon with `logon_screen`): the PC could not send Ctrl+Alt+Del for `{k:"sas"}` (`detail` is free text, e.g. `unsupported`, `not the console session`, `policy: SoftwareSASGeneration=0 does not allow services`). The relay journals `SAS_FAILED detail=...`, keeps it as the session's `last_error {error, detail, at}` (shown in `support_session_status`, cleared by the next `{k:"sas"}` the relay sends) and sends the session's viewers R→V `error {reason:"sas_failed", detail}`. Any other `error` code, an unknown or ended `session_id`, and a daemon without the feature are ignored (an old relay ignores the whole frame).
 
@@ -103,7 +103,7 @@ Files:
 - R→D `file_get {id, session_id, transfer_id, path, max_bytes:104857600}` → `res {size, sha256}`, then D→R CHUNKs.
 
 Clipboard:
-- R→D `clip_get {id, session_id}` → `res {text}`.
+- R→D `clip_get {id, session_id}` → `res {text}` (`text` of at most 1 MiB in UTF-8; the relay refuses a longer one with an error `too_large`).
 - R→D `clip_set {id, session_id, text≤1MiB}` → `res`.
 
 Support requests (PC user ↔ support; hello feature `"support_requests"` AND welcome feature `"support_requests"`, neither side sends these otherwise; no `session_id`: they work with no support session). Full contract in "Support requests (PC user <-> support)" below:
@@ -158,7 +158,7 @@ Notices (outbound): the relay POSTs events to the optional `notify_webhook_url`;
   - `input {ev}` (as §A)
   - `screen_config {monitor, quality}`. A switch to a monitor that cannot be recorded is refused and nothing changes: R→V `error {reason:"screen_too_large"|"relay_busy", ref:"screen_config", monitor:<the current one>}`
   - `clip_send {text}`
-  - `clip_fetch` → R→V `clip {text}`
+  - `clip_fetch` → R→V `clip {text}`. A clipboard text over 1 MiB is not sent: R→V `error {reason:"too_large: ...", ref:"clip_fetch"}`
   - `file_put {transfer_id, name, size, sha256, dest_dir?}` plus CHUNKs; the default destination is the logged-on user's Desktop
   - `file_get {path}` → R→V `file_ready {transfer_id, name, size}`, then an HTTP download
   - `end` (this participant LEAVES; the session ends only when it was the last one)
@@ -292,10 +292,13 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 - The viewer's default upload folder is resolved once per session with `exec{shell:powershell, run_as:user, command:"try { [Environment]::GetFolderPath('Desktop') } catch { (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').Desktop }"}` (journaled as `EXEC`; the registry read serves PowerShell in Constrained Language Mode, which blocks the .NET call). An agent `ok:false` is passed on as its own `error`. A nonzero `exit_code` or an answer that is not one absolute Windows path (`X:\...` or `\\server\share...`, at most 1024 characters) fails the upload with `desktop_unknown: ...` (it advises a destination folder and names Constrained Language Mode when `stderr` shows it); nothing is cached then. Viewer uploads use `overwrite:false`.
 
 ### Viewer WS additions (a viewer ignores unknown `t`)
-- Close codes: 4401 bad/used/expired ticket or resume token, and every reusable-link refusal (a `{t:"error",reason}` frame precedes it), 1013 rate limited (also: too many viewers logging in), 1009 a message over the size limit.
+- Close codes: 4401 bad/used/expired ticket or resume token, and every reusable-link refusal (a `{t:"error",reason}` frame precedes it), 1011 the relay could not go on sending to this viewer (reconnect with the resume token), 1013 rate limited (also: too many viewers logging in; viewer too slow), 1009 a message over the size limit.
 - Limits before login: until `attached` a message is at most 64 KiB, so a viewer sends only its first message and `reopen` before it (16 MiB after it). The first message is due within 10 s. At most 200 connections may be logging in (no credential accepted yet): when there is no room, the oldest that has been so for more than 5 s is dropped, otherwise the newcomer gets `error rate_limited` and 1013. A viewer whose credential was accepted no longer counts, also while it waits for consent or in `link_ended`. Until a credential is accepted the connection may send 80 KiB in at most 256 frames and has 30 s; over any of these it is closed without a close frame.
 - A new viewer receives only a keyframe tile first (the recorder's canvas snapshot at once, for the first viewer too, then the daemon's keyframe); delta tiles are skipped until then (at most 3 s).
-- Slow viewer: the relay bounds each viewer's queued tile bytes (`VIEWER_BACKLOG_BYTES`). Past it only DELTA tiles are dropped (queued keyframe tiles are never dropped), deltas are skipped until a keyframe, and a keyframe is requested only when none is already in flight. A viewer whose backlog passes `VIEWER_BACKLOG_HARD_BYTES` gets `{t:"error",reason:"viewer_too_slow"}` and close 1013.
+- Slow viewer: the relay bounds what is queued for each viewer. `VIEWER_BACKLOG_BYTES` (8 MiB) counts tiles only: past it only DELTA tiles are dropped (queued keyframe tiles are never dropped), deltas are skipped until a keyframe, and a keyframe is requested only when none is already in flight. Tiles and control messages together (a message counts as its bytes plus 512) are at most `VIEWER_BACKLOG_HARD_BYTES` (64 MiB): a viewer that would pass it gets `{t:"error",reason:"viewer_too_slow"}` and close 1013. The cursor is not queued: only its latest position is sent.
+- Closing: the first close code counts. What is queued is dropped, at most one final message (`state` `ended`, `error` `viewer_too_slow`) goes before the close frame, and no further input of the connection is forwarded. An action already under way, `end` among them, runs to its end. A connection that is not gone 5 s after the close is aborted (the viewer sees 1006).
+- Values from the PC reach a viewer as valid JSON in UTF-8: characters without a UTF-8 form are replaced, and NaN and infinity are null. An end reason that came from the PC is at most 64 characters; an error text is at most 300.
+- The web viewer: an attachment that lasted under 30 s and ended with 1011 or 1013 counts as a failure, and each one makes the pause before the next reconnect longer. After 5 of them, with no longer attachment in between, it stops reconnecting.
 - Trace: per viewer the relay logs (`support` logger) attach -> first tile ms, first complete keyframe (tiles, bytes) and drop counters; `GET /healthz` returns the same in `stream`.
 - R->V `{t:"error", reason, ref?}` for a rejected request; R->V `{t:"file_done", transfer_id, ok, path?, error?}` after a viewer upload.
 - `state` is also pushed with `state:"ended"` and the end reason, then the socket closes with 1000.

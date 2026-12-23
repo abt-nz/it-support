@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The viewer reconnects when its picture stops.** When the relay cannot go on sending to a viewer it closes that connection
+  and the page reconnects, with growing pauses; after five short connections that end this way it stops and asks to reload the
+  page or open the link again. A page that was connected and is refused on a reconnect says that the session has ended. A viewer
+  that does not take what it is sent is disconnected. A PC clipboard text over 1 MiB is refused with an error.
 - **Behaviour change: a manual place no longer lets an agent look at the PC or move data.** `support_screenshot`,
   `support_find_text`, `support_ui_find`, `support_clipboard_get`, `support_clipboard_set`, `support_file_list`,
   `support_file_push` and `support_file_pull` now need an AI place, like `support_exec`, and answer `manual_session` otherwise.

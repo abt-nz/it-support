@@ -580,7 +580,7 @@ def test_the_audit_line_of_a_gateway_caller_names_the_agent(env_factory, caplog)
 
 
 def test_connected_pcs_are_disconnected_as_revoked(env_factory):
-    env = env_factory(settings=SETTINGS)
+    env = env_factory(settings={**SETTINGS, "watchdog_s": 60.0})  # only the removal itself closes the tunnels
 
     async def go():
         pcs = [await new_daemon(env) for _ in range(3)]
@@ -668,7 +668,7 @@ def test_open_requests_of_the_removed_pcs_are_closed(env_factory):
 
 
 def test_a_journal_that_cannot_be_written_stops_nothing(env_factory, monkeypatch, caplog):
-    env = env_factory(settings=SETTINGS)
+    env = env_factory(settings={**SETTINGS, "watchdog_s": 60.0})  # only the removal itself closes the tunnels
 
     async def go():
         d, online_id = await rdaemon(env)

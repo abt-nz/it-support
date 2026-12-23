@@ -1,8 +1,9 @@
 # Continuous integration
 
-Two workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
-here, and `.github/workflows/release.yml` (named `Release`, [below](#release)). `CI` runs on pull requests, on pushes to
-`main` and on manual dispatch (`workflow_dispatch`).
+Three workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
+here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
+`.github/workflows/dependency-scan.yml` (named `Dependency scan`, [below](#dependency-scan)). `CI` runs on pull
+requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
 
 `CI` uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
 comment next to it). A new push to a pull request cancels the run in progress for that pull request; runs on `main`
@@ -17,7 +18,7 @@ the job that needs them.
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
-| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
+| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
 | `image` | Builds `server/Dockerfile` (with `GIT_SHA` set to the commit), starts the image on a random loopback port, probes `GET /healthz` through `tools/ci/image-smoke.sh`, then removes the container and the image |
 
 The `msi` job proves the MSI is well formed and carries the contract's rows. It does not install anything on Windows:
@@ -68,6 +69,49 @@ never permanently removed. The owner can set its status to `deprecated`, or to `
 can be restored): `mcp-publisher login github`, then
 `mcp-publisher status --status deleted io.github.abt-nz/it-support X.Y.Z`.
 
+## Dependency scan
+
+`.github/workflows/dependency-scan.yml` looks for known vulnerabilities in what we depend on: every day, on every push to
+`main`, on pull requests that change a dependency file, and by hand (`workflow_dispatch`). It has `permissions: contents:
+read`, uses no secrets and is not a required status check.
+
+| Job | What it scans | Red when |
+|---|---|---|
+| `scan-go` | `daemon/`, `./...`, GOOS=windows, standard library included (govulncheck) | a vulnerable symbol is called |
+| `scan-python` | `server/requirements.lock.txt`, `server/requirements-test.lock.txt` (osv-scanner) | any hit |
+| `scan-image` | the Debian packages of the relay image built from this commit (osv-scanner) | a hit with a fix in the image's Debian release |
+| `scan-published-image` | the Debian packages of `ghcr.io/abt-nz/it-support:latest` (osv-scanner); not on pull requests, and skipped with a notice while the image cannot be pulled anonymously | a hit with a fix in the image's Debian release |
+
+Everything else is listed in the log without failing. The log shows only the advisory id, the package and the version. To see
+more, look the id up at https://osv.dev, or run the scanner yourself.
+
+**Results.** The error annotation says which one it is:
+
+- `Vulnerability found`: update the dependency, or add an exception when the advisory does not apply. For the image: rebuild
+  when the base image has the fix; for the published image: release a new version.
+- `Exception expired`: check again whether the advisory applies, then renew or remove the entry.
+- `Could not check`: the scanner, its database or a registry did not answer after three attempts, or the output was not
+  complete. This is not a clean result. Re-run the failed jobs. A step that fails before the scan (checkout, docker build)
+  means the same.
+
+Before each scan the same scanner runs on a small input that is known to be vulnerable. If it does not report it, the result is
+`Could not check`.
+
+**Exceptions.** `tools/ci/vuln-exceptions.toml`: the scan, the advisory id, the package, one line that says why the advisory
+does not apply, and an expiry at most 90 days ahead. The file is public: the reason never describes a weakness of it-support.
+
+**Scanners.** govulncheck and osv-scanner, pinned in `tools/ci/install-scanner.sh`: change a version and its checksum together.
+govulncheck is built with a newer Go than the daemon's, but it must analyse with the version of `daemon/go.mod`; the scan
+fails when the two differ. The result holds for the Go version that CI uses.
+
+**Not covered.** npm packages (tests only; Dependabot alerts are meant for them), Python itself and pip inside the base image,
+tools that CI installs.
+
+**Schedule.** GitHub sends the notification of a failed scheduled run to the person who last changed the cron line, if that
+person has notifications for Actions on. GitHub disables schedules in a public repository after 60 days without activity:
+`gh workflow enable dependency-scan.yml` turns it on again. `scripts/session-snapshot.sh` prints the state of the last
+scheduled run and marks a red, missing or old one with a warning sign.
+
 ## Pull requests from forks
 
 Workflows of a pull request from a fork do not run until a maintainer approves them. In the repository settings
@@ -87,7 +131,8 @@ Require these status checks on `main` (the job ids of the workflow):
 - `license/cla` (CLA Assistant, below)
 
 `image` is not in the list; add it if you want the image
-build to block merging. Keep the job ids as they are: renaming one silently removes it from the protection until the
+build to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
+an unrelated change. Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
 ## CLA Assistant
@@ -159,4 +204,5 @@ python -m pytest server/tests                                   # needs ffmpeg f
 npm ci && tools/ci/viewer-tests.sh                              # needs node >= 20
 installer/build-msi-check.sh                                    # docker mode when docker is present, else --direct
 python -m pytest installer/release_check.py
+python3 tools/ci/test_vuln_scan.py
 ```

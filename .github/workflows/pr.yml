@@ -39,6 +39,10 @@ jobs:
         run: python3 tools/ci/release_meta.py check
       - name: Release scripts self-test (stubbed docker, gh and curl; no network)
         run: tools/ci/test-release.sh
+      - name: Dependency scan self-test (saved scanner output, stubbed tools; no network)
+        run: python3 tools/ci/test_vuln_scan.py
+      - name: The exceptions of the dependency scan are well formed
+        run: python3 tools/ci/vuln_scan.py exceptions
 
   python:
     runs-on: ubuntu-24.04

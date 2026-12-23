@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+# Advisories that do not apply to it-support (see docs/ci.md, "Dependency scan"). The reason says why the advisory does not
+# apply. This file is public: never describe a weakness of it-support here.
+
+[[exception]]
+scan = "python"
+id = "GHSA-rr9w-vmjp-9cg9"
+package = "pillow"
+reason = "The crash is in division and modulo of PIL.ImageMath, which it-support does not use."
+expires = 2027-03-15

@@ -80,7 +80,7 @@ class Journal:
                     0o640, dir_fd=dfd,
                 )
                 try:
-                    data = memoryview(line.encode("utf-8"))
+                    data = memoryview(line.encode("utf-8", errors="backslashreplace"))
                     while data:
                         data = data[os.write(fd, data):]
                     os.fsync(fd)

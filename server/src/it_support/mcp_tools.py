@@ -31,6 +31,7 @@ from .msi import MsiError
 from .auth import Operator
 from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id, request_uri
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
+from .surrogates import has_surrogate
 from .sessions import Participant, Session, SessionError
 from .state import PoolError, is_quick, pcid8, safe_name
 from .tunnel import kick_revoked
@@ -284,7 +285,7 @@ def _str(args: dict[str, Any], key: str, *, required: bool = True, max_len: int 
         return ""
     if not isinstance(v, str) or (required and not v.strip()):
         raise ToolError(f"{key} is required (a string)")
-    if len(v) > max_len or "\x00" in v:
+    if len(v) > max_len or "\x00" in v or has_surrogate(v):
         raise ToolError(f"{key} is invalid or longer than {max_len} chars")
     return v
 
@@ -485,6 +486,8 @@ def _target_arg(c: Ctx, a: dict[str, Any], pc: dict[str, Any]) -> targets.Target
         target = targets.Target(sid=req["user_sid"], login=login or None, win_session=ws,
                                 label=f"{login or req['user_sid']} (request {req['request_id']})")
     elif user is not None:
+        if isinstance(user, str) and has_surrogate(user):
+            raise ToolError("invalid_target: user must be DOMAIN\\name, name or a SID")
         try:
             parsed = targets.parse_user_arg(user)
         except ValueError:
@@ -1117,6 +1120,8 @@ async def t_support_keys(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     raw = a.get("keys")
     if not isinstance(raw, (str, list)) or (isinstance(raw, list) and not all(isinstance(x, str) for x in raw)):
         raise ToolError("keys must be a string of chords such as 'ctrl+c enter'")
+    if any(has_surrogate(x) for x in ([raw] if isinstance(raw, str) else raw)):
+        raise ToolError("keys must not hold surrogate code points")
     try:
         events = keysmod.chords_to_events(raw, sas=s.tunnel.logon_screen)
     except keysmod.KeyError_ as exc:
@@ -1216,8 +1221,8 @@ async def t_support_clipboard_set(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_clipboard_set")
     text = a.get("text")
-    if not isinstance(text, str) or len(text.encode("utf-8")) > 1 << 20:
-        raise ToolError("text must be a string up to 1 MiB")
+    if not isinstance(text, str) or has_surrogate(text) or len(text.encode("utf-8")) > 1 << 20:
+        raise ToolError("text must be a string up to 1 MiB without surrogate code points")
     s.require_active(c.who)
     c.log(s, "CLIP_SET", f"length={len(text)}")
     await ops.clip_set(s, text)

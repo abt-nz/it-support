@@ -30,6 +30,7 @@ from .clientip import rate_key
 from .journal import JournalError
 from .sessions import LINK_REOPEN_COOLDOWN_S, Participant, Session, SessionError, Viewer, ViewerLink, link_key
 from .storage import clean_leaf
+from .surrogates import may_hold_surrogate, replace_surrogates
 
 _LOG = logging.getLogger("support")
 CLOSE_BAD_TICKET, CLOSE_NO_SESSION = 4401, 4404
@@ -417,6 +418,8 @@ async def _reader(relay: Any, ws: WebSocket, s: Session, v: Viewer) -> None:
             except ValueError:
                 continue
             if isinstance(m, dict):
+                if may_hold_surrogate(text):  # it could not be sent on to the PC
+                    m = replace_surrogates(m)
                 await _on_message(relay, s, v, uploads, m)
     except (WebSocketDisconnect, RuntimeError):
         return

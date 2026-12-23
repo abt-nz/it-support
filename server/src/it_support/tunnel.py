@@ -22,6 +22,7 @@ from . import frames, targets, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
+from .surrogates import may_hold_surrogate, replace_surrogates
 
 PROTO_VERSION = 1
 CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 4409
@@ -148,9 +149,11 @@ class Tunnel:
     async def send_json(self, obj: dict[str, Any]) -> None:
         if self.closed:
             raise TunnelClosed("PC is offline (tunnel closed)")
+        data = json.dumps(obj, ensure_ascii=False)
+        data.encode("utf-8")  # a message that cannot be encoded is an error of this call, not of the tunnel
         async with self._send_lock:
             try:
-                await self.ws.send_text(json.dumps(obj, ensure_ascii=False))
+                await self.ws.send_text(data)
             except Exception:  # noqa: BLE001 — peer gone
                 self.closed = True
                 raise TunnelClosed("PC is offline (tunnel closed)") from None
@@ -425,7 +428,7 @@ async def _recv_loop(relay: Any, t: Tunnel) -> None:
             try:
                 await _on_binary(relay, t, data)
             except Exception:  # noqa: BLE001 — a bad frame must not kill the tunnel
-                relay.log.exception("tunnel %s: binary frame handler failed", t.pc_id)
+                relay.failure_log.exception(t.pc_id, "tunnel %s: binary frame handler failed", t.pc_id)
             continue
         text = msg.get("text")
         if text is None:
@@ -436,9 +439,12 @@ async def _recv_loop(relay: Any, t: Tunnel) -> None:
             continue
         if isinstance(obj, dict):
             try:
+                # request_msg goes on as it is: its own checks refuse such text (requests.py)
+                if may_hold_surrogate(text) and obj.get("t") != "request_msg":
+                    obj = replace_surrogates(obj)
                 await _on_json(relay, t, obj)
             except Exception:  # noqa: BLE001
-                relay.log.exception("tunnel %s: message handler failed", t.pc_id)
+                relay.failure_log.exception(t.pc_id, "tunnel %s: message handler failed", t.pc_id)
 
 
 async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:

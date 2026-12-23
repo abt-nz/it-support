@@ -1075,7 +1075,7 @@ def test_require_consent_leaves_the_quick_auto_open_and_the_forced_ask_alone(qen
         start = [m for m in d.received if m["t"] == "session_start"]
         assert len(start) == 1 and start[0]["mode"] == "no_prompt" and s.state == "active"
         # the issuer asking for no_prompt again is not refused
-        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt"})
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt", "kind": "manual"})
         assert not r["isError"], r["text"]
         # anybody else is forced to ask, not refused
         r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "bob joins", "mode": "no_prompt"}, user=OP_BOB)

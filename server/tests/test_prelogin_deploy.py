@@ -23,7 +23,8 @@ def test_the_example_caddy_file_limits_the_enrollment_body():
     assert re.search(r"^\s*@enroll\s+path\s+/enroll\s*$", text, re.M)
     block = re.search(r"request_body\s+@enroll\s*\{\s*max_size\s+64KiB\s*\}", text)
     assert block and app_mod.ENROLL_BODY_MAX == 64 * 1024
-    assert block.start() < text.index("handle @relay")
+    handle = re.search(r"^[ \t]*handle[ \t]+@relay[ \t]*\{", text, re.M)
+    assert handle and block.start() < handle.start()
 
 
 @pytest.mark.parametrize("needle", ["1009", "256 KiB", "64 KiB"])

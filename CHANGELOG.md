@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **PowerShell errors and warnings reach the agent as plain text.** Windows PowerShell 5.1 writes its error stream as CLIXML, and
+  the daemon converted it only in Constrained Language Mode: elsewhere `Write-Warning`, `Write-Host` or
+  `Write-Error -ErrorAction Continue` could leave raw XML in `stderr`. It is now converted for every PowerShell command, sync and
+  background: warning, verbose and debug lines stay in `stderr` with their prefix, and the `Write-Host` record (its text is in
+  `stdout`) and progress records are dropped.
 - **The web viewer speaks English and Russian.** It had Russian texts only. It now follows the browser language (Russian for `ru`,
   English for any other), and the Language switch in its menu changes it at once without touching the session; the choice is kept in
   the browser.

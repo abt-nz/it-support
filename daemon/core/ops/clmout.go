@@ -10,13 +10,15 @@ import (
 	"sync/atomic"
 )
 
-// The output of a PowerShell command in Constrained Language Mode: PowerShell
-// cannot be told to write UTF-8 there, so it writes the console output code
-// page (by default the OEM one), and on stderr the host may write CLIXML. The
-// wrapper announces the mode with clmMark as the first stdout line (pswrap.go);
-// only after that line are the streams converted. Without it every byte is
-// passed on as it came. The writers sit before headTail, so offsets, totals,
-// the cap and truncation count the converted UTF-8 text.
+// The output of a PowerShell command. On stderr the host may write CLIXML
+// (Windows PowerShell 5.1 does when the stream is redirected): it is turned into
+// plain text in every language mode. In Constrained Language Mode PowerShell
+// also cannot be told to write UTF-8, so it writes the console output code page
+// (by default the OEM one). The wrapper announces that mode with clmMark as the
+// first stdout line (pswrap.go); only after that line are the streams decoded
+// from that code page. Without it stdout is passed on as it came, and so is
+// whatever on stderr is not CLIXML. The writers sit before headTail, so
+// offsets, totals, the cap and truncation count the converted text.
 
 // oemDecode converts bytes of the OEM code page to UTF-8 (oem_windows.go,
 // oem_other.go). With strict it reports false for input that is not valid,
@@ -67,7 +69,8 @@ type clmStdout struct {
 	dec     oemStream
 }
 
-// clmStderr decodes stderr and turns CLIXML into text once the mark was seen.
+// clmStderr turns CLIXML on stderr into text, and decodes the stream first once
+// the mark was seen.
 type clmStderr struct {
 	mu  sync.Mutex
 	dst io.Writer
@@ -137,17 +140,19 @@ func (w *clmStderr) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	n := len(p)
 	if w.st.on.Load() {
-		p = w.xml.convert(w.dec.decode(p, false), false)
+		p = w.dec.decode(p, false)
 	}
-	return n, writeSome(w.dst, p)
+	return n, writeSome(w.dst, w.xml.convert(p, false))
 }
 
 func (w *clmStderr) flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	var p []byte
 	if w.st.on.Load() {
-		_ = writeSome(w.dst, w.xml.convert(w.dec.decode(nil, true), true))
+		p = w.dec.decode(nil, true)
 	}
+	_ = writeSome(w.dst, w.xml.convert(p, true))
 }
 
 func writeSome(dst io.Writer, p []byte) error {

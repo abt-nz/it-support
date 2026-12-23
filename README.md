@@ -107,6 +107,26 @@ OAuth page the connector opens (you paste an operator token once and approve). h
 Then ask: "List my PCs", "Open a session on RECEPTION-PC to check why Outlook will not start". The PC user gets the consent
 dialog; you get a viewer link to watch along.
 
+## Documentation
+
+The project page is <https://abt.nz/it-support/en/>. The user documentation lives at
+<https://abt.nz/it-support/en/docs/>. Start at the top of this list:
+
+- [Getting started](https://abt.nz/it-support/en/docs/getting-started/): what the relay does and how to try it.
+- [Deploy](https://abt.nz/it-support/en/docs/deploy/): run the relay behind a TLS reverse proxy; public paths, restricting `/mcp`, backups, recordings disk.
+- [Install the agent](https://abt.nz/it-support/en/docs/install-agent/): put the Windows service on a PC.
+- [MCP clients](https://abt.nz/it-support/en/docs/mcp-clients/): connect Claude Code, claude.ai or Claude Desktop, also with OAuth.
+- [Security](https://abt.nz/it-support/en/docs/security/): consent, recording and what the agent cannot skip.
+- [Operators and tokens](https://abt.nz/it-support/en/docs/operators-and-tokens/): operators, tokens, revocation.
+- [Configuration](https://abt.nz/it-support/en/docs/configuration/): every setting: environment variable, default, meaning.
+- [Releases](https://abt.nz/it-support/en/docs/releases/): release signing key, build, publish, self-update, key rotation.
+- [Branding](https://abt.nz/it-support/en/docs/branding/): your own product and service names; fleets that are already installed.
+- [Notifications](https://abt.nz/it-support/en/docs/notifications/): the notify webhook: payload and signature.
+- [Pools](https://abt.nz/it-support/en/docs/pools/): per-agent PC pools: the admin API, orphans, `migrate-legacy`, the migration and why there is no downgrade.
+- [`docs/ci.md`](docs/ci.md): what CI runs, required checks for branch protection.
+- [`PROTOCOL.md`](PROTOCOL.md): the contract between relay, daemon and viewer.
+- [`server/README.md`](server/README.md), [`daemon/README.md`](daemon/README.md): the two components, for developers.
+
 ## Security model
 
 These are rules of the product, enforced by the relay and the daemon, not options the agent can skip.
@@ -131,26 +151,6 @@ These are rules of the product, enforced by the relay and the daemon, not option
 - **Removal works normally.** Uninstalling the MSI removes the service. The daemon uses no other persistence and no hiding.
 
 Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data.
-
-## Documentation
-
-The project page is <https://abt.nz/it-support/en/>. The user documentation lives at
-<https://abt.nz/it-support/en/docs/>. Start at the top of this list:
-
-- [Getting started](https://abt.nz/it-support/en/docs/getting-started/): what the relay does and how to try it.
-- [Deploy](https://abt.nz/it-support/en/docs/deploy/): run the relay behind a TLS reverse proxy; public paths, restricting `/mcp`, backups, recordings disk.
-- [Install the agent](https://abt.nz/it-support/en/docs/install-agent/): put the Windows service on a PC.
-- [MCP clients](https://abt.nz/it-support/en/docs/mcp-clients/): connect Claude Code, claude.ai or Claude Desktop, also with OAuth.
-- [Security](https://abt.nz/it-support/en/docs/security/): consent, recording and what the agent cannot skip.
-- [Operators and tokens](https://abt.nz/it-support/en/docs/operators-and-tokens/): operators, tokens, revocation.
-- [Configuration](https://abt.nz/it-support/en/docs/configuration/): every setting: environment variable, default, meaning.
-- [Releases](https://abt.nz/it-support/en/docs/releases/): release signing key, build, publish, self-update, key rotation.
-- [Branding](https://abt.nz/it-support/en/docs/branding/): your own product and service names; fleets that are already installed.
-- [Notifications](https://abt.nz/it-support/en/docs/notifications/): the notify webhook: payload and signature.
-- [Pools](https://abt.nz/it-support/en/docs/pools/): per-agent PC pools: the admin API, orphans, `migrate-legacy`, the migration and why there is no downgrade.
-- [`docs/ci.md`](docs/ci.md): what CI runs, required checks for branch protection.
-- [`PROTOCOL.md`](PROTOCOL.md): the contract between relay, daemon and viewer.
-- [`server/README.md`](server/README.md), [`daemon/README.md`](daemon/README.md): the two components, for developers.
 
 ## Development
 

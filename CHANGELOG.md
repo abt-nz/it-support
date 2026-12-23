@@ -21,6 +21,9 @@ First release.
 
 Changes for those who ran it from source before this release:
 
+- **The example Caddy filter checks the address it forwards.** The `path` matcher in `deploy/Caddyfile.example` checked the cleaned
+  path, while Caddy forwards the address as the client sent it. It is now one expression over the raw URI. If you copied the older
+  example, replace its `@relay` line and add your own routes to the expression.
 - **The relay explains a PC's own consent requirement.** When an installed PC requires its user's consent, the agent and the viewer are
   told so: the logon screen is refused with that reason in every mode, a refusal by the PC no longer reads as a plain `denied` or
   `no_user`, and a session ended by the requirement has the reason `consent_required` instead of `client_abort`.

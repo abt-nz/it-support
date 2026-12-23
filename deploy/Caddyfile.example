@@ -1,13 +1,19 @@
 # Caddy 2 in front of the relay: automatic TLS for support.example.com, WebSocket proxying, client address handling.
 # Replace the host name. Caddy runs on the same host as the relay (compose publishes 127.0.0.1:8130).
 # Paths that must reach the relay from the internet: /tunnel /enroll /dist /view* /viewer/ws /mcp /oauth /.well-known
-# (https://abt.nz/it-support/en/docs/deploy/). Everything else gets no route here. Delete the matcher to pass the whole host through.
+# (https://abt.nz/it-support/en/docs/deploy/). Everything else gets no route here. To pass the whole host through, delete the
+# @relay line and the last handle block, and write `handle {` instead of `handle @relay {`.
 support.example.com {
 	# Not for /mcp: GET /mcp is a Server-Sent Events stream (MCP push) and must reach the client chunk by chunk, never compressed or buffered.
 	@compressible not path /mcp
 	encode @compressible zstd gzip
 
-	@relay path /tunnel /enroll /dist/* /view /view/* /viewer/* /mcp /oauth/* /.well-known/*
+	# Not a `path` matcher: that one checks the cleaned path, while reverse_proxy forwards the URI as the client sent it:
+	# /admin/../view/viewer.js is cleaned to /view/viewer.js, so it would pass a /view/* matcher, but the relay receives
+	# /admin/../view/viewer.js. This expression checks the forwarded string: in the path it refuses %, // and segments
+	# that start with a dot. To open one more route, append an alternative inside the quotes, never a `path` matcher; for the
+	# bot's reply endpoint: |^/bot/reply([?].*)?$
+	@relay expression {http.request.uri}.matches('^/(tunnel|enroll|mcp|view/?)([?].*)?$|^/(dist|view|viewer|oauth|[.]well-known)(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+([?].*)?$')
 	handle @relay {
 		# Caddy upgrades WebSocket connections (/tunnel, /viewer/ws) by itself; nothing extra is needed for them.
 		# A recorded session streams for hours: do not add a response timeout here.

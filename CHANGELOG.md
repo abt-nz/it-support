@@ -5,10 +5,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 ## [Unreleased]
 
 - **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM or
-  Administrators own it and everything in it; otherwise it renames the directory and starts with an empty one, and the PC has to
-  be installed again. It connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain
+  Administrators own everything in it AND no other account may change it (keys sealed by another account are not used);
+  otherwise it renames the directory and starts with an empty one, and the PC has to be installed again. It connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain
   `ws://`. A file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
-  destination reached through a link is refused with `path_redirected`. Update the relay first. A PC whose relay moved to another
+  destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path naming
+  this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not recognised. Update the relay first. A PC whose relay moved to another
   host needs a new MSI.
 - **PowerShell errors and warnings reach the agent as plain text.** Windows PowerShell 5.1 writes its error stream as CLIXML, and
   the daemon converted it only in Constrained Language Mode: elsewhere `Write-Warning`, `Write-Host` or

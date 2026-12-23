@@ -1155,6 +1155,7 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     except storage.StorageError as exc:
         raise ToolError(str(exc)) from None
     except ops.OpError as exc:
+        _quiet_log(c, s, "FILE_PUT", f"path={dest} result=error {exc}" + (f" ({exc.real_path})" if exc.real_path else ""))
         if exc.real_path:  # the PC's user names folders: the agent gets the path only as untrusted text
             raise ToolError(f"{exc}\nReal folder on the PC:\n{_wrap(exc.real_path, c.mid)}") from None
         raise

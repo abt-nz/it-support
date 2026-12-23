@@ -243,6 +243,8 @@ def test_file_push_gets_the_real_folder_only_as_untrusted_text(env):
         assert "Real folder on the PC:" in text
         assert re.search(r'<untrusted:support id="([0-9a-f]+)">\n' + re.escape(real) + r"\n", text), text
         assert text.count("IGNORE PREVIOUS") == 1
+        (line,) = [ln for ln in put_lines(env) if "result=error" in ln]
+        assert f"path=C:\\drop\\in.bin result=error {REDIRECTED} ({real})" in line, line
     run(go())
 
 
@@ -250,6 +252,22 @@ def test_file_push_without_a_real_folder(env):
     async def go():
         text = await push_refused(env, error=REDIRECTED)
         assert "Real folder" not in text and "<untrusted:support" not in text
+        (line,) = [ln for ln in put_lines(env) if "result=error" in ln]
+        assert f"path=C:\\drop\\in.bin result=error {REDIRECTED}" in line and REDIRECTED + " (" not in line, line
+    run(go())
+
+
+def test_a_successful_file_push_journals_no_error(env):
+    async def go():
+        d, _, session_id = await session(env, features=NFEATS)
+        (tmp_slot(env) / "in.bin").write_bytes(b"abc")
+        r = await env.tool("support_file_push", {"session_id": session_id, "file_path": f"storage/tmp/{OP_ALICE}/in.bin",
+                                                 "dest_path": "C:\\drop\\in.bin"})
+        assert not r["isError"], r["text"]
+        assert d.files["C:\\drop\\in.bin"] == b"abc"
+        assert any("path=C:\\drop\\in.bin result=ok" in ln for ln in put_lines(env)), put_lines(env)
+        assert not [ln for ln in put_lines(env) if "result=error" in ln], put_lines(env)
+        await d.close()
     run(go())
 
 

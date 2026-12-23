@@ -303,17 +303,19 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   DPAPI-sealed device key, the enrollment state, the update state and `daemon.log`. The log holds
   events only: no keys and no command output.
 - **State directory check.** At start the agent uses the directory only when SYSTEM or Administrators (in a manual run also
-  the user running it) own it and everything in it, and nothing in it is a link or a file with a second name. Otherwise it
+  the user running it) own it and everything in it AND no other account may change it, and nothing in it is a link or a file
+  with a second name. Keys sealed by another account are not used. Otherwise it
   renames the directory to `<name>.untrusted-<16 hex>`, uses nothing in it and starts with an empty one; unless the install
   key is still in the registry, the agent then has to be uninstalled and installed again with a current MSI. A directory
-  that cannot be checked or renamed (for example, a file in it is open) stops the start. The service writes to the Windows
+  that cannot be checked or renamed stops the start. The service writes to the Windows
   Application log: event id 1 = renamed, 2 = not started. A copy or `takeown` by an administrator that leaves that person's
   own account as owner counts as a foreign owner; to repair it before the agent starts, after checking that the files are
-  yours: `icacls "%ProgramData%\it-support" /setowner *S-1-5-32-544 /T /C`.
+  yours: `icacls "%ProgramData%\it-support" /setowner *S-1-5-32-544 /T /C`. This repairs the owner only, not the rights.
   Uninstalling leaves renamed directories in place.
 - **Uploads.** A file for the user's Desktop (which the agent finds itself) or for a folder in the user's profile is written
   with that user's rights; elsewhere the service writes it. A quick run writes with its own rights. A folder reached through
-  a link is refused (`path_redirected`), except on the way to the default Desktop.
+  a link or a volume mounted in a folder is refused (`path_redirected`), except on the way to the default Desktop. A share path
+  that names this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not recognised.
 - The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
   the install key is sealed into the state directory and removed from the registry.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,
@@ -338,8 +340,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.
 - The installed service connects only with TLS and only to the host of `EnrollUrl` (the port may differ). A stored or
-  answered address that breaks this is not used: the service logs `relay address refused` and enrolls again after 5
-  minutes. So moving the relay to another host needs a new MSI on every PC.
+  answered address that breaks this is not used and the service logs `relay address refused`: a stored one is dropped and the
+  PC enrolls again at once; after a refused answer it tries again after 5 minutes. So moving the relay to another host needs a new MSI on every PC.
 - **No install key (PC offline).** A PC that is not enrolled and has no install key in the state directory or the registry
   logs `PC OFFLINE (no install key)`. Recovery: uninstall the agent, then install it with a current MSI. The relay lists it
   as a new PC; the operator removes the old entry (`support_pc_remove`).

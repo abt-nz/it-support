@@ -30,7 +30,7 @@ type Info struct {
 
 func (i Info) IsDir() bool { return i.Attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 }
 
-// IsLink reports a junction or a symbolic link.
+// IsLink reports a junction, a symbolic link or a volume mounted in a folder (which has the tag of a junction).
 func (i Info) IsLink() bool {
 	return i.Attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && i.ReparseTag&surrogateBit != 0
 }
@@ -173,6 +173,16 @@ func Rename(h, dir windows.Handle, name string, replace bool) error {
 		return errno(err)
 	}
 	return nil
+}
+
+// ClearAttributes leaves the open file h (opened with FILE_WRITE_ATTRIBUTES) no attribute such as read-only; its times
+// stay.
+func ClearAttributes(h windows.Handle) error {
+	info := struct { // FILE_BASIC_INFO: a time of 0 is left as it is
+		CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+		Attributes, _                                           uint32
+	}{Attributes: windows.FILE_ATTRIBUTE_NORMAL}
+	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 }
 
 // DeleteOnClose removes the open file h (opened with DELETE) when its last handle closes, whatever its name is by then.

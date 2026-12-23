@@ -32,16 +32,16 @@ type stateDirOS interface {
 	// create makes dir with its owner and rights in one call; fs.ErrExist when something has that name.
 	create(dir string) error
 	// check examines dir and everything in it and puts the rights of dir right. finding != "" is an established
-	// violation (foreign owner, link); err means that it could not be told.
+	// violation (foreign owner, a right of another account to change, link); err means that it could not be told.
 	check(dir string) (finding string, err error)
 	// moveAside renames dir to newName in the same parent folder.
 	moveAside(dir, newName string) error
 	pause(d time.Duration)
 }
 
-// PrepareStateDir creates or accepts the state directory at process start. A directory that somebody else owns, or that
-// holds a file somebody else owns or a link, is moved aside and an empty one takes its place. On an error nothing in the
-// directory may be used.
+// PrepareStateDir creates or accepts the state directory at process start. A directory that somebody else owns or may
+// change, or that holds a file somebody else owns or may change, or a link, is moved aside and an empty one takes its
+// place. On an error nothing in the directory may be used.
 func PrepareStateDir(dir string) (StateDirResult, error) {
 	return prepareStateDir(platformStateDir{}, dir, true)
 }

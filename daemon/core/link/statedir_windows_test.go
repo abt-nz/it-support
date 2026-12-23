@@ -290,7 +290,8 @@ func TestWindowsStateDirRightsAreRestored(t *testing.T) {
 	dir := newStateDir(t)
 	f, sub := filepath.Join(dir, "sub", "f"), filepath.Join(dir, "sub")
 	writeTestFile(t, f, "x")
-	winCmd(t, "icacls", dir, "/grant", otherSID+":(OI)(CI)F")
+	winCmd(t, "icacls", dir, "/grant", otherSID+":(OI)(CI)R")
+	winCmd(t, "icacls", f, "/grant", otherSID+":R")
 	for _, p := range []string{dir, sub, f} {
 		if s := sddl(t, p); !strings.Contains(s, ";;;LS)") {
 			t.Fatalf("setup: %s has no extra entry: %s", p, s)
@@ -300,6 +301,140 @@ func TestWindowsStateDirRightsAreRestored(t *testing.T) {
 	wantSystemAndAdmins(t, dir, false)
 	wantSystemAndAdmins(t, sub, true)
 	wantSystemAndAdmins(t, f, true)
+}
+
+// wantChangeRightIsFound: the entry belongs to Administrators, and the right of another account to change it is enough.
+func wantChangeRightIsFound(t *testing.T, dir, entry string) {
+	t.Helper()
+	winCmd(t, "icacls", entry, "/setowner", "*S-1-5-32-544")
+	if s := sddl(t, entry); !strings.HasPrefix(s, "O:BA") || !strings.Contains(s, ";;;LS)") {
+		t.Fatalf("setup: %s: %s, want owner Administrators and an entry of the other account", entry, s)
+	}
+	rel, err := filepath.Rel(dir, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sddl(t, entry)
+	if err := EnsureStateDir(dir); !errors.Is(err, ErrStateDir) {
+		t.Fatalf("EnsureStateDir: %v, want ErrStateDir", err)
+	}
+	old := wantReplaced(t, dir)
+	if after := sddl(t, filepath.Join(old, rel)); !strings.Contains(after, ";;;LS)") {
+		t.Errorf("the rights of the renamed entry were changed: %s -> %s", before, after)
+	}
+}
+
+func TestWindowsStateDirChangeRightOnDirectoryIsReplaced(t *testing.T) {
+	requireWindowsElevated(t)
+	for _, right := range []string{"F", "M", "W", "(WD)", "(AD)", "(WA)", "(WEA)", "(DC)", "(DE)", "(WDAC)", "(WO)"} {
+		t.Run(right, func(t *testing.T) {
+			dir := newStateDir(t)
+			winCmd(t, "icacls", dir, "/grant", otherSID+":"+right)
+			wantChangeRightIsFound(t, dir, dir)
+		})
+	}
+}
+
+func TestWindowsStateDirChangeRightOnNestedFileIsReplaced(t *testing.T) {
+	requireWindowsElevated(t)
+	for _, right := range []string{"F", "M", "W", "(WDAC)", "(WO)", "(DE)"} {
+		t.Run(right, func(t *testing.T) {
+			dir := newStateDir(t)
+			f := filepath.Join(dir, "a", "b", "f")
+			writeTestFile(t, f, "x")
+			winCmd(t, "icacls", f, "/grant", otherSID+":"+right)
+			wantChangeRightIsFound(t, dir, f)
+		})
+	}
+}
+
+func TestWindowsStateDirInheritedChangeRightIsReplaced(t *testing.T) {
+	requireWindowsElevated(t)
+	t.Run("on the directory", func(t *testing.T) {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "state")
+		if _, err := PrepareStateDir(dir); err != nil {
+			t.Fatal(err)
+		}
+		winCmd(t, "icacls", parent, "/grant", otherSID+":(OI)(CI)M")
+		winCmd(t, "icacls", dir, "/inheritance:e")
+		if s := sddl(t, dir); !strings.Contains(s, "ID;") || !strings.Contains(s, ";;;LS)") {
+			t.Fatalf("setup: no inherited entry of the other account: %s", s)
+		}
+		wantChangeRightIsFound(t, dir, dir)
+	})
+	t.Run("on a nested file", func(t *testing.T) {
+		dir := newStateDir(t)
+		f := filepath.Join(dir, "f")
+		writeTestFile(t, f, "x")
+		// Inherit-only: the entry gives nothing on the directory itself, so the right that counts is the inherited one.
+		winCmd(t, "icacls", dir, "/grant", otherSID+":(OI)(CI)(IO)M")
+		if s := sddl(t, f); !strings.Contains(s, "ID;") || !strings.Contains(s, ";;;LS)") {
+			t.Fatalf("setup: no inherited entry of the other account: %s", s)
+		}
+		wantChangeRightIsFound(t, dir, f)
+	})
+}
+
+// setNullDACL leaves path without an access list.
+func setNullDACL(t *testing.T, path string) {
+	t.Helper()
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dacl, _, err := sd.DACL(); dacl != nil && err == nil {
+		t.Fatalf("setup: %s still has an access list: %s", path, sd)
+	}
+}
+
+func TestWindowsStateDirNullDACLIsReplaced(t *testing.T) {
+	requireWindowsElevated(t)
+	for _, tc := range []struct{ name, at string }{{"itself", ""}, {"nested file", `sub\f`}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newStateDir(t)
+			writeTestFile(t, filepath.Join(dir, "sub", "f"), "x")
+			setNullDACL(t, filepath.Join(dir, tc.at))
+			if err := EnsureStateDir(dir); !errors.Is(err, ErrStateDir) {
+				t.Fatalf("EnsureStateDir: %v, want ErrStateDir", err)
+			}
+			wantContent(t, filepath.Join(wantReplaced(t, dir), "sub", "f"), "x")
+		})
+	}
+}
+
+// What appears between the first examination and the setting of the rights is found by the second one.
+func TestWindowsStateDirEntryAddedBetweenChecksIsFound(t *testing.T) {
+	requireWindowsElevated(t)
+	for _, tc := range []struct {
+		name string
+		add  func(t *testing.T, f string)
+	}{
+		{"owned by another account", giveAway},
+		{"may be changed by another account", func(t *testing.T, f string) { winCmd(t, "icacls", f, "/grant", otherSID+":M") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newStateDir(t)
+			added := filepath.Join(dir, "added")
+			calls := 0
+			betweenStateDirChecks = func() {
+				if calls++; calls == 1 {
+					writeTestFile(t, added, "x")
+					tc.add(t, added)
+				}
+			}
+			t.Cleanup(func() { betweenStateDirChecks = nil })
+			old := wantReplaced(t, dir)
+			if calls == 0 {
+				t.Fatal("the hook did not run")
+			}
+			wantContent(t, filepath.Join(old, "added"), "x")
+		})
+	}
 }
 
 func TestWindowsStateDirFileInPlaceOfDirectory(t *testing.T) {

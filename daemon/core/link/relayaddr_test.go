@@ -394,33 +394,38 @@ func TestInstalledChecksTheAddressAgainAtDial(t *testing.T) {
 }
 
 func TestEnrollAnswerOnAnotherHostIsNotStored(t *testing.T) {
-	r := newTLSRelay(t)
-	r.answerWS.Store(otherWS)
-	dir := t.TempDir()
-	l := newLink(t, r.config(t, dir, installKeyValue(r.installKey)))
-	cancel, done := startRun(t, l, newRecorder().handler())
-	for end := time.Now().Add(10 * time.Second); r.enrollHits.Load() == 0; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("no enroll request")
-		}
+	// A plain ws:// address of a real host is refused by the scheme rule; the wait is the same as for a wrong host.
+	for _, answer := range []string{otherWS, "ws://other.invalid/support/tunnel", "ws://203.0.113.9/support/tunnel"} {
+		t.Run(answer, func(t *testing.T) {
+			r := newTLSRelay(t)
+			r.answerWS.Store(answer)
+			dir := t.TempDir()
+			l := newLink(t, r.config(t, dir, installKeyValue(r.installKey)))
+			cancel, done := startRun(t, l, newRecorder().handler())
+			for end := time.Now().Add(10 * time.Second); r.enrollHits.Load() == 0; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("no enroll request")
+				}
+			}
+			time.Sleep(500 * time.Millisecond) // many backoff periods of the test
+			stopRun(cancel, done)
+			if n := r.enrollHits.Load(); n != 1 {
+				t.Errorf("enroll requests %d, want 1", n)
+			}
+			if st := diskState(t, dir); st.WSURL != "" || st.PCID != "" {
+				t.Errorf("stored %+v", st)
+			}
+			_, err := l.Dial(context.Background())
+			if !errors.Is(err, ErrRelayAddress) {
+				t.Fatalf("err %v, want ErrRelayAddress", err)
+			}
+			b := time.Millisecond
+			if d := l.retryDelay(err, &b); d < noKeyDelay {
+				t.Errorf("retry after %s, want at least %s", d, noKeyDelay)
+			}
+			r.wantOnlyRelayDialed(t)
+		})
 	}
-	time.Sleep(500 * time.Millisecond) // many backoff periods of the test
-	stopRun(cancel, done)
-	if n := r.enrollHits.Load(); n != 1 {
-		t.Errorf("enroll requests %d, want 1", n)
-	}
-	if st := diskState(t, dir); st.WSURL != "" || st.PCID != "" {
-		t.Errorf("stored %+v", st)
-	}
-	_, err := l.Dial(context.Background())
-	if !errors.Is(err, ErrRelayAddress) {
-		t.Fatalf("err %v, want ErrRelayAddress", err)
-	}
-	b := time.Millisecond
-	if d := l.retryDelay(err, &b); d < noKeyDelay {
-		t.Errorf("retry after %s, want at least %s", d, noKeyDelay)
-	}
-	r.wantOnlyRelayDialed(t)
 }
 
 func TestNoEnrollURLIsNotDialled(t *testing.T) {

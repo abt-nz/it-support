@@ -7,6 +7,7 @@ package ops
 
 import (
 	"errors"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -51,16 +52,13 @@ func sessionUserToken(req PutRequest) (windows.Token, error) {
 	err := windows.WTSQueryUserToken(win, &prim)
 	switch {
 	case errors.Is(err, windows.ERROR_NO_TOKEN):
-	case err != nil:
-		return 0, errf("no_user", "cannot tell who is signed in to the target session")
-	default:
+		err = nil // nobody is signed in
+	case err == nil:
 		defer prim.Close()
-		if sid, err = winusers.TokenSID(prim); err != nil {
-			return 0, errf("no_user", "cannot tell who is signed in to the target session")
-		}
+		sid, err = winusers.TokenSID(prim)
 	}
-	if req.WinSession != 0 && winusers.CheckPin(req.TargetSID, sid) != nil {
-		return 0, errf("no_user", "the target session now belongs to another user; nothing was written")
+	if err := checkSessionUser(req.WinSession, req.TargetSID, sid, err); err != nil {
+		return 0, err
 	}
 	if prim == 0 {
 		return 0, nil
@@ -116,10 +114,10 @@ func openFolder(p string) (windows.Handle, error) {
 	return winfs.Open(p, folderAccess, winfs.ShareAll, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
 }
 
-var errLink = errors.New("a link on the way")
+var errLink = errors.New("a link or a mounted volume on the way")
 
 // openNamedFolder opens exactly the folder that is named: component by component, each one relative to the open one
-// before it. A junction or symbolic link on the way is errLink. A share is opened in one step: its links are the
+// before it. A junction, symbolic link or volume mounted in a folder on the way is errLink. A share is opened in one step: its links are the
 // server's business.
 func openNamedFolder(p string) (windows.Handle, error) {
 	if strings.HasPrefix(p, `\\`) {
@@ -132,7 +130,9 @@ func openNamedFolder(p string) (windows.Handle, error) {
 	if len(parts) == 0 {
 		return openFolder(root)
 	}
-	// Only the last folder is asked for more than its attributes: a user may have no rights on the ones above it.
+	// The last folder is asked for the right to traverse, the ones above it only for their attributes. Every open also
+	// asks for SYNCHRONIZE (winfs.OpenAt), so the rights in use need that and the attributes on each folder of the way:
+	// the bypass of traverse checking alone is not enough.
 	cur, err := winfs.Open(root, windows.FILE_READ_ATTRIBUTES, winfs.ShareAll, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
 	if err != nil {
 		return 0, err
@@ -293,7 +293,8 @@ func (h uploadHost) openNamed(u *winUpload, req PutRequest) error {
 		if errors.Is(err, errLink) {
 			var where string
 			_ = withRights(user, func() error { where = finalOf(folder); return nil })
-			return &Error{Code: "path_redirected", Msg: "the folder is a link to another place; name the real folder", RealPath: where}
+			return &Error{Code: "path_redirected", Msg: "the folder is reached through a link or a volume mounted in a folder; " +
+				"name the real folder, or a folder on a drive letter", RealPath: where}
 		}
 		if err != nil {
 			return err
@@ -303,7 +304,8 @@ func (h uploadHost) openNamed(u *winUpload, req PutRequest) error {
 		}
 		at, err := winfs.FinalPath(u.dir)
 		if err != nil {
-			return err
+			return errf("io_error", "Windows does not tell the real path of the folder on this drive, so nothing is written "+
+				"there while a user is signed in: "+err.Error())
 		}
 		if !inProfile(at) {
 			return nil
@@ -325,14 +327,15 @@ func finalOf(p string) string {
 	return s
 }
 
-// ownShare reports a share path that names this PC.
+// ownShare reports a share path that names this PC: by name, or by an IP address of one of its interfaces.
 func ownShare(p string) bool {
 	if !strings.HasPrefix(p, `\\`) {
 		return false
 	}
 	host, _, _ := strings.Cut(p[2:], `\`)
 	me, _ := os.Hostname()
-	return isThisHost(host, me)
+	local, _ := net.InterfaceAddrs() // on an error only the loopback addresses are known
+	return isThisHost(host, me) || isLocalAddress(host, local)
 }
 
 // create makes the temporary file in the open folder.
@@ -381,9 +384,14 @@ func (u *winUpload) Commit() (string, error) {
 	return u.final, nil
 }
 
-// Abort removes the temporary file through its open handle.
+// Abort removes the temporary file through its open handle. It is emptied and its attributes (read-only) are cleared
+// first, so that nothing of it stays even where the name cannot be removed.
 func (u *winUpload) Abort() {
-	_ = u.withHandle(winfs.DeleteOnClose)
+	_ = u.withHandle(func(h windows.Handle) error {
+		_ = windows.Ftruncate(h, 0)
+		_ = winfs.ClearAttributes(h)
+		return winfs.DeleteOnClose(h)
+	})
 	u.release()
 }
 

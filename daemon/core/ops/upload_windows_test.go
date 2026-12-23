@@ -7,6 +7,7 @@ package ops
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -347,7 +348,7 @@ func TestWindowsUploadFolderReplacedDuringTransfer(t *testing.T) {
 		_, err := tr.finish()
 		check(t, err, away, folder)
 	})
-	t.Run("a junction above the Desktop is repointed", func(t *testing.T) {
+	t.Run("another folder under the same path", func(t *testing.T) {
 		p := newWinPC(t)
 		a := wintest.Folder(t, p.root+`\a`, p.user, wintest.UserModify)
 		b := wintest.Folder(t, p.root+`\b`, p.user, wintest.UserModify)
@@ -541,6 +542,66 @@ func TestWindowsUploadAbortLeavesNothing(t *testing.T) {
 		p.u.CancelAll()
 		winHolds(t, c.dir+`\a.txt`, "old")
 		winNames(t, c.dir, "a.txt")
+	}
+}
+
+func TestWindowsUploadAbortRemovesAReadOnlyPart(t *testing.T) {
+	p := newWinPC(t)
+	// readOnly sets the attribute on the only file of dir, the partial one of the running upload.
+	readOnly := func(dir string) {
+		t.Helper()
+		ents, err := os.ReadDir(dir)
+		if err != nil || len(ents) != 1 || !strings.Contains(ents[0].Name(), ".part-") {
+			t.Fatalf("during the upload %s holds %v, %v", dir, ents, err)
+		}
+		part := filepath.Join(dir, ents[0].Name())
+		if err := os.Chmod(part, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(part); err != nil || fi.Mode().Perm()&0o200 != 0 {
+			t.Fatalf("setup: not read-only: %v %v", fi, err)
+		}
+	}
+	for _, c := range []struct {
+		dir string
+		req PutRequest
+	}{{p.desktop, PutRequest{Name: "a.txt"}}, {p.outside, PutRequest{Path: p.outside + `\a.txt`}}} {
+		p.mustBegin(c.req, "data")
+		readOnly(c.dir)
+		p.u.CancelAll()
+		winNames(t, c.dir)
+
+		tr := p.mustBegin(c.req, "data")
+		readOnly(c.dir)
+		tr.data = []byte("dat!")
+		if _, err := tr.finish(); Code(err) != "sha256_mismatch" {
+			t.Fatalf("%v, want sha256_mismatch", err)
+		}
+		winNames(t, c.dir)
+	}
+}
+
+func TestWindowsOwnShareByAddress(t *testing.T) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var own int
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || n.IP.IsLoopback() || n.IP.To4() == nil {
+			continue
+		}
+		own++
+		if path := `\\` + n.IP.String() + `\share\a.txt`; !ownShare(path) {
+			t.Errorf("ownShare(%s) = false", path)
+		}
+	}
+	if own == 0 {
+		t.Fatal("no IPv4 address on any interface")
+	}
+	if ownShare(`\\192.0.2.1\share\a.txt`) {
+		t.Error("an address of no interface is taken for this PC")
 	}
 }
 

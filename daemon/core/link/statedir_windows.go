@@ -26,7 +26,21 @@ const (
 
 	inspectAccess = windows.READ_CONTROL | windows.FILE_READ_ATTRIBUTES
 	inspectOpts   = windows.FILE_OPEN_REPARSE_POINT
+
+	// changeRights are the rights of an access entry that change a file or folder, its attributes, its rights or its owner.
+	fileDeleteChild = 0x40
+	changeRights    = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES |
+		fileDeleteChild | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
+
+	// The access entry types that decide here; every other type that is not a denial counts as one that may allow.
+	aceDeniedObject         = 6
+	aceDeniedCallback       = 10
+	aceDeniedCallbackObject = 12
 )
+
+// betweenStateDirChecks, when set, runs after the first examination of the directory and before its rights are put
+// right (tests).
+var betweenStateDirChecks func()
 
 type platformStateDir struct{}
 
@@ -101,10 +115,51 @@ func examine(h windows.Handle, name string) (finding string, info winfs.Info, er
 	if err != nil {
 		return "", info, err
 	}
-	if owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.Equals(self) {
-		return "", info, nil
+	if !trustedSID(owner, self) {
+		return fmt.Sprintf("%q is owned by %s", name, owner), info, nil
 	}
-	return fmt.Sprintf("%q is owned by %s", name, owner), info, nil
+	finding, err = examineRights(h, name, self)
+	return finding, info, err
+}
+
+// trustedSID reports SYSTEM, Administrators and the process's own user.
+func trustedSID(sid, self *windows.SID) bool {
+	return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || sid.Equals(self)
+}
+
+// examineRights looks at the access list of an open entry as it was found: no other account may have a right to change
+// it. Rights to read only are no finding.
+func examineRights(h windows.Handle, name string, self *windows.SID) (finding string, err error) {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", fmt.Errorf("rights of %q: %w", name, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
+		return "", fmt.Errorf("rights of %q: %w", name, err)
+	}
+	if err != nil || dacl == nil {
+		return fmt.Sprintf("%q has no access list: everyone may change it", name), nil
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE // the header and the mask are the same in every type
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return "", fmt.Errorf("rights of %q: %w", name, err)
+		}
+		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 || ace.Mask&changeRights == 0 {
+			continue
+		}
+		switch ace.Header.AceType {
+		case windows.ACCESS_DENIED_ACE_TYPE, aceDeniedObject, aceDeniedCallback, aceDeniedCallbackObject:
+		case windows.ACCESS_ALLOWED_ACE_TYPE:
+			if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !trustedSID(sid, self) {
+				return fmt.Sprintf("%q may be changed by %s", name, sid), nil
+			}
+		default:
+			return fmt.Sprintf("%q has an access entry of type %d with a right to change it", name, ace.Header.AceType), nil
+		}
+	}
+	return "", nil
 }
 
 // examineTree examines every entry below the open folder d.
@@ -184,6 +239,9 @@ func (platformStateDir) check(dir string) (string, error) {
 	}
 	if finding, err := examineTree(d, "."); err != nil || finding != "" {
 		return finding, err
+	}
+	if betweenStateDirChecks != nil {
+		betweenStateDirChecks()
 	}
 	sd, err := stateDirSD()
 	if err != nil {

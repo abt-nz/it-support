@@ -5,6 +5,7 @@ package ops
 
 import (
 	"errors"
+	"net"
 	"runtime"
 	"sync"
 	"testing"
@@ -237,5 +238,35 @@ func TestIsThisHost(t *testing.T) {
 		if isThisHost(h, me) {
 			t.Errorf("isThisHost(%q) = true", h)
 		}
+	}
+}
+
+func TestIsLocalAddress(t *testing.T) {
+	local := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("2001:db8::7"), Mask: net.CIDRMask(64, 128)},
+		&net.IPAddr{IP: net.ParseIP("fe80::1")},
+	}
+	for _, h := range []string{
+		"10.0.0.5", "10.0.0.5.", "10.0.0.5@SSL", "10.0.0.5@8080",
+		"2001:db8::7", "2001-db8--7.ipv6-literal.net", "2001-DB8--7.IPV6-LITERAL.NET", "2001-db8-0-0-0-0-0-7.ipv6-literal.net",
+		"fe80::1", "fe80--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net",
+		"127.0.0.1", "127.9.9.9", "::1", "--1.ipv6-literal.net", "0--1.ipv6-literal.net", "0-0-0-0-0-0-0-1.ipv6-literal.net",
+	} {
+		if !isLocalAddress(h, local) {
+			t.Errorf("isLocalAddress(%q) = false", h)
+		}
+	}
+	for _, h := range []string{
+		"", "files.example", "server@SSL", "10.0.0.6", "10.0.0.50", "192.0.2.1", "2001:db8::8",
+		"2001-db8--8.ipv6-literal.net", "fe80--2s4.ipv6-literal.net", "server.ipv6-literal.net",
+	} {
+		if isLocalAddress(h, local) {
+			t.Errorf("isLocalAddress(%q) = true", h)
+		}
+	}
+	// Without a list of the interfaces the loopback addresses are still known.
+	if !isLocalAddress("127.0.0.1", nil) || !isLocalAddress("--1.ipv6-literal.net", nil) || isLocalAddress("10.0.0.5", nil) {
+		t.Error("with no interface list: want loopback only")
 	}
 }

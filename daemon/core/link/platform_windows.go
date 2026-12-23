@@ -50,7 +50,11 @@ func seal(plain []byte) ([]byte, error) {
 	return blobBytes(&out), nil
 }
 
+// unseal opens a blob that was sealed in the calling account's own scope; a machine-scope blob is refused.
 func unseal(sealed []byte) ([]byte, error) {
+	if machineScopeBlob(sealed) {
+		return nil, errors.New("the blob is sealed for the whole machine, not for this account")
+	}
 	var out windows.DataBlob
 	if err := windows.CryptUnprotectData(blobOf(sealed), nil, blobOf(dpapiEntropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, fmt.Errorf("CryptUnprotectData: %w", err)

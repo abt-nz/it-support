@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -218,6 +219,39 @@ func isThisHost(host, me string) bool {
 	}
 	short, _, _ := strings.Cut(h, ".")
 	return me != "" && strings.EqualFold(short, me)
+}
+
+// isLocalAddress reports a share host that is an IP address, written plainly or as a name under ipv6-literal.net, of
+// one of the interfaces in local (loopback addresses always count).
+func isLocalAddress(host string, local []net.Addr) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if i := strings.IndexByte(h, '@'); i >= 0 {
+		h = h[:i]
+	}
+	if v6, ok := strings.CutSuffix(h, ".ipv6-literal.net"); ok {
+		v6, _, _ = strings.Cut(v6, "s") // the zone
+		h = strings.ReplaceAll(v6, "-", ":")
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, a := range local {
+		switch a := a.(type) {
+		case *net.IPNet:
+			if a.IP.Equal(ip) {
+				return true
+			}
+		case *net.IPAddr:
+			if a.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Uploads receives R→D CHUNKs of file_put transfers. Begin must be called

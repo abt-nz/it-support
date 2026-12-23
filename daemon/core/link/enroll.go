@@ -182,10 +182,13 @@ func doEnroll(ctx context.Context, client *http.Client, base string, body []byte
 		return nil, errors.New("link: enroll: no project_num")
 	}
 	if err := checkURL(st.WSURL, "wss", "ws", allowInsecure); err != nil {
-		return nil, fmt.Errorf("link: enroll: ws_url: %w", err)
+		return nil, fmt.Errorf("%w: %w", errAnswerWSURL, err)
 	}
 	return st, nil
 }
+
+// errAnswerWSURL: the tunnel address of the enroll answer failed the scheme rule.
+var errAnswerWSURL = errors.New("link: enroll: ws_url")
 
 // checkURL accepts the secure scheme always and the plain one only for a loopback host or when the
 // caller opted in (dev/test). The tunnel carries exec as SYSTEM: a relay that is not authenticated by

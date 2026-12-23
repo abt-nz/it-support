@@ -85,6 +85,9 @@ Invoke-AsSystem "`"$legacyState`" `"$dir`"" (Join-Path $env:RUNNER_TEMP 'legacys
 @(Get-Item -LiteralPath $dir -Force) + @(Get-ChildItem -LiteralPath $dir -Recurse -Force) |
     ForEach-Object { '{0} | {1}' -f $_.FullName, (Get-Acl -LiteralPath $_.FullName).Owner } | Write-Host
 
+# the service account's own sealed keys stay valid
+Invoke-TestAsSystem 'TestWindowsSealedBlobIsAccepted'
+
 $accepted = 'TestWindowsLegacyStateDirIsAccepted'
 Invoke-TestAsSystem $accepted
 

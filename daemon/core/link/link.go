@@ -490,6 +490,9 @@ func (l *Link) ensureEnrolled(ctx context.Context) error {
 			DaemonVersion: l.cfg.Version,
 		}, l.cfg.AllowInsecure)
 	}
+	if l.cfg.Installed && errors.Is(err, errAnswerWSURL) {
+		return fmt.Errorf("%w: %w", ErrRelayAddress, err)
+	}
 	if err != nil {
 		return err
 	}

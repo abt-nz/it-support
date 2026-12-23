@@ -37,7 +37,7 @@ from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RES
 from .state import is_quick, pcid8, safe_name
 from .surrogates import replace_surrogates
 from .targets import Target, TargetError
-from .tunnel import Tunnel, TunnelClosed
+from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
 ERROR_TEXTS = {"denied": "the user on the PC denied access", "timeout": "the user on the PC did not answer in time",
                "no_user": "nobody is logged on to the PC", "busy": "the PC reports a session already running",
@@ -985,7 +985,8 @@ class SessionManager:
             if s.state == "ended" or p.state == "left":
                 raise SessionError("pc_offline", f"the session on PC {pc['name']} ended while you were joining")
             if not res.get("ok"):
-                need_leave = False  # the daemon refused: it never added this operator
+                # a refusal: the daemon never added this operator. An answer the relay could not read is not one: tell it to leave.
+                need_leave = res.get("error") == BAD_ANSWER
                 err = str(res.get("error") or "helper_failed")
                 err = err if err in DAEMON_ERRORS else "helper_failed"
                 detail = _clean_detail(res.get("detail"))
@@ -1133,7 +1134,8 @@ class SessionManager:
                           + (f" detail={detail}" if detail else ""))
                 except JournalError:
                     pass
-                await self._abort_open(s, err, notify_daemon=False)
+                # an answer the relay could not read is not a refusal: the PC may have started the session
+                await self._abort_open(s, err, notify_daemon=res.get("error") == BAD_ANSWER)
                 if err in TARGET_ERRORS:
                     raise SessionError(err, refusal_text(err, reason, label or "the user", s.pc_name, tunnel.win_users))
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
@@ -1465,7 +1467,7 @@ class SessionManager:
         """D->R `monitors {session_id?, list}` (PROTOCOL.md section A). With a session_id only that session's list changes (a session of
         another Windows user never sees it); an unknown session_id is dropped. Without one (a daemon that predates it) the tunnel's list
         and the list of every session of the tunnel change. A legacy tunnel's single session also updates the tunnel's list."""
-        lst = [x for x in m["list"] if isinstance(x, dict)]
+        lst = targets.clean_monitors(m["list"])
         sid = m.get("session_id")
         if sid is None:
             t.monitors = lst

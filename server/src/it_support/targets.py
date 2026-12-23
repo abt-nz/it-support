@@ -19,6 +19,8 @@ CONSENT_REQUIRED = "consent_required"  # hello feature: the PC itself requires i
 SCREENS = ("desktop", "logon", "locked")  # what the session shows: a user's desktop, the logon screen (nobody signed in), the lock screen
 STATES = ("active", "disconnected")
 MAX_USERS = 200
+MAX_MONITORS = 64
+MAX_MONITOR_OFFSET = 1_000_000  # x and y of a monitor, either sign
 MAX_WIN_SESSION = 0xFFFFFFFE
 SID_RE = re.compile(r"S-1-[0-9-]{3,180}")  # used with fullmatch: `$` would accept a trailing newline
 MAX_LOGIN = 256
@@ -61,6 +63,27 @@ def parse_win_users(raw: Any) -> list[dict[str, Any]]:
                     "locked": locked if isinstance(locked, bool) else False})
     out.sort(key=lambda u: u["win_session"])
     return out[:MAX_USERS]
+
+
+def _int_in(v: Any, lo: int, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def clean_monitors(raw: Any) -> list[dict[str, Any]]:
+    """The daemon's monitor list (hello and `monitors`), validated: not a list is empty, the list is cut at MAX_MONITORS, a bad entry is
+    dropped alone, only the known fields are kept and the order stays (the first entry is the fallback primary)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for e in raw[:MAX_MONITORS]:
+        if not isinstance(e, dict):
+            continue
+        i, x, y, w, h = (e.get(k) for k in ("i", "x", "y", "w", "h"))
+        if not (_int_in(i, 0, 255) and _int_in(x, -MAX_MONITOR_OFFSET, MAX_MONITOR_OFFSET)
+                and _int_in(y, -MAX_MONITOR_OFFSET, MAX_MONITOR_OFFSET) and _int_in(w, 1, 65535) and _int_in(h, 1, 65535)):
+            continue
+        out.append({"i": i, "x": x, "y": y, "w": w, "h": h, "primary": e.get("primary") is True})
+    return out
 
 
 @dataclass(frozen=True)

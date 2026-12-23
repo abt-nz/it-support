@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Limits on what a PC sends.** A message from a PC is at most 256 KiB of text; a longer one is taken only as an answer the
+  relay is waiting for (up to 16 MiB). Nesting is at most 32 levels, and `NaN`, infinity and integers outside 64 bit are read
+  as null. A monitor list keeps at most 64 valid entries. A job's start time comes from the relay's clock when the PC's is off.
 - **The viewer reconnects when its picture stops.** When the relay cannot go on sending to a viewer it closes that connection
   and the page reconnects, with growing pauses; after five short connections that end this way it stops and asks to reload the
   page or open the link again. A page that was connected and is refused on a reconnect says that the session has ended. A viewer

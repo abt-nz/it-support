@@ -21,6 +21,7 @@ from . import findtext
 from . import grid as gridmod
 from . import keys as keysmod
 from . import ops
+from . import pcjson
 from . import quick
 from . import storage
 from . import targets
@@ -31,7 +32,7 @@ from .msi import MsiError
 from .auth import Operator
 from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id, request_uri
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
-from .surrogates import has_surrogate
+from .surrogates import has_surrogate, replace_surrogates
 from .sessions import Participant, Session, SessionError
 from .state import PoolError, is_quick, pcid8, safe_name
 from .tunnel import kick_revoked
@@ -433,6 +434,14 @@ def _session_user(sess: Session | None) -> dict[str, Any] | None:
     return {"login": t["login"], "sid": t["sid"], "win_session": t["win_session"]} if t else None
 
 
+def _stored_os(raw: str | None) -> Any:
+    """The `os` of a stored PC row, through the input step again: a row written earlier may hold what a new one cannot."""
+    try:
+        return replace_surrogates(pcjson.read(raw or "{}"))
+    except pcjson.Refused:
+        return {}
+
+
 async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     q = _str(a, "query", required=False, max_len=100).casefold()
     limit = _int(a, "limit", 200, 1, 200)
@@ -449,7 +458,7 @@ async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         live = c.relay.sessions.live_for_pc(p["pc_id"])
         sess = live[0] if live else None  # the only running session, or the oldest of several (`sessions` lists all)
         cap = MAX_OPERATORS if tun is not None and "multi_operator" in tun.features else 1
-        os_info = tun.os if tun is not None else json.loads(p.get("os_json") or "{}")
+        os_info = tun.os if tun is not None else _stored_os(p.get("os_json"))
         quick_row = c.relay.store.quick_for_pc(p["pc_id"]) if is_quick(p) else None
         out.append({
             **({"quick": True, "issuer": quick_row["issuer_name"] if quick_row else None} if is_quick(p) else {}),

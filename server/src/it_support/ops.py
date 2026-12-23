@@ -16,6 +16,7 @@ from .tunnel import TunnelClosed
 
 OP_TIMEOUT_S = 30.0
 TRANSFER_TIMEOUT_S = 300.0
+CLIP_MAX_BYTES = 1 << 20  # the agent's own limit
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -292,7 +293,10 @@ async def clip_get(s: Session) -> str:
     res = await _req(s, "clip_get", OP_TIMEOUT_S)
     if not res.get("ok"):
         raise _fail(res, "clip_get failed")
-    return str(res.get("text") or "")
+    text = str(res.get("text") or "")
+    if len(text.encode("utf-8", "replace")) > CLIP_MAX_BYTES:
+        raise OpError("too_large: clipboard text is over the 1 MiB limit")
+    return text
 
 
 async def clip_set(s: Session, text: str) -> None:

@@ -46,7 +46,8 @@ class LimitCheckError(RuntimeError):
 
 
 class WsGuard:
-    """The limits of one WebSocket connection until it is logged in."""
+    """The limits of one WebSocket connection until it is logged in. It also ends a close that hangs (``abort_in``), logged in or
+    not."""
 
     label: str | None = None  # "tunnel ip=..." / "viewer ip=...", for log lines; None = nothing is logged
 
@@ -58,6 +59,7 @@ class WsGuard:
         self._slot: Slot | None = None
         self._timer: asyncio.TimerHandle | None = None
         self._due = 0.0
+        self._close_timer: asyncio.TimerHandle | None = None  # of abort_in: apart from the deadline before login
         self.bytes_in = 0  # counted until login only
         self.frames_in = 0
 
@@ -103,14 +105,39 @@ class WsGuard:
             return
         self._dropped = True
         self._disarm()
+        self._disarm_close()
         self._release()
         if self.label is not None and why != "close":  # a refused login has its own line already
             _LOG.info("websocket dropped before login: %s %s", why, self.label)
         self._proto.transport.abort()  # also when a close is under way: unlike close(), it does not wait for the write buffer
 
+    def abort_in(self, delay: float) -> None:
+        """The connection is being closed: abort it in ``delay`` seconds unless it is gone by then. The first call counts. A close
+        waits for the peer to take what was written before it, so ``alive`` is already False while it hangs."""
+        if self._dropped or self._lost or self._close_timer is not None:
+            return
+        self._close_timer = self._proto.loop.call_later(delay, self._close_overdue)
+
+    def _close_overdue(self) -> None:
+        self._close_timer = None
+        if self._dropped or self._lost:
+            return
+        self._dropped = True
+        self._disarm()
+        self._release()
+        if self.label is not None:
+            _LOG.info("websocket aborted, its close did not finish in time: %s", self.label)
+        self._proto.transport.abort()
+
+    def _disarm_close(self) -> None:
+        if self._close_timer is not None:
+            self._close_timer.cancel()
+            self._close_timer = None
+
     def _lose(self) -> None:
         self._lost = True
         self._disarm()
+        self._disarm_close()
         self._release()
 
     def _release(self) -> None:

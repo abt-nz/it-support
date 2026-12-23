@@ -369,6 +369,12 @@
     return { t: 'attach', ticket }
   }
 
+  // ---- reconnect
+  const SHORT_ATTACH_MS = 30000 // a connection attached for less than this, then closed with 1011 or 1013, is a short one
+  const MAX_SHORT_ATTACHES = 5 // short connections in a row after which the page stops reconnecting
+  /** The pause before the n-th reconnect in a row (n from 1): 1, 2, 4, 8, 10, 10... s. */
+  const retryDelay = (n) => Math.min(1000 * Math.pow(2, n - 1), 10000)
+
   // ---- UI texts
   const LANG_KEY = 'it-support-viewer-lang'
 
@@ -416,6 +422,7 @@
       active: 'Session is active',
       ended: 'Session ended',
       lost: 'Connection lost. Reconnecting…',
+      unstable: 'The connection keeps breaking, so this page has stopped reconnecting. Reload the page or open the link again.',
       noTicket: 'The link has no access key. Ask the agent for a new link.',
       badTicket: 'The link is invalid or has expired (it must first be opened within 10 minutes). Ask the agent for a new one.',
       linkOtherBrowser: 'This link is already open in another browser. It can be reopened only in the browser that first opened it. Ask the agent for a new link.',
@@ -540,6 +547,7 @@
       active: 'Сеанс активен',
       ended: 'Сеанс завершён',
       lost: 'Связь потеряна. Переподключение…',
+      unstable: 'Соединение постоянно обрывается, поэтому страница больше не переподключается. Обновите страницу или откройте ссылку ещё раз.',
       noTicket: 'В ссылке нет ключа доступа. Запросите новую ссылку у агента.',
       badTicket: 'Ссылка недействительна или устарела (впервые её нужно открыть в течение 10 минут). Запросите новую у агента.',
       linkOtherBrowser: 'Эта ссылка уже открыта в другом браузере. Повторно её можно открыть только в том браузере, где её открыли впервые. Запросите новую ссылку у агента.',
@@ -637,6 +645,7 @@
 
   const core = {
     LANG_KEY, selectLang, TEXTS,
+    SHORT_ATTACH_MS, MAX_SHORT_ATTACHES, retryDelay,
     linkStoreKey, readLinkSecret, writeLinkSecret, dropLinkSecret, pruneLinkSecrets, firstFrame,
     T_TILE, T_CHUNK, TILE_HDR, CHUNK_HDR, CHUNK_MAX, FILE_MAX,
     parseTile, parseChunkHeader, buildChunk, uuidToBytes, bytesToUuid, newTransferId,
@@ -718,6 +727,9 @@
     let sw = canvas.width
     let sh = canvas.height
     let attempts = 0
+    let attachedAt = 0 // when the current connection got `attached`
+    let shortRuns = 0 // short connections in a row
+    let everAttached = false // a refusal then means that the session has ended, not that the link is invalid
     let retryTimer = null
     let sentSecret = false // the current socket's first frame carried a link secret
     let linkReuse = false // the relay said this link can be reopened (and this browser holds its secret)
@@ -848,6 +860,8 @@
     function onAttached(m) {
       liveSock = ws
       attached = true
+      attachedAt = Date.now()
+      everAttached = true
       attempts = 0
       resumeOnly = false
       if (m.link_secret) linkStore.set(m.link_secret)
@@ -974,6 +988,7 @@
       const sock = new WS(wsUrl(win.location))
       sock.binaryType = 'arraybuffer'
       ws = sock
+      attached = false // a new socket is not attached, also when the one it replaces was
       awaitingReopen = false
       sock.onopen = () => {
         const secret = linkStore.get()
@@ -1000,12 +1015,20 @@
           resumeFallback = false
           return connect()
         }
-        if (ev && ev.code >= 4000 && ev.code < 5000) return fail(() => (wasAttached ? T.ended : T.badTicket))
+        const code = ev ? ev.code : 0
+        const gone = everAttached
+        if (code >= 4000 && code < 5000) return fail(() => (gone ? T.ended : T.badTicket))
+        if (wasAttached) {
+          // a long connection starts the count again; another close code neither counts nor resets
+          if (Date.now() - attachedAt >= SHORT_ATTACH_MS) shortRuns = 0
+          else if (code === 1011 || code === 1013) shortRuns += 1
+          if (shortRuns >= MAX_SHORT_ATTACHES) return fail(() => T.unstable)
+        }
         attempts += 1
         if (!wasAttached && attempts > 6) return fail(() => T.noConnect)
         setEnabled(false)
         banner(() => T.lost, 'warn')
-        const delay = Math.min(1000 * Math.pow(2, attempts - 1), 10000)
+        const delay = retryDelay(attempts + Math.max(shortRuns - 1, 0))
         retryTimer = win.setTimeout(() => {
           resumeToken = store.get() || resumeToken
           connect()
@@ -1033,6 +1056,9 @@
     }
 
     function requestReopen() {
+      // a person asked for something new: the count starts again and a refusal has its own text
+      shortRuns = 0
+      everAttached = false
       if (awaitingReopen && sendLogin({ t: 'reopen' })) {
         awaitingReopen = false
         return
@@ -1091,6 +1117,7 @@
         return showReopen('reopenRetry')
       }
       if (!attached) {
+        const gone = everAttached
         if (reason === 'link_secret_required') {
           if (sentSecret) return fail(() => T.linkOtherBrowser)
           waitSecret = true // the close handler polls localStorage for the secret of the tab that won the race
@@ -1112,7 +1139,7 @@
         }
         if (reason === 'bad_ticket' && sentSecret) {
           linkStore.drop()
-          return fail(() => T.linkGone)
+          return fail(() => (gone ? T.ended : T.linkGone))
         }
         if (reason === 'operator_revoked') return fail(() => T.reopenErrors.operator_revoked)
         if (reason === 'link_idle') return fail(() => T.linkIdle)
@@ -1120,7 +1147,7 @@
         // The relay closes right after this frame; only a bad ticket is the 'invalid link' case.
         if (reason === 'rate_limited') return banner(() => T.rateLimited, 'warn') // the close handler retries with backoff
         if (reason.startsWith('journal_failed')) return fail(() => T.journalFailed)
-        if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => T.badTicket)
+        if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => (gone ? T.ended : T.badTicket))
         return fail(() => T.rejected(reason))
       }
       if (m.ref === 'screen_config' && Number.isInteger(m.monitor)) {

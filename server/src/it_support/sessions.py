@@ -13,7 +13,9 @@ import collections
 import datetime as dt
 import hashlib
 import hmac
+import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -33,6 +35,7 @@ from .auth import Operator
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RESERVE_FACTOR, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available)
 from .state import is_quick, pcid8, safe_name
+from .surrogates import replace_surrogates
 from .targets import Target, TargetError
 from .tunnel import Tunnel, TunnelClosed
 
@@ -141,10 +144,13 @@ DAEMON_ERRORS = {"denied", "timeout", "no_user", "busy", "helper_failed", "helpe
 TARGET_ERRORS = ("target_required", "user_not_active", "target_ambiguous", "someone_present")  # a session_start refusal that names the Windows user
 REASONS = ("not_logged_on", "disconnected")
 # Per-viewer backlog is bounded in BYTES (a tile's size varies by two orders of magnitude: a 64x64 delta vs a keyframe strip).
-# Past the soft limit delta tiles are dropped (never keyframe tiles); a viewer whose backlog passes the hard limit (a stalled
-# link piling up requested keyframes) is disconnected with 1013 and resumes.
+# Past the soft limit, which counts tiles only, delta tiles are dropped (never keyframe tiles). The hard limit is for tiles and control
+# messages together: a viewer whose backlog passes it (a stalled link piling up requested keyframes) is disconnected with 1013 and resumes.
 VIEWER_BACKLOG_BYTES = 8 * 1024 * 1024
 VIEWER_BACKLOG_HARD_BYTES = 64 * 1024 * 1024
+VIEWER_MESSAGE_OVERHEAD = 512  # a queued control message counts as its bytes plus this
+CURSOR_MAX = 1_000_000
+END_REASON_MAX = 64  # of an end reason that came from the PC
 _LOG = logging.getLogger("support")
 KEYFRAME_MIN_INTERVAL = 1.0
 KEYFRAME_WAIT_S = 3.0
@@ -270,14 +276,46 @@ class Participant:
                 "joined_at": _iso(self.joined_at), "viewers": len(self.viewers), "idle_s": int(time.monotonic() - self.last_activity)}
 
 
+def _plain(v: Any, depth: int = 0) -> Any:
+    """``v`` in values JSON has a form for: NaN, infinity and anything nested deeper than 16 become null."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (dict, list, tuple)):
+        if depth >= 16:
+            return None
+        return {str(k): _plain(x, depth + 1) for k, x in v.items()} if isinstance(v, dict) else [_plain(x, depth + 1) for x in v]
+    return v
+
+
+def encode_message(obj: dict[str, Any]) -> bytes:
+    """A message to a viewer as UTF-8 JSON. Characters UTF-8 cannot carry become U+FFFD; NaN and infinity become null (a browser
+    refuses a message that holds them)."""
+    try:
+        text = json.dumps(obj, ensure_ascii=False, allow_nan=False)
+    except (ValueError, RecursionError):
+        text = json.dumps(_plain(obj), ensure_ascii=False, allow_nan=False)
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:  # only surrogates have no UTF-8 form
+        return replace_surrogates(text).encode("utf-8")
+
+
 class Viewer:
-    def __init__(self, session: "Session", ip: str, participant: Participant | None = None) -> None:
+    """The outgoing side of one viewer connection: a bounded queue and the latest cursor position, drained by one sender. Queueing
+    and closing never raise: a viewer that cannot be served is closed, and only that one."""
+
+    def __init__(self, session: "Session", ip: str, participant: Participant | None = None,
+                 on_close: Callable[[], None] | None = None) -> None:
         self.session, self.ip = session, ip
         self.participant = participant if participant is not None else getattr(session, "opener", None)
-        # items: ("j", obj) control message, ("b", raw) delta tile, ("k", raw) keyframe tile (never dropped)
+        self.on_close = on_close  # called once, by the close that decides
+        # items: ("j", bytes) encoded control message, ("b", raw) delta tile, ("k", raw) keyframe tile (never dropped)
         self.out: collections.deque = collections.deque()
         self.ntiles = 0
-        self.qbytes = 0  # bytes of queued tiles (the backlog bound)
+        self.qbytes = 0  # bytes of queued tiles (the soft backlog bound)
+        self.ctlbytes = 0  # of queued control messages, VIEWER_MESSAGE_OVERHEAD each included
+        self.cursor: bytes | None = None  # the latest cursor position not sent yet, outside the queue
+        self._cursor_turn = False
         self.wake = asyncio.Event()
         # A new viewer starts at a keyframe: until one arrives, delta tiles are skipped (the daemon is asked for one).
         self.need_key = True
@@ -297,10 +335,45 @@ class Viewer:
         self.key_requests = 0
 
     def send_json(self, obj: dict[str, Any]) -> None:
+        """Queue a control message. Never raises: a message that cannot be queued closes this viewer."""
         if self.closed:
             return
-        self.out.append(("j", obj))
+        try:
+            self.send_encoded(encode_message(obj))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    def send_encoded(self, data: bytes) -> None:
+        if not self.closed:
+            self._put("j", data)
+
+    def set_cursor(self, data: bytes) -> None:
+        """The latest cursor position; it replaces one that was not sent yet and is not part of the queue."""
+        if not self.closed:
+            self.cursor = data
+            self.wake.set()
+
+    def _put(self, kind: str, data: bytes) -> None:
+        cost = len(data) + (VIEWER_MESSAGE_OVERHEAD if kind == "j" else 0)
+        queued = self.qbytes + self.ctlbytes + cost
+        if queued > VIEWER_BACKLOG_HARD_BYTES:
+            _LOG.warning("viewer backlog over hard limit, disconnecting: session=%s queued_bytes=%d", getattr(self.session, "id", "?"), queued)
+            self.close(1013, {"t": "error", "reason": "viewer_too_slow"})
+            return
+        if kind == "j":
+            self.ctlbytes += cost
+        else:
+            self.ntiles += 1
+            self.qbytes += cost
+        self.out.append((kind, data))
         self.wake.set()
+
+    def _log_error(self, exc: Exception) -> None:
+        _LOG.warning("viewer closed after an error: session=%s error=%s", getattr(self.session, "id", "?"), type(exc).__name__)
+
+    def _fail(self, exc: Exception) -> None:
+        self._log_error(exc)
+        self.close(1011)
 
     def _request_key(self) -> None:
         now = time.monotonic()
@@ -312,8 +385,15 @@ class Viewer:
         self.session.request_keyframe()
 
     def offer_tile(self, raw: bytes, keyframe: bool) -> None:
+        """Queue a screen tile. Never raises, like ``send_json``."""
         if self.closed:
             return
+        try:
+            self._offer_tile(raw, keyframe)
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    def _offer_tile(self, raw: bytes, keyframe: bool) -> None:
         if self.need_key and not keyframe:
             # a daemon that never flags a keyframe must not leave the viewer blank forever
             if time.monotonic() - self.need_key_since < KEYFRAME_WAIT_S:
@@ -344,20 +424,21 @@ class Viewer:
         if keyframe:
             self.need_key = False
             self.key_pending = False
-        self.out.append(("k" if keyframe else "b", raw))
-        self.ntiles += 1
-        self.qbytes += len(raw)
-        if self.qbytes > VIEWER_BACKLOG_HARD_BYTES:
-            _LOG.warning("viewer backlog over hard limit, disconnecting: session=%s queued_bytes=%d", getattr(self.session, "id", "?"), self.qbytes)
-            self.send_json({"t": "error", "reason": "viewer_too_slow"})
-            self.close(1013)
-            return
-        self.wake.set()
+        self._put("k" if keyframe else "b", raw)
 
-    def take(self) -> tuple[str, Any]:
-        """Writer side: pop the next queued item and do the byte accounting and the attach->first-tile trace."""
+    def take(self) -> tuple[str, Any] | None:
+        """Writer side: pop the next item to send and do the byte accounting and the attach->first-tile trace; None when there is
+        nothing. A queued item goes before a new cursor position, and a long queue does not hold the cursor back."""
+        if self.cursor is not None and (self._cursor_turn or not self.out):
+            data, self.cursor, self._cursor_turn = self.cursor, None, False
+            return "j", data
+        if not self.out:
+            return None
         kind, data = self.out.popleft()
-        if kind != "j":
+        self._cursor_turn = True
+        if kind == "j":
+            self.ctlbytes = max(0, self.ctlbytes - len(data) - VIEWER_MESSAGE_OVERHEAD)  # the final message of a close was never counted
+        else:
             self.ntiles = max(0, self.ntiles - 1)
             self.qbytes = max(0, self.qbytes - len(data))
             self._traced(kind == "k", data)
@@ -389,10 +470,26 @@ class Viewer:
             "keyframe_requests": self.key_requests,
         }
 
-    def close(self, code: int = 1000) -> None:
-        self.closed = True
-        self.close_code = code
+    def close(self, code: int = 1000, final: dict[str, Any] | None = None) -> None:
+        """Close this viewer: the queue is dropped, ``final`` is the one message still sent. The first call decides; later ones do
+        nothing. Never raises."""
+        if self.closed:
+            return
+        self.closed, self.close_code = True, code
+        self.out.clear()
+        self.cursor = None
+        self.ntiles = self.qbytes = self.ctlbytes = 0
+        if final is not None:
+            try:
+                self.out.append(("j", encode_message(final)))
+            except Exception as exc:  # noqa: BLE001 — the close goes on without the message
+                self._log_error(exc)
         self.wake.set()
+        if self.on_close is not None:
+            try:
+                self.on_close()
+            except Exception as exc:  # noqa: BLE001
+                self._log_error(exc)
 
 
 class Session:
@@ -433,6 +530,7 @@ class Session:
         self.recording_thinned = False
         self.recorder_code: str | None = None  # the recorder's failure that ended the session
         self.tiles_refused = 0  # tiles that were not a JPEG
+        self.cursors_refused = 0  # cursor positions that were not two whole numbers within CURSOR_MAX
         # The monitor stays unset (index 0 as a placeholder) while no monitors list is known: the Windows service hello sends
         # `monitors: []` and the helper's list arrives later. `on_monitors_list` then picks the primary one, once.
         # This session's own monitor list: on RDS every Windows session has its own monitors (a copy of the hello list until the daemon's
@@ -631,8 +729,16 @@ class Session:
         self.mgr.spawn(self.push_screen_config(keyframe=True))
 
     def broadcast(self, obj: dict[str, Any]) -> None:
+        """Queue one control message for every viewer, encoded once. Never raises."""
+        if not self.viewers:
+            return
+        try:
+            data = encode_message(obj)
+        except Exception as exc:  # noqa: BLE001 — no viewer is at fault: the message is dropped, nobody is closed
+            _LOG.warning("a message to the viewers could not be encoded: session=%s error=%s", self.id, type(exc).__name__)
+            return
         for v in list(self.viewers):
-            v.send_json(obj)
+            v.send_encoded(data)
 
     def stats(self) -> dict[str, Any]:
         """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters."""
@@ -936,8 +1042,7 @@ class SessionManager:
                 pass
         p.downloads.clear()
         for v in list(p.viewers):
-            v.send_json({"t": "state", "state": "ended", "reason": reason})
-            v.close(1000)
+            v.close(1000, {"t": "state", "state": "ended", "reason": reason})
             s.viewers.discard(v)
         p.viewers.clear()
 
@@ -1190,6 +1295,8 @@ class SessionManager:
                 self.relay.log.warning("recorder: signal_stop failed for %s: %r", s.id, exc)
         if s.tiles_refused:
             self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
+        if s.cursors_refused:
+            self.relay.log.warning("session %s: %d cursor positions that were not valid were dropped", s.id, s.cursors_refused)
         try:
             try:
                 self.relay.jobs.kill_session(s, reason)  # background jobs end with the session: JOB_END lines, push
@@ -1215,8 +1322,7 @@ class SessionManager:
                 if not mine:
                     del self.by_pc[s.pc_id]
             for v in list(s.viewers):
-                v.send_json({"t": "state", "state": "ended", "reason": reason})
-                v.close(1000)
+                v.close(1000, {"t": "state", "state": "ended", "reason": reason})
             s.viewers.clear()
             for p in list(s.participants.values()):
                 p.viewers.clear()
@@ -1289,7 +1395,7 @@ class SessionManager:
     async def on_daemon_session_ended(self, t: Tunnel, m: dict[str, Any]) -> None:
         s = self._tunnel_session(t, m.get("session_id"))
         if s is not None:
-            by = str(m.get("by") or "client_abort")
+            by = _clean_detail(m.get("by"))[:END_REASON_MAX] or "client_abort"  # it goes to the journal, the DB and the viewers
             if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
                 by = "consent_required"  # the PC's consent requirement ended the session, not its user
             await self.end(s, "daemon", by, notify_daemon=False)
@@ -1343,8 +1449,17 @@ class SessionManager:
 
     async def on_cursor(self, t: Tunnel, m: dict[str, Any]) -> None:
         s = self._tunnel_session(t, m.get("session_id"))
-        if s is not None and s.state == "active" and s.viewers:
-            s.broadcast({"t": "cursor", "x": m.get("x"), "y": m.get("y")})
+        if s is None or s.state != "active" or not s.viewers:
+            return
+        x, y = m.get("x"), m.get("y")
+        if not all(type(v) is int and abs(v) <= CURSOR_MAX for v in (x, y)):  # type(): a bool is not a position
+            s.cursors_refused += 1
+            if s.cursors_refused == 1:
+                self.relay.log.warning("session %s: a cursor position that is not valid was dropped (counted from now on)", s.id)
+            return
+        data = encode_message({"t": "cursor", "x": x, "y": y})
+        for v in list(s.viewers):
+            v.set_cursor(data)
 
     def on_monitors(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `monitors {session_id?, list}` (PROTOCOL.md section A). With a session_id only that session's list changes (a session of

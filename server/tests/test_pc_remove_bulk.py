@@ -93,7 +93,7 @@ async def confirm(env, first: dict, since: str, **args) -> dict:
 
 async def refused(env, code: str, args: dict, user: str = OP_ALICE) -> str:
     r = await env.tool(TOOL, args, user=user)
-    assert r["isError"] and r["text"].startswith(code), (code, r["text"])
+    assert r["isError"] and r["text"].startswith(f"Tool Access Error: {code}:"), (code, r["text"])
     return r["text"]
 
 
@@ -485,7 +485,7 @@ def test_a_gateway_caller_reaches_its_own_pool_and_key_versions_only(env_factory
         confirmed = {"since": since, "key_version": 1, "confirm_token": token}
         for agent, user in (("b", USER1), ("a", USER2)):
             r = await g(env, agent, TOOL, confirmed, user=user)
-            assert r["isError"] and r["text"].startswith("invalid_token"), (agent, user, r["text"])
+            assert r["isError"] and r["text"].startswith("Tool Access Error: invalid_token:"), (agent, user, r["text"])
         await refused(env, "invalid_token", confirmed)  # the bearer operator is another caller
         assert states(env, [*a_first, a_second, b_first, relay_wide]) == {"active"}
 

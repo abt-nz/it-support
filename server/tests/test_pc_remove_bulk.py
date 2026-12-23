@@ -604,7 +604,7 @@ def test_connected_pcs_are_disconnected_as_revoked(env_factory):
 
 def test_a_pc_that_takes_nothing_does_not_delay_the_answer(env_factory, monkeypatch):
     monkeypatch.setattr(tunnel_mod, "PUSH_OFF_ABORT_S", 60.0)  # nothing rescues a call that waits for this PC
-    env = env_factory(settings={**SETTINGS, "heartbeat_s": 30.0, "dead_after_s": 90.0})
+    env = env_factory(settings={**SETTINGS, "heartbeat_s": 30.0, "dead_after_s": 90.0, "watchdog_s": 60.0})
     hung, release = threading.Event(), threading.Event()
 
     async def never_sent(data):

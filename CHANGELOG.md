@@ -4,6 +4,23 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+## [0.1.0]
+
+First release.
+
+- **Relay.** A self-hosted MCP server through which an AI agent views the screen of a Windows PC, runs commands, clicks,
+  types and moves files. It has a web viewer and builds the MSI installer for your PCs.
+- **Consent and visibility.** By default the PC user must click "Allow" before a session starts. Every session shows an
+  indicator with an Abort button.
+- **Journal and recording.** Every action is journaled before it is performed, and every session is recorded as video.
+- **Operators.** Bearer tokens, or OAuth for claude.ai and Claude Desktop.
+- **Signed updates.** The daemon installs a new build only when it is signed with your release key.
+- **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).
+- **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
+  [releases](https://abt.nz/it-support/en/docs/releases/).
+
+Changes for those who ran it from source before this release:
+
 - **The example Caddy filter checks the address it forwards.** The `path` matcher in `deploy/Caddyfile.example` checked the cleaned
   path, while Caddy forwards the address as the client sent it. It is now one expression over the raw URI. If you copied the older
   example, replace its `@relay` line and add your own routes to the expression.
@@ -19,21 +36,6 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
   active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
   logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
-
-## [0.1.0]
-
-First release.
-
-- **Relay.** A self-hosted MCP server through which an AI agent views the screen of a Windows PC, runs commands, clicks,
-  types and moves files. It has a web viewer and builds the MSI installer for your PCs.
-- **Consent and visibility.** By default the PC user must click "Allow" before a session starts. Every session shows an
-  indicator with an Abort button.
-- **Journal and recording.** Every action is journaled before it is performed, and every session is recorded as video.
-- **Operators.** Bearer tokens, or OAuth for claude.ai and Claude Desktop.
-- **Signed updates.** The daemon installs a new build only when it is signed with your release key.
-- **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).
-- **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
-  [releases](https://abt.nz/it-support/en/docs/releases/).
 
 Start with [getting started](https://abt.nz/it-support/en/docs/getting-started/) and
 [deploy](https://abt.nz/it-support/en/docs/deploy/).

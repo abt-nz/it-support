@@ -1,0 +1,49 @@
+{
+  "results": [
+    {
+      "source": {"path": "/var/lib/dpkg/status", "type": "os"},
+      "packages": [
+        {
+          "package": {"name": "libpng1.6", "version": "1.6.48-1", "ecosystem": "Debian:13", "os_package_name": "libpng16-16t64"},
+          "vulnerabilities": [
+            {
+              "id": "DEBIAN-CVE-2025-64505",
+              "upstream": ["CVE-2025-64505"],
+              "affected": [
+                {"package": {"ecosystem": "Debian:12", "name": "libpng1.6"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.6.39-2+deb12u1"}]}]},
+                {"package": {"ecosystem": "Debian:13", "name": "libpng1.6"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.6.48-1+deb13u1"}]}]}
+              ]
+            },
+            {
+              "id": "DEBIAN-CVE-2021-4214",
+              "upstream": ["CVE-2021-4214"],
+              "affected": [
+                {"package": {"ecosystem": "Debian:13", "name": "libpng1.6"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}
+              ]
+            }
+          ],
+          "groups": [
+            {"ids": ["DEBIAN-CVE-2025-64505"], "aliases": ["DEBIAN-CVE-2025-64505"]},
+            {"ids": ["DEBIAN-CVE-2021-4214"], "aliases": ["DEBIAN-CVE-2021-4214"]}
+          ]
+        },
+        {
+          "package": {"name": "examplelib", "version": "1.0-1", "ecosystem": "Debian:13", "os_package_name": "libexample1"},
+          "vulnerabilities": [
+            {
+              "id": "DEBIAN-CVE-2000-0012",
+              "affected": [
+                {"package": {"ecosystem": "Debian:12", "name": "examplelib"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.9-2+deb12u1"}]}]},
+                {"package": {"ecosystem": "Debian:13", "name": "examplelib"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]},
+                {"package": {"ecosystem": "Debian:14", "name": "examplelib"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.1-1"}]}]},
+                {"package": {"ecosystem": "Debian:13", "name": "otherlib"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0-1"}]}]}
+              ]
+            }
+          ],
+          "groups": [{"ids": ["DEBIAN-CVE-2000-0012"], "aliases": ["CVE-2000-0012", "DEBIAN-CVE-2000-0012"]}]
+        },
+        {"package": {"name": "base-files", "version": "13.8", "ecosystem": "Debian:13", "os_package_name": "base-files"}}
+      ]
+    }
+  ]
+}

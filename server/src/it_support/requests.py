@@ -29,6 +29,7 @@ from .conversation import conversation_id as make_conversation_id
 from .journal import JournalError
 from .notify import EVENT_SUPPORT_REQUEST, Event
 from .state import ANY_POOL, is_quick
+from .surrogates import has_surrogate
 from .targets import MAX_LOGIN, SID_RE  # defined there: targets.py imports nothing, so tunnel.py can use it too
 from .tunnel import TunnelClosed
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
@@ -112,9 +113,10 @@ def request_uri(request_id: str) -> str:
 
 
 def check_text(raw: Any) -> str:
-    """The message text as stored: 1..4000 characters with something printable in it, no NUL, no control characters but \\t \\n \\r."""
-    if not isinstance(raw, str) or not raw.strip() or _CTRL_TEXT.search(raw):
-        raise RequestError("text_invalid", "text must be 1..4000 characters without control characters")
+    """The message text as stored: 1..4000 characters with something printable in it, no NUL, no control characters but \\t \\n \\r,
+    no surrogate code points (they cannot be encoded to UTF-8)."""
+    if not isinstance(raw, str) or not raw.strip() or _CTRL_TEXT.search(raw) or has_surrogate(raw):
+        raise RequestError("text_invalid", "text must be 1..4000 characters without control characters or surrogate code points")
     if len(raw) > MAX_TEXT:
         raise RequestError("text_too_long", f"text is longer than {MAX_TEXT} characters")
     return raw
@@ -693,7 +695,7 @@ class RequestManager:
         if not isinstance(raw, dict):
             return None
         sid, login = raw.get("sid"), raw.get("login", "")
-        if not isinstance(sid, str) or not SID_RE.fullmatch(sid) or not isinstance(login, str) or len(login) > MAX_LOGIN or _CTRL_ANY.search(login):
+        if not isinstance(sid, str) or not SID_RE.fullmatch(sid) or not isinstance(login, str) or len(login) > MAX_LOGIN or _CTRL_ANY.search(login) or has_surrogate(login):
             return None
         return sid, login
 
@@ -761,14 +763,14 @@ class RequestManager:
         try:
             return self._accept_inner(pc_id, m)
         except Exception:  # noqa: BLE001  (sqlite3.Error and anything else: an ack must never be missing)
-            _LOG.exception("support request store failed for %s", pc_id)  # never the text or the name
+            self.relay.failure_log.exception(pc_id, "support request store failed for %s", pc_id)  # never the text or the name
             raw = m.get("cmid")
-            cmid = raw if isinstance(raw, str) and 1 <= len(raw) <= 64 and not _CTRL_ANY.search(raw) else None
+            cmid = raw if isinstance(raw, str) and 1 <= len(raw) <= 64 and not _CTRL_ANY.search(raw) and not has_surrogate(raw) else None
             return {"t": "request_ack", "cmid": cmid, "ok": False, "error": "store_failed"}, None
 
     def _accept_inner(self, pc_id: str, m: dict[str, Any]) -> tuple[dict[str, Any], tuple[dict[str, Any], int, bool, str] | None]:
         raw_cmid = m.get("cmid")
-        cmid = raw_cmid if isinstance(raw_cmid, str) and 1 <= len(raw_cmid) <= 64 and not _CTRL_ANY.search(raw_cmid) else None
+        cmid = raw_cmid if isinstance(raw_cmid, str) and 1 <= len(raw_cmid) <= 64 and not _CTRL_ANY.search(raw_cmid) and not has_surrogate(raw_cmid) else None
 
         def fail(code: str, **extra: Any) -> tuple[dict[str, Any], None]:
             return {"t": "request_ack", "cmid": cmid, "ok": False, "error": code, **extra}, None
@@ -786,7 +788,7 @@ class RequestManager:
         if not isinstance(name, str):
             return fail("bad_request")
         name = name.strip()
-        if len(name) > MAX_NAME or _CTRL_ANY.search(name):
+        if len(name) > MAX_NAME or _CTRL_ANY.search(name) or has_surrogate(name):
             return fail("bad_request")
         company = m.get("company")  # absent or null: an older daemon (= unknown company)
         if company is None:
@@ -794,7 +796,7 @@ class RequestManager:
         if not isinstance(company, str):
             return fail("bad_request")
         company = company.strip()
-        if len(company) > MAX_COMPANY or _CTRL_ANY.search(company):
+        if len(company) > MAX_COMPANY or _CTRL_ANY.search(company) or has_surrogate(company):
             return fail("bad_request")
         try:
             text = check_text(m.get("text"))
@@ -816,10 +818,13 @@ class RequestManager:
             return fail("too_many_requests")
         request_id = "rq_" + secrets.token_hex(10) if opened else req["request_id"]
         msg_id = 1 if opened else req["last_msg_id"] + 1
+        open_detail = f"request_id={request_id} sid={sid} login={login} full_name={name} company={company}"
+        msg_detail = f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)} sha256={sha16(text)}"
+        q.append(mono)  # before the journal: the message counts also when the journal or the store then fails
         try:
             if opened:
-                self._journal(pc["name"], pc_id, "-", "REQUEST_OPEN", f"request_id={request_id} sid={sid} login={login} full_name={name} company={company}")
-            self._journal(pc["name"], pc_id, "-", "REQUEST_MSG", f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)} sha256={sha16(text)}")
+                self._journal(pc["name"], pc_id, "-", "REQUEST_OPEN", open_detail)
+            self._journal(pc["name"], pc_id, "-", "REQUEST_MSG", msg_detail)
         except JournalError:
             return fail("journal_failed")
         ack = {"t": "request_ack", "cmid": cmid, "ok": True, "request_id": request_id, "msg_id": msg_id, "at": _iso(now), "opened": opened, "state": "open"}
@@ -827,9 +832,12 @@ class RequestManager:
             stored = self.store.add_user_message(request_id=request_id, opened=opened, pc_id=pc_id, pc_name=pc["name"], sid=sid, login=login, full_name=name,
                                                  text=text, cmid=cmid, now=now, ack=ack, company=company, bot_enabled=self.relay.notifier.enabled)
         except Exception:  # noqa: BLE001  (sqlite3.Error and anything else: an ack must never be missing)
-            _LOG.exception("support request store failed for %s", pc_id)
+            self.relay.failure_log.exception(pc_id, "support request store failed for %s", pc_id)
+            try:  # best effort: the journal already holds the message, say that the store does not
+                self._journal(pc["name"], pc_id, "-", "REQUEST_MSG", f"request_id={request_id} msg_id={msg_id} dir=from_user result=store_failed")
+            except Exception:  # noqa: BLE001 — the ack stays store_failed
+                pass
             return fail("store_failed")
-        q.append(mono)
         return ack, (self.store.get(request_id), msg_id, opened, stored["bot_state"])
 
     def _notice(self, req: dict[str, Any], opened: bool, pushed: int) -> None:
@@ -893,7 +901,7 @@ class RequestManager:
         try:
             doc = self.thread(t.pc_id, user[0])
         except sqlite3.Error:
-            _LOG.exception("support request sync failed for %s", t.pc_id)
+            self.relay.failure_log.exception(t.pc_id, "support request sync failed for %s", t.pc_id)
             return
         await t.send_json(doc)
 
@@ -908,7 +916,7 @@ class RequestManager:
                 return
             self.store.mark_shown(rid, min(upto, req["last_msg_id"]))
         except sqlite3.Error:
-            _LOG.exception("support request shown failed for %s", t.pc_id)
+            self.relay.failure_log.exception(t.pc_id, "support request shown failed for %s", t.pc_id)
 
     # ------------------------------------------------------------------ agent -> user
     async def _send_state(self, req: dict[str, Any], **fields: Any) -> None:
@@ -974,6 +982,9 @@ class RequestManager:
             stored = self.store.add_support_message(request_id, text=text, operator=name, kind=kind, now=time.time(), author_id=author_id,
                                                     reply_id=reply_record["reply_id"] if reply_record else None, reply_record=reply_record, reopen=reopen, echo=echo,
                                                     echo_meta={"conversation_id": echo_conv, "reopened": bool(reopen), "close": bool(close)})
+        except UnicodeError:  # a ValueError too, but a failed store and not the reopen race below
+            _LOG.exception("support request store failed for %s", request_id)
+            raise RequestError("store_failed", "the relay could not store the message") from None
         except ValueError:  # reopened by someone else since the check (cannot happen without an await): nothing was written
             raise RequestError("conversation_closed", "the request is not closed any more; retry") from None
         except Exception:  # noqa: BLE001  (sqlite3.Error and anything else: an ack must never be missing)

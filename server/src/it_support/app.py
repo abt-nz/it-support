@@ -183,6 +183,42 @@ class Limiter:
         self._append(key, time.monotonic())
 
 
+class FailureLog:
+    """At most one traceback per ``every_s`` per PC; the failures in between are counted and the next logged line says how many.
+    Lives on the relay, not on a tunnel: a reconnect does not reset it. Entries nobody needs any more are removed; a count still
+    unreported then gets a line of its own."""
+
+    KEEP_S = 3600.0  # how long an unreported count waits for that PC's next failure before it is logged alone
+
+    def __init__(self, log: logging.Logger, every_s: float = 60.0) -> None:
+        self._log, self.every = log, every_s
+        self._seen: dict[str, list[float]] = {}  # pc_id -> [time of the last logged line, failures skipped since]
+        self._purged = 0.0
+
+    def _purge(self, now: float) -> None:
+        if now - self._purged < self.every:
+            return
+        self._purged = now
+        for k in [k for k, (at, skipped) in self._seen.items() if now - at >= (self.KEEP_S if skipped else self.every)]:
+            skipped = int(self._seen.pop(k)[1])
+            if skipped:
+                self._log.warning("%d more failures of %s not logged", skipped, k)
+
+    def exception(self, pc_id: str, message: str, *args: Any) -> None:
+        """``logging.exception`` within the budget of ``pc_id``; call it from an ``except`` block."""
+        now = time.monotonic()
+        self._purge(now)
+        entry = self._seen.get(pc_id)
+        if entry is not None and now - entry[0] < self.every:
+            entry[1] += 1
+            return
+        skipped = int(entry[1]) if entry is not None else 0
+        self._seen[pc_id] = [now, 0]
+        if skipped:
+            message, args = message + " (%d more failures not logged)", (*args, skipped)
+        self._log.exception(message, *args)
+
+
 class Relay:
     def __init__(
         self,
@@ -193,6 +229,7 @@ class Relay:
     ) -> None:
         self.settings = settings
         self.log = logging.getLogger("support")
+        self.failure_log = FailureLog(self.log)  # bounded tracebacks of per-PC failures (tunnel.py, requests.py)
         self.auth = AuthStore(settings.data_dir / "auth.sqlite3")  # operators and their bearer tokens
         self.identity = GatewayIdentity(project_num=settings.instance_id, pubkeys=parse_pubkeys(settings.identity_pubkeys),
                                         signature_skew_s=settings.identity_skew_s, token_skew_s=settings.identity_token_skew_s,

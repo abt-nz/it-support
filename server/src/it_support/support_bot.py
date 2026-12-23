@@ -36,6 +36,7 @@ from .clientip import rate_key
 from .conversation import CONVERSATION_RE, conversation_id
 from .notify import EVENT_SUPPORT_MESSAGE, EVENT_SUPPORT_REPLY, Event
 from .requests import BOT_PENDING, RequestError, check_text, normalize_user_id
+from .surrogates import has_surrogate
 
 MAX_RESPONSIBLES = 50
 BOT_BODY_MAX = 32 * 1024
@@ -67,11 +68,12 @@ def _iso(ts: float | None) -> str | None:
 
 
 def clean_name(raw: Any, what: str = "name") -> str:
-    """A person's display name as stored: whitespace-normalised, at most 100 characters, no control characters. Raises ValueError."""
+    """A person's display name as stored: whitespace-normalised, at most 100 characters, no control characters or surrogate code points.
+    Raises ValueError."""
     if raw is None:
         return ""
-    if not isinstance(raw, str) or _CTRL.search(raw):
-        raise ValueError(f"{what} must be a string without control characters")
+    if not isinstance(raw, str) or _CTRL.search(raw) or has_surrogate(raw):
+        raise ValueError(f"{what} must be a string without control characters or surrogate code points")
     out = " ".join(raw.split())
     if len(out) > 100:
         raise ValueError(f"{what} is longer than 100 characters")

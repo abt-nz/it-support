@@ -719,3 +719,40 @@ func TestE2ETunnelLossEndsTheSessionOnThePC(t *testing.T) {
 		return strings.Contains(string(b), "ended")
 	})
 }
+
+// The relay gets these names from the real Go encoder: raw UTF-8, escaped < > & U+2028 U+2029, U+FFFD for bytes
+// that are not UTF-8, and literal backslashes that look like an escape.
+func TestE2EFileNamesReachTheAgentUnchanged(t *testing.T) {
+	e := startRelay(t)
+	d := startDaemon(t, e, e.installKey())
+	pc := e.waitOnline(d)
+	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "file names", "mode": "ask", "kind": "ai"})
+
+	dir := filepath.Join(t.TempDir(), `C:\uD8 folder`)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{ // on disk -> as the agent reads it
+		"report \U0001F4C4.txt": "report \U0001F4C4.txt",
+		"a<b>&c.txt":            "a<b>&c.txt",
+		`C:\udata`:              `C:\udata`,
+		"line\u2028\u2029end":   "line\u2028\u2029end",
+		"bad\xffname":           "bad\ufffdname",
+	}
+	for name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fl := e.mcpOK("support_file_list", jm{"session_id": open["session_id"], "path": dir})
+	listing, _ := fl["listing"].(string)
+	for _, want := range names {
+		if !strings.Contains(listing, "\t"+want) {
+			t.Errorf("name %q is missing from the listing %q", want, listing)
+		}
+	}
+	if fl["path"] != dir {
+		t.Errorf("path: %q, want %q", fl["path"], dir)
+	}
+	e.mcpOK("support_session_close", jm{"session_id": open["session_id"]})
+}

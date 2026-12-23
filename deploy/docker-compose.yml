@@ -13,6 +13,12 @@ services:
     image: it-support:local
     restart: unless-stopped
     env_file: .env
+    # Keep the container log bounded on disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     # Published on the loopback only: the reverse proxy on this host terminates TLS and forwards to it. If the proxy runs in
     # another container of this compose project, drop `ports` and reach `relay:8130` over the compose network instead.
     ports:

@@ -157,6 +157,7 @@ class FakeDaemon:
         self.starts: list[dict] = []
         self.start_target: Any = "echo"
         self.start_error: dict | None = None
+        self.join_error: dict | None = None  # the next session_join is refused with these fields ({error, detail?}), once
         self.start_screen: str | None = None  # logon_screen: the `screen` of the ok answer (None: omitted)
         self.sessions: dict[str, FakeSess] = {}  # multi_session only: every live session
         self.acks_seen: list[dict] = []  # screen_ack frames received
@@ -583,7 +584,7 @@ class FakeDaemon:
         self.stream_enabled = True
         if self.consent == "omit":  # a daemon that says ok but carries no consent value
             await self._res(m, **extra)
-        elif self.consent in ("not_required", "bogus"):  # ok, but not an explicit grant, even in ask mode
+        elif self.consent in ("granted", "not_required", "bogus"):  # that value whatever the mode asked for
             await self._res(m, consent=self.consent, **extra)
         else:
             await self._res(m, consent="granted" if m["mode"] == "ask" else "not_required", **extra)
@@ -594,6 +595,10 @@ class FakeDaemon:
             await asyncio.sleep(self.join_delay)
         if self.join_consent == "timeout":
             return  # never answers
+        if self.join_error is not None:
+            err, self.join_error = self.join_error, None
+            await self._res(m, ok=False, **err)
+            return
         fs = self._fs(m.get("session_id")) if self.multi else None
         ops = fs.operators if fs is not None else self.operators
         if (fs is None if self.multi else m.get("session_id") != self.session_id) or "multi_operator" not in self.features:
@@ -614,7 +619,7 @@ class FakeDaemon:
         ops.append({"pid": m.get("participant_id"), "name": m["operator"]["name"], "kind": m["kind"]})
         if self.join_consent == "omit":
             await self._res(m)
-        elif self.join_consent in ("not_required", "bogus"):
+        elif self.join_consent in ("granted", "not_required", "bogus"):
             await self._res(m, consent=self.join_consent)
         else:
             await self._res(m, consent="granted" if m["mode"] == "ask" else "not_required")
@@ -685,7 +690,8 @@ class FakeDaemon:
         except (asyncio.CancelledError, asyncio.TimeoutError, websockets.ConnectionClosed):
             return
 
-    async def end_session(self, by: str = "client_abort", session_id: str | None = None) -> None:
+    async def end_session(self, by: str = "client_abort", session_id: str | None = None, *, detail: Any = None) -> None:
+        extra = {} if detail is None else {"detail": detail}
         if self.multi:
             sid = session_id or self.session_id
             fs = self._fs(sid)
@@ -695,12 +701,12 @@ class FakeDaemon:
                 if fs.task:
                     fs.task.cancel()
             self._retarget_last()
-            await self.send({"t": "session_ended", "session_id": sid, "by": by, "at": 1700000000})
+            await self.send({"t": "session_ended", "session_id": sid, "by": by, "at": 1700000000, **extra})
             return
         sid = self.session_id
         self.session_id = None
         self.stream_enabled = False
-        await self.send({"t": "session_ended", "session_id": sid, "by": by, "at": 1700000000})
+        await self.send({"t": "session_ended", "session_id": sid, "by": by, "at": 1700000000, **extra})
 
     async def wait_for(self, predicate, timeout: float = 5.0) -> None:
         end = asyncio.get_running_loop().time() + timeout

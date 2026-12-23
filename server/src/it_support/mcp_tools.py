@@ -81,7 +81,7 @@ TOOLS: list[dict[str, Any]] = [
           "Without user/request_id it joins the only running session; with several running, or several users active, target_required lists the sessions and users: pick, don't guess. "
           "busy_other_user: that Windows session already has a session, or the PC's old program runs one session per PC. "
           "Nobody logged in at the PC (or only a locked/disconnected user): mode=ask is refused with nobody_logged_in (nobody could answer); "
-          "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen, the answer's screen is logon|locked|desktop, "
+          "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in), the answer's screen is logon|locked|desktop, "
           "and the session follows the user who signs in (screen and target change; read them with support_session_status).",
           {"pc": _PC, "purpose": _s(desc="Why: the operator's request, one sentence (journaled)"),
            "mode": _s(enum=["ask", "no_prompt"], desc="ask = the user on the PC confirms (default); no_prompt only when the operator says so"),
@@ -260,7 +260,7 @@ def _consent_tools() -> list[dict[str, Any]]:
     tools = copy.deepcopy(TOOLS)
     tool = next(t for t in tools if t["name"] == "support_session_open")
     tool["description"] = swap_text(tool["description"], [(
-        "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen, the answer's screen is logon|locked|desktop, "
+        "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in), the answer's screen is logon|locked|desktop, "
         "and the session follows the user who signs in (screen and target change; read them with support_session_status).",
         "this relay refuses mode=no_prompt (consent_required): a user must sign in or unlock the PC first.")])
     props = tool["inputSchema"]["properties"]

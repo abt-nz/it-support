@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The relay explains a PC's own consent requirement.** When an installed PC requires its user's consent, the agent and the viewer are
+  told so: the logon screen is refused with that reason in every mode, a refusal by the PC no longer reads as a plain `denied` or
+  `no_user`, and a session ended by the requirement has the reason `consent_required` instead of `client_abort`.
 - **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
   on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
   an AI place adds no place of its own. Quick-support PCs behave as before.

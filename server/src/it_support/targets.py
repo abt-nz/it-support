@@ -15,6 +15,7 @@ from typing import Any
 FEATURE = "target_user"  # hello feature of the installed Windows service
 MULTI_SESSION = "multi_session"  # hello feature (always together with target_user): one support session per Windows user at once
 LOGON_SCREEN = "logon_screen"  # hello feature (always together with target_user): the PC can serve the Windows logon / lock screen and follow the user
+CONSENT_REQUIRED = "consent_required"  # hello feature: the PC itself requires its user's consent (a hint; the daemon enforces it)
 SCREENS = ("desktop", "logon", "locked")  # what the session shows: a user's desktop, the logon screen (nobody signed in), the lock screen
 STATES = ("active", "disconnected")
 MAX_USERS = 200

@@ -136,7 +136,8 @@ runs another helper program for integration tests.
   steps run before output is counted, capped or paged. Without the mark nothing is decoded: `stdout`,
   and whatever on `stderr` is not CLIXML, pass byte for byte. A line that
   another program or the wrapper writes to `stderr` while the XML there is half written comes out when
-  it ends in a newline, at times with a fragment of the XML around it. Limits in Constrained Language Mode: a
+  it ends in a newline, at times with a fragment of the XML around it. Text without a line end that
+  arrives inside a dropped record is lost, as can be the start of a line over 16 KiB there. Limits in Constrained Language Mode: a
   program that always writes UTF-8 shows wrong non-ASCII characters, a character outside the OEM page
   becomes `?`, and `stderr` read before the mark is not decoded. Known limits in every mode: the
   position text of a `Write-Error` that the command continues past (`-ErrorAction Continue`) shows the

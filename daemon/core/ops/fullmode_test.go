@@ -406,7 +406,18 @@ func TestJobFullModeReadWhileRunning(t *testing.T) {
 // or the wrapper writes its line between two of them.
 func TestFullModeLineInsideAnElement(t *testing.T) {
 	injectOEM(t, cp866)
-	const line = "Get-Item : Cannot find path 'C:\\nope' -> missing.\r\n"
+	for _, line := range []string{
+		"Get-Item : Cannot find path 'C:\\nope' -> missing.\r\n",
+		"\tat com.foo.Bar.<init>(Bar.java:12)\r\n",
+		"usage: tool <command> [args]\r\n",
+		"Unexpected token <html> at line 1<br/>\r\n",
+	} {
+		checkLineInsideAnElement(t, line)
+	}
+}
+
+func checkLineInsideAnElement(t *testing.T, line string) {
+	t.Helper()
 	const head = xmlHeader + xmlOpen
 	tail := errElem("after") + xmlClose
 	for _, elem := range []string{informationElem("hi"), progressElem("p"), warningElem("careful")} {
@@ -451,4 +462,47 @@ func TestFullModeCutOffRecordEndsAtTheNextElement(t *testing.T) {
 	}
 	checkFullStderr(t, "cut record, then a child block",
 		xmlHeader+xmlOpen+record[:len(record)/2]+xmlHeader+xmlOpen+errElem("next")+xmlClose+"end", "nextend")
+}
+
+// Only PowerShell's element names make a tag: a line with <init> in it, inside a
+// record, loses nothing.
+func TestFullModeTagsOfALineAreNotCounted(t *testing.T) {
+	for _, line := range []string{
+		"\tat com.foo.Bar.<init>(Bar.java:12)\r\n",
+		"usage: tool <command> [args]\r\n",
+		"Unexpected token <html> at line 1\r\n",
+	} {
+		checkFullStderr(t, "tags in a line",
+			xmlHeader+xmlOpen+`<Obj S="information" RefId="0"><ToString>h`+line+xmlClose, "h"+line)
+	}
+}
+
+func TestFullModeLongLineInsideARecord(t *testing.T) {
+	line := strings.Repeat("E", 8<<10) + "\r\n"
+	in := xmlHeader + xmlOpen + `<Obj S="information" RefId="0"><ToString>` + line + xmlClose
+	for _, size := range []int{1, 1000, 4096, 6000} {
+		p := newCLMPipe(t)
+		for _, s := range pieces(in, size) {
+			p.writeReused(p.e, []byte(s))
+		}
+		p.flush()
+		if got := p.errb.String(); got != line {
+			t.Fatalf("pieces of %d: %d bytes out, starting %.80q", size, len(got), got)
+		}
+	}
+}
+
+func TestFullModeLineInsideTheStartTagOfABlock(t *testing.T) {
+	for _, line := range []string{"native line\r\n", "a -> b\r\n", "usage: tool <command>\r\n", "xmlns\r\n"} {
+		for n := len("<Objs "); n < len(xmlOpen); n++ {
+			in := xmlHeader + xmlOpen[:n] + line + xmlOpen[n:] + informationElem("hi") + errElem("after") + xmlClose
+			checkFullStderr(t, "line in the start tag", in, line+"after")
+		}
+	}
+}
+
+func TestFullModeLineInsideAStringStartTag(t *testing.T) {
+	const line = "see <br/> here\r\n"
+	checkFullStderr(t, "self-closing tag in a line",
+		xmlHeader+xmlOpen+`<S S="warn`+line+`ing">x</S>`+errElem("after")+xmlClose, "warn"+line+"xafter")
 }

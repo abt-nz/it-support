@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"html"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -20,16 +21,21 @@ const (
 	clixmlMaxHeld = 64 << 10
 	// clixmlMaxTail is how much is kept of what follows the last tag of such a
 	// record: it may be the start of another writer's line.
-	clixmlMaxTail = 4 << 10
+	clixmlMaxTail = 16 << 10
+	// clixmlStartTag is the start tag of a block, as PowerShell writes it.
+	clixmlStartTag = `<Objs Version="1.1.0.1" xmlns="` + clixmlNamespace + `">`
 )
 
 // clixmlTopLevel starts what is never inside a record: only the elements of a
 // stream itself have the S attribute.
 var clixmlTopLevel = []string{`<S S="`, `<Obj S="`, "<Objs ", "</Objs>", "#< CLIXML"}
 
-// clixmlTag is a whole tag as PowerShell writes one. Another writer's '>' after
-// a tag cut short (an arrow in an error message) does not make one.
-var clixmlTag = regexp.MustCompile(`^</?[A-Za-z0-9]+( [A-Za-z]+="[^"<>\r\n]*")*( ?/)?>$`)
+// clixmlTag is a whole tag as PowerShell writes one: the names are those of its
+// serializer (MS-PSRP). Another writer's '>' after a tag cut short (an arrow in
+// an error message) does not make one, nor does its <init> or <html>.
+var clixmlTag = regexp.MustCompile(`^</?(?:Objs|Obj|Ref|TN|TNRef|T|ToString|Props|MS|LST|IE|QUE|STK|DCT|En|` +
+	`S|C|B|DT|TS|By|SB|U16|I16|U32|I32|U64|I64|Sg|Db|D|BA|G|URI|Nil|Version|XD|SBK|SS|` +
+	`PR|AV|AI|PI|PC|SR|SD)( [A-Za-z]+="[^"<>\r\n]*")*( ?/)?>$`)
 
 // clixmlText turns the CLIXML that PowerShell writes on a redirected stderr
 // into plain text, piece by piece. What is not CLIXML passes unchanged, also
@@ -47,6 +53,8 @@ type clixmlText struct {
 	record bool   // inside an <Obj> record that is being dropped
 	objs   int    // open <Obj> elements of that record; 0 in its start tag
 	torn   bool   // a line landed in the record: its tags cannot be counted
+	seen   int    // bytes of held that are scanned, in a record
+	open   int    // where in held the record's unfinished tag starts, or -1
 	held   []byte // an unfinished token
 }
 
@@ -59,11 +67,15 @@ func (c *clixmlText) convert(p []byte, final bool) []byte {
 	var out []byte
 	for len(b) > 0 {
 		if c.record {
-			b = b[c.dropRecord(b, &out):]
+			n := c.dropRecord(b, &out)
 			if c.record { // what follows the last tag is left
-				c.held = append([]byte(nil), b[max(0, len(b)-clixmlMaxTail):]...)
+				from := max(n, len(b)-clixmlMaxTail)
+				// Not copied: appending to it then costs no more than what is added.
+				c.held, c.seen, c.open = b[from:], c.seen-from, max(-1, c.open-from)
+				c.seen = max(0, c.seen)
 				break
 			}
+			b = b[n:]
 			continue
 		}
 		i := bytes.IndexAny(b, "<#")
@@ -103,6 +115,12 @@ func (c *clixmlText) token(b []byte, out *[]byte) int {
 	const objs, str, obj, end = "<Objs ", `<S S="`, `<Obj S="`, "</Objs>"
 	switch {
 	case hasPrefix(b, objs):
+		if n := clixmlBrokenStart(b, out); n >= 0 {
+			if n > 0 {
+				c.depth++
+			}
+			return n
+		}
 		gt := bytes.IndexByte(b, '>')
 		if gt < 0 {
 			if bytes.IndexByte(b, '\n') < 0 { // the host writes the start tag on one line
@@ -121,7 +139,7 @@ func (c *clixmlText) token(b []byte, out *[]byte) int {
 	case hasPrefix(b, str):
 		return clixmlString(b, out)
 	case hasPrefix(b, obj):
-		c.record, c.objs, c.torn = true, 0, false
+		c.record, c.objs, c.torn, c.seen, c.open = true, 0, false, 0, 0
 		return len(obj)
 	case cutOff(b, end), cutOff(b, str), cutOff(b, obj):
 		return 0
@@ -130,21 +148,55 @@ func (c *clixmlText) token(b []byte, out *[]byte) int {
 	return 1
 }
 
+// clixmlBrokenStart handles another writer's line inside the start tag of a
+// block: it emits the line, and the tag around it counts as whole. It returns
+// the bytes used, 0 while that cannot be told, or -1 when b is not such a tag.
+func clixmlBrokenStart(b []byte, out *[]byte) int {
+	if hasPrefix(b, clixmlStartTag) || cutOff(b, clixmlStartTag) {
+		return -1
+	}
+	p := 0 // how much of b reads as the tag does
+	for p < len(b) && b[p] == clixmlStartTag[p] {
+		p++
+	}
+	if bytes.IndexByte(b[p:], '\n') < 0 {
+		return 0
+	}
+	last, wait := b[bytes.LastIndexByte(b, '\n')+1:], false
+	// The line may begin as the tag goes on: try the earlier cuts too.
+	for q := p; q >= len("<Objs "); q-- {
+		rest := clixmlStartTag[q:]
+		if k := bytes.Index(b[q:], []byte("\n"+rest)); k >= 0 {
+			*out = append(*out, b[q:q+k+1]...)
+			return q + k + 1 + len(rest)
+		}
+		wait = wait || cutOff(last, rest)
+	}
+	if wait {
+		return 0
+	}
+	return -1
+}
+
 // clixmlString handles <S S="stream">text</S>. Of another writer's line inside
 // it, it emits the line and moves what precedes the line up to what follows.
 func clixmlString(b []byte, out *[]byte) int {
 	const name, end = len(`<S S="`), "</S>"
 	gt := bytes.IndexByte(b, '>')
-	limit := bytes.Index(b, []byte(end))
+	// whole: the first '>' ends the start tag, and no other writer's text
+	whole := gt >= 0 && clixmlTag.Match(b[:gt+1])
+	closed := whole && b[gt-1] == '/'
+	endAt := bytes.Index(b, []byte(end))
+	limit := endAt
 	if limit < 0 {
 		limit = len(b)
 	}
-	if gt > 0 && b[gt-1] == '/' {
+	if closed {
 		limit = min(limit, gt)
 	}
 	if nl := bytes.IndexByte(b[:limit], '\n'); nl >= 0 {
 		from := name // after the start tag, or what is known of it
-		if gt >= 0 && gt < nl && clixmlTag.Match(b[:gt+1]) {
+		if whole && gt < nl {
 			from = gt + 1
 		}
 		*out = append(*out, b[from:nl+1]...)
@@ -152,16 +204,18 @@ func clixmlString(b []byte, out *[]byte) int {
 		copy(b[n:], b[:from])
 		return n
 	}
-	if gt < 0 {
+	// A start tag that is not whole has a line in it that has not ended yet.
+	if gt < 0 || !whole && endAt < 0 {
 		return 0
 	}
 	stream, _, _ := strings.Cut(string(b[name:gt]), `"`)
 	text, n := "", gt+1
-	if b[gt-1] != '/' {
+	if !closed {
 		// The text has no '<': what starts there is the end tag, or what
 		// follows an end tag that a line has broken.
 		i := bytes.IndexByte(b[n:], '<')
-		if i < 0 || cutOff(b[n+i:], end) {
+		// Without an end tag, anything else is in a line not ended yet.
+		if i < 0 || cutOff(b[n+i:], end) || endAt < 0 && !startsTopLevel(b[n+i:]) {
 			return 0
 		}
 		text, n = unescapeCLIXML(string(b[n:n+i])), n+i
@@ -183,11 +237,8 @@ func clixmlString(b []byte, out *[]byte) int {
 // the end of the record or to the next element of a stream, or else up to the
 // last tag or line.
 func (c *clixmlText) dropRecord(b []byte, out *[]byte) int {
-	used, open := 0, -1 // the last tag or line ends; the tag after it starts
-	if c.objs == 0 {
-		open = 0
-	}
-	for i := 0; i < len(b); i++ {
+	used, open := 0, c.open // the last tag or line ends; the tag after it starts
+	for i := c.seen; i < len(b); i++ {
 		switch b[i] {
 		case '\n':
 			*out = append(*out, b[used:i+1]...)
@@ -200,6 +251,7 @@ func (c *clixmlText) dropRecord(b []byte, out *[]byte) int {
 					return i
 				}
 				if cutOff(b[i:], s) {
+					c.seen, c.open = i, open
 					return used
 				}
 			}
@@ -215,6 +267,7 @@ func (c *clixmlText) dropRecord(b []byte, out *[]byte) int {
 				tag = `<Obj S="` + tag // consumed by token
 			}
 			if !clixmlTag.MatchString(tag) {
+				open = -1 // a tag has one '>', at its end
 				continue
 			}
 			used, open = i+1, -1
@@ -236,7 +289,13 @@ func (c *clixmlText) dropRecord(b []byte, out *[]byte) int {
 			}
 		}
 	}
+	c.seen, c.open = len(b), open
 	return used
+}
+
+// startsTopLevel: b starts with what is never inside a record or a string.
+func startsTopLevel(b []byte) bool {
+	return slices.ContainsFunc(clixmlTopLevel, func(s string) bool { return hasPrefix(b, s) })
 }
 
 func hasPrefix(b []byte, s string) bool { return len(b) >= len(s) && string(b[:len(s)]) == s }

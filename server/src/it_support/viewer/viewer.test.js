@@ -262,6 +262,7 @@ function boot({ hash = '#k=TICKET1', storage = {}, local = {} } = {}) {
   const dom = new JSDOM(html, { url: 'https://acme.test:8443/t/1001/support/view' + hash, runScripts: 'outside-only', pretendToBeVisual: true })
   doms.push(dom)
   const w = dom.window
+  w.localStorage.setItem('it-support-viewer-lang', 'ru') // the assertions below are on the Russian texts
   Object.entries(storage).forEach(([k, v]) => w.sessionStorage.setItem(k, v))
   Object.entries(local).forEach(([k, v]) => w.localStorage.setItem(k, v))
   const draws = []

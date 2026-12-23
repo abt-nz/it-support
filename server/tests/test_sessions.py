@@ -840,6 +840,34 @@ def test_the_recorder_gets_the_limits_of_its_session(env_factory, tmp_path, monk
     run(go())
 
 
+def test_the_disk_reserve_of_a_large_min_free_mb_is_capped(env_factory, tmp_path, monkeypatch):
+    import collections
+    import shutil
+
+    from it_support import sessions
+    seen: list[dict] = []
+
+    class Noted(sessions.Recorder):
+        def __init__(self, path, **kw):
+            seen.append(kw)
+            super().__init__(path, **kw)
+
+    usage = collections.namedtuple("u", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(1 << 40, 0, 1 << 40))  # not the runner's own disk
+    monkeypatch.setattr(sessions, "Recorder", Noted)
+    env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "min_free_mb": 10240})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "reserve"})
+        assert not r["isError"], r["text"]
+        assert seen[0]["reserve_free_mb"] == 12288
+        assert not (await env.tool("support_session_close", {"session_id": r["data"]["session_id"]}))["isError"]
+        await d.close()
+    run(go())
+
+
 def test_a_session_that_does_not_fit_the_relay_ends_and_the_other_goes_on(env_factory, tmp_path):
     env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "recorder_max_mpixels": 1})
 

@@ -30,8 +30,8 @@ from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
 from .journal import JournalError
 from .auth import Operator
-from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RESERVE_FACTOR, CanvasBudget, Recorder, RecorderError,
-                       ffmpeg_available)
+from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
+                       ffmpeg_available, reserve_mb)
 from .state import is_quick, pcid8, safe_name
 from .targets import Target, TargetError
 from .tunnel import Tunnel, TunnelClosed
@@ -1120,7 +1120,7 @@ class SessionManager:
 
         return Recorder(path, ffmpeg=st.ffmpeg, interval=st.recorder_interval_s, keepalive=st.recorder_keepalive_s,
                         min_free_mb=max(st.min_free_mb // 4, 10), monitor_dims=dims, pc=s.pc_id, budget=self.canvas_budget,
-                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=RESERVE_FACTOR * st.min_free_mb)
+                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=reserve_mb(st.min_free_mb))
 
     # -- end
     async def end(self, s: Session, by: str, reason: str, *, notify_daemon: bool = True, who: Participant | None = None) -> None:

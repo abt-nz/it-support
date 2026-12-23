@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, targets, wsguard
+from . import frames, pcjson, targets, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -29,6 +29,7 @@ CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 
 FEATURES = {"exec", "screen", "input", "files", "clipboard"}
 HELLO_LIMIT = 256 * 1024  # a hello may carry up to 200 win_users (a 256-rune login each)
 PROOF_LIMIT = 64 * 1024
+BAD_ANSWER = "bad_answer"  # the `error` of a request whose `res` the input step refused (the PC may have acted)
 SUPPORT_REQUESTS = "support_requests"  # hello feature (installed service) and welcome feature (PROTOCOL.md "Support requests")
 
 
@@ -85,14 +86,15 @@ class Transfer:
 
 class Tunnel:
     def __init__(self, ws: WebSocket, pc_id: str, hello: dict[str, Any], ip: str) -> None:
-        self.ws, self.pc_id, self.hello, self.ip = ws, pc_id, hello, ip
+        self.ws, self.pc_id, self.ip = ws, pc_id, ip  # the hello itself is not kept: only what is taken from it below
         self.hostname = str(hello.get("hostname") or "")
         self.daemon_version = str(hello.get("daemon_version") or "")
         self.os = hello.get("os") if isinstance(hello.get("os"), dict) else {}
         user = hello.get("user")
         self.user_name = str(user.get("name")) if isinstance(user, dict) and user.get("name") else None
-        self.monitors: list[dict[str, Any]] = [m for m in (hello.get("monitors") or []) if isinstance(m, dict)]
-        self.features = {f for f in (hello.get("features") or []) if isinstance(f, str)}
+        self.monitors: list[dict[str, Any]] = targets.clean_monitors(hello.get("monitors"))
+        features = hello.get("features")
+        self.features = {f for f in features if isinstance(f, str)} if isinstance(features, list) else set()
         # Windows sessions with a logged-on user (feature target_user): None = the daemon does not report them (old / quick / headless)
         self.win_users: list[dict[str, Any]] | None = targets.parse_win_users(hello.get("win_users")) if targets.FEATURE in self.features else None
         self.elevated = hello.get("elevated") is True  # quick mode only: the user started the EXE "as administrator"
@@ -290,7 +292,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
     tunnel: Tunnel | None = None
     try:
         await ws.accept()
-        hello = await wsguard.recv_json(ws, s.hello_timeout_s, HELLO_LIMIT)
+        hello = await wsguard.recv_json(ws, s.hello_timeout_s, HELLO_LIMIT, pcjson.read)
         pc_id = str(hello.get("pc_id") or "") if hello and _storable(hello) else ""
         if not hello or hello.get("t") != "hello" or not PC_ID_RE.match(pc_id):
             await _reject(ws, "bad_hello", CLOSE_AUTH)
@@ -305,7 +307,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             return
         nonce = secrets.token_bytes(32)
         await ws.send_text(json.dumps({"t": "challenge", "nonce": base64.b64encode(nonce).decode()}))
-        proof = await wsguard.recv_json(ws, s.proof_timeout_s, PROOF_LIMIT)
+        proof = await wsguard.recv_json(ws, s.proof_timeout_s, PROOF_LIMIT, pcjson.read)
         sig = proof.get("sig") if proof else None
         if not proof or proof.get("t") != "proof" or not verify_pop(row["pubkey"], sig if isinstance(sig, str) else "", nonce, pc_id, s.instance_id):
             relay.log.info("tunnel reject auth %s ip=%s", pc_id, ip)
@@ -320,13 +322,12 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         if not guard.logged_in():  # dropped meanwhile: the PC's live tunnel is not replaced by a dead one
             return
         guard.raise_limit(wsguard.LOGGED_IN_MAX_MESSAGE)  # before the welcome: the PC sends nothing until then
-        tunnel = Tunnel(ws, pc_id, hello, ip)
+        tunnel = Tunnel(ws, pc_id, replace_surrogates(hello), ip)  # only after _storable has judged the raw names
         if is_quick(row):
             tunnel.features.discard(targets.MULTI_SESSION)  # a quick PC runs one session
             tunnel.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
             tunnel.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
         old = relay.registry.put(tunnel)
-        relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version, user_name=tunnel.user_name)
         if old is not None and old is not tunnel:
             old.fail_all("tunnel replaced")
             # The old connection is retired in the background: ending its session can take ~25 s (daemon stop + recorder
@@ -335,6 +336,11 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             # to see the PC as free.
             relay.sessions.spawn(_retire_replaced(relay, old))
             await asyncio.sleep(0)
+        try:
+            relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version,
+                                 user_name=tunnel.user_name)
+        except Exception:  # noqa: BLE001 — the PC's stored row is informational: the login goes on
+            relay.failure_log.exception(pc_id, "tunnel %s: the PC's stored row was not updated", pc_id)
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
@@ -342,21 +348,23 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             **({"features": [SUPPORT_REQUESTS]} if agree else {}),
         })
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it
-    except (WebSocketDisconnect, RuntimeError, TunnelClosed):
-        if tunnel is not None:  # welcome failed after registry.put: do not leave a dead tunnel counted and bound
+    except BaseException as exc:
+        if tunnel is not None:  # the login failed after registry.put: do not leave a dead tunnel counted and bound
             tunnel.closed = True
             tunnel.fail_all("PC went offline")
             relay.registry.drop(tunnel)
             await relay.sessions.on_tunnel_closed(tunnel, "tunnel_lost")
+        if not isinstance(exc, (WebSocketDisconnect, RuntimeError, TunnelClosed)):
+            raise
         return
-    tunnel.hb_task = asyncio.create_task(_heartbeat(relay, tunnel))
-    if is_quick(row):
-        from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)
-
-        # spawned, not awaited: the open waits for a `res` that only _recv_loop below resolves
-        relay.sessions.spawn(quick.quick_start(relay, tunnel, row))
-    relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], str(tunnel.daemon_version)[:64])
     try:
+        tunnel.hb_task = asyncio.create_task(_heartbeat(relay, tunnel))
+        if is_quick(row):
+            from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)
+
+            # spawned, not awaited: the open waits for a `res` that only _recv_loop below resolves
+            relay.sessions.spawn(quick.quick_start(relay, tunnel, row))
+        relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], str(tunnel.daemon_version)[:64])
         await _recv_loop(relay, tunnel)
     finally:
         tunnel.closed = True
@@ -434,17 +442,36 @@ async def _recv_loop(relay: Any, t: Tunnel) -> None:
         if text is None:
             continue
         try:
-            obj = json.loads(text)
-        except ValueError:
+            # over MAX_MESSAGE a text is read only while an answer is awaited, and then taken only as that `res`
+            obj = pcjson.read(text, None if t._pending else pcjson.MAX_MESSAGE)
+        except pcjson.Refused as exc:
+            _refused(relay, t, len(text), exc)
+            continue
+        if len(text) > pcjson.MAX_MESSAGE and not (isinstance(obj, dict) and obj.get("t") == "res"):
+            _log_drop(relay, t, "too_large", len(text))
             continue
         if isinstance(obj, dict):
             try:
-                # request_msg goes on as it is: its own checks refuse such text (requests.py)
+                # request_msg goes on with its surrogates: its own checks refuse such text (requests.py)
                 if may_hold_surrogate(text) and obj.get("t") != "request_msg":
                     obj = replace_surrogates(obj)
                 await _on_json(relay, t, obj)
             except Exception:  # noqa: BLE001
                 relay.failure_log.exception(t.pc_id, "tunnel %s: message handler failed", t.pc_id)
+
+
+def _log_drop(relay: Any, t: Tunnel, reason: str, size: int) -> None:
+    """One WARNING a minute per PC; none of the PC's text."""
+    relay.drop_log.warning(t.pc_id, "tunnel %s: message dropped: reason=%s size=%d limit=%d pending=%d",
+                           t.pc_id, reason, size, pcjson.MAX_MESSAGE, len(t._pending))
+
+
+def _refused(relay: Any, t: Tunnel, size: int, exc: pcjson.Refused) -> None:
+    """A message the input step refused is dropped. A too deeply nested `res` still fails its request at once."""
+    _log_drop(relay, t, exc.reason, size)
+    m = exc.message
+    if exc.reason == "too_deep" and m is not None and m.get("t") == "res" and isinstance(m.get("id"), str):
+        t.resolve(m["id"], {"t": "res", "id": m["id"], "ok": False, "error": BAD_ANSWER})
 
 
 async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:

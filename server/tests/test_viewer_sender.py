@@ -446,12 +446,13 @@ def test_a_monitor_list_with_odd_values_still_attaches(env):
     async def go():
         d, pc_id, data = await open_session(env)
         s = session_of(env, data)
-        await d.send_monitors(data["session_id"], [{"i": 0, "w": 640, "h": 360, "primary": True, "name": "\ud800", "scale": float("nan")}])
-        await until(lambda: s.monitors and "name" in s.monitors[0])
+        await d.send_monitors(data["session_id"], [{"i": 0, "x": 0, "y": 0, "w": 642, "h": 360, "primary": True,
+                                                    "name": "\ud800", "scale": float("nan")}])
+        await until(lambda: s.monitors and s.monitors[0]["w"] == 642)
         v = await attach(env, ticket_of(data))
         await v.wait(lambda: v.of("attached") and v.tiles, 10)
         monitor = v.of("attached")[0]["monitors"][0]
-        assert monitor["name"] == "\ufffd" and monitor["scale"] is None
+        assert monitor["w"] == 642 and "name" not in monitor and "scale" not in monitor  # only the known fields are kept
         assert not v.closed.is_set()
         await v.ws.close()
         await d.close()

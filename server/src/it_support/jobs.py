@@ -41,6 +41,7 @@ PAGE_BYTES = 262144  # one job_output page
 RESOURCE_HEAD_BYTES = 16384  # what a resource read carries of each stream: the head ...
 RESOURCE_TAIL_BYTES = 8192  # ... and the tail when the output is longer
 KILL_GRACE_S = 15.0  # a killed job whose PC never reports the end is marked killed after this
+STARTED_SLACK_S = 2.0  # how far the PC's `started_at` may lie outside the job_start exchange
 LOST_END_REASONS = {"tunnel_lost", "tunnel_replaced", "relay_restart"}  # the PC could not be told to stop
 FINAL_STATES = ("exited", "timed_out", "killed", "lost")
 PUSH_EVENT = {"exited": "finished", "timed_out": "timed_out", "killed": "killed", "lost": "killed"}
@@ -390,6 +391,7 @@ class JobManager:
 
     async def launch(self, s: Session, job: Job) -> Job:
         """Send job_start. The caller journaled `AI_EXEC phase=start` already."""
+        sent = time.time()
         try:
             res = await ops.job_start(s, job.job_id, job.owner_pid, job.command, job.shell, job.run_as, job.timeout_s)
         except BaseException as exc:
@@ -400,9 +402,12 @@ class JobManager:
             else:
                 self.discard(job)
             raise
+        answered = time.time()
         job.starting = False
         job.pid = res.get("pid") if isinstance(res.get("pid"), int) else None
-        job.started_at = float(res["started_at"]) if isinstance(res.get("started_at"), (int, float)) else time.time()
+        at = res.get("started_at")  # the PC's clock: taken only when it falls between the request and its answer by the relay's
+        job.started_at = float(at) if (isinstance(at, (int, float)) and not isinstance(at, bool)
+                                       and sent - STARTED_SLACK_S <= at <= answered + STARTED_SLACK_S) else answered
         if job.running and (s.state == "ended" or s.tunnel.closed):
             self.kill_session(s, s.end_reason or "tunnel_lost")  # the session ended while the PC was starting it
         elif job.running and job.kill_requested:  # the owner left while the PC was starting it
@@ -463,7 +468,7 @@ class JobManager:
             reason = m.get("reason") if isinstance(m.get("reason"), str) else ""
             job.end_reason = job.kill_requested or reason or "killed"
         dur = m.get("duration_ms")
-        job.duration_ms = dur if isinstance(dur, int) and not isinstance(dur, bool) else int((time.time() - (job.started_at or job.created)) * 1000)
+        job.duration_ms = dur if isinstance(dur, int) and not isinstance(dur, bool) else max(0, int((time.time() - (job.started_at or job.created)) * 1000))
         job.truncated = bool(m.get("truncated")) or job.truncated
         job.ended_at = time.time()
         job.output_available = job.fetch_error is None
@@ -595,12 +600,14 @@ class JobManager:
             job.state = "lost" if reason in LOST_END_REASONS else "killed"
             job.end_reason, job.session_end_reason = "session_ended", reason
             job.ended_at = time.time()
-            job.duration_ms = int((job.ended_at - (job.started_at or job.created)) * 1000)
+            job.duration_ms = max(0, int((job.ended_at - (job.started_at or job.created)) * 1000))
             owner = s.participants.get(job.owner_pid)
             try:
                 s.log("JOB_END", f"job_id={job.job_id} reason=session_ended session_end={reason} state={job.state}", who=owner)
             except JournalError:
                 pass
+            except Exception as exc:  # noqa: BLE001 — one job's error never leaves it or the others unsettled
+                self.relay.log.warning("job %s: JOB_END failed: %r", job.job_id, exc)
             self._settled(s, job)
 
     async def kill_for(self, s: Session, p: Participant, reason: str = "owner_left") -> None:
@@ -640,7 +647,7 @@ class JobManager:
             if job.running and not job.finalizing:
                 job.state, job.end_reason = "killed", job.kill_requested or "killed"
                 job.ended_at = time.time()
-                job.duration_ms = int((job.ended_at - (job.started_at or job.created)) * 1000)
+                job.duration_ms = max(0, int((job.ended_at - (job.started_at or job.created)) * 1000))
                 self._settled(s, job)
 
     # -- documents
@@ -662,7 +669,7 @@ class JobManager:
             except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError, ValueError, TypeError):
                 pass
         if job.running and duration_ms is None and job.started_at:
-            duration_ms = int((time.time() - job.started_at) * 1000)
+            duration_ms = max(0, int((time.time() - job.started_at) * 1000))
         doc: dict[str, Any] = {
             "job_id": job.job_id, "session_id": job.session_id, "pc": job.pc_name, "state": job.state, "exit_code": job.exit_code, "pid": job.pid,
             "started_at": _iso(job.started_at), "ended_at": _iso(job.ended_at), "duration_ms": duration_ms, "timeout_s": job.timeout_s,

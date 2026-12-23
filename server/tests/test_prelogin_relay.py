@@ -14,6 +14,7 @@ from websockets.exceptions import InvalidStatus
 
 from conftest import Env, new_daemon, run
 from it_support import loginslots, wsguard
+from it_support import tunnel as tunnel_mod
 from it_support.app import Limiter
 from it_support.cli import relay_server
 from it_support.clientip import rate_key
@@ -127,8 +128,15 @@ def test_a_hello_over_256_kib_closes_with_1009(relay, fragmented):
     run(go())
 
 
-def test_the_tunnel_takes_large_frames_after_login(relay):
+def test_the_tunnel_takes_large_frames_after_login(relay, monkeypatch):
     env = relay()
+    got: list[dict] = []
+    real = tunnel_mod._on_json
+
+    async def spy(relay_, t, m):
+        got.append(m)
+        await real(relay_, t, m)
+    monkeypatch.setattr(tunnel_mod, "_on_json", spy)
 
     async def go():
         d, pc_id = await new_daemon(env)
@@ -139,8 +147,11 @@ def test_the_tunnel_takes_large_frames_after_login(relay):
         for _ in range(300):  # more frames than the login budget
             await ws.write(frame(PING))
         before = tunnel.last_pong
-        await ws.write(frame(TEXT, padded_json({"t": "pong"}, 3 * MIB)))
-        await until(lambda: tunnel.last_pong > before)
+        # the connection takes a large frame; with no request pending the relay drops the message and keeps the tunnel
+        await ws.write(frame(TEXT, padded_json({"t": "pong", "n": "large"}, 3 * MIB)))
+        await ws.send_json({"t": "pong", "n": "small"})
+        await until(lambda: any(m.get("n") == "small" for m in got))
+        assert [m["n"] for m in got if "n" in m] == ["small"] and tunnel.last_pong > before
         assert env.relay.registry.get(pc_id) is tunnel
         await ws.write(header(TEXT, 16 * MIB + 1))
         assert await ws.close_code() == 1009

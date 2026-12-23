@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterable
 
 from . import frames, uia
 from .sessions import Session
-from .tunnel import TunnelClosed
+from .tunnel import BAD_ANSWER, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
 TRANSFER_TIMEOUT_S = 300.0
@@ -21,13 +21,16 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class OpError(Exception):
-    """A failed PC operation. ``maybe_sent``: the request left the relay but no answer came (timeout, tunnel lost), so the PC may have acted."""
+    """A failed PC operation. ``maybe_sent``: the request left the relay but no usable answer came (timeout, tunnel lost, an answer the
+    relay refused), so the PC may have acted."""
 
     maybe_sent = False
 
 
 def _fail(res: dict[str, Any], default: str) -> OpError:
-    return OpError(str(res.get("error") or default))
+    e = OpError(str(res.get("error") or default))
+    e.maybe_sent = res.get("error") == BAD_ANSWER
+    return e
 
 
 def _unanswered(msg: str) -> OpError:

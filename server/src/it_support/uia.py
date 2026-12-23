@@ -17,6 +17,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import pcjson
+
 MARKER = "@@UIA@@"
 OPS = ("find", "act")  # find: the windows (no `window`) or the controls of one
 ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus")
@@ -148,8 +150,8 @@ def parse_output(stdout: str) -> dict[str, Any]:
     if line is None:
         raise UiaError("uia_failed", "the PC script printed no result")
     try:
-        obj = json.loads(line)
-    except ValueError:
+        obj = pcjson.read(line)  # no size limit of its own: the exec output is bounded already
+    except pcjson.Refused:
         raise UiaError("uia_failed", "the PC script printed an unreadable result") from None
     if not isinstance(obj, dict):
         raise UiaError("uia_failed", "the PC script printed an unreadable result")

@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 import threading
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from uvicorn import __version__ as uvicorn_version
 from uvicorn.config import Config
@@ -261,9 +261,10 @@ async def require(ws: Any) -> bool:
     return False
 
 
-async def recv_json(ws: Any, timeout: float, limit: int | None = None) -> dict[str, Any] | None:
+async def recv_json(ws: Any, timeout: float, limit: int | None = None,
+                    parse: Callable[[str], Any] = json.loads) -> dict[str, Any] | None:
     """The next message as a JSON object; None for a timeout, a disconnect, a binary message, a text longer than ``limit``
-    or anything that is not a JSON object."""
+    or anything that is not a JSON object. ``parse`` reads the text and raises ValueError for what it refuses."""
     try:
         message = await asyncio.wait_for(ws.receive(), timeout)
     except (asyncio.TimeoutError, RuntimeError):
@@ -272,7 +273,7 @@ async def recv_json(ws: Any, timeout: float, limit: int | None = None) -> dict[s
     if text is None or (limit is not None and len(text) > limit):
         return None
     try:
-        obj = json.loads(text)
+        obj = parse(text)
     except (ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) else None

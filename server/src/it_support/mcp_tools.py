@@ -118,13 +118,16 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_job_status",
           "State of a background job (support_exec background=true): running | exited | timed_out | killed | lost, exit code, duration, output sizes. "
           "stalled=true: it has done nothing for a minute and has a visible window (an installer dialog): `stall` has the window titles (untrusted), "
-          "executor_path of any pictures and the resource URI with the control texts; click through support_screenshot or kill it. "
+          "executor_path of any pictures (may be absent, see not_saved, and goes with the next report or the job: read it at once) "
+          "and the resource URI with the control texts; click through support_screenshot or kill it. "
           "A run_as=system dialog is not on the screen: read its texts, kill the job, rerun silently or with run_as=user. "
           "Call it once when the user asks about the job; do not loop on it. "
-          "wait_s (0..120, default 0) long-polls: it returns as soon as the job state changes or wait_s seconds pass.",
+          "wait_s (0..120, default 0) long-polls: it returns as soon as the job state changes or wait_s seconds pass. "
+          "output_error: the final output is missing or incomplete.",
           {"job_id": _JOB, "wait_s": _s("integer", "Long-poll seconds, 0..120 (default 0 = answer now)", minimum=0, maximum=120)}, ["job_id"], rw="read", tier="low"),
     _tool("support_job_output", "A page of a background job's stdout or stderr by byte offset (the output of a running job so far, or the final one). "
-          "Pass next_offset as offset for the next page; gap=true means bytes in the middle of a very long output were dropped; eof=true at the end of a finished job.",
+          "Pass next_offset as offset for the next page; gap=true means bytes in the middle of a very long output were dropped; eof=true at the end of a finished job. "
+          "A byte that is not UTF-8 is shown as U+FFFD.",
           {"job_id": _JOB, "stream": _s(enum=["stdout", "stderr"], desc="default stdout"), "offset": _s("integer", minimum=0),
            "max_bytes": _s("integer", "default 65536, at most 262144", minimum=1, maximum=262144)}, ["job_id"], rw="read", tier="medium"),
     _tool("support_job_kill", "Kill a background job and everything it started. Only the operator that started it (kind=ai place); idempotent.",

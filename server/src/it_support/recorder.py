@@ -56,6 +56,11 @@ def ffmpeg_available(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
+def reserve_mb(min_free_mb: int) -> int:
+    """The free space (MB) below which recordings over LARGE_RECORDING end."""
+    return RESERVE_FACTOR * min_free_mb
+
+
 class CanvasBudget:
     """The canvas pixels of all recorders, in total and per PC. Thread-safe; nothing waits for room."""
 

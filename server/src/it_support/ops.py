@@ -170,9 +170,9 @@ async def job_report(s: Session, job_id: str, stall_seq: int) -> dict[str, Any]:
     return rep
 
 
-async def job_shot(s: Session, job_id: str, stall_seq: int, index: int) -> tuple[bytes, int, int]:
-    """One picture of a stall report: the PNG (≤16 MiB), its width and height."""
-    return await _fetch_png(s, "job_shot", STALL_SHOT_MAX_BYTES, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
+async def job_shot(s: Session, job_id: str, stall_seq: int, index: int, max_bytes: int = STALL_SHOT_MAX_BYTES) -> tuple[bytes, int, int]:
+    """One picture of a stall report: the PNG, its width and height. ``max_bytes`` is the transfer limit."""
+    return await _fetch_png(s, "job_shot", max_bytes, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
 
 
 async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int) -> tuple[int, str]:

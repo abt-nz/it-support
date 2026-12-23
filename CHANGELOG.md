@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Limits on background jobs.** The relay fetches a stall report of a job at most every 30 seconds and keeps the pictures of
+  the latest one only. Their files go when the relay forgets the job (1 hour after its end), and the pictures of a PC's
+  finished jobs are kept up to 64 MiB. A picture must have a PNG header of at most 40 megapixels (24 on a quick-support PC);
+  below the disk reserve it is not saved to a file and `not_saved` says so. The final output is fetched for at most 120
+  seconds; an incomplete one is named in `output_error`. A job whose end the PC does not report is ended by the relay
+  2 minutes after its timeout. Output that is not UTF-8 is no longer cut short.
 - **Removing many PCs at once.** The new tool `support_pc_remove_bulk` removes the PCs enrolled since a given time, optionally
   only those of one install key version. The first call only lists them; the same call with its `confirm_token` removes exactly
   the listed set. PCs that ever had a session are skipped unless asked for; PCs with a running session and quick-help PCs are

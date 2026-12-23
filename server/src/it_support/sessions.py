@@ -32,8 +32,8 @@ from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
 from .journal import JournalError
 from .auth import Operator
-from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RESERVE_FACTOR, CanvasBudget, Recorder, RecorderError,
-                       ffmpeg_available)
+from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
+                       ffmpeg_available, reserve_mb)
 from .state import is_quick, pcid8, safe_name
 from .surrogates import replace_surrogates
 from .targets import Target, TargetError
@@ -546,6 +546,7 @@ class Session:
         self.grids: dict[int, dict[str, Any]] = {}
         self.desktop_dir: str | None = None
         self.uploads: dict[str, dict[str, Any]] = {}
+        self.picture_lock = asyncio.Lock()  # the pictures of stall reports are fetched one at a time (jobs.py)
         self._last_keyframe_req = 0.0
         self.ended = asyncio.Event()
 
@@ -1227,7 +1228,7 @@ class SessionManager:
 
         return Recorder(path, ffmpeg=st.ffmpeg, interval=st.recorder_interval_s, keepalive=st.recorder_keepalive_s,
                         min_free_mb=max(st.min_free_mb // 4, 10), monitor_dims=dims, pc=s.pc_id, budget=self.canvas_budget,
-                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=RESERVE_FACTOR * st.min_free_mb)
+                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=reserve_mb(st.min_free_mb))
 
     # -- end
     async def end(self, s: Session, by: str, reason: str, *, notify_daemon: bool = True, who: Participant | None = None) -> None:
@@ -1875,6 +1876,10 @@ class SessionManager:
                     self.relay.capacity.check()
                 except Exception as exc:  # noqa: BLE001
                     self.relay.log.warning("capacity check error: %r", exc)
+            try:
+                self.relay.jobs.check_deadlines()
+            except Exception as exc:  # noqa: BLE001 — the watchdog must survive
+                self.relay.log.warning("job deadline check error: %r", exc)
             try:
                 self.relay.mcp_push.expire()
                 self.relay.jobs.prune()

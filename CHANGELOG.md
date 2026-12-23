@@ -10,6 +10,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **A PC can require consent itself.** With the registry policy `RequireConsent` the installed Windows agent asks its user before
   every session and every new operator, whatever mode the relay sends, and refuses the Windows logon screen. Not set: nothing changes.
   See [security](https://abt.nz/it-support/en/docs/security/).
+- **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
+  active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
+  logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
 
 ## [0.1.0]
 

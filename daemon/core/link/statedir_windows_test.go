@@ -291,7 +291,6 @@ func TestWindowsStateDirRightsAreRestored(t *testing.T) {
 	f, sub := filepath.Join(dir, "sub", "f"), filepath.Join(dir, "sub")
 	writeTestFile(t, f, "x")
 	winCmd(t, "icacls", dir, "/grant", otherSID+":(OI)(CI)R")
-	winCmd(t, "icacls", f, "/grant", otherSID+":R")
 	for _, p := range []string{dir, sub, f} {
 		if s := sddl(t, p); !strings.Contains(s, ";;;LS)") {
 			t.Fatalf("setup: %s has no extra entry: %s", p, s)

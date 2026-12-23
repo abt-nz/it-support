@@ -17,7 +17,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, targets, wsguard
+from . import frames, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -325,7 +325,10 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             tunnel.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
             tunnel.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
         old = relay.registry.put(tunnel)
-        relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version, user_name=tunnel.user_name)
+        relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version, user_name=tunnel.user_name,
+                             ip=ip)
+        if not is_quick(row):
+            update_report.on_login(relay, row, tunnel.daemon_version)
         if old is not None and old is not tunnel:
             old.fail_all("tunnel replaced")
             # The old connection is retired in the background: ending its session can take ~25 s (daemon stop + recorder
@@ -335,9 +338,12 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             relay.sessions.spawn(_retire_replaced(relay, old))
             await asyncio.sleep(0)
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
+        update = relay.dist.update_for(tunnel.daemon_version)
+        if update and not relay.update_offer_limiter.allow(f"{pc_id}:{update['version']}"):
+            update = None  # offered within the last 24 h; the agent's own periodic check goes on
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
-            "update": relay.dist.update_for(tunnel.daemon_version),
+            "update": update,
             **({"features": [SUPPORT_REQUESTS]} if agree else {}),
         })
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it

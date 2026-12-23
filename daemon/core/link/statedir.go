@@ -9,12 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 )
 
 // ErrStateDir: the state directory cannot be used. The service must not start.
 var ErrStateDir = errors.New("link: the state directory cannot be used")
+
+// ErrStateDirUntrusted (with ErrStateDir): the check was completed and found the directory not trusted.
+var ErrStateDirUntrusted = errors.New("the state directory is not trusted")
 
 // StateDirResult says what PrepareStateDir had to do.
 type StateDirResult struct {
@@ -52,6 +56,25 @@ func EnsureStateDir(dir string) error {
 	return err
 }
 
+// CheckStateDirOnTrial is EnsureStateDir for an update on trial. It never moves anything, and a stored key that this
+// version refuses counts as a finding, so that no new key replaces it.
+func CheckStateDirOnTrial(dir string) error {
+	if err := EnsureStateDir(dir); err != nil {
+		return err
+	}
+	for _, name := range []string{deviceKeyFile, installKeyFile} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return fmt.Errorf("%w: %v", ErrStateDir, err)
+		case machineScopeBlob(b):
+			return fmt.Errorf("%w: %w: %s is sealed for the whole machine", ErrStateDir, ErrStateDirUntrusted, name)
+		}
+	}
+	return nil
+}
+
 func prepareStateDir(o stateDirOS, dir string, move bool) (StateDirResult, error) {
 	var res StateDirResult
 	dir, err := filepath.Abs(dir)
@@ -77,7 +100,7 @@ func prepareStateDir(o stateDirOS, dir string, move bool) (StateDirResult, error
 			return res, nil
 		}
 		if !move {
-			return res, fmt.Errorf("%w: %s", ErrStateDir, finding)
+			return res, fmt.Errorf("%w: %w: %s", ErrStateDir, ErrStateDirUntrusted, finding)
 		}
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {

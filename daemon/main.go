@@ -42,6 +42,7 @@ import (
 	"github.com/abt-nz/it-support/daemon/core/link"
 	"github.com/abt-nz/it-support/daemon/core/quick"
 	"github.com/abt-nz/it-support/daemon/core/svchost"
+	"github.com/abt-nz/it-support/daemon/core/update"
 	"github.com/abt-nz/it-support/daemon/helper"
 )
 
@@ -156,8 +157,20 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		stateDir = link.DefaultStateDir()
 	}
 	service := svchost.IsService()
-	dir, err := link.PrepareStateDir(stateDir)
+	exe, err := os.Executable()
 	if err != nil {
+		exe = "" // no trial without the path
+	}
+	enrollURL, key, regErr := link.ReadMSIRegistry()
+	// An update on trial has a previous version to go back to: it changes nothing in a directory that fails the check.
+	// Everything else moves such a directory aside.
+	trial := onTrial(service, exe, key, regErr)
+	var dir link.StateDirResult
+	if trial {
+		if err := link.CheckStateDirOnTrial(stateDir); err != nil {
+			return rollBackTrial(stateDir, exe, enrollURL, allowInsecure, err)
+		}
+	} else if dir, err = link.PrepareStateDir(stateDir); err != nil {
 		// The log file lives in that directory, so this goes to the Windows event log.
 		text := stateDirFailedText(stateDir, dir, err)
 		fmt.Fprintln(os.Stderr, text)
@@ -174,9 +187,8 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 			svchost.ReportEvent(svchost.EventStateDirMoved, text)
 		}
 	}
-	enrollURL, _, err := link.ReadMSIRegistry()
-	if err != nil {
-		logf("main: read the MSI settings: %v", err)
+	if regErr != nil {
+		logf("main: read the MSI settings: %v", regErr)
 	}
 	agent, err := svchost.NewAgent(svchost.Options{
 		Version:   core.Version,
@@ -191,6 +203,9 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		Logf:          logf,
 	})
 	if err != nil {
+		if trial && errors.Is(err, link.ErrStateDir) {
+			return rollBackTrial(stateDir, exe, enrollURL, allowInsecure, err)
+		}
 		logf("main: %v", err)
 		return 1
 	}
@@ -213,6 +228,45 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		return 1
 	}
 	return 0
+}
+
+// onTrial reports whether this start is the trial of a self-update: the service manager started it, the previous binary
+// lies next to the exe, and the registry was read and holds no install key (an MSI installation writes one).
+func onTrial(service bool, exe, installKey string, regErr error) bool {
+	return service && exe != "" && regErr == nil && strings.TrimSpace(installKey) == "" && update.PreviousBinary(exe)
+}
+
+// rollBackTrial ends a trial that cannot use the state directory. It never opens the log file, which lies there.
+func rollBackTrial(stateDir, exe, enrollURL string, allowInsecure bool, cause error) int {
+	reason := link.ReasonStateDirUnchecked
+	if errors.Is(cause, link.ErrStateDirUntrusted) {
+		reason = link.ReasonStateDirUntrusted
+	}
+	r := &svchost.TrialRollback{
+		Text:     trialRolledBackText(stateDir, core.Version, cause),
+		Rollback: func() error { return update.RollbackTrial(exe) },
+		Report: func(ctx context.Context) error {
+			hostname, err := os.Hostname() // the name the hello sends
+			if err != nil {
+				return err
+			}
+			report := link.UpdateReport{Hostname: hostname, Version: core.Version, Reason: reason}
+			return link.SendUpdateReport(ctx, nil, enrollURL, report, allowInsecure)
+		},
+		Event: svchost.ReportEvent,
+	}
+	stderrLogf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
+	if err := svchost.RunService(r, stderrLogf); err != nil && !errors.Is(err, svchost.ErrRestart) {
+		stderrLogf("main: service: %v", err)
+	}
+	return 1 // the SCM recovery starts the binary now in place
+}
+
+func trialRolledBackText(dir, version string, err error) string {
+	return fmt.Sprintf("The update to %s was rolled back: %v. The state directory %s failed the check and was not changed. The previous "+
+		"version runs again and does not have this protection: the PC is as vulnerable as before the update and counts as possibly "+
+		"compromised until somebody has examined it. Check who owns the directory and who may change it. The update is tried again.",
+		version, err, dir)
 }
 
 func stateDirMovedText(dir string, r link.StateDirResult) string {

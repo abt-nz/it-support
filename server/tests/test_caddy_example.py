@@ -19,6 +19,7 @@ ALLOWED = [
     "/enroll",
     "/dist/manifest.json",
     "/dist/manifest.sig",
+    "/dist/update-report",
     "/dist/file?name=it-support-daemon.exe&v=1.2.3",
     "/dist/installer?k=AbC-123_x.y~z",
     "/dist/quick?k=AbC-123_x",

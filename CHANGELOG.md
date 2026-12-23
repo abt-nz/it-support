@@ -4,13 +4,19 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
-- **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM or
-  Administrators own everything in it AND no other account may change it (keys sealed by another account are not used);
-  otherwise it renames the directory and starts with an empty one, and the PC has to be installed again. It connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain
-  `ws://`. A file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
-  destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path naming
-  this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not recognised. Update the relay first. A PC whose relay moved to another
-  host needs a new MSI.
+- **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM
+  or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
+  used); otherwise an agent installed by MSI renames the directory and starts with an empty one, and the PC has to be
+  installed again; a self-updated agent goes back to its previous version and reports it (`update_report` in
+  `support_list_pcs`, `UPDATE_ROLLED_BACK` in the journal). Such a PC is as vulnerable as before and counts as possibly
+  compromised until somebody has examined it. After the rollout, check every PC that stayed on the old version. The
+  agent connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain `ws://`. A
+  file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
+  destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path
+  naming this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not
+  recognised. **Update the relay before you publish the new agent:** with an older relay such a PC downloads the update
+  again and again. The relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
+  moved to another host needs a new MSI.
 - **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a PC) or
   64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; 16 MiB after it. At most 20 PC logins are in
   progress per client address and `max_preauth` in all, and at most 200 viewers wait to log in: an office with more than 20 PCs

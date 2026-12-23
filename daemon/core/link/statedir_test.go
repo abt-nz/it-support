@@ -6,6 +6,8 @@ package link
 import (
 	"errors"
 	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -240,5 +242,105 @@ func TestStateDirNamesDiffer(t *testing.T) {
 	}
 	for _, n := range f.moves {
 		wantAsideName(t, n)
+	}
+}
+
+func TestStateDirFindingWithoutMoveIsUntrusted(t *testing.T) {
+	f := &fakeStateDirOS{present: true, checkFn: func(int) (string, error) { return fakeFinding, nil }}
+	_, err := prepareStateDir(f, fakeStateDirPath(t), false)
+	if !errors.Is(err, ErrStateDir) || !errors.Is(err, ErrStateDirUntrusted) {
+		t.Fatalf("err %v, want ErrStateDir and ErrStateDirUntrusted", err)
+	}
+	if !strings.Contains(err.Error(), fakeFinding) {
+		t.Errorf("err %q lacks the finding", err)
+	}
+	if len(f.moves) != 0 {
+		t.Errorf("moved: %v", f.moves)
+	}
+}
+
+func TestStateDirUnreadableIsNotCalledUntrusted(t *testing.T) {
+	for _, move := range []bool{false, true} {
+		f := &fakeStateDirOS{present: true, checkFn: func(int) (string, error) { return "", errors.New("sharing violation") }}
+		_, err := prepareStateDir(f, fakeStateDirPath(t), move)
+		if !errors.Is(err, ErrStateDir) || errors.Is(err, ErrStateDirUntrusted) {
+			t.Errorf("move %v: err %v, want ErrStateDir only", move, err)
+		}
+		if len(f.moves) != 0 {
+			t.Errorf("move %v: moved %v", move, f.moves)
+		}
+	}
+}
+
+// dirFiles is every name in dir with the content of the files.
+func dirFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	for _, e := range entries {
+		if e.IsDir() {
+			m[e.Name()] = "(directory)"
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[e.Name()] = string(b)
+	}
+	return m
+}
+
+func TestTrialCheckRefusesMachineScopeKeys(t *testing.T) {
+	for _, name := range []string{deviceKeyFile, installKeyFile} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), dpapiHeader(0x4), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := dirFiles(t, dir)
+			err := CheckStateDirOnTrial(dir)
+			if !errors.Is(err, ErrStateDir) || !errors.Is(err, ErrStateDirUntrusted) {
+				t.Fatalf("err %v, want ErrStateDir and ErrStateDirUntrusted", err)
+			}
+			if after := dirFiles(t, dir); !maps.Equal(before, after) {
+				t.Errorf("directory changed: %q -> %q", before, after)
+			}
+			if aside, _ := filepath.Glob(dir + ".untrusted-*"); len(aside) != 0 {
+				t.Errorf("renamed: %v", aside)
+			}
+		})
+	}
+}
+
+func TestTrialCheckAcceptsMissingKeys(t *testing.T) {
+	dir := t.TempDir()
+	if err := CheckStateDirOnTrial(dir); err != nil {
+		t.Fatalf("no keys: %v", err)
+	}
+	if got := dirFiles(t, dir); len(got) != 0 {
+		t.Errorf("the check wrote %q", got)
+	}
+	for _, name := range []string{deviceKeyFile, installKeyFile} {
+		if err := os.WriteFile(filepath.Join(dir, name), dpapiHeader(0), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CheckStateDirOnTrial(dir); err != nil {
+		t.Fatalf("keys of account scope: %v", err)
+	}
+}
+
+func TestTrialCheckUnreadableKeyIsNotCalledUntrusted(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, deviceKeyFile), 0o700); err != nil { // a read of it fails
+		t.Fatal(err)
+	}
+	err := CheckStateDirOnTrial(dir)
+	if !errors.Is(err, ErrStateDir) || errors.Is(err, ErrStateDirUntrusted) {
+		t.Fatalf("err %v, want ErrStateDir only", err)
 	}
 }

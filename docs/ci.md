@@ -154,6 +154,8 @@ It does not cover, so check on a live PC:
 - the state directory of a really installed agent: its owners and rights before and after an update, and the same PC row
   in the relay afterwards;
 - the event log entries, and what the service control manager does with a service that stops before it reports running;
+- a self-update whose trial is rolled back because of the state directory: the restart into the previous version, and whether
+  the relay already sees the PC offline when the report arrives;
 - reinstalling with the MSI;
 - the Desktop lookup by the service for a really signed-in user (the tests give the folder), also a redirected one
   (OneDrive, a share), and uploads while the screen is locked;

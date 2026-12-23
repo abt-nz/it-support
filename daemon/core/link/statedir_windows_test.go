@@ -7,6 +7,8 @@ package link
 
 import (
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -511,5 +513,68 @@ func TestWindowsLegacyStateDirWithForeignFileIsReplaced(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("new directory is not empty: %v %v", entries, err)
+	}
+}
+
+// treeState is every name below root with its owner, access list and content; a junction is listed, not entered.
+func treeState(t *testing.T, root string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		state := d.Type().String() + " " + sddl(t, path)
+		if d.Type().IsRegular() {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			state += " " + string(b)
+		}
+		m[path] = state
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// On trial a finding changes nothing; without a trial the same directory is renamed.
+func TestWindowsTrialCheckChangesNothing(t *testing.T) {
+	requireWindowsElevated(t)
+	for _, tc := range []struct {
+		name  string
+		spoil func(t *testing.T, dir, target string)
+	}{
+		{"owner of the directory", func(t *testing.T, dir, _ string) { giveAway(t, dir) }},
+		{"owner of a file", func(t *testing.T, dir, _ string) { giveAway(t, filepath.Join(dir, "sub", "f")) }},
+		{"change right on the directory", func(t *testing.T, dir, _ string) { winCmd(t, "icacls", dir, "/grant", otherSID+":(OI)(CI)M") }},
+		{"junction inside", func(t *testing.T, dir, target string) { junction(t, filepath.Join(dir, "j"), target) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newStateDir(t)
+			writeTestFile(t, filepath.Join(dir, "link.json"), "{}")
+			writeTestFile(t, filepath.Join(dir, "sub", "f"), "x")
+			target := filepath.Join(t.TempDir(), "target")
+			writeTestFile(t, filepath.Join(target, "f"), "kept")
+			tc.spoil(t, dir, target)
+			before, beforeTarget := treeState(t, dir), treeState(t, target)
+			err := CheckStateDirOnTrial(dir)
+			if !errors.Is(err, ErrStateDir) || !errors.Is(err, ErrStateDirUntrusted) {
+				t.Fatalf("err %v, want ErrStateDir and ErrStateDirUntrusted", err)
+			}
+			if after := treeState(t, dir); !maps.Equal(before, after) {
+				t.Errorf("directory changed: %q -> %q", before, after)
+			}
+			if after := treeState(t, target); !maps.Equal(beforeTarget, after) {
+				t.Errorf("target changed: %q -> %q", beforeTarget, after)
+			}
+			if aside := asideOf(t, dir); len(aside) != 0 {
+				t.Fatalf("renamed: %v", aside)
+			}
+			wantReplaced(t, dir)
+		})
 	}
 }

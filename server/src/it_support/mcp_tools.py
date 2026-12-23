@@ -25,6 +25,7 @@ from . import quick
 from . import storage
 from . import targets
 from . import uia
+from . import update_report
 from .config import MAX_OPERATORS
 from .journal import JournalError, file_stem
 from .msi import MsiError
@@ -72,7 +73,8 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_list_pcs", "List enrolled PCs with online state, active session, connected operators and free places (slots_free). "
           "users: the Windows users logged on to the PC ([{login, sid, state: active|disconnected, console, win_session, locked}] (locked = behind the lock screen); several on a multi-user PC (RDS); null = offline or "
           "the program cannot report them). sessions: every running session of the PC, oldest first ([{session_id, state, session_user: {login, sid, win_session} or null, operators, slots_free, created_at}]): "
-          "a multi-user PC runs one session per Windows user in parallel. active_session, session_user, operators and slots_free describe the only running session (the oldest when there are several).",
+          "a multi-user PC runs one session per Windows user in parallel. active_session, session_user, operators and slots_free describe the only running session (the oldest when there are several). "
+          "update_report: an update was rolled back, treat the PC as possibly compromised until examined.",
           {"query": _s(desc="Substring of name/hostname/pc_id"), "online": _s("boolean"), "limit": _s("integer", minimum=1, maximum=200)},
           [], rw="read", tier="low"),
     _tool("support_session_open",
@@ -447,7 +449,9 @@ async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         cap = MAX_OPERATORS if tun is not None and "multi_operator" in tun.features else 1
         os_info = tun.os if tun is not None else json.loads(p.get("os_json") or "{}")
         quick_row = c.relay.store.quick_for_pc(p["pc_id"]) if is_quick(p) else None
+        report = update_report.public(p)
         out.append({
+            **({"update_report": report} if report else {}),
             **({"quick": True, "issuer": quick_row["issuer_name"] if quick_row else None} if is_quick(p) else {}),
             "pc_id": p["pc_id"], "name": p["name"], "hostname": _plain(p["hostname"]), "online": tun is not None,
             "last_seen": _iso(p["last_seen"]), "os": os_info if isinstance(os_info, dict) else {},

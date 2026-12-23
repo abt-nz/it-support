@@ -16,8 +16,9 @@ import (
 )
 
 // Download staging, the executable swap and leftover cleanup (DownloadUpdate,
-// SwapExecutable, CleanupUpdateLeftovers). Unexported on purpose: the only caller is the verified path in
-// updater.go, so nothing can swap bytes that did not come from a signed manifest.
+// SwapExecutable, CleanupUpdateLeftovers). Unexported on purpose: staging and the swap are called only from the verified
+// path in updater.go, so nothing can swap bytes that did not come from a signed manifest; trial.go only puts the
+// previous binary back.
 
 const (
 	swapRetries    = 5
@@ -131,6 +132,8 @@ func rollbackExecutable(cur string) error {
 // before any new check can stage again; .old/.bad are retried in the background because they stay locked
 // for a moment while the previous process exits.
 func cleanupLeftovers(exe string, logf func(string, ...any)) {
+	// .old marks a trial (PreviousBinary), so the name goes at once; the removal below may take longer or fail.
+	_ = os.Rename(oldPath(exe), badPath(exe))
 	for _, p := range []string{stagedPath(exe), stagedPath(exe) + ".tmp"} {
 		if err := os.Remove(p); err == nil {
 			logf("update: removed leftover %s", p)

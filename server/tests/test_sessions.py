@@ -320,10 +320,10 @@ def test_journal_failure_mid_session_ends_it(env, monkeypatch):
         from it_support.journal import JournalError
         real = env.relay.journal.append
 
-        def flaky(pc_name, pc, sess, op, event, detail=""):
+        def flaky(pc_name, pc, sess, op, event, detail="", **kw):
             if event.startswith("AI_"):
                 raise JournalError("journal not writable (OSError)")
-            return real(pc_name, pc, sess, op, event, detail)
+            return real(pc_name, pc, sess, op, event, detail, **kw)
         monkeypatch.setattr(env.relay.journal, "append", flaky)
         r = await env.tool("support_exec", {"session_id": sid, "command": "whoami"})
         assert r["isError"] and "journal_failed" in r["text"]
@@ -770,10 +770,10 @@ def test_thinning_that_cannot_be_journaled_ends_the_session(env_factory, monkeyp
         from it_support.journal import JournalError
         real = env.relay.journal.append
 
-        def flaky(pc_name, pc, sess, op, event, detail=""):
+        def flaky(pc_name, pc, sess, op, event, detail="", **kw):
             if event == "RECORDING_THINNED":
                 raise JournalError("journal not writable (OSError)")
-            return real(pc_name, pc, sess, op, event, detail)
+            return real(pc_name, pc, sess, op, event, detail, **kw)
         monkeypatch.setattr(env.relay.journal, "append", flaky)
         rec.frame_bytes = 1_000_000
         rec.bytes_written = LIMIT * 3 // 4

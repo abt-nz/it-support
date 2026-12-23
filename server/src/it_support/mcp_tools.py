@@ -30,7 +30,7 @@ from . import storage
 from . import targets
 from . import uia
 from .config import MAX_OPERATORS
-from .journal import JournalError, file_stem
+from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, JournalError, file_stem
 from .msi import MsiError
 from .auth import Operator
 from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id, request_uri
@@ -412,8 +412,8 @@ class Ctx:
             s.touch(p)
         return s
 
-    def log(self, s: Session, event: str, detail: str = "") -> None:
-        s.log(event, detail, who=self.who)
+    def log(self, s: Session, event: str, detail: str = "", *, detail_limit: int = MAX_DETAIL) -> None:
+        s.log(event, detail, who=self.who, detail_limit=detail_limit)
 
     def pc(self, ref: str, *, include_revoked: bool = False) -> dict[str, Any]:
         store = self.relay.store
@@ -631,6 +631,12 @@ def _nested_powershell_refusal(command: str) -> str | None:
             "(`$u='x'` becomes `='x'`). Example: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`.")
 
 
+def _command_fields(command: str) -> str:
+    """The end of an AI_EXEC start line: length and hash of the command as received, then the command."""
+    digest = hashlib.sha256(command.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return f"command_length={len(command)} command_sha256={digest} command={command}"
+
+
 async def t_support_exec(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_exec")
@@ -648,7 +654,8 @@ async def t_support_exec(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s.require_active(c.who)
     if background:
         return await _exec_background(c, s, command, shell, run_as, timeout_s)
-    c.log(s, "AI_EXEC", f"phase=start shell={shell} run_as={run_as} timeout_s={timeout_s} command={command}")
+    c.log(s, "AI_EXEC", f"phase=start shell={shell} run_as={run_as} timeout_s={timeout_s} {_command_fields(command)}",
+          detail_limit=MAX_COMMAND_DETAIL)
     try:
         res = await ops.run_exec(s, command, shell, run_as, timeout_s)
     except ops.OpError as exc:
@@ -666,7 +673,8 @@ async def _exec_background(c: Ctx, s: Session, command: str, shell: str, run_as:
     jobs = c.relay.jobs
     job = jobs.reserve(s, c.who, command, shell, run_as, timeout_s)  # registered before job_start: the PC's event may beat its res
     try:
-        c.log(s, "AI_EXEC", f"phase=start background=true job_id={job.job_id} shell={shell} run_as={run_as} timeout_s={timeout_s} command={command}")
+        c.log(s, "AI_EXEC", f"phase=start background=true job_id={job.job_id} shell={shell} run_as={run_as} timeout_s={timeout_s} {_command_fields(command)}",
+              detail_limit=MAX_COMMAND_DETAIL)
         await jobs.launch(s, job)
     except BaseException as exc:
         jobs.discard(job)

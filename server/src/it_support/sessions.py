@@ -30,7 +30,7 @@ from . import quick
 from . import targets
 from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
-from .journal import JournalError
+from .journal import MAX_DETAIL, JournalError
 from .auth import Operator
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available, reserve_mb)
@@ -624,11 +624,12 @@ class Session:
         live = self.live_participants()
         return min(live, key=lambda p: p.joined_at) if live else self.opener
 
-    def log(self, event: str, detail: str = "", who: Participant | None = None) -> None:
+    def log(self, event: str, detail: str = "", who: Participant | None = None, *, detail_limit: int = MAX_DETAIL) -> None:
         """Journal line (the acting participant's name; the lead participant's when none is given). A failing journal ends the
         session (fail closed) and raises JournalError to the caller."""
         try:
-            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, (who or self.lead()).operator.name, event, detail)
+            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, (who or self.lead()).operator.name, event, detail,
+                                          detail_limit=detail_limit)
         except JournalError:
             if self.state != "ended":
                 self.mgr.spawn(self.mgr.end(self, "relay", "journal_failed"))

@@ -7,6 +7,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
   on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
   an AI place adds no place of its own. Quick-support PCs behave as before.
+- **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
+  active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
+  logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
 
 ## [0.1.0]
 

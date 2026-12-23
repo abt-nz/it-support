@@ -11,6 +11,7 @@ import pytest
 
 from conftest import OP_ALICE, PROJECT_NUM, new_daemon, run
 from fake_daemon import FakeDaemon, Rejected, new_key, pub_b64
+from test_prelogin_bodies import send
 
 
 def test_enroll_bad_key_and_rate_limit(env):
@@ -229,7 +230,8 @@ def test_enroll_body_limits(env):
         async with httpx.AsyncClient() as c:
             assert (await c.post(f"{env.base}/enroll", content=b"{" )).status_code == 400
             assert (await c.post(f"{env.base}/enroll", json=[1, 2])).status_code == 400
-            assert (await c.post(f"{env.base}/enroll", content=b"x" * 70000)).status_code == 413
+            got = await send(env, "POST", "/enroll", {"Content-Length": "70000"})  # the head only: the relay does not read the body
+            assert got[0] == 413 and json.loads(got[2])["error"] == "too_large", got
             assert (await c.post(f"{env.base}/enroll", json={"install_key": env.relay.store.install_key()})).status_code == 400
     run(go())
 

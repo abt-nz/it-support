@@ -15,10 +15,11 @@ from contextlib import redirect_stdout
 import httpx
 import pytest
 
-from conftest import OP_ALICE
+from conftest import OP_ALICE, run
 from it_support import cli
 from it_support.auth import AuthStore
 from it_support.config import Settings, parse_networks
+from test_prelogin_bodies import send
 
 ADMIN = "adm-" + "q" * 40
 ADMIN_HASH = hashlib.sha256(ADMIN.encode()).hexdigest()
@@ -139,7 +140,9 @@ def test_put_validation(adm):
         assert call(adm, "PUT", f"/admin/operators/{OP_NEW}", body=body).status_code == 400, body
     assert call(adm, "PUT", f"/admin/operators/{OP_NEW}", raw=b"[1]").status_code == 400
     assert call(adm, "PUT", f"/admin/operators/{OP_NEW}", raw=b"{nope").status_code == 400
-    assert call(adm, "PUT", f"/admin/operators/{OP_NEW}", raw=b"x" * 5000).status_code == 413
+    got = run(send(adm, "PUT", f"/admin/operators/{OP_NEW}",  # the head only: the relay does not read the body
+                   {"Authorization": f"Bearer {ADMIN}", "Content-Length": "5000"}))
+    assert got[0] == 413 and json.loads(got[2])["error"] == "payload_too_large", got
     assert call(adm, "GET", "/admin/operators").json() == {"operators": []}
     assert put(adm, name="x" * 80).status_code == 200      # exactly the limit is fine
 

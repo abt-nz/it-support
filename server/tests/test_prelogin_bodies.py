@@ -111,7 +111,7 @@ def test_a_chunked_body_over_the_limit_is_answered_before_it_ends(benv, route):
     method, path, headers, limit, obj, _status = routes(benv)[route]
 
     async def go():
-        got = await send(benv, method, path, {**headers, "Transfer-Encoding": "chunked"}, chunked(padded_json(obj, limit + 1)))  # no last chunk
+        got = await send(benv, method, path, {**headers, "Transfer-Encoding": "chunked"}, chunked(padded_json(obj, limit + 1))[:-2])  # ends at the last data byte
         assert got[0] == 413 and json.loads(got[2])["error"] == TOO_LARGE[route], got
     run(go())
 
@@ -121,14 +121,15 @@ def test_a_chunked_body_that_goes_on_is_answered_while_it_is_sent(benv):
         reader, writer = await asyncio.open_connection("127.0.0.1", benv.port)
         answer = asyncio.create_task(response(reader))
         writer.write(head("POST", "/enroll", {"Transfer-Encoding": "chunked"}))
-        with contextlib.suppress(ConnectionError, OSError):
-            for _ in range(256):  # up to 1 MiB, never ended
-                if answer.done():
-                    break
-                writer.write(chunk(b"x" * 4096))
-                await writer.drain()
-                await asyncio.sleep(0.001)
-        assert (await asyncio.wait_for(answer, 10))[0] == 413
+        for _ in range(16):  # exactly the limit, piece by piece
+            writer.write(chunk(b"x" * 4096))
+            await writer.drain()
+            await asyncio.sleep(0.001)
+        assert not answer.done()
+        writer.write(b"1000\r\nx")  # one byte over, of a chunk that is never finished; nothing is written after it
+        await writer.drain()
+        got = await asyncio.wait_for(answer, 10)
+        assert got[0] == 413 and json.loads(got[2])["error"] == "too_large", got
         writer.close()
     run(go())
 

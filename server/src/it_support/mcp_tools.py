@@ -707,7 +707,7 @@ async def t_support_screenshot(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     mon = s.monitor_info(monitor)
     limit = (int(mon["w"]), int(mon["h"])) if mon and mon.get("w") and mon.get("h") else None
     try:
-        out, w, h, grid, origin = await asyncio.to_thread(gridmod.crop_and_overlay, png, region, overlay, limit)
+        out, w, h, grid, origin = await asyncio.to_thread(gridmod.crop_and_overlay, png, region, overlay, limit, max_pixels=s.max_pixels)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
     except Exception:  # noqa: BLE001 — Pillow could not decode what the PC sent
@@ -771,7 +771,8 @@ async def t_support_find_text(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     lim = (int(mon["w"]), int(mon["h"])) if mon and mon.get("w") and mon.get("h") else None
     lang = c.relay.settings.ocr_lang
     try:
-        found = await _ocr(c.relay.ocr_slots, findtext.find_text, png, query, lang, region=region, limit=lim, min_score=min_score, max_matches=limit)
+        found = await _ocr(c.relay.ocr_slots, findtext.find_text, png, query, lang, region=region, limit=lim, min_score=min_score, max_matches=limit,
+                           max_pixels=s.max_pixels)
     except findtext.FindTextError as exc:
         raise ToolError(str(exc)) from None
     except ValueError as exc:
@@ -789,7 +790,7 @@ async def t_support_find_text(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     if annotate:
         try:
             shown = found.matches or found.near
-            out = await asyncio.to_thread(findtext.annotate, png, region, lim, shown)
+            out = await asyncio.to_thread(findtext.annotate, png, region, lim, shown, max_pixels=s.max_pixels)
         except Exception:  # noqa: BLE001
             raise ToolError("the PC sent an unreadable screenshot") from None
         res["executor_path"] = storage.write_tmp(c.relay.settings.storage_dir, c.op.user_id, s.id, f"find-{int(time.time() * 1000)}.png", out, c.agent)
@@ -1041,10 +1042,21 @@ async def t_support_ui_act(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+def _check_monitor(s: Session, monitor: int) -> None:
+    """Refuse a switch to an unknown monitor, or to one that cannot be recorded (the session stays on its monitor)."""
+    if monitor == s.monitor:
+        return
+    m = s.monitor_info(monitor)
+    if m is None:
+        raise ToolError(f"unknown monitor {monitor}")
+    why = s.monitor_refusal(monitor)
+    if why:
+        raise ToolError(f"{why}: monitor {monitor} ({m.get('w')}x{m.get('h')}) cannot be recorded; the session goes on with monitor {s.monitor}")
+
+
 async def _switch_monitor(s: Session, monitor: int) -> None:
     if monitor != s.monitor:
-        if s.monitor_info(monitor) is None:
-            raise ToolError(f"unknown monitor {monitor}")
+        _check_monitor(s, monitor)
         s.set_monitor(monitor)
         await s.push_screen_config(keyframe=True)
 
@@ -1076,6 +1088,7 @@ async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             raise ToolError("give x and y, or a grid cell")
         x, y = _int(a, "x"), _int(a, "y")
     _check_xy(s, monitor, x, y)
+    _check_monitor(s, monitor)  # before the journal line: nothing is logged for a click that will not happen
     c.log(s, "AI_CLICK", f"monitor={monitor} x={x} y={y} cell={cell} button={button} double={double}")
     await _switch_monitor(s, monitor)
     ev: list[dict[str, Any]] = [{"k": "move", "x": x, "y": y}]

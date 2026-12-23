@@ -212,6 +212,9 @@ class Settings:
     min_free_mb: int = 200
     recorder_interval_s: float = 0.5
     recorder_keepalive_s: float = 2.0
+    recorder_max_mpixels: int = 512  # canvases of all recorders together, millions of pixels
+    recording_max_mb: int = 16384  # one recording
+    quick_recording_max_mb: int = 4096  # one recording of a quick PC; unset = this or recording_max_mb when smaller
     op_timeout_s: float = 30.0
     file_max_bytes: int = 100 * 1024 * 1024
     watchdog_s: float = 2.0
@@ -336,6 +339,16 @@ class Settings:
                 raise ValueError(f"{name} ({ENV_PREFIX + name.upper()})={kw[name]} must be at least {lo}")
         if kw.get("request_idle_close_s", cls.request_idle_close_s) <= 0:
             raise ValueError("request_idle_close_s (IT_SUPPORT_REQUEST_IDLE_CLOSE_S) must be greater than 0")
+        # 80 = recorder.PC_MAX_PIXELS in megapixels (what one PC may use, twice the cap of one monitor); this module does not import it
+        if kw.get("recorder_max_mpixels", cls.recorder_max_mpixels) < 80:
+            raise ValueError("recorder_max_mpixels (IT_SUPPORT_RECORDER_MAX_MPIXELS) must be at least 80")
+        rec_max = kw.get("recording_max_mb", cls.recording_max_mb)
+        if rec_max < 100:
+            raise ValueError("recording_max_mb (IT_SUPPORT_RECORDING_MAX_MB) must be at least 100")
+        if "quick_recording_max_mb" not in kw:
+            kw["quick_recording_max_mb"] = min(cls.quick_recording_max_mb, rec_max)
+        elif not 100 <= kw["quick_recording_max_mb"] <= rec_max:
+            raise ValueError(f"quick_recording_max_mb (IT_SUPPORT_QUICK_RECORDING_MAX_MB) must be within 100..recording_max_mb ({rec_max})")
         consent_s = kw.get("consent_timeout_s", cls.consent_timeout_s)
         if "open_wait_s" in kw:
             if kw["open_wait_s"] <= consent_s + OPEN_WAIT_MIN_MARGIN_S:

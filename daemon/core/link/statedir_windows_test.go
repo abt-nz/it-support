@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -576,5 +578,61 @@ func TestWindowsTrialCheckChangesNothing(t *testing.T) {
 			}
 			wantReplaced(t, dir)
 		})
+	}
+}
+
+// holdKey writes a key file into a new state directory and opens it so that no other handle can read it.
+func holdKey(t *testing.T) (dir string, release func()) {
+	t.Helper()
+	dir = newStateDir(t)
+	path := filepath.Join(dir, deviceKeyFile)
+	writeTestFile(t, path, string(dpapiHeader(0)))
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { _ = windows.CloseHandle(h) })
+	t.Cleanup(release)
+	if _, err := os.ReadFile(path); err == nil {
+		t.Fatal("setup: the held key can be read")
+	}
+	return dir, release
+}
+
+func TestWindowsTrialCheckRetriesAKeyRead(t *testing.T) {
+	requireWindowsElevated(t)
+	dir, release := holdKey(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(stateDirPause / 2) // between the first read and the second
+		release()
+	}()
+	start := time.Now()
+	err := CheckStateDirOnTrial(dir)
+	took := time.Since(start)
+	<-done
+	if err != nil {
+		t.Fatalf("a key that a later read gets: %v", err)
+	}
+	if took < stateDirPause {
+		t.Errorf("returned after %s: the first read did not fail", took)
+	}
+}
+
+func TestWindowsTrialCheckKeyNeverReadIsNotCalledUntrusted(t *testing.T) {
+	requireWindowsElevated(t)
+	dir, _ := holdKey(t)
+	start := time.Now()
+	err := CheckStateDirOnTrial(dir)
+	if !errors.Is(err, ErrStateDir) || errors.Is(err, ErrStateDirUntrusted) {
+		t.Fatalf("err %v, want ErrStateDir only", err)
+	}
+	if took, want := time.Since(start), (stateDirTries-1)*stateDirPause; took < want {
+		t.Errorf("gave up after %s, want %d tries over %s", took, stateDirTries, want)
 	}
 }

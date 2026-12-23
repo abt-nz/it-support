@@ -314,9 +314,9 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   This repairs the owner only, not the rights. Uninstalling leaves renamed directories in place.
 - **During the trial of a self-update** an untrusted directory is not renamed or changed. The agent puts the previous
   version back, writes event id 3 and tells the relay; `support_list_pcs` shows `update_report` and the journal has
-  `UPDATE_ROLLED_BACK`. A directory that cannot be checked is handled the same way. The previous version does not have
-  the check: the PC is **as vulnerable as before the update and counts as possibly compromised until somebody has
-  examined it**. The report is not proven and can be missing, so also look for PCs that stay on an old `daemon_version`.
+  `UPDATE_ROLLED_BACK`. A directory that cannot be checked is handled the same way. Version 0.1.0 does not have the
+  check; a later version that is put back has it and then applies the strict rule above (rename and start empty). The
+  PC is **as vulnerable as before the update and counts as possibly compromised until somebody has examined it**. The report is not proven and can be missing, so also look for PCs that stay on an old `daemon_version`.
   The update is tried again: version 0.1.0 tries every 6 to 7 hours, later versions once a day. After the examination:
   uninstall, move the directory away, install a current MSI.
 - **Uploads.** A file for the user's Desktop (which the agent finds itself) or for a folder in the user's profile is

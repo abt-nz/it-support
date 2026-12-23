@@ -106,10 +106,50 @@ func TestTrialRolledBackText(t *testing.T) {
 			t.Errorf("text %q lacks %q", text, want)
 		}
 	}
+	if !strings.Contains(text, "failed the check") || strings.Contains(text, "could not be checked") {
+		t.Errorf("text of a completed check: %q", text)
+	}
+	unchecked := trialRolledBackText(dir, "2026.12.23", fmt.Errorf("%w: access is denied", link.ErrStateDir))
+	if !strings.Contains(unchecked, "failed or could not be checked") {
+		t.Errorf("text of a check that was not completed: %q", unchecked)
+	}
+}
+
+func TestTrialReport(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"not trusted", fmt.Errorf("%w: %w: a finding", link.ErrStateDir, link.ErrStateDirUntrusted), link.ReasonStateDirUntrusted},
+		{"not checked", fmt.Errorf("%w: access is denied", link.ErrStateDir), link.ReasonStateDirUnchecked},
+		{"another error", errors.New("access is denied"), link.ReasonStateDirUnchecked},
+	} {
+		want := link.UpdateReport{Hostname: "PC-1", Version: "2026.12.23", Reason: tc.want}
+		if got := trialReport("PC-1", "2026.12.23", tc.cause); got != want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, want)
+		}
+	}
+}
+
+// A key that cannot be read on any try is reported as not checked.
+func TestTrialReportForUnreadableKey(t *testing.T) {
+	state := t.TempDir()
+	if err := os.Mkdir(filepath.Join(state, "device_ed25519.key"), 0o700); err != nil { // every read of it fails
+		t.Fatal(err)
+	}
+	cause := link.CheckStateDirOnTrial(state)
+	if cause == nil {
+		t.Fatal("accepted")
+	}
+	if got := trialReport("PC-1", "v2", cause).Reason; got != link.ReasonStateDirUnchecked {
+		t.Errorf("reason %q for %v", got, cause)
+	}
 }
 
 // The parts as rollBackTrial joins them: an untrusted directory on trial is left as it is, the previous binary comes
-// back and the relay gets one report, whether it takes it or not.
+// back and the relay gets the report: once if it takes it,
+// three times if it answers with a server error.
 func TestTrialWithUntrustedStateDir(t *testing.T) {
 	for _, status := range []int{http.StatusNoContent, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -144,8 +184,7 @@ func TestTrialWithUntrustedStateDir(t *testing.T) {
 				Text:     trialRolledBackText(state, "v2", cause),
 				Rollback: func() error { return update.RollbackTrial(exe) },
 				Report: func(ctx context.Context) error {
-					return link.SendUpdateReport(ctx, nil, srv.URL,
-						link.UpdateReport{Hostname: "PC-1", Version: "v2", Reason: link.ReasonStateDirUntrusted}, true)
+					return link.SendUpdateReport(ctx, nil, srv.URL, trialReport("PC-1", "v2", cause), true)
 				},
 				Event: func(id uint32, _ string) { events = append(events, id) },
 			}
@@ -158,7 +197,11 @@ func TestTrialWithUntrustedStateDir(t *testing.T) {
 			if b, err := os.ReadFile(exe); err != nil || string(b) != "MZ previous" {
 				t.Errorf("exe %q %v", b, err)
 			}
-			if reports.Load() != 1 || len(events) != 1 || events[0] != svchost.EventUpdateRolledBack {
+			want := int32(1)
+			if status >= http.StatusInternalServerError {
+				want = 3 // a server error is tried again
+			}
+			if reports.Load() != want || len(events) != 1 || events[0] != svchost.EventUpdateRolledBack {
 				t.Errorf("reports %d, events %v", reports.Load(), events)
 			}
 			if onTrial(true, exe, "", nil) {

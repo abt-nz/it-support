@@ -230,7 +230,8 @@ class Relay:
         self.admin_fail_limiter = Limiter(admin.ADMIN_FAIL_LIMIT, admin.ADMIN_FAIL_WINDOW_S)  # wrong/missing admin bearers only
         self.bot_fail_limiter = Limiter(support_bot.BOT_FAIL_LIMIT, support_bot.BOT_FAIL_WINDOW_S)  # wrong/missing bot bearers of POST /bot/reply only
         self.admin_network_log_limiter = Limiter(1, 60)  # admin_network_refused log + audit: once a minute per client IP
-        self.update_report_limiter = Limiter(30, 600)
+        # per client address: room for an office of about 200 PCs behind one address in one update wave, with tries again
+        self.update_report_limiter = Limiter(600, 600, max_keys=1000)
         self.update_report_log_limiter = Limiter(1, 60)  # a report that matches no PC: once a minute per client address
         # one `welcome.update` per PC and published version in 24 h
         self.update_offer_limiter = Limiter(1, 86400, max_keys=max(5000, 2 * settings.max_tunnels))

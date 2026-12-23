@@ -20,7 +20,6 @@ from .journal import JournalError
 
 BODY_MAX = 1024
 WINDOW_S = 900  # how recently the PC must have been seen
-JOURNAL_EVERY_S = 86400  # one journal line per PC in this time
 HOSTNAME_MAX = 255
 REASONS = {
     "state_dir_untrusted": "the agent's state directory on this PC is not trusted",
@@ -94,9 +93,9 @@ async def handle(relay: Any, request: Request) -> Response:
 
 def public(row: dict[str, Any]) -> dict[str, Any] | None:
     """The `update_report` field of a PC row for `support_list_pcs`; None when the row has no report."""
-    if not row.get("update_report"):
+    mark = json.loads(row.get("update_report") or "{}")
+    if "reason" not in mark:  # no report, or a cleared one
         return None
-    mark = json.loads(row["update_report"])
     return {
         "reported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mark["at"])),
         "version": mark["version"], "reason": mark["reason"], "proven": False,
@@ -107,6 +106,7 @@ def public(row: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def on_login(relay: Any, row: dict[str, Any], version: str) -> None:
-    """An installed PC logged in: its report is dropped when it runs another version than at the report."""
+    """An installed PC logged in: its report is dropped when it runs another version than at the report, and journaled as cleared when
+    a rollback line was written for it (`Store.clear_update_report`)."""
     if relay.store.clear_update_report(row["pc_id"], version):
         _journal(relay, row, "UPDATE_REPORT_CLEARED", f"the PC runs {version} now; the earlier report is not an examination")

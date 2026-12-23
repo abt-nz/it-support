@@ -342,13 +342,16 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             await asyncio.sleep(0)
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
         update = relay.dist.update_for(tunnel.daemon_version)
-        if update and not relay.update_offer_limiter.allow(f"{pc_id}:{update['version']}"):
+        offer = f"{pc_id}:{update['version']}" if update else ""
+        if update and relay.update_offer_limiter.blocked(offer):
             update = None  # offered within the last 24 h; the agent's own periodic check goes on
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
             "update": update,
             **({"features": [SUPPORT_REQUESTS]} if agree else {}),
         })
+        if update:
+            relay.update_offer_limiter.hit(offer)  # counted only when the welcome is out
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it
     except (WebSocketDisconnect, RuntimeError, TunnelClosed):
         if tunnel is not None:  # welcome failed after registry.put: do not leave a dead tunnel counted and bound

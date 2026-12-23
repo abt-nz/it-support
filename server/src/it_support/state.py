@@ -17,7 +17,8 @@ from typing import Any
 
 from .conversation import conversation_id
 from .private_files import prepare_sqlite_file, secure_sqlite_files
-from .update_report import JOURNAL_EVERY_S
+
+JOURNAL_EVERY_S = 86400  # one UPDATE_ROLLED_BACK journal line per PC and version in this time
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -117,7 +118,8 @@ _SUPPORT_MIGRATIONS = (
     # whatever mode the row was written in). Such a message is always sent, also after its request closed, and parked ones come back with bot
     # mode; NULL = written in agents mode and never flushed (`hold`; only open requests are flushed). Old rows: see `_BACKFILL_BOT_ACCEPTED`.
     ("support_request_messages", "bot_accepted", "INTEGER"),
-    # JSON {at, version, reason, from, journal_at}: the agent's unproven report of a rolled back update (update_report.py)
+    # JSON {at, version, reason, from, journal_at, open}: the agent's unproven report of a rolled back update (update_report.py). A cleared
+    # report keeps {version, journal_at, open: false} only; open: a rollback line is in the journal and no cleared line after it
     ("pcs", "update_report", "TEXT"),
 )
 # Run once, when `bot_accepted` is added to a database from before it: a user message that was in the bot queue is accepted in bot mode, whether
@@ -522,7 +524,8 @@ class Store:
         return [dict(r) for r in rows]
 
     def set_update_report(self, pc_id: str, version: str, reason: str) -> bool:
-        """Keep the PC's report (one per PC, overwritten). True when a journal line is due: none yet, another version, or JOURNAL_EVERY_S over."""
+        """Keep the PC's report (one per PC, overwritten). True when a journal line is due: none yet, another version, or JOURNAL_EVERY_S
+        over since the last one, also when the report was cleared in between."""
         now = time.time()
         with self._lock:
             row = self._db.execute("SELECT daemon_version, update_report FROM pcs WHERE pc_id=?", (pc_id,)).fetchone()
@@ -531,18 +534,21 @@ class Store:
             old = json.loads(row["update_report"]) if row["update_report"] else None
             due = old is None or old["version"] != version or now - old["journal_at"] >= JOURNAL_EVERY_S
             mark = {"at": now, "version": version, "reason": reason, "from": row["daemon_version"],
-                    "journal_at": now if due else old["journal_at"]}
+                    "journal_at": now if due else old["journal_at"], "open": due or old["open"]}
             self._db.execute("UPDATE pcs SET update_report=? WHERE pc_id=?", (json.dumps(mark), pc_id))
         return due
 
     def clear_update_report(self, pc_id: str, version: str) -> bool:
-        """Drop the report when the PC runs another version than at the report. True when one was dropped."""
+        """Drop the report when the PC runs another version than at the report; the time of the last journal line stays. True when a
+        journal line is due: a report was dropped, and a rollback line was written since the last cleared line."""
         with self._lock:
             row = self._db.execute("SELECT update_report FROM pcs WHERE pc_id=?", (pc_id,)).fetchone()
-            if row is None or not row["update_report"] or json.loads(row["update_report"])["from"] == version:
+            mark = json.loads(row["update_report"]) if row and row["update_report"] else None
+            if mark is None or "from" not in mark or mark["from"] == version:
                 return False
-            self._db.execute("UPDATE pcs SET update_report=NULL WHERE pc_id=?", (pc_id,))
-        return True
+            kept = {"version": mark["version"], "journal_at": mark["journal_at"], "open": False}
+            self._db.execute("UPDATE pcs SET update_report=? WHERE pc_id=?", (json.dumps(kept), pc_id))
+        return mark["open"]
 
     def revoke(self, pc_id: str) -> bool:
         """Revoke a PC, stamped with the install-key version of ITS pool (the global one for a PC without a pool)."""

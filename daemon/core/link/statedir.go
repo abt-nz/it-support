@@ -57,13 +57,19 @@ func EnsureStateDir(dir string) error {
 }
 
 // CheckStateDirOnTrial is EnsureStateDir for an update on trial. It never moves anything, and a stored key that this
-// version refuses counts as a finding, so that no new key replaces it.
+// version refuses counts as a finding, so that no new key replaces it. A key file that cannot be read is tried again
+// like the directory check before the error is returned.
 func CheckStateDirOnTrial(dir string) error {
 	if err := EnsureStateDir(dir); err != nil {
 		return err
 	}
+	o := platformStateDir{}
 	for _, name := range []string{deviceKeyFile, installKeyFile} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
+		for try := 1; try < stateDirTries && err != nil && !errors.Is(err, fs.ErrNotExist); try++ {
+			o.pause(stateDirPause)
+			b, err = os.ReadFile(filepath.Join(dir, name))
+		}
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:

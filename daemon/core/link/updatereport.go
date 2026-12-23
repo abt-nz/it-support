@@ -34,8 +34,8 @@ type UpdateReport struct {
 	Reason   string `json:"reason"`
 }
 
-// SendUpdateReport posts r to the relay. It is best effort: any HTTP answer ends it, only a transport error is tried
-// again. The address must be https; http passes with allowInsecure only, a loopback host included. A redirect is not
+// SendUpdateReport posts r to the relay. It is best effort: a transport error or a 5xx answer is tried again, within
+// the time limit of ctx; any other answer, 4xx included, ends it. The address must be https; http passes with allowInsecure only, a loopback host included. A redirect is not
 // followed and the body of the answer is not read. client may be nil.
 func SendUpdateReport(ctx context.Context, client *http.Client, enrollURL string, r UpdateReport, allowInsecure bool) error {
 	base := strings.TrimRight(strings.TrimSpace(enrollURL), "/")
@@ -70,6 +70,9 @@ func SendUpdateReport(ctx context.Context, client *http.Client, enrollURL string
 			return err
 		}
 		_ = resp.Body.Close()
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return fmt.Errorf("the relay answered %d", resp.StatusCode)
+		}
 		return nil
 	}
 	for try := 1; ; try++ {

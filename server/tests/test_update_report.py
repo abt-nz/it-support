@@ -2,22 +2,26 @@
 # Copyright (c) 2026 Andrei Shvechkov
 """`POST /dist/update-report` (update_report.py): an agent on trial reports that it rolled itself back. What is checked: an accepted report
 is listed by `support_list_pcs` and journaled once; any other request leaves the PC row and the journal as they were; the rate limit; when
-the report is cleared; the one update offer a day; a database made before the column."""
+the report is cleared and the journal lines around it; the one update offer a day; a database made before the column; the body that the
+agent's own test expects."""
 from __future__ import annotations
 
 import ipaddress
 import json
 import os
+import re
 import sqlite3
 import time
+from pathlib import Path
 
 import httpx
 import pytest
 
 from conftest import PROJECT_NUM, new_daemon, run
-from fake_daemon import FakeDaemon
+from fake_daemon import FakeDaemon, Rejected
 from it_support.journal import JournalError
 from it_support.state import Store
+from it_support.tunnel import Tunnel, TunnelClosed
 from test_gateway_pools import g, gok, pools_env
 from test_jobs import until
 from test_pools_admin import pool_daemon
@@ -25,6 +29,7 @@ from test_pools_state import old_db
 
 OLD, NEW = "261101-test", "261101-new"
 PATH = "/dist/update-report"
+AGENT_TEST = Path(__file__).resolve().parents[2] / "daemon" / "core" / "link" / "updatereport_test.go"
 BODY = {"hostname": "WIN-TEST", "version": NEW, "reason": "state_dir_untrusted"}
 PROXIED = {"trusted_proxies": (ipaddress.ip_network("127.0.0.1/32"),)}  # X-Forwarded-For then names the client
 
@@ -155,6 +160,18 @@ def test_an_unwritable_journal_keeps_the_report(env, monkeypatch):
     run(go())
 
 
+def test_the_body_of_the_agents_test_is_accepted(env):
+    (text,) = re.findall(r"^const testReportBody = `([^`]*)`$", AGENT_TEST.read_text(encoding="utf-8"), re.MULTILINE)
+    body = json.loads(text)
+    publish(env, body["version"])
+
+    async def go():
+        _, pc_id = await eligible(env, hostname=body["hostname"], hostname_hello=body["hostname"])
+        assert_accepted(await post(env, raw=text.encode()))
+        assert (mark(env, pc_id)["version"], mark(env, pc_id)["reason"]) == (body["version"], body["reason"])
+    run(go())
+
+
 # ------------------------------------------------------------------ no matching PC: the same answer, nothing changes
 def _unpublish(env, pc_id):
     (env.dist / "manifest.json").unlink()
@@ -270,13 +287,15 @@ def test_a_body_over_1_kib_is_413_and_changes_nothing(env):
     run(go())
 
 
-def test_the_31st_request_from_one_address_is_429(env_factory):
+def test_the_601st_request_from_one_address_is_429(env_factory):
     env = env_factory(settings=PROXIED)
     publish(env)
 
     async def go():
         _, pc_id = await eligible(env)
         before = snapshot(env)
+        for _ in range(570):
+            env.relay.update_report_limiter.hit("198.51.100.1")
         for i in range(30):  # refused and unmatched requests count too
             r = await post(env, {**BODY, "hostname": "WIN-OTHER"} if i % 2 else {}, ip="198.51.100.1", limited=True)
             assert r.status_code == (204 if i % 2 else 400)
@@ -285,6 +304,18 @@ def test_the_31st_request_from_one_address_is_429(env_factory):
         assert snapshot(env) == before and mark(env, pc_id) is None
         assert_accepted(await post(env, ip="127.0.0.1", limited=True))  # another address has its own count
         assert mark(env, pc_id) is not None
+    run(go())
+
+
+def test_an_office_of_200_pcs_behind_one_address_can_report(env):
+    publish(env)
+
+    async def go():
+        _, pc_id = await eligible(env)
+        for _ in range(199):
+            assert_accepted(await post(env, {**BODY, "hostname": "WIN-OTHER"}, limited=True))
+        assert_accepted(await post(env, limited=True))
+        assert mark(env, pc_id)["version"] == NEW
     run(go())
 
 
@@ -317,7 +348,7 @@ def test_a_login_with_another_version_clears_the_report(env, version):
         await login(env, d, pc_id)  # the previous version again: the report stays
         assert mark(env, pc_id) is not None and not lines(env, "UPDATE_REPORT_CLEARED")
         await login(env, d, pc_id, version)
-        assert mark(env, pc_id) is None and "update_report" not in await listed(env, pc_id)
+        assert set(mark(env, pc_id)) == {"version", "journal_at", "open"} and "update_report" not in await listed(env, pc_id)
         (line,) = lines(env, "UPDATE_REPORT_CLEARED")
         assert f"the PC runs {version} now" in line and "not an examination" in line
         assert len(lines(env, "UPDATE_ROLLED_BACK")) == 1  # the journal keeps it
@@ -335,6 +366,29 @@ def test_removing_the_pc_clears_the_report(env):
         assert (await env.tool("support_pc_remove", {"pc": pc_id}))["data"]["removed"] is True
         assert mark(env, pc_id) is None
         assert len(lines(env, "UPDATE_ROLLED_BACK")) == 1 and not lines(env, "UPDATE_REPORT_CLEARED")
+    run(go())
+
+
+def test_clearing_keeps_the_one_journal_line_a_day(env):
+    publish(env)
+
+    async def go():
+        d, pc_id = await eligible(env)
+        for _ in range(3):
+            assert_accepted(await post(env))
+            assert "update_report" in await listed(env, pc_id)
+            await login(env, d, pc_id, "261101-other")
+            assert "update_report" not in await listed(env, pc_id)
+            await login(env, d, pc_id)
+        assert len(lines(env, "UPDATE_ROLLED_BACK")) == 1 and len(lines(env, "UPDATE_REPORT_CLEARED")) == 1
+        set_column(env, pc_id, "update_report", json.dumps({**mark(env, pc_id), "journal_at": time.time() - 86401}))
+        assert_accepted(await post(env))
+        await login(env, d, pc_id, "261101-other")
+        assert len(lines(env, "UPDATE_ROLLED_BACK")) == 2 and len(lines(env, "UPDATE_REPORT_CLEARED")) == 2
+        await login(env, d, pc_id)
+        publish(env, "261101-newer")  # another published version has its own line, also within 24 h of the last one
+        assert_accepted(await post(env, {**BODY, "version": "261101-newer"}))
+        assert len(lines(env, "UPDATE_ROLLED_BACK")) == 3
     run(go())
 
 
@@ -381,6 +435,27 @@ def test_an_update_is_offered_once_a_day_per_pc_and_version(env):
             for i in range(len(hits)):
                 hits[i] -= 86401
         assert (await login(env, d, pc_id))["update"] == {**offer, "version": "261101-newer"}
+    run(go())
+
+
+def test_an_offer_counts_only_when_the_welcome_was_sent(env, monkeypatch):
+    publish(env)
+    send = Tunnel.send_json
+
+    async def fail(self, msg):
+        if msg.get("t") == "welcome":
+            raise TunnelClosed("gone")
+        await send(self, msg)
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        with monkeypatch.context() as m:
+            m.setattr(Tunnel, "send_json", fail)
+            with pytest.raises(Rejected):
+                await d.connect()
+            await until(lambda: env.relay.registry.get(pc_id) is None)
+            await settled(env)
+        assert (await login(env, d, pc_id))["update"] == {"version": NEW, "sha256": "a" * 64}
     run(go())
 
 

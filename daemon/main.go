@@ -238,10 +238,6 @@ func onTrial(service bool, exe, installKey string, regErr error) bool {
 
 // rollBackTrial ends a trial that cannot use the state directory. It never opens the log file, which lies there.
 func rollBackTrial(stateDir, exe, enrollURL string, allowInsecure bool, cause error) int {
-	reason := link.ReasonStateDirUnchecked
-	if errors.Is(cause, link.ErrStateDirUntrusted) {
-		reason = link.ReasonStateDirUntrusted
-	}
 	r := &svchost.TrialRollback{
 		Text:     trialRolledBackText(stateDir, core.Version, cause),
 		Rollback: func() error { return update.RollbackTrial(exe) },
@@ -250,7 +246,7 @@ func rollBackTrial(stateDir, exe, enrollURL string, allowInsecure bool, cause er
 			if err != nil {
 				return err
 			}
-			report := link.UpdateReport{Hostname: hostname, Version: core.Version, Reason: reason}
+			report := trialReport(hostname, core.Version, cause)
 			return link.SendUpdateReport(ctx, nil, enrollURL, report, allowInsecure)
 		},
 		Event: svchost.ReportEvent,
@@ -262,11 +258,25 @@ func rollBackTrial(stateDir, exe, enrollURL string, allowInsecure bool, cause er
 	return 1 // the SCM recovery starts the binary now in place
 }
 
+// trialReport is what the relay is told about a trial that was rolled back because of cause.
+func trialReport(hostname, version string, cause error) link.UpdateReport {
+	reason := link.ReasonStateDirUnchecked
+	if errors.Is(cause, link.ErrStateDirUntrusted) {
+		reason = link.ReasonStateDirUntrusted
+	}
+	return link.UpdateReport{Hostname: hostname, Version: version, Reason: reason}
+}
+
 func trialRolledBackText(dir, version string, err error) string {
-	return fmt.Sprintf("The update to %s was rolled back: %v. The state directory %s failed the check and was not changed. The previous "+
-		"version runs again and does not have this protection: the PC is as vulnerable as before the update and counts as possibly "+
-		"compromised until somebody has examined it. Check who owns the directory and who may change it. The update is tried again.",
-		version, err, dir)
+	result := "failed or could not be checked"
+	if errors.Is(err, link.ErrStateDirUntrusted) {
+		result = "failed the check"
+	}
+	return fmt.Sprintf("The update to %s was rolled back: %v. The state directory %s %s and was not changed. The previous "+
+		"version runs again: version 0.1.0 does not have the check; a later version then applies the strict rule. The PC is as "+
+		"vulnerable as before the update and counts as possibly compromised until somebody has examined it. Check who owns the "+
+		"directory and who may change it. The update is tried again.",
+		version, err, dir, result)
 }
 
 func stateDirMovedText(dir string, r link.StateDirResult) string {

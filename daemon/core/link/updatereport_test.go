@@ -67,18 +67,50 @@ func TestUpdateReportPathAndBody(t *testing.T) {
 	}
 }
 
-func TestUpdateReportAnyAnswerEndsIt(t *testing.T) {
-	for _, status := range []int{204, 400, 404, 405, 429, 500, 503} {
+// answeringRelay answers the nth request with status(n) and counts the requests.
+func answeringRelay(t *testing.T, hits *atomic.Int32, status func(n int32) int) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if b, _ := io.ReadAll(r.Body); string(b) != testReportBody {
+			t.Errorf("request %d: body %s, want %s", n, b, testReportBody)
+		}
+		w.WriteHeader(status(n))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestUpdateReportOtherAnswerEndsIt(t *testing.T) {
+	for _, status := range []int{204, 400, 404, 405, 429, 499} {
 		var hits atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			hits.Add(1)
-			w.WriteHeader(status)
-		}))
-		err := SendUpdateReport(context.Background(), nil, srv.URL, testReport, true)
-		srv.Close()
-		if err != nil || hits.Load() != 1 {
+		url := answeringRelay(t, &hits, func(int32) int { return status })
+		if err := SendUpdateReport(context.Background(), nil, url, testReport, true); err != nil || hits.Load() != 1 {
 			t.Errorf("status %d: %d requests, err %v", status, hits.Load(), err)
 		}
+	}
+}
+
+func TestUpdateReportServerErrorIsTriedThreeTimes(t *testing.T) {
+	for _, status := range []int{500, 503} {
+		var hits atomic.Int32
+		url := answeringRelay(t, &hits, func(int32) int { return status })
+		if err := SendUpdateReport(context.Background(), nil, url, testReport, true); err == nil || hits.Load() != 3 {
+			t.Errorf("status %d: %d requests, err %v, want 3 and an error", status, hits.Load(), err)
+		}
+	}
+}
+
+func TestUpdateReportServerErrorThenAccepted(t *testing.T) {
+	var hits atomic.Int32
+	url := answeringRelay(t, &hits, func(n int32) int {
+		if n == 1 {
+			return http.StatusBadGateway
+		}
+		return http.StatusNoContent
+	})
+	if err := SendUpdateReport(context.Background(), nil, url, testReport, true); err != nil || hits.Load() != 2 {
+		t.Errorf("%d requests, err %v, want 2 and no error", hits.Load(), err)
 	}
 }
 

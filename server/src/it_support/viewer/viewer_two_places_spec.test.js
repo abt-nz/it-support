@@ -28,6 +28,7 @@ async function boot(attached) {
   const dom = new JSDOM(html, { url: 'https://acme.test:8443/t/1001/support/view#k=T', runScripts: 'outside-only', pretendToBeVisual: true })
   doms.push(dom)
   const w = dom.window
+  w.localStorage.setItem('it-support-viewer-lang', 'ru') // the assertions below are on the Russian texts
   w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {} })
   w.WebSocket = FakeWS
   w.createImageBitmap = async () => ({ close() {} })

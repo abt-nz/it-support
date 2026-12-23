@@ -10,6 +10,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   From a manual place, call `support_session_open` with `kind=ai`: it adds an AI place beside the manual one (in `ask` mode the
   PC user is asked again). The viewer's file and clipboard functions are unchanged. `support_ui_find` is journaled as `AI_UI`;
   `UI_FIND` is no longer written.
+- **A time limit for request bodies.** The body of `/enroll`, `/admin`, `/bot/reply`, an OAuth request or a gateway request has
+  30 s to arrive, otherwise the answer is `408`. At most 64 gateway request bodies that are not verified yet are read at once;
+  beyond that a request may get `503` with `Retry-After`. An oversized OAuth request body now gets `413` instead of `400`.
+  Bearer `POST /mcp` is unchanged.
 - **`support_session_open` opens an AI place by default.** Without `kind` it used to open a manual place; pass `kind=manual` when
   the operator will drive through the viewer link. What follows from the new default: an operator who opens the viewer link takes
   a second place (their own manual one, out of the 3); the AI place still leaves when it is idle; with `require_consent` on, the

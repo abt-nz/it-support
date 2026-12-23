@@ -218,6 +218,7 @@ class Relay:
         self.tunnel_slots = loginslots.LoginSlots(settings.max_preauth, per_key=loginslots.TUNNEL_LOGINS_PER_ADDRESS,
                                                   drop_after_s=loginslots.TUNNEL_LOGIN_DROP_AFTER_S)
         self.viewer_slots = loginslots.LoginSlots(loginslots.VIEWER_LOGINS_MAX, drop_after_s=loginslots.VIEWER_LOGIN_DROP_AFTER_S)
+        self.gateway_bodies = loginslots.LoginSlots(gate.GATEWAY_BODIES_MAX, drop_after_s=gate.GATEWAY_BODY_DROP_AFTER_S)  # unverified, being read
         self.ocr_slots = asyncio.Semaphore(2)  # support_find_text: Tesseract runs at once (CPU bound, one process each)
         self.handshake_limiter = Limiter(settings.handshake_per_min, 60)
         self.viewer_limiter = Limiter(60, 60)
@@ -500,6 +501,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             raw = await bodies.read_limited(request, ENROLL_BODY_MAX)
         except bodies.BodyTooLarge:
             return JSONResponse({"error": "too_large"}, status_code=413, headers=bodies.CLOSE)
+        except bodies.BodyTimeout:
+            return JSONResponse({"error": "request_timeout"}, status_code=408, headers=bodies.CLOSE)
         except bodies.BadContentLength:
             return JSONResponse({"error": "bad_request"}, status_code=400)
         body = bodies.json_object(raw)

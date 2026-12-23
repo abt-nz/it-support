@@ -189,7 +189,7 @@ def pcid8(pc_id: str) -> str:
 
 
 def _hash(ticket: str) -> str:
-    return hashlib.sha256(ticket.encode()).hexdigest()
+    return hashlib.sha256(ticket.encode("utf-8", "surrogatepass")).hexdigest()  # any str has a digest; one that is no ticket matches none
 
 
 def is_quick(pc: dict[str, Any] | None) -> bool:
@@ -393,7 +393,7 @@ class Store:
         in constant time and without stopping at the first match, so the time says nothing about which one matched."""
         if not isinstance(candidate, str) or not candidate:
             return "bad", None
-        cand = candidate.encode()
+        cand = candidate.encode("utf-8", "surrogatepass")  # any str encodes; one that is no key matches none
         found: dict[str, Any] | None = None
         with self._lock:
             for row in self._db.execute("SELECT * FROM pools WHERE state!='closed' ORDER BY pool_id").fetchall():

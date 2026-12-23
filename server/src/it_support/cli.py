@@ -7,11 +7,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Sequence
-
-# ws-max-size headroom: an exec result frame carries stdout+stderr (<=1 MiB each, JSON-escaped); 16 MiB is safe.
-WS_MAX_SIZE = 16 * 1024 * 1024
-
+from typing import Any, Sequence
 
 # uvicorn waits for open HTTP responses at shutdown, and an MCP SSE stream (`GET /mcp`) never ends by itself: after this many
 # seconds it cancels what is still open. The streams also end at the first SIGTERM (RelayServer), so this is the backstop.
@@ -32,13 +28,27 @@ def relay_server(config: "uvicorn.Config") -> "uvicorn.Server":
     return RelayServer(config)
 
 
-def serve(host: str, port: int) -> None:
+def server_config(app: Any = "it_support.app:app", *, host: str = "127.0.0.1", port: int = 8130, log_level: str | None = None) -> "uvicorn.Config":
+    """The only place that builds the relay's uvicorn configuration (`serve` and the test harnesses). The WebSocket limits are
+    checked first: ``wsguard.LimitCheckError`` when the installed libraries do not apply them."""
     import uvicorn
 
-    # Screen tiles are JPEG already: per-message deflate only burns CPU and adds latency per frame.
+    from . import wsguard
+
+    wsguard.self_check()
     # proxy_headers off: clientip.client_ip (trusted_proxies) is the only place that believes X-Forwarded-For.
-    config = uvicorn.Config("it_support.app:app", host=host, port=port, ws_max_size=WS_MAX_SIZE, ws_per_message_deflate=False,
-                            proxy_headers=False, timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S)
+    return uvicorn.Config(app, host=host, port=port, log_level=log_level, proxy_headers=False,
+                          timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S, **wsguard.ws_options())
+
+
+def serve(host: str, port: int) -> None:
+    from . import wsguard
+
+    try:
+        config = server_config(host=host, port=port)
+    except wsguard.LimitCheckError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
     relay_server(config).run()
 
 

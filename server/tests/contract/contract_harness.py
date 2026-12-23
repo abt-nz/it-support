@@ -27,6 +27,7 @@ from websockets.sync.client import connect  # noqa: E402
 
 from it_support import app as srv  # noqa: E402
 from it_support.auth import AuthStore  # noqa: E402
+from it_support.cli import server_config  # noqa: E402
 from it_support.config import Settings  # noqa: E402
 
 PROJECT = "1901"
@@ -44,8 +45,7 @@ def free_port() -> int:
 
 class _Server:
     def __init__(self, app, port):
-        cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", ws_max_size=64 * 1024 * 1024, proxy_headers=False, timeout_graceful_shutdown=5)
-        self.server = uvicorn.Server(cfg)
+        self.server = uvicorn.Server(server_config(app, host="127.0.0.1", port=port, log_level="error"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
     def start(self):

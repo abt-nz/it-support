@@ -40,9 +40,9 @@ const relayLauncher = `
 import sys, threading, time, stat, json, hashlib, base64, struct
 from pathlib import Path
 tmp, port = Path(sys.argv[1]), int(sys.argv[2])
-import uvicorn
 from it_support import app as srv
 from it_support.auth import AuthStore
+from it_support.cli import relay_server, server_config
 from it_support.config import Settings
 
 NAMES = {"11111111-1111-4111-8111-111111111111": "Ivan Operator", "22222222-2222-4222-8222-222222222222": "Petr Second"}
@@ -73,7 +73,7 @@ for uid, name in NAMES.items():
 auth.close()
 (tmp / "tokens.json").write_text(json.dumps(tokens))
 app = srv.create_app(settings=cfg)
-uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", ws_max_size=64 * 1024 * 1024)
+relay_server(server_config(app, host="127.0.0.1", port=port, log_level="warning")).run()
 `
 
 func freePort(t *testing.T) int {

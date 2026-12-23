@@ -14,6 +14,14 @@ support.example.com {
 	# that start with a dot. To open one more route, append an alternative inside the quotes, never a `path` matcher; for the
 	# bot's reply endpoint: |^/bot/reply([?].*)?$
 	@relay expression {http.request.uri}.matches('^/(tunnel|enroll|mcp|view/?)([?].*)?$|^/(dist|view|viewer|oauth|[.]well-known)(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+([?].*)?$')
+
+	# An enrollment request is small. The relay has the same limit; here Caddy stops an oversized body while it passes through.
+	# A `path` matcher is right for this: it only adds a limit, it routes nothing.
+	@enroll path /enroll
+	request_body @enroll {
+		max_size 64KiB
+	}
+
 	handle @relay {
 		# Caddy upgrades WebSocket connections (/tunnel, /viewer/ws) by itself; nothing extra is needed for them.
 		# A recorded session streams for hours: do not add a response timeout here.

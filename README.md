@@ -7,6 +7,10 @@
 An AI agent helps a Windows PC user remotely: with the user's consent, in plain sight, and recorded.
 It all runs through a relay on your own server.
 
+[![Web viewer in the browser: the screen of RECEPTION-PC, the AI agent and the engineer who are in the session](docs/images/viewer.png)](docs/images/viewer.png)
+
+*The web viewer: the AI agent works for Ada Operator, and Ada watches the same screen. A demo session with invented names.*
+
 ![Consent dialog on the Windows PC: an access request with Allow and Deny buttons](docs/images/consent-dialog.png)
 
 *Before a session starts, the PC user is asked to Allow or Deny it (the default `ask` mode).*

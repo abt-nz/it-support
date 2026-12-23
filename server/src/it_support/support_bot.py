@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from .auth import gate
 from .auth.bearer import AuthError, bearer_token, challenge, log_text
 from .auth.gateway_identity import USE_REPLY, USER_ID_RE, header_values, SIGNATURE_HEADER, DELEGATED_TOKEN_HEADER
+from .bodies import CLOSE, BadContentLength, BodyTooLarge, json_object, read_limited
 from .clientip import rate_key
 from .conversation import CONVERSATION_RE, conversation_id
 from .notify import EVENT_SUPPORT_MESSAGE, EVENT_SUPPORT_REPLY, Event
@@ -471,18 +472,13 @@ async def bot_reply(request: Request) -> JSONResponse:
         return refusal
     r = request.app.state.relay
     try:
-        if int(request.headers.get("content-length") or 0) > BOT_BODY_MAX:
-            return _err("payload_too_large", 413)
-    except ValueError:
+        raw = await read_limited(request, BOT_BODY_MAX)
+    except BodyTooLarge:
+        return _err("payload_too_large", 413, headers=CLOSE)
+    except BadContentLength:
         return _err("invalid_request", 400, "bad Content-Length")
-    raw = await request.body()
-    if len(raw) > BOT_BODY_MAX:
-        return _err("payload_too_large", 413)
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = None
-    if not isinstance(data, dict):
+    data = json_object(raw)
+    if data is None:
         return _err("invalid_request", 400, "expected a JSON object")
     reply_id, conv, op = data.get("reply_id"), data.get("conversation_id"), data.get("operator")
     if not isinstance(reply_id, str) or not REPLY_ID_RE.fullmatch(reply_id):

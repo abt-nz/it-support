@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from it_support import cli
+from it_support import cli, wsguard
 from docs_helpers import load_generator
 from it_support.config import Settings
 
@@ -53,7 +53,9 @@ def test_serve_passes_host_port_and_ws_flags(monkeypatch):
     cli.main(["serve", "--host", "127.0.0.1", "--port", "9001"])
     (c,) = configs
     assert c.app == "it_support.app:app"
-    assert (c.host, c.port, c.ws_max_size, c.ws_per_message_deflate, c.proxy_headers) == ("127.0.0.1", 9001, 16 * 1024 * 1024, False, False)
+    # the small WebSocket limit on the relay's own protocol class, which raises it at the login
+    assert (c.host, c.port, c.ws_max_size, c.ws_per_message_deflate, c.proxy_headers) == ("127.0.0.1", 9001, 64 * 1024, False, False)
+    assert c.ws is wsguard.RelayWebSocketProtocol
     # an open MCP SSE stream must not hold a stop forever (uvicorn waits for open responses)
     assert c.timeout_graceful_shutdown == cli.GRACEFUL_SHUTDOWN_S == 5
 

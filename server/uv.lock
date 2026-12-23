@@ -414,7 +414,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=10" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
     { name = "pytest-xdist", marker = "extra == 'test'" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.29" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
     { name = "websockets", marker = "extra == 'test'", specifier = ">=12" },
 ]
 provides-extras = ["test"]

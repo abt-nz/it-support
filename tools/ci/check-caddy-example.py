@@ -7,6 +7,8 @@
 2. Caddy with only the site address changed to a plain-HTTP local port, a stub on 127.0.0.1:8130 (the relay's address in the
    file) that records the raw request target it gets, and requests whose targets nothing on the way here normalises. An allowed
    target must reach the stub byte for byte; a refused one must get 404 and never reach it.
+3. The body limit of `/enroll`: a body of the limit reaches the stub whole, one byte more gets 413 and no complete body does;
+   `/mcp` takes the larger one.
 
 Needs docker on a Linux host (the container uses the host network) and a free port 8130. Standard library only.
 """
@@ -30,6 +32,7 @@ SITE_LINE = r"(?m)^support\.example\.com \{$"
 UPSTREAM_PORT = 8130
 READY_TIMEOUT_S = 30
 PULL_TIMEOUT_S = 300
+ENROLL_LIMIT = 64 * 1024  # max_size in the file, the relay's own limit
 # an unprivileged user: what Caddy writes (certificate storage, the autosaved config) goes to the container's /tmp
 SANDBOX = ["--user", "65534:65534", "-e", "HOME=/tmp", "-e", "XDG_DATA_HOME=/tmp/data", "-e", "XDG_CONFIG_HOME=/tmp/config"]
 RUN_ARGS = ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
@@ -81,6 +84,7 @@ REFUSED = [
 class Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen: list[str] = []
+    bodies: list[tuple[str, int]] = []  # (target, length) of the bodies that arrived whole
 
     def do_GET(self) -> None:
         # not self.path: http.server rewrites a leading "//"
@@ -91,6 +95,17 @@ class Stub(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self) -> None:
+        target = self.requestline.split()[1]
+        length = int(self.headers.get("Content-Length") or 0)
+        if len(self.rfile.read(length)) != length:
+            self.close_connection = True
+            return
+        self.bodies.append((target, length))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -143,6 +158,33 @@ def check(port: int) -> list[str]:
     return failures
 
 
+def post(port: int, target: str, size: int) -> int:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        try:
+            conn.request("POST", target, body=b"x" * size)  # sends a Content-Length
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # answered and closed before the whole body was sent: the answer is still to be read
+        response = conn.getresponse()
+        response.read()
+        return response.status
+    finally:
+        conn.close()
+
+
+def check_bodies(port: int) -> list[str]:
+    failures = []
+    for target, size, allowed in [("/enroll", ENROLL_LIMIT, True), ("/enroll", ENROLL_LIMIT + 1, False), ("/mcp", ENROLL_LIMIT + 1, True)]:
+        before = len(Stub.bodies)
+        status = post(port, target, size)
+        reached = Stub.bodies[before:]
+        if allowed and (status != 200 or reached != [(target, size)]):
+            failures.append(f"{target} with {size} bytes: status {status}, upstream got {reached}")
+        if not allowed and (status != 413 or reached):
+            failures.append(f"{target} with {size} bytes: status {status} (want 413), upstream got {reached}")
+    return failures
+
+
 def mount(path: Path) -> list[str]:
     path.chmod(0o644)  # readable by the unprivileged user of the container
     return ["-v", f"{path}:/etc/caddy/Caddyfile:ro"]
@@ -164,7 +206,7 @@ def run_and_request(config: Path, port: int) -> None:
             raise RuntimeError(f"docker run failed: {started.stderr}")
         try:
             wait_ready(port, container)
-            failures = check(port)
+            failures = check(port) + check_bodies(port)
             if failures:
                 raise RuntimeError("\n".join(failures))
         except Exception:
@@ -198,7 +240,7 @@ def main() -> int:
     finally:
         stub.shutdown()
         stub.server_close()
-    print(f">> {EXAMPLE.name}: valid; {len(ALLOWED)} targets forwarded unchanged, {len(REFUSED)} refused ({IMAGE})")
+    print(f">> {EXAMPLE.name}: valid; {len(ALLOWED)} targets forwarded unchanged, {len(REFUSED)} refused; /enroll bodies limited to {ENROLL_LIMIT} bytes ({IMAGE})")
     return 0
 
 

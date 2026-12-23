@@ -290,7 +290,7 @@ async def register(request: Request) -> Response:
     raw = await _body(request)
     try:
         meta = json.loads(raw) if raw else None
-    except ValueError:
+    except (ValueError, RecursionError):
         meta = None
     if not isinstance(meta, dict):
         return _err("invalid_client_metadata", "expected a JSON object")

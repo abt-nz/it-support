@@ -27,18 +27,21 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from starlette.background import BackgroundTask
 
 from . import argcheck
+from . import bodies
+from . import loginslots
 from . import mcp_push
 from . import mcp_tools
 from . import ops
 from . import quick
 from . import storage  # noqa: F401  (re-exported for tests)
+from . import wsguard
 from .auth import AuthStore, Operator
 from .auth import admin, gate, oauth
 from .auth.gateway_identity import GatewayIdentity, parse_pubkeys
 from .auth.principal import KIND_BEARER, Principal
 from . import support_bot
 from .auth.bearer import AuthError, authenticate, network_refusal, unauthorized, unavailable_response
-from .clientip import client_ip
+from .clientip import client_ip, rate_key
 from .config import Settings
 from .dist import Dist
 from .jobs import JobManager
@@ -57,6 +60,7 @@ from .viewer_ws import serve_viewer
 APP_NAME = "support-mcp"
 APP_VERSION = "0.1.0"
 PROTO_VERSION = 1
+ENROLL_BODY_MAX = 64 * 1024
 
 # Server-wide usage rules (`initialize.instructions`); per-tool contracts live in the tool descriptions.
 INSTRUCTIONS = """\
@@ -210,7 +214,10 @@ class Relay:
         self.recorder_factory = recorder_factory  # tests inject a fake; None = the ffmpeg Recorder
         self.sessions = SessionManager(self)
         self.pools = PoolManager(self)  # pool life cycle on the live relay (pools.py), driven by the admin API
-        self.preauth = 0
+        # connections logging in (wsguard); the limiters below count by clientip.rate_key
+        self.tunnel_slots = loginslots.LoginSlots(settings.max_preauth, per_key=loginslots.TUNNEL_LOGINS_PER_ADDRESS,
+                                                  drop_after_s=loginslots.TUNNEL_LOGIN_DROP_AFTER_S)
+        self.viewer_slots = loginslots.LoginSlots(loginslots.VIEWER_LOGINS_MAX, drop_after_s=loginslots.VIEWER_LOGIN_DROP_AFTER_S)
         self.ocr_slots = asyncio.Semaphore(2)  # support_find_text: Tesseract runs at once (CPU bound, one process each)
         self.handshake_limiter = Limiter(settings.handshake_per_min, 60)
         self.viewer_limiter = Limiter(60, 60)
@@ -241,6 +248,9 @@ class Relay:
                              "(shared rate limits, wrong IPs in the journal). Set trusted_proxies (IT_SUPPORT_TRUSTED_PROXIES) to the "
                              "proxy's address; the proxy must overwrite or append X-Forwarded-For")
         self._warn_moved_dirs()
+        if st.hello_timeout_s + st.proof_timeout_s >= wsguard.PRELOGIN_DEADLINE_S:
+            self.log.warning("hello_timeout_s + proof_timeout_s is %gs, but a tunnel login has %gs in all: the latter decides",
+                             st.hello_timeout_s + st.proof_timeout_s, wsguard.PRELOGIN_DEADLINE_S)
         if st.require_consent:
             self.log.info("require_consent is on: a session on an installed PC needs the PC user's Allow")
         if "gateway" in st.auth_mode_set:
@@ -476,22 +486,24 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
     # -- daemon side
     @app.websocket("/tunnel")
     async def tunnel(ws: WebSocket) -> None:
-        await serve_tunnel(R(ws), ws)
+        if await wsguard.require(ws):
+            await serve_tunnel(R(ws), ws)
 
     @app.post("/enroll")
     async def enroll(request: Request) -> Any:
         r = R(request)
         ip = r.client_ip(request)
-        if r.bad_key_limiter.blocked(ip) or not r.enroll_limiter.allow(ip):
+        key = rate_key(ip)
+        if r.bad_key_limiter.blocked(key) or not r.enroll_limiter.allow(key):
             return JSONResponse({"error": "rate_limited"}, status_code=429, headers={"Retry-After": "60"})
-        raw = await request.body()
-        if len(raw) > 65536:
-            return JSONResponse({"error": "too_large"}, status_code=413)
         try:
-            body = json.loads(raw)
-        except ValueError:
+            raw = await bodies.read_limited(request, ENROLL_BODY_MAX)
+        except bodies.BodyTooLarge:
+            return JSONResponse({"error": "too_large"}, status_code=413, headers=bodies.CLOSE)
+        except bodies.BadContentLength:
             return JSONResponse({"error": "bad_request"}, status_code=400)
-        if not isinstance(body, dict):
+        body = bodies.json_object(raw)
+        if body is None:
             return JSONResponse({"error": "bad_request"}, status_code=400)
         if "quick_ticket" in body:
             return _enroll_quick(r, request, body, ip)
@@ -501,7 +513,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             r.audit("enroll_refused", pool=pool["agent_id"], reason="pool_suspended", ip=ip)
             return JSONResponse({"error": "pool_suspended"}, status_code=403)
         if kind == "bad":
-            r.bad_key_limiter.hit(ip)
+            r.bad_key_limiter.hit(key)
             r.log.info("enroll bad_key ip=%s", ip)
             return JSONResponse({"error": "bad_key"}, status_code=403)
         try:
@@ -514,7 +526,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
                 raise ValueError("lengths")
             if machine_id.startswith(QUICK_MACHINE_PREFIX):
                 raise ValueError("reserved machine_id")  # `quick:` rows are minted only by a quick ticket
-        except (KeyError, ValueError):
+            f"{machine_id}{hostname}{version}".encode()  # what cannot be stored is a bad request
+        except (KeyError, ValueError, RecursionError):
             return JSONResponse({"error": "bad_request"}, status_code=400)
         pc_id, err = r.store.enroll(machine_id=machine_id, hostname=hostname, os_info=os_info, pubkey=pubkey, version=version, ip=ip,
                                     pool_id=pool["pool_id"] if pool else None)
@@ -574,12 +587,12 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         r = R(request)
         ip = r.client_ip(request)
         nostore = {"Cache-Control": "no-store"}
-        if r.bad_key_limiter.blocked(ip):
+        if r.bad_key_limiter.blocked(rate_key(ip)):
             return JSONResponse({"error": "rate_limited"}, status_code=429, headers={"Retry-After": "60", **nostore})
         st = r.settings
         row = r.store.quick_valid_for_download(k, st.quick_max_downloads)
         if row is None:
-            r.bad_key_limiter.hit(ip)
+            r.bad_key_limiter.hit(rate_key(ip))
             return JSONResponse({"error": "bad_ticket"}, status_code=403, headers=nostore)
         art = r.dist.artifact()
         path = r.dist.file_for(art["file"], art["sha256"]) if art and not quick.release_gate(r.dist) else None
@@ -623,7 +636,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
 
     @app.websocket("/viewer/ws")
     async def viewer_ws(ws: WebSocket) -> None:
-        await serve_viewer(R(ws), ws)
+        if await wsguard.require(ws):
+            await serve_viewer(R(ws), ws)
 
     @app.get("/viewer/download/{transfer_id}")
     async def viewer_download(request: Request, transfer_id: str) -> Any:
@@ -857,11 +871,12 @@ def _enroll_quick(r: Relay, request: Request, body: dict[str, Any], ip: str) -> 
         version = str(body.get("daemon_version") or "")[:64]
         if not isinstance(ticket, str) or not (1 <= len(hostname) <= 255):
             raise ValueError("shape")
-    except (KeyError, ValueError):
+        f"{hostname}{version}".encode()  # what cannot be stored is a bad request, and the ticket is not spent on it
+    except (KeyError, ValueError, RecursionError):
         return JSONResponse({"error": "bad_request"}, status_code=400)
     row = r.store.quick_consume(ticket)
     if row is None:
-        r.bad_key_limiter.hit(ip)
+        r.bad_key_limiter.hit(rate_key(ip))
         r.log.info("enroll quick bad_ticket ip=%s", ip)
         return JSONResponse({"error": "bad_ticket"}, status_code=403)
     pc_id = r.store.enroll_quick(ticket_hash=row["ticket_hash"], hostname=hostname, os_info=os_info, pubkey=pubkey, version=version, ip=ip)

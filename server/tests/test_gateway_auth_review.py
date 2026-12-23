@@ -4,17 +4,20 @@
 of POST /bot/reply consulted only after a verification failure, and nothing buffered or hashed before the credentials look plausible."""
 from __future__ import annotations
 
+import json
 import logging
 
 import httpx
 import pytest
 
+from conftest import run
 from gw_helpers import ALICE, BOB, Gateway
 from it_support.auth import gate
 from it_support.auth import gateway_identity as gi
 from it_support.auth.gateway_identity import USE_PUSH, USE_REPLY, GatewayIdentity
 from test_gateway_auth_app import BOT_TOKEN, CALL, HOOK_URL, LIST, GW, body_of, gpost, make_env, message, post, refused, reply
 from test_gateway_identity import BODY, NOW, Clock, make, op, reason, sign
+from test_prelogin_bodies import chunked, send
 
 AGENT_A, AGENT_B = "support-a", "support-b"
 
@@ -154,8 +157,8 @@ BIG = b"x" * (gate.GATEWAY_BODY_MAX + 1)
 def test_an_oversized_declared_body_is_refused_before_it_is_read(env_factory):
     env = make_env(env_factory, "gateway")
     h = GW.signed("POST", "/mcp", BIG)
-    r = post(env, headers=h, raw=BIG)
-    assert r.status_code == 413 and r.json()["error"]["message"].startswith("payload_too_large") and r.headers["cache-control"] == "no-store"
+    got = run(send(env, "POST", "/mcp", {**h, "Content-Length": str(len(BIG))}))  # the head only: the relay does not read the body
+    assert got[0] == 413 and json.loads(got[2])["error"]["message"].startswith("payload_too_large") and got[1]["cache-control"] == "no-store", got
     # one byte under the cap is read and judged on its signature as usual
     ok = b" " * (gate.GATEWAY_BODY_MAX - len(body_of(LIST)) - 0) + body_of(LIST)
     assert len(ok) == gate.GATEWAY_BODY_MAX
@@ -167,12 +170,9 @@ def test_an_oversized_chunked_body_is_cut_off(env_factory):
     env = make_env(env_factory, "gateway")
     h = GW.signed("POST", "/mcp", BIG)
 
-    def chunks():
-        for i in range(0, len(BIG), 65536):
-            yield BIG[i:i + 65536]
-
-    r = httpx.post(f"{env.base}/mcp", content=chunks(), headers={**h, "Content-Type": "application/json"}, timeout=10)  # no Content-Length: chunked
-    assert r.status_code == 413
+    body = chunked(BIG, 65536)[:-2]  # no Content-Length; ends at the first byte over the cap, so nothing is left unread
+    got = run(send(env, "POST", "/mcp", {**h, "Transfer-Encoding": "chunked"}, body))
+    assert got[0] == 413, got
 
 
 def test_a_body_is_not_judged_before_the_headers_are(env_factory):
@@ -187,8 +187,8 @@ def test_get_and_delete_with_a_gateway_header_carry_no_real_body(env_factory):
     env = make_env(env_factory, "gateway")
     for method in ("GET", "DELETE"):
         h = {**GW.signed(method, "/mcp", b"x" * 8192), "Accept": "text/event-stream"}
-        r = httpx.request(method, f"{env.base}/mcp", content=b"x" * 8192, headers=h, timeout=10)
-        assert r.status_code == 413, (method, r.status_code)
+        got = run(send(env, method, "/mcp", {**h, "Content-Length": "8192"}))  # the head only: the relay does not read the body
+        assert got[0] == 413, (method, got)
         h = {**GW.signed(method, "/mcp", b"x" * 8192), "Accept": "text/event-stream"}
         refused(httpx.request(method, f"{env.base}/mcp", content=b"x" * 8192, headers={**h, "X-ABT-Gateway-Signature": "v1;bad"}, timeout=10), 401,
                 "malformed_signature")

@@ -50,6 +50,9 @@ fi
 cd "$(dirname "$0")"
 export TMPDIR="${TMPDIR:-/var/tmp}" GOTMPDIR="${GOTMPDIR:-${TMPDIR:-/var/tmp}}"
 export CGO_ENABLED=0
+# Assigned first: set -e does not see a failing command substitution inside an echo.
+GO_VERSION="$(go env GOVERSION)"
+echo ">> go: ${GO_VERSION}"
 
 GOWINRES="github.com/tc-hib/go-winres@v0.3.3"
 DIST="dist"

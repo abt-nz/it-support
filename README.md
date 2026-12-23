@@ -52,8 +52,8 @@ Text that comes from a PC (command output, clipboard, file names) reaches the ag
 
 ## Quickstart
 
-You need a host with Docker and a DNS name for it (`support.example.com` below), and, for the daemon, Go 1.24 and Python 3
-with `cryptography` on a build machine.
+You need a host with Docker and a DNS name for it (`support.example.com` below), and, for the daemon, Go 1.27.5 (an older Go, 1.21
+or newer, downloads it itself by default) and Python 3 with `cryptography` on a build machine.
 
 **1. Run the relay.**
 

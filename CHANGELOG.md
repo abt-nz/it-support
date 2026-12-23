@@ -12,6 +12,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **The web viewer speaks English and Russian.** It had Russian texts only. It now follows the browser language (Russian for `ru`,
   English for any other), and the Language switch in its menu changes it at once without touching the session; the choice is kept in
   the browser.
+- **The daemon build needs Go 1.27.5.** Go 1.24 gets no security fixes any more. An older Go (1.21 or newer) downloads 1.27.5 itself
+  by default.
 
 ## [0.1.0]
 

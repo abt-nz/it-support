@@ -183,7 +183,7 @@ Notices (outbound): the relay POSTs events to the optional `notify_webhook_url`;
 - Component GUIDs (`ServiceComponentGuid` for the exe and service, `EnrollComponentGuid` for the registry values): fixed per brand like the UpgradeCode, and not shared between brands. The relay derives them from the UpgradeCode; the default brand keeps `490C5A74-DE48-44E8-850F-CEC81CAF9D68` and `F13927C3-3858-482E-A55F-27AE3B28E163`.
 
 ### §G Go module
-- `module github.com/abt-nz/it-support/daemon`, `go 1.24`.
+- `module github.com/abt-nz/it-support/daemon`, `go 1.27.5`.
 - Requires: gorilla/websocket v1.5.3, google/uuid, golang.org/x/sys, github.com/Microsoft/go-winio, github.com/lxn/walk, github.com/lxn/win (versions as in `daemon/go.mod`).
 - Version stamp: `-X github.com/abt-nz/it-support/daemon/core.Version=<snap>-<date>-<sha>`.
 

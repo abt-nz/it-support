@@ -19,6 +19,11 @@
 // logic in the foreground, configured by <prefix>ENROLL_URL,
 // <prefix>INSTALL_KEY and <prefix>STATE_DIR (IT_SUPPORT_ by default; and --allow-insecure for
 // a plain ws:// dev relay).
+//
+// TLS uses the Windows certificate store only: without the setting below Go 1.27 lets SSL_CERT_FILE and
+// SSL_CERT_DIR replace it, and a variable set on a PC for other software would cut the PC off the relay.
+//
+//go:debug x509sslcertoverrideplatform=0
 package main
 
 import (

@@ -37,7 +37,10 @@ Parallel sessions (feature ``multi_session``, with ``target_user``; NOT in the d
 jobs and the stream are per session; a session_start whose echoed win_session already has a live session is refused ``busy``). ``session_id`` / ``operators`` keep meaning "the
 last started live session" for older tests. ``starts[i].get("stream")`` is the stream the relay allocated; the stream loop writes it into tile header byte 3.
 ``await send_tile(session_id=None, stream=None, ...)`` sends one tile with an explicit byte 3; ``await send_monitors(session_id, list)`` sends a ``monitors`` frame
-(session_id None: omitted); ``acks_seen`` records the ``screen_ack`` frames; ``await end_session(by, session_id=None)`` ends one session."""
+(session_id None: omitted); ``acks_seen`` records the ``screen_ack`` frames; ``await end_session(by, session_id=None)`` ends one session.
+
+Uploads: a ``file_put`` without ``path`` (feature ``upload_desktop``, NOT in the default features) is written to ``desktop`` + ``name``; ``put_error={"error": ...,
+"real_path": ...}`` is the answer to every complete ``file_put``."""
 from __future__ import annotations
 
 import asyncio
@@ -137,6 +140,7 @@ class FakeDaemon:
         self.exec_result: dict = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
         self.desktop = "C:\\Users\\alice\\Desktop"
         self.desktop_result: dict | None = None
+        self.put_error: dict | None = None  # the answer to every complete file_put: {"error": ..., "real_path"?: ...}
         self.frames_sent = 0
         self.stream_enabled = True
         self.stream_allowed = True
@@ -637,11 +641,14 @@ class FakeDaemon:
         if ch.last:
             req, data = up["req"], bytes(up["buf"])
             ok = hashlib.sha256(data).hexdigest() == req["sha256"] and len(data) == req["size"]
-            if ok and req["path"] in self.files and not req.get("overwrite"):
+            path = req.get("path") or self.desktop + "\\" + req["name"]  # no path: the Desktop (feature upload_desktop)
+            if ok and self.put_error is not None:
+                await self._res(req, ok=False, **self.put_error)
+            elif ok and path in self.files and not req.get("overwrite"):
                 await self._res(req, ok=False, error="exists: file exists")
             elif ok:
-                self.files[req["path"]] = data
-                await self._res(req, path=req["path"])
+                self.files[path] = data
+                await self._res(req, path=path)
             else:
                 await self._res(req, ok=False, error="sha256 mismatch")
 

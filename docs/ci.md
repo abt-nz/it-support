@@ -1,7 +1,7 @@
 # Continuous integration
 
-Three workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
-here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
+Three workflows, on GitHub-hosted runners only (`ubuntu-24.04`; the job `windows` on `windows-2025`):
+`.github/workflows/pr.yml` (named `CI`), described here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
 `.github/workflows/dependency-scan.yml` (named `Dependency scan`, [below](#dependency-scan)). `CI` runs on pull
 requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
 
@@ -16,6 +16,7 @@ apt in the job that needs them.
 |---|---|
 | `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones |
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
+| `windows` | On `windows-2025`. `tools/ci/windows-tests.ps1 prepare` makes a local account `itsuser` with a random, masked password (handed on as `IT_SUPPORT_TEST_USER` and `IT_SUPPORT_TEST_PASSWORD`). Then `go test -run '^TestWindows'` in `core/winfs`, `core/link` and `core/ops`: the state directory, uploads with the user's rights and the file helpers. `IT_SUPPORT_TEST_REQUIRE_WINDOWS=1` makes a missing precondition fail a test instead of skipping it, and a package that ran no `TestWindows` test or any skipped test fails the job. Last, `windows-tests.ps1 legacy`: a scheduled task running as SYSTEM makes a state directory the way 0.1.0 made it (`core/link/testdata/legacystate`); it must be accepted, as SYSTEM and as an administrator, and replaced once a file in it belongs to another account. No secret is used, and the job runs the same in a private copy of the repository |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
 | `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
@@ -128,6 +129,7 @@ Require these status checks on `main` (the job ids of the workflow):
 - `go`
 - `viewer`
 - `msi`
+- `windows`
 - `spdx`
 - `license/cla` (CLA Assistant, below)
 
@@ -143,11 +145,27 @@ to abt-nz/it-support with a gist copy of `CLA.md`
 (https://gist.github.com/abt-hub/9f1b65e9f8218496f1917c542b12d5c3): when `CLA.md` changes, update the gist too.
 On a new pull request the CLA Assistant bot asks the author to sign once; the check turns green after signing.
 
+## What CI cannot test: the state directory and uploads
+
+The job `windows` runs on a server image, in a process of an elevated administrator, with test folders and a test account.
+It does not cover, so check on a live PC:
+
+- the state directory of a really installed agent: its owners and rights before and after an update, and the same PC row
+  in the relay afterwards;
+- the event log entries, and what the service control manager does with a service that stops before it reports running;
+- reinstalling with the MSI;
+- the Desktop lookup by the service for a really signed-in user (the tests give the folder), also a redirected one
+  (OneDrive, a share), and uploads while the screen is locked;
+- the refusal of an upload when the session belongs to another user than the one it was opened for;
+- shares opened with the user's rights, and cloud placeholder folders;
+- antivirus and Controlled Folder Access during an upload.
+
 ## What CI cannot test: Windows stall detection
 
-CI runs on Linux only. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its
-`//go:build windows` tests (`daemon/core/winprobe/probe_windows_test.go`, `daemon/core/ops/stats_windows_test.go`) but run
-none of it. So these are NOT executed anywhere in CI: the job-object accounting (`QueryInformationJobObject`), `EnumWindows` /
+Apart from the job `windows`, which runs only the `TestWindows...` tests named above, CI runs on Linux. For Windows the
+job `go` runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its `//go:build windows` tests
+(`daemon/core/winprobe/probe_windows_test.go`, `daemon/core/ops/stats_windows_test.go`) but run none of it. So these are
+NOT executed anywhere in CI: the job-object accounting (`QueryInformationJobObject`), `EnumWindows` /
 `EnumDesktops` in session 0, `WM_GETTEXT`, `PrintWindow`, and the helper-side capture of a real dialog. What is tested on Linux:
 the detector state machine with fake sampler, probe, shot source and clock (`daemon/core/ops/stall_test.go`), the wiring to jobs,
 the helper pipe and the protocol (`daemon/core/session/stall_test.go`, `daemon/helper/probe_test.go`, the contract test) and the

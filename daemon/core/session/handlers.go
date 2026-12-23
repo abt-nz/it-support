@@ -38,6 +38,7 @@ type request struct {
 	TimeoutS   int             `json:"timeout_s"`
 	MaxOutput  int             `json:"max_output"`
 	Path       string          `json:"path"`
+	Name       string          `json:"name"` // file_put without path: the file name on the user's Desktop
 	Size       int64           `json:"size"`
 	SHA256     string          `json:"sha256"`
 	Overwrite  bool            `json:"overwrite"`
@@ -376,22 +377,37 @@ func (m *Manager) fileGet(req request) {
 }
 
 func (m *Manager) filePut(req request) {
-	if _, _, code := m.gate(req.SessionID); code != "" {
+	s, _, code := m.gate(req.SessionID)
+	if code != "" {
 		m.replyErr(req.ID, code)
 		return
 	}
 	id := req.ID
-	err := m.uploads.Begin(ops.PutRequest{TransferID: req.TransferID, Path: req.Path, Size: req.Size,
-		SHA256: req.SHA256, Overwrite: req.Overwrite, Owner: req.SessionID}, func(path string, err error) {
+	pr := ops.PutRequest{TransferID: req.TransferID, Path: req.Path, Name: req.Name, Size: req.Size,
+		SHA256: req.SHA256, Overwrite: req.Overwrite, Owner: req.SessionID}
+	m.mu.Lock()
+	pr.WinSession, pr.TargetSID, pr.Self = execWinSession(s), execTargetSID(s), m.quick
+	m.mu.Unlock()
+	err := m.uploads.Begin(pr, func(path string, err error) {
 		if err != nil {
-			m.replyErr(id, err.Error())
+			m.replyPutErr(id, err)
 			return
 		}
 		m.reply(id, map[string]any{"path": path})
 	})
 	if err != nil {
-		m.replyErr(id, err.Error())
+		m.replyPutErr(id, err)
 	}
+}
+
+// replyPutErr is replyErr with the real place of a redirected folder in a field of its own (it is text from the PC).
+func (m *Manager) replyPutErr(id string, err error) {
+	var e *ops.Error
+	if !errors.As(err, &e) || e.RealPath == "" {
+		m.replyErr(id, err.Error())
+		return
+	}
+	m.replyErrFields(id, err.Error(), map[string]any{"real_path": e.RealPath})
 }
 
 func (m *Manager) clipGet(req request) {

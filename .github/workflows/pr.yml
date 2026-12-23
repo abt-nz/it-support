@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
 # CI on GitHub-hosted runners only (see docs/ci.md). One workflow for pull requests, pushes to main and manual runs.
-# The job ids python, go, viewer, msi and spdx are the required status checks of the branch protection: keep them
-# short and stable.
+# The job ids python, go, viewer, msi, windows and spdx are the required status checks of the branch protection: keep
+# them short and stable.
 name: CI
 
 on:
@@ -111,6 +111,41 @@ jobs:
             daemon/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: daemon
+    env:
+      # a missing precondition of a TestWindows test fails it instead of skipping it
+      IT_SUPPORT_TEST_REQUIRE_WINDOWS: "1"
+      # as build.sh builds the daemon
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - name: A test account and test binaries
+        shell: pwsh
+        run: ../tools/ci/windows-tests.ps1 prepare
+      - name: State directory, uploads and file helpers (a package without a TestWindows test, or a skipped test, fails)
+        run: |
+          go test -count=1 -v -run '^TestWindows' ./core/winfs ./core/link ./core/ops 2>&1 | tee "$RUNNER_TEMP/win.log"
+          if grep -Eq 'no tests to run|no test files|--- SKIP' "$RUNNER_TEMP/win.log"; then
+            echo "::error::a package ran no TestWindows test, or a test was skipped"
+            exit 1
+          fi
+          grep -q -- '--- PASS: TestWindows' "$RUNNER_TEMP/win.log"
+      - name: A state directory made by the service account the way 0.1.0 made it is accepted
+        shell: pwsh
+        run: ../tools/ci/windows-tests.ps1 legacy
 
   viewer:
     runs-on: ubuntu-24.04

@@ -465,10 +465,10 @@ async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.
     dest = m.get("dest_dir")
     if dest is not None and (not isinstance(dest, str) or not dest.strip() or len(dest) > 1024 or "\x00" in dest):
         raise ops.OpError("dest_dir is invalid")
-    directory = dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s)
-    path = ops.join_win(directory, name)
+    by_pc = dest is None and s.tunnel.upload_desktop  # the PC finds the user's Desktop itself
+    path = ops.join_win("<Desktop>" if by_pc else dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s), name)
     s.log("FILE_PUT", f"path={path} size={size} sha256={sha} via=viewer", who=v.participant)
-    up = await ops.Upload.start(s, tid, path, size, sha, overwrite=False)
+    up = await ops.Upload.start(s, tid, None if by_pc else path, size, sha, overwrite=False, name=name)
     uploads[uuid.UUID(tid).bytes] = up
     if size == 0:
         await up.forward(frames.encode_chunk(tid, 0, b"", True), frames.Chunk(frames.FLAG_LAST, uuid.UUID(tid).bytes, 0, b""))
@@ -481,8 +481,9 @@ async def _upload_done(s: Session, v: Viewer, up: ops.Upload) -> None:
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": True, "path": path})
         _safe_log(s, "FILE_PUT", f"path={path} result=ok", v.participant)
     except ops.OpError as exc:
-        v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)})
-        _safe_log(s, "FILE_PUT", f"path={up.dest_path} result=error {exc}", v.participant)
+        error = f"{exc} ({exc.real_path})" if exc.real_path else str(exc)
+        v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": error})
+        _safe_log(s, "FILE_PUT", f"path={up.dest_path} result=error {error}", v.participant)
 
 
 def _safe_log(s: Session, event: str, detail: str, who: Participant | None = None) -> None:

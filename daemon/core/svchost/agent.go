@@ -49,6 +49,7 @@ type Options struct {
 	EnrollURL     string // MSI registry value; "" = the persisted one
 	InstallKey    func() string
 	AllowInsecure bool // ws:// to a non-loopback relay (dev/test only)
+	Installed     bool // started by the service manager: link.Config.Installed
 	Logf          func(string, ...any)
 	// Launcher overrides the platform helper launcher (tests; quick mode: the in-process one).
 	Launcher session.Launcher
@@ -116,6 +117,7 @@ func NewAgent(opt Options) (*Agent, error) {
 		Version:       opt.Version,
 		Hello:         helloInfo,
 		AllowInsecure: opt.AllowInsecure,
+		Installed:     opt.Installed && !opt.Quick,
 		Logf:          opt.Logf,
 	}
 	if opt.Quick {

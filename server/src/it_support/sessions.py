@@ -1269,6 +1269,8 @@ class SessionManager:
         win = placed["win_session"] if placed else "none"
         s.log("TARGET_CHANGE", f"win_session={win} target_sid={(placed or {}).get('sid') or 'none'} "
                                f"login={_plain_value((placed or {}).get('login') or '')} screen={screen}")
+        if placed != s.target:
+            s.desktop_dir = None  # the remembered Desktop belongs to the user who was there before
         s.target, s.screen = placed, screen
         s.broadcast({"t": "screen", "screen": screen, "login": (placed or {}).get("login")})
 

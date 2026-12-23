@@ -89,7 +89,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 Off Windows, the default mode runs the service logic in the foreground. That is the headless
 dev build, which uses the helper stub. It is configured by `IT_SUPPORT_ENROLL_URL`,
 `IT_SUPPORT_INSTALL_KEY`, `IT_SUPPORT_STATE_DIR` (the prefix is the brand's `EnvPrefix`) and `--allow-insecure` (needed only for plain
-`ws://` to a non-loopback relay). `IT_SUPPORT_HELPER_CMD`, honoured only in that headless build,
+`ws://` to a non-loopback relay; the installed Windows service needs it for any plain `ws://`). `IT_SUPPORT_HELPER_CMD`, honoured only in that headless build,
 runs another helper program for integration tests.
 
 ## Code map
@@ -105,6 +105,7 @@ runs another helper program for integration tests.
 | `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
 | `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
+| `core/winfs/` | Windows file handles for the state directory check and uploads: open relative to an open folder, links and owners, rename by handle |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
 | `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
@@ -301,6 +302,18 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
 - The state directory is `%ProgramData%\it-support\` (the brand's `StateDirName`) (SYSTEM and Administrators only). It holds the
   DPAPI-sealed device key, the enrollment state, the update state and `daemon.log`. The log holds
   events only: no keys and no command output.
+- **State directory check.** At start the agent uses the directory only when SYSTEM or Administrators (in a manual run also
+  the user running it) own it and everything in it, and nothing in it is a link or a file with a second name. Otherwise it
+  renames the directory to `<name>.untrusted-<16 hex>`, uses nothing in it and starts with an empty one; unless the install
+  key is still in the registry, the agent then has to be uninstalled and installed again with a current MSI. A directory
+  that cannot be checked or renamed (for example, a file in it is open) stops the start. The service writes to the Windows
+  Application log: event id 1 = renamed, 2 = not started. A copy or `takeown` by an administrator that leaves that person's
+  own account as owner counts as a foreign owner; to repair it before the agent starts, after checking that the files are
+  yours: `icacls "%ProgramData%\it-support" /setowner *S-1-5-32-544 /T /C`.
+  Uninstalling leaves renamed directories in place.
+- **Uploads.** A file for the user's Desktop (which the agent finds itself) or for a folder in the user's profile is written
+  with that user's rights; elsewhere the service writes it. A quick run writes with its own rights. A folder reached through
+  a link is refused (`path_redirected`), except on the way to the default Desktop.
 - The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
   the install key is sealed into the state directory and removed from the registry.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,
@@ -324,6 +337,12 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
 - `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.
+- The installed service connects only with TLS and only to the host of `EnrollUrl` (the port may differ). A stored or
+  answered address that breaks this is not used: the service logs `relay address refused` and enrolls again after 5
+  minutes. So moving the relay to another host needs a new MSI on every PC.
+- **No install key (PC offline).** A PC that is not enrolled and has no install key in the state directory or the registry
+  logs `PC OFFLINE (no install key)`. Recovery: uninstall the agent, then install it with a current MSI. The relay lists it
+  as a new PC; the operator removes the old entry (`support_pc_remove`).
 - **`pc_exists` (PC offline).** The sealed device key may not open: DPAPI failed, or the image was
   cloned. The service then makes a new key and enrolls again. The relay refuses that with 409
   `pc_exists`, because it holds this `machine_id` with the old key. The service logs

@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/abt-nz/it-support/daemon/brand"
@@ -149,11 +150,25 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 	if stateDir == "" {
 		stateDir = link.DefaultStateDir()
 	}
-	if err := link.EnsureStateDir(stateDir); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	service := svchost.IsService()
+	dir, err := link.PrepareStateDir(stateDir)
+	if err != nil {
+		// The log file lives in that directory, so this goes to the Windows event log.
+		text := stateDirFailedText(stateDir, dir, err)
+		fmt.Fprintln(os.Stderr, text)
+		if service {
+			svchost.ReportEvent(svchost.EventStateDirFailed, text)
+		}
 		return 1
 	}
 	logf := svchost.NewFileLog(stateDir).Logf
+	if len(dir.MovedTo) > 0 {
+		text := stateDirMovedText(stateDir, dir)
+		logf("main: %s", text)
+		if service {
+			svchost.ReportEvent(svchost.EventStateDirMoved, text)
+		}
+	}
 	enrollURL, _, err := link.ReadMSIRegistry()
 	if err != nil {
 		logf("main: read the MSI settings: %v", err)
@@ -167,6 +182,7 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 			return key
 		},
 		AllowInsecure: allowInsecure,
+		Installed:     service,
 		Logf:          logf,
 	})
 	if err != nil {
@@ -178,7 +194,7 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		logf("main: a failed update was rolled back; exiting for the SCM restart")
 		return 1
 	}
-	if svchost.IsService() {
+	if service {
 		if err := svchost.RunService(agent, logf); err != nil {
 			logf("main: service: %v", err)
 			return 1 // non-zero: SCM recovery restarts the (swapped) binary
@@ -192,4 +208,19 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		return 1
 	}
 	return 0
+}
+
+func stateDirMovedText(dir string, r link.StateDirResult) string {
+	return fmt.Sprintf("The state directory %s was not trusted: %s. It was renamed to %s and nothing in it is used. The service starts "+
+		"with an empty state directory. If the PC stays offline, uninstall the agent and install it with a current MSI from the relay.",
+		dir, r.Reason, strings.Join(r.MovedTo, ", "))
+}
+
+func stateDirFailedText(dir string, r link.StateDirResult, err error) string {
+	text := fmt.Sprintf("The agent did not start: %v. Nothing in %s is used. An administrator has to check the owner of that directory and of "+
+		"everything in it (SYSTEM or Administrators), or remove the directory, and then start the service.", err, dir)
+	if len(r.MovedTo) > 0 {
+		text += " Renamed before: " + strings.Join(r.MovedTo, ", ") + "."
+	}
+	return text
 }

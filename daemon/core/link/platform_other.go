@@ -6,8 +6,9 @@
 package link
 
 import (
-	"fmt"
+	"errors"
 	"os"
+	"time"
 
 	"github.com/abt-nz/it-support/daemon/brand"
 )
@@ -17,16 +18,18 @@ import (
 func seal(plain []byte) ([]byte, error)    { return append([]byte(nil), plain...), nil }
 func unseal(sealed []byte) ([]byte, error) { return append([]byte(nil), sealed...), nil }
 
-// EnsureStateDir creates dir with mode 0700 and tightens an existing one.
-func EnsureStateDir(dir string) error {
+// platformStateDir off Windows (development only): the directory is made 0700, nothing is examined or moved.
+type platformStateDir struct{}
+
+func (platformStateDir) create(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("link: create state dir %q: %w", dir, err)
+		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("link: chmod state dir %q: %w", dir, err)
-	}
-	return nil
+	return os.Chmod(dir, 0o700)
 }
+func (platformStateDir) check(string) (string, error)   { return "", nil }
+func (platformStateDir) moveAside(string, string) error { return errors.New("unsupported") }
+func (platformStateDir) pause(time.Duration)            {}
 
 // DefaultStateDir is $<brand env prefix>STATE_DIR (IT_SUPPORT_STATE_DIR by default), else /var/lib/<brand state dir>.
 func DefaultStateDir() string {

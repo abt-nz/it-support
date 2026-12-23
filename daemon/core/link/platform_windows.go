@@ -59,29 +59,6 @@ func unseal(sealed []byte) ([]byte, error) {
 	return blobBytes(&out), nil
 }
 
-// stateDirSDDL: protected DACL, full control for SYSTEM and Administrators only, inherited by children.
-const stateDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-
-// EnsureStateDir creates dir and applies the protected SYSTEM+Administrators DACL.
-func EnsureStateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("link: create state dir %q: %w", dir, err)
-	}
-	sd, err := windows.SecurityDescriptorFromString(stateDirSDDL)
-	if err != nil {
-		return fmt.Errorf("link: state dir SDDL: %w", err)
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return fmt.Errorf("link: state dir DACL: %w", err)
-	}
-	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("link: set state dir ACL: %w", err)
-	}
-	return nil
-}
-
 // DefaultStateDir is %ProgramData%\<brand state dir> (the MSI leaves it on uninstall so a reinstall keeps the
 // pc_id; contract choice E).
 func DefaultStateDir() string {

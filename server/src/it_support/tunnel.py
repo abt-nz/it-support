@@ -117,6 +117,11 @@ class Tunnel:
         return targets.CONSENT_REQUIRED in self.features
 
     @property
+    def upload_desktop(self) -> bool:
+        """The daemon finds the Desktop itself: a ``file_put`` may carry ``name`` instead of ``path``."""
+        return targets.UPLOAD_DESKTOP in self.features
+
+    @property
     def multi_session(self) -> bool:
         """Parallel support sessions, one per Windows user (PROTOCOL.md "Parallel sessions"): both features in the hello (a quick PC has it stripped)."""
         return targets.MULTI_SESSION in self.features and targets.FEATURE in self.features

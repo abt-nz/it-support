@@ -221,7 +221,7 @@ TOOLS: list[dict[str, Any]] = [
           "ctrl+alt+del (the Windows secure attention sequence, for the lock screen) is sent as one event where the PC's program supports it, else unsupported. A failed Ctrl+Alt+Del (policy, not the console session) is reported in support_session_status last_error. Never type a password with keys: use support_type. kind=ai sessions only.", {"session_id": _SID, "keys": _s(["string", "array"], "Chords: one string, or a list of chord strings", items={"type": "string"})}, ["session_id", "keys"], rw="write", tier="medium"),
     _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). kind=ai sessions only.", {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "dy": _s("integer")}, ["session_id", "x", "y", "dy"], rw="write", tier="medium"),
     _tool("support_file_list", "List a folder on the PC.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
-    _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB).",
+    _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). A folder reached through a link is refused with path_redirected.",
           {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC"), "overwrite": _s("boolean")},
           ["session_id", "file_path", "dest_path"], rw="write", tier="medium"),
     _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
@@ -1154,8 +1154,13 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         final = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite)
     except storage.StorageError as exc:
         raise ToolError(str(exc)) from None
+    except ops.OpError as exc:
+        if exc.real_path:  # the PC's user names folders: the agent gets the path only as untrusted text
+            raise ToolError(f"{exc}\nReal folder on the PC:\n{_wrap(exc.real_path, c.mid)}") from None
+        raise
     _quiet_log(c, s, "FILE_PUT", f"path={final} result=ok")
-    return {"path": final, "size": size, "sha256": digest}
+    # a path that is not the one asked for is the PC's own text
+    return {"path": final if final == dest else _wrap(final, c.mid), "size": size, "sha256": digest}
 
 
 async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:

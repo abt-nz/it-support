@@ -207,6 +207,7 @@ class Settings:
     max_tunnels: int = 1000
     max_preauth: int = 200
     enroll_per_min: int = 20
+    enroll_new_per_day: int = 200  # new PCs per install key in 24 h; 0 = no limit
     handshake_per_min: int = 120
     enroll_bad_key_per_10min: int = 5
     min_free_mb: int = 200
@@ -310,6 +311,8 @@ class Settings:
             raise ValueError("identity_stream_max_s (IT_SUPPORT_IDENTITY_STREAM_MAX_S) must be within 1..86400")
         if kw.get("pool_notice_max_per_hour", cls.pool_notice_max_per_hour) < 0:
             raise ValueError("pool_notice_max_per_hour (IT_SUPPORT_POOL_NOTICE_MAX_PER_HOUR) must be 0 (no cap) or more")
+        if kw.get("enroll_new_per_day", cls.enroll_new_per_day) < 0:
+            raise ValueError("enroll_new_per_day (IT_SUPPORT_ENROLL_NEW_PER_DAY) must be 0 (no limit) or more")
         for name in ("journal_dir", "recordings_dir"):
             if kw.get(name, "").strip():
                 kw[name] = kw[name].strip()

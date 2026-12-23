@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS pcs (
   pc_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, name TEXT NOT NULL, hostname TEXT NOT NULL,
   os_json TEXT NOT NULL DEFAULT '{}', pubkey TEXT NOT NULL, daemon_version TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'active', revoked_key_version INTEGER, created_at REAL NOT NULL,
-  last_seen REAL, user_name TEXT, ip TEXT, pool_id TEXT, former_agent_id TEXT,
+  last_seen REAL, user_name TEXT, ip TEXT, pool_id TEXT, former_agent_id TEXT, key_version INTEGER,
   UNIQUE(pool_id, machine_id)
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -170,6 +171,10 @@ def new_pool_id() -> str:
 
 ANY_POOL: Any = object()  # `pcs(pool_id=ANY_POOL)`: no pool filter (None is a filter: the PCs without a pool)
 QUICK_MACHINE_PREFIX = "quick:"
+NEW_PC_WINDOW_S = 86400.0  # the window of the limit on new PCs (`enroll_new_per_day`)
+ENROLL_LIMIT = "enroll_limit"  # the `error` of an enrolment over that limit
+# The new PCs of one install key in the window: (pool_id, key version, window start). `key_version` means something only inside its own key's space.
+_NEW_ON_KEY = "pool_id IS ? AND former_agent_id IS NULL AND key_version=? AND created_at>?"
 
 _NAME_BAD = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -235,6 +240,10 @@ class Store:
                 self._db.execute("ROLLBACK")
                 raise
             self._migrate_pools()
+            # After the pools rebuild, which makes `pcs` anew from _SCHEMA; the index waits for the column, so neither is in _POOL_INDEXES.
+            if "key_version" not in self._columns("pcs"):
+                self._db.execute("ALTER TABLE pcs ADD COLUMN key_version INTEGER")  # NULL: enrolled before it was recorded
+            self._db.execute("CREATE INDEX IF NOT EXISTS pcs_enrolled ON pcs(pool_id, key_version, created_at)")
             for ddl in _BOT_INDEXES:
                 self._db.execute(ddl)
             for r in self._db.execute("SELECT request_id, company, full_name FROM support_requests WHERE conversation_id IS NULL").fetchall():
@@ -407,11 +416,15 @@ class Store:
         return "bad", None
 
     # -- PCs
-    def enroll(self, *, machine_id: str, hostname: str, os_info: dict, pubkey: str, version: str, ip: str, pool_id: str | None = None) -> tuple[str, str | None]:
+    def enroll(self, *, machine_id: str, hostname: str, os_info: dict, pubkey: str, version: str, ip: str, pool_id: str | None = None,
+               new_per_day: int = 0) -> tuple[str, str | None]:
         """Create or re-enroll a PC in ``pool_id`` (None: the global key, a PC without a pool). Returns (pc_id, error). A revoked PC
         re-enrolls only after the pool's install key was rotated; an active PC re-enrolls only with the SAME device key (else error
         ``pc_exists``). Only a row of THIS pool is ever matched: the same machine under another pool's key is a new row (the old one just
-        goes offline), and an orphan (a closed pool's PC) is nobody's row for the global key."""
+        goes offline), and an orphan (a closed pool's PC) is nobody's row for the global key.
+
+        A new PC, and a revoked one that comes back, count toward ``new_per_day`` (0: no limit) of the key: over it the error is
+        ``enroll_limit`` and nothing is written (pc_id is "" for a PC without a row). Both get the time and the key version of this enrolment."""
         now = time.time()
         with self._lock:
             if pool_id is None:
@@ -432,17 +445,81 @@ class Store:
                     # key's proof).
                     if not hmac.compare_digest(str(row["pubkey"]).encode(), pubkey.encode()):
                         return row["pc_id"], "pc_exists"
+            returning = row is not None and row["state"] == "revoked"  # the key was rotated since
+            if (row is None or returning) and new_per_day > 0 and self.new_on_key(pool_id, now=now) >= new_per_day:
+                return (row["pc_id"] if row is not None else ""), ENROLL_LIMIT
+            if row is not None:
+                created_at, key_version = (now, self.key_version(pool_id)) if returning else (row["created_at"], row["key_version"])
                 self._db.execute(
-                    "UPDATE pcs SET pubkey=?, hostname=?, os_json=?, daemon_version=?, state='active', revoked_key_version=NULL, last_seen=?, ip=? WHERE pc_id=?",
-                    (pubkey, hostname, json.dumps(os_info), version, now, ip, row["pc_id"]),
+                    "UPDATE pcs SET pubkey=?, hostname=?, os_json=?, daemon_version=?, state='active', revoked_key_version=NULL, last_seen=?, ip=?, "
+                    "created_at=?, key_version=? WHERE pc_id=?",
+                    (pubkey, hostname, json.dumps(os_info), version, now, ip, created_at, key_version, row["pc_id"]),
                 )
                 return row["pc_id"], None
             pc_id = new_pc_id()
             self._db.execute(
-                "INSERT INTO pcs(pc_id,machine_id,name,hostname,os_json,pubkey,daemon_version,state,created_at,last_seen,ip,pool_id) VALUES(?,?,?,?,?,?,?,'active',?,?,?,?)",
-                (pc_id, machine_id, safe_name(hostname), hostname, json.dumps(os_info), pubkey, version, now, now, ip, pool_id),
+                "INSERT INTO pcs(pc_id,machine_id,name,hostname,os_json,pubkey,daemon_version,state,created_at,last_seen,ip,pool_id,key_version) "
+                "VALUES(?,?,?,?,?,?,?,'active',?,?,?,?,?)",
+                (pc_id, machine_id, safe_name(hostname), hostname, json.dumps(os_info), pubkey, version, now, now, ip, pool_id, self.key_version(pool_id)),
             )
             return pc_id, None
+
+    # -- the limit on new PCs, the order when the relay is full, the notices about both (capacity.py)
+    def new_on_key(self, pool_id: str | None, now: float | None = None) -> int:
+        """What the limit on new PCs counts: the PCs enrolled in the last 24 h with the current key of the pool (None: the relay-wide
+        key), removed ones too."""
+        since = (time.time() if now is None else now) - NEW_PC_WINDOW_S
+        with self._lock:
+            return self._db.execute(f"SELECT COUNT(*) FROM pcs WHERE {_NEW_ON_KEY}", (pool_id, self.key_version(pool_id), since)).fetchone()[0]
+
+    def enroll_retry_after(self, pool_id: str | None, limit: int, now: float | None = None) -> int:
+        """Seconds until the key has room for one more new PC, within 60..3600."""
+        now = time.time() if now is None else now
+        with self._lock:
+            n = self.new_on_key(pool_id, now=now)
+            row = self._db.execute(f"SELECT created_at FROM pcs WHERE {_NEW_ON_KEY} ORDER BY created_at LIMIT 1 OFFSET ?",
+                                   (pool_id, self.key_version(pool_id), now - NEW_PC_WINDOW_S, max(0, n - limit))).fetchone()
+        if row is None:
+            return 60
+        return int(min(3600, max(60, math.ceil(row["created_at"] + NEW_PC_WINDOW_S - now))))
+
+    def new_pcs(self, since: float, *, pool_id: Any = ANY_POOL) -> int:
+        """The PCs enrolled after ``since`` that are still there, quick-support ones left out (``pool_id``: see `pcs`)."""
+        # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
+        sql, args = "SELECT COUNT(*) FROM pcs WHERE state='active' AND machine_id NOT GLOB ? AND created_at>?", [QUICK_MACHINE_PREFIX + "*", since]
+        if pool_id is not ANY_POOL:
+            sql, args = sql + " AND pool_id IS ?", [*args, pool_id]
+        with self._lock:
+            return self._db.execute(sql, args).fetchone()[0]
+
+    def tunnel_rows(self, pc_ids: Any) -> dict[str, dict[str, Any]]:
+        """By pc_id, what decides who keeps a place on the relay: the PC's row and the state and agent id of its pool."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT c.pc_id, c.state, c.created_at, c.machine_id, c.pool_id, c.former_agent_id, p.state AS pool_state, p.agent_id AS agent "
+                "FROM pcs c LEFT JOIN pools p ON p.pool_id=c.pool_id WHERE c.pc_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(pc_ids)),)).fetchall()
+        return {r["pc_id"]: dict(r) for r in rows}
+
+    def revoked_among(self, pc_ids: Any) -> list[str]:
+        with self._lock:
+            rows = self._db.execute("SELECT pc_id FROM pcs WHERE state='revoked' AND pc_id IN (SELECT value FROM json_each(?))",
+                                    (json.dumps(list(pc_ids)),)).fetchall()
+        return [r["pc_id"] for r in rows]
+
+    def notice_state(self, key: str) -> dict[str, Any]:
+        """When the notice ``key`` was last made (capacity.py); {} when there is none or it cannot be read."""
+        with self._lock:
+            raw = self._meta("notice:" + key)
+        try:
+            state = json.loads(raw or "{}")
+        except ValueError:
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def notice_mark(self, key: str, state: dict[str, Any]) -> None:
+        with self._lock:
+            self._set_meta("notice:" + key, json.dumps(state))
 
     def pc(self, pc_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -657,7 +734,8 @@ class Store:
         return dict(row) if row else None
 
     def enroll_quick(self, *, ticket_hash: str, hostname: str, os_info: dict, pubkey: str, version: str, ip: str) -> str:
-        """Insert the ephemeral PC row of a quick run, in the pool of its ticket. machine_id is unique per ticket, so the row can never be re-enrolled."""
+        """Insert the ephemeral PC row of a quick run, in the pool of its ticket. machine_id is unique per ticket, so the row can never be re-enrolled.
+        It is on no install key (`key_version` stays NULL), so the limit on new PCs never counts it."""
         now = time.time()
         pc_id = new_pc_id()
         with self._lock:
@@ -836,8 +914,10 @@ class Store:
                 raise PoolError("pool_not_active", f"the pool is {pool['state']}")
             if self._db.execute("SELECT 1 FROM pcs WHERE pool_id=? AND machine_id=?", (pool["pool_id"], pc["machine_id"])).fetchone():
                 raise PoolError("machine_exists", "the pool has a PC of this machine already")
-            self._db.execute("UPDATE pcs SET pool_id=?, former_agent_id=NULL, revoked_key_version=CASE WHEN state='revoked' THEN ? ELSE revoked_key_version END "
-                             "WHERE pc_id=?", (pool["pool_id"], pool["key_version"], pc_id))
+            # key_version is emptied: it was counted in another key's space, and a moved PC is not a new PC of this pool's key
+            self._db.execute("UPDATE pcs SET pool_id=?, former_agent_id=NULL, key_version=NULL, "
+                             "revoked_key_version=CASE WHEN state='revoked' THEN ? ELSE revoked_key_version END WHERE pc_id=?",
+                             (pool["pool_id"], pool["key_version"], pc_id))
             return {"pc": self.pc(pc_id), "pool": pool, "former_agent_id": pc["former_agent_id"]}
 
     def legacy_result(self) -> dict[str, Any] | None:
@@ -885,6 +965,7 @@ class Store:
                     pool = self._pool_insert(agent_id, now)
                 pid = pool["pool_id"]
                 self._db.execute("UPDATE pools SET install_key=?, key_version=? WHERE pool_id=?", (self.install_key(), self.key_version(), pid))
+                # pcs.key_version stays: the pool takes the global key over WITH its version
                 self._db.execute("UPDATE pcs SET pool_id=? WHERE pool_id IS NULL AND former_agent_id IS NULL", (pid,))
                 self._db.execute("UPDATE installer_tickets SET pool_id=? WHERE pool_id IS NULL AND used_at IS NULL", (pid,))
                 self._db.execute("UPDATE quick_tickets SET pool_id=? WHERE pool_id IS NULL", (pid,))

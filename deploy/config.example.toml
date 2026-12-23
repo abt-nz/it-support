@@ -142,12 +142,15 @@ quick_max_downloads = 3
 # Seconds after enroll before a quick PC that never opened a tunnel or session is revoked.
 quick_orphan_s = 120.0
 
-# Maximum simultaneous daemon tunnels.
+# Maximum simultaneous daemon tunnels. When all are in use, a PC that was enrolled earlier takes the place of the newest one without a session.
 max_tunnels = 1000
 # Maximum tunnel logins in progress, all addresses together; one address (an IPv6 /64 counts as one) has at most 20.
 max_preauth = 200
 # Enroll requests per minute per client address (an IPv6 /64 counts as one).
 enroll_per_min = 20
+# New PCs one install key (a pool's, or the relay-wide one) may enroll in 24 hours; more wait and try again by themselves. 0 = no limit.
+# Rotating the key starts the count again. Raise it for a rollout of more PCs a day.
+enroll_new_per_day = 200
 # Tunnel handshakes per minute per client address (an IPv6 /64 counts as one).
 handshake_per_min = 120
 # Wrong install keys / quick tickets per 10 minutes per client address (an IPv6 /64 counts as one) before enroll is blocked.

@@ -259,8 +259,10 @@ def test_tool_text_with_such_a_code_point_is_not_sent_to_the_pc(env, name, bad, 
         res = await raw_tool(env, name, {"session_id": sid, **bad})
         assert res["isError"] and error in res["content"][0]["text"]
         assert journal_lines(env, line) == []
-        # frames of one tunnel arrive in order: once the valid call is through, nothing of the refused one can still be on its way
         assert not (await env.tool(name, {"session_id": sid, **good}))["isError"]
+        # support_keys waits for no answer from the PC. The next call does, and frames of one tunnel arrive in order: once it is through, the PC
+        # has read everything the two calls above sent
+        assert not (await env.tool("support_clipboard_get", {"session_id": sid}))["isError"]
         assert len([m for m in d.received if m["t"] == sent]) == 1
         assert env.relay.registry.get(pc_id) is t and t.closed is False
         await d.close()

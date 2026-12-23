@@ -103,7 +103,51 @@ def test_migration_is_idempotent_and_a_reopen_makes_no_second_copy(tmp_path):
 def test_a_fresh_database_gets_the_new_schema_and_no_copy(tmp_path):
     s = Store(tmp_path / "n.sqlite3")
     assert s.backup_path is None and s._meta("schema_version") == "2" and not list(tmp_path.glob("*.bak"))
-    assert {"pool_id", "former_agent_id"} <= s._columns("pcs")
+    assert {"pool_id", "former_agent_id", "key_version"} <= s._columns("pcs")
+    s.close()
+
+
+def has_enrolment_index(path: Path) -> bool:
+    con = sqlite3.connect(path)
+    found = con.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='pcs_enrolled'").fetchone() is not None
+    con.close()
+    return found
+
+
+def test_migration_from_before_the_pools_adds_the_key_version_column_empty(tmp_path):
+    path = old_db(tmp_path / "o.sqlite3")
+    s = Store(path)
+    assert "key_version" in s._columns("pcs")
+    assert [p["key_version"] for p in s.pcs(True)] == [None] * 4
+    assert s.new_on_key(None) == 0
+    s.close()
+    assert has_enrolment_index(path)
+    s = Store(path)
+    assert len(s.pcs(True)) == 4
+    s.close()
+
+
+def test_a_version_2_database_without_the_key_version_column_gets_it(tmp_path):
+    path = tmp_path / "v2.sqlite3"
+    s = Store(path)
+    a, _ = s.pool_ensure("a")
+    first, _ = enroll(s, "M1")
+    second, _ = enroll(s, "M2", pool_id=a["pool_id"])
+    s.close()
+    con = sqlite3.connect(path)
+    con.execute("DROP INDEX pcs_enrolled")
+    con.execute("ALTER TABLE pcs DROP COLUMN key_version")
+    con.commit()
+    assert "key_version" not in {r[1] for r in con.execute("PRAGMA table_info(pcs)")}
+    con.close()
+    s = Store(path)
+    assert s.backup_path is None and not list(tmp_path.glob("*.bak"))
+    assert {p["pc_id"]: p["key_version"] for p in s.pcs(True)} == {first: None, second: None}
+    third, _ = enroll(s, "M3")
+    s.close()
+    assert has_enrolment_index(path)
+    s = Store(path)
+    assert s.pc(third)["key_version"] == 1 and len(s.pcs(True)) == 3
     s.close()
 
 
@@ -353,6 +397,20 @@ def test_assign_moves_only_an_orphan_into_an_active_pool(store):
     assert row["pool_id"] == b["pool_id"] and row["former_agent_id"] is None and row["machine_id"] == "M1"  # same row: history follows
 
 
+def test_assign_empties_the_key_version(store):
+    a, _ = store.pool_ensure("a")
+    b, _ = store.pool_ensure("b")
+    left, _ = enroll(store, "M1", "H", PK1, a["pool_id"])
+    relay_wide, _ = enroll(store, "M2")
+    store.pool_set_state("a", "closed", "r")
+    store.pool_orphan_pcs()
+    for pc_id in (left, relay_wide):
+        assert store.pc(pc_id)["key_version"] == 1
+        store.pool_assign(pc_id, "b")
+        assert store.pc(pc_id)["key_version"] is None
+    assert store.new_on_key(b["pool_id"]) == 0
+
+
 def test_assign_refuses_a_machine_the_pool_already_has(store):
     a, _ = store.pool_ensure("a")
     b, _ = store.pool_ensure("b")
@@ -422,6 +480,16 @@ def test_migrate_legacy_moves_everything_in_one_go_and_the_old_key_becomes_the_p
     assert s.install_key() != OLD_KEY and s.key_version() == OLD_VERSION + 1 and s.resolve_key(s.install_key()) == ("global", None)
     assert s.pcs(pool_id=None) == []
     s.close()
+
+
+def test_migrate_legacy_keeps_the_key_version_and_the_pool_takes_the_key_with_it(store):
+    store.rotate_key()
+    store.rotate_key()
+    pc_id, _ = enroll(store, "M1")
+    store.migrate_legacy("agent-1", False)
+    pool = store.pool_by_agent("agent-1")
+    assert store.pc(pc_id)["key_version"] == 3 == pool["key_version"]
+    assert store.new_on_key(pool["pool_id"]) == 1 and store.new_on_key(None) == 0
 
 
 def test_migrate_legacy_is_one_time_and_a_repeat_returns_the_stored_result(tmp_path):

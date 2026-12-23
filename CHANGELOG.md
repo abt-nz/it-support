@@ -4,6 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A limit on new PCs: at most 200 per install key in 24 hours** (`enroll_new_per_day`, 0 = no limit). A rollout of more PCs a
+  day waits and goes on by itself, so raise the setting first. The database gains the column `pcs.key_version`, added at the
+  first start and empty for PCs enrolled before.
+- **Who keeps a place when the relay is full.** A PC enrolled earlier takes the place of the one enrolled last that has no
+  session; PCs of a suspended or closed pool give up theirs first. A quick-support PC gets in too.
+- **Notices about the limits.** The audit log and the notify webhook get `enroll_limit_reached`, `tunnels_high` and
+  `tunnels_full`, and `support_list_pcs` also returns `total`, `truncated`, `new_pcs_24h`, `new_pcs_7d` and a `notice`. A
+  removed PC is disconnected also when it was just logging in, and its support messages are refused.
 - **Limits on what a PC sends.** A message from a PC is at most 256 KiB of text; a longer one is taken only as an answer the
   relay is waiting for (up to 16 MiB). Nesting is at most 32 levels, and `NaN`, infinity and integers outside 64 bit are read
   as null. A monitor list keeps at most 64 valid entries. A job's start time comes from the relay's clock when the PC's is off.

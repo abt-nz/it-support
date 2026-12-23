@@ -1,0 +1,18 @@
+{
+  "python": {
+    "id": "GHSA-3f63-hfp8-52jq",
+    "aliases": ["CVE-2023-50447"],
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "pillow"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "10.2.0"}]}]}]
+  },
+  "image": {
+    "id": "DEBIAN-CVE-2025-64505",
+    "upstream": ["CVE-2025-64505"],
+    "affected": [{"package": {"ecosystem": "Debian:13", "name": "libpng1.6"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.6.48-1+deb13u1"}]}]}]
+  },
+  "go": {
+    "id": "GO-2021-0113",
+    "aliases": ["CVE-2021-38561"],
+    "module": "golang.org/x/text",
+    "version": "v0.3.5"
+  }
+}

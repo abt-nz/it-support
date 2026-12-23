@@ -1,23 +1,24 @@
 # Continuous integration
 
-Two workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
-here, and `.github/workflows/release.yml` (named `Release`, [below](#release)). `CI` runs on pull requests, on pushes to
-`main` and on manual dispatch (`workflow_dispatch`).
+Three workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
+here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
+`.github/workflows/dependency-scan.yml` (named `Dependency scan`, [below](#dependency-scan)). `CI` runs on pull
+requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
 
 `CI` uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
-comment next to it). A new push to a pull request cancels the run in progress for that pull request; runs on `main`
-are never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with apt in
-the job that needs them.
+comment next to it). A new push to a pull request cancels the run in progress for that pull request; a run in progress
+on `main` is never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with
+apt in the job that needs them.
 
 ## Jobs
 
 | Job | What it checks |
 |---|---|
-| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed |
+| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones |
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
-| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
+| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
 | `image` | Builds `server/Dockerfile` (with `GIT_SHA` set to the commit), starts the image on a random loopback port, probes `GET /healthz` through `tools/ci/image-smoke.sh`, then removes the container and the image |
 
 The `msi` job proves the MSI is well formed and carries the contract's rows. It does not install anything on Windows:
@@ -68,6 +69,50 @@ never permanently removed. The owner can set its status to `deprecated`, or to `
 can be restored): `mcp-publisher login github`, then
 `mcp-publisher status --status deleted io.github.abt-nz/it-support X.Y.Z`.
 
+## Dependency scan
+
+`.github/workflows/dependency-scan.yml` looks for known vulnerabilities in what we depend on: every day, on every push to
+`main`, on pull requests that change a dependency file, and by hand (`workflow_dispatch`). It has `permissions: contents:
+read`, uses no secrets and is not a required status check.
+
+| Job | What it scans | Red when |
+|---|---|---|
+| `scan-go` | `daemon/`, `./...`, GOOS=windows, standard library included (govulncheck) | a vulnerable symbol is called |
+| `scan-python` | `server/requirements.lock.txt`, `server/requirements-test.lock.txt` (osv-scanner) | any hit |
+| `scan-image` | the Debian packages of the relay image built from this commit (osv-scanner) | a hit with a fix in the image's Debian release |
+| `scan-published-image` | the Debian packages of `ghcr.io/abt-nz/it-support:latest` (osv-scanner); not on pull requests, and skipped with a notice while the image cannot be pulled anonymously | a hit with a fix in the image's Debian release |
+
+Everything else is listed in the log without failing. The log shows only the advisory id, the package and the version. To see
+more, look the id up at https://osv.dev, or run the scanner yourself.
+
+**Results.** The error annotation says which one it is:
+
+- `Vulnerability found`: update the dependency, or add an exception when the advisory does not apply. For the image: rebuild
+  when the base image has the fix; for the published image: release a new version.
+- `Exception expired`: check again whether the advisory applies, then renew or remove the entry.
+- `Could not check`: the scanner, its database or a registry did not answer after three attempts, or the output was not
+  complete. This is not a clean result. Re-run the failed jobs. A step that fails before the scan (checkout, docker build)
+  means the same.
+
+Before each scan the same scanner runs on a small input that is known to be vulnerable. If it does not report it, the result is
+`Could not check`.
+
+**Exceptions.** `tools/ci/vuln-exceptions.toml`: the scan, the advisory id, the package, one line that says why the advisory
+does not apply, and an expiry at most 90 days ahead. The file is public: the reason never describes a weakness of it-support.
+An `osv-scanner.toml` is not read: only this file hides a hit.
+
+**Scanners.** govulncheck and osv-scanner, pinned in `tools/ci/install-scanner.sh`: change a version and its checksum together.
+govulncheck is built with a newer Go than the daemon's, but it must analyse with the version of `daemon/go.mod`; the scan
+fails when the two differ. The result holds for the Go version that CI uses.
+
+**Not covered.** npm packages (tests only; Dependabot alerts are meant for them), Python itself and pip inside the base image,
+tools that CI installs.
+
+**Schedule.** GitHub sends the notification of a failed scheduled run to the person who last changed the cron line, if that
+person has notifications for Actions on. GitHub disables schedules in a public repository after 60 days without activity:
+`gh workflow enable dependency-scan.yml` turns it on again. `scripts/session-snapshot.sh` prints the state of the last
+scheduled run and marks a red, missing or old one with a warning sign.
+
 ## Pull requests from forks
 
 Workflows of a pull request from a fork do not run until a maintainer approves them. In the repository settings
@@ -87,7 +132,8 @@ Require these status checks on `main` (the job ids of the workflow):
 - `license/cla` (CLA Assistant, below)
 
 `image` is not in the list; add it if you want the image
-build to block merging. Keep the job ids as they are: renaming one silently removes it from the protection until the
+build to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
+an unrelated change. Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
 ## CLA Assistant
@@ -115,13 +161,15 @@ dialog appears:
 1. An installer with a UI as the user (`msiexec /i x.msi` with `run_as=user`): the stall names the dialog and its buttons, the
    picture shows it.
 2. An MSI or EXE with a dialog as SYSTEM (`run_as=system`, session 0): the stall lists the window on the service's own station
-   (`desktops[].station` like `Service-0x0-3e7$`); check the picture is not black. If it is, `shot_error` must say so (the known
-   risk: `PrintWindow` in a non-interactive station can give blank or partial frames for some UI toolkits).
+   (`desktops[].station` like `Service-0x0-3e7$`) with its title and control texts, and `probe_error` empty. Expect no
+   picture: `PrintWindow` in a non-interactive station returns success and paints nothing on Windows 11, so `shot_error`
+   must say so.
 3. A hung-window app (a process that stops pumping messages): the probe returns within its budget, the hung window shows no
-   control text, no other window is lost.
+   control text, no other window is lost. Run it with `run_as=system` too: the capture skips the hung window and the
+   `stalled` update still arrives, with `shot_error`.
 4. A WPF (or Electron) dialog: expect the title and few or no control texts; the stall is still reported.
-5. The push arrives with a non-black picture; `support_job_status` shows `stalled:true`; clicking the dialog through the
-   viewer lets the job finish (`resumed` is not pushed, the status turns `stalled:false`).
+5. The push arrives (for the `run_as=user` dialog with a non-black picture); `support_job_status` shows `stalled:true`;
+   clicking the dialog through the viewer lets the job finish (`resumed` is not pushed, the status turns `stalled:false`).
 6. A password edit control in the dialog: its text is never in the report.
 7. A job that sleeps without any window (`Start-Sleep 300`): no stall, and `probe_error` empty.
 
@@ -141,9 +189,13 @@ Before a release that touches the wrapper or the output decoding, on a PC with t
 4. `Get-Service | Select -First 3` and `ipconfig`: readable non-ASCII text. The same as a background job, read while it
    runs.
 5. `support_ui_find`: `uia_unavailable`, with the new daemon and with an old one.
-6. Remove the variable and repeat 2 to 4: the same as before the change.
+6. Remove the variable and repeat 2 to 4: `stdout` and exit codes the same as before the change, no `CLIXML` in `stderr`.
 7. With the variable set, send a file from the viewer without a destination folder: with a new daemon it lands on the
    user's Desktop, with an old one the answer is `desktop_unknown`.
+8. Without the variable (full language mode), with `run_as` `user` and `system`, sync and as a background job:
+   `Write-Warning 'careful'; Write-Error 'oops' -ErrorAction Continue; Write-Warning '<non-ASCII text>';
+   Write-Host ('x' * 100000)`. Exit code 0; the `x` line is in `stdout`; `stderr` has `WARNING: careful`, the `oops`
+   error and readable non-ASCII text, and no `CLIXML`, no XML tags, no `_x000D_`.
 
 ## Local equivalents
 
@@ -153,4 +205,5 @@ python -m pytest server/tests                                   # needs ffmpeg f
 npm ci && tools/ci/viewer-tests.sh                              # needs node >= 20
 installer/build-msi-check.sh                                    # docker mode when docker is present, else --direct
 python -m pytest installer/release_check.py
+python3 tools/ci/test_vuln_scan.py
 ```

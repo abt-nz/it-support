@@ -5,7 +5,7 @@
 # that ghcr.io created as private fails here with the step the owner has to take.
 #
 # Usage: tools/ci/check-public-image.sh ghcr.io/<owner>/<name>:<tag>
-# Exit status: 0 public, 1 not public or not checkable, 2 usage.
+# Exit status: 0 public, 1 not public, 2 usage, 3 not checkable.
 set -euo pipefail
 
 usage='usage: check-public-image.sh ghcr.io/<owner>/<name>:<tag>'
@@ -18,7 +18,8 @@ OWNER="${BASH_REMATCH[1]}"
 NAME="${BASH_REMATCH[2]}"
 TAG="${BASH_REMATCH[3]}"
 
-body="$(mktemp)"
+# 1 means "not public" and nothing else
+body="$(mktemp)" || exit 3
 trap 'rm -f -- "$body"' EXIT
 
 not_public() {
@@ -28,7 +29,7 @@ not_public() {
 
 unknown() {
 	echo "::error::could not check that $IMAGE is public (HTTP $1 from ghcr.io). Re-run the failed jobs."
-	exit 1
+	exit 3
 }
 
 # no credentials are sent: this is what any stranger gets

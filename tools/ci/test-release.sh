@@ -431,11 +431,11 @@ for spec in "401 200" "403 200" "404 200" "200 401" "200 403" "200 404"; do
 done
 for spec in "500 200" "200 500" "200 429" "000 200"; do
   public "${spec% *}" "${spec#* }"
-  ok "unknown ($spec): exit 1" '((RC == 1))'
+  ok "unknown ($spec): exit 3" '((RC == 3))'
   ok "unknown ($spec): error" 'has "::error::could not check that" && ! has "make the package public"'
 done
 public 200 200 '{}'
-ok "empty token: exit 1" '((RC == 1)) && has "::error::could not check that"'
+ok "empty token: exit 3" '((RC == 3)) && has "::error::could not check that"'
 OUT=$(cd "$REPO" && PATH=$BIN:$PATH bash tools/ci/check-public-image.sh 2>&1); RC=$?
 ok "check-public usage: exit 2" '((RC == 2))'
 

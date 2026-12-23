@@ -39,6 +39,10 @@ jobs:
         run: python3 tools/ci/release_meta.py check
       - name: Release scripts self-test (stubbed docker, gh and curl; no network)
         run: tools/ci/test-release.sh
+      - name: Dependency scan self-test (saved scanner output, stubbed tools; no network)
+        run: python3 tools/ci/test_vuln_scan.py
+      - name: The exceptions of the dependency scan are well formed
+        run: python3 tools/ci/vuln_scan.py exceptions
 
   python:
     runs-on: ubuntu-24.04
@@ -66,6 +70,8 @@ jobs:
           # parallel when pytest-xdist is installed
           if python -c 'import xdist' 2>/dev/null; then args=(-n auto); fi
           tools/ci/python-tests.sh "${args[@]}"
+      - name: The route filter of deploy/Caddyfile.example in a real Caddy (pinned image, docker)
+        run: python3 tools/ci/check-caddy-example.py
 
   go:
     runs-on: ubuntu-24.04

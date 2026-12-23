@@ -4,18 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
-- **The relay explains a PC's own consent requirement.** When an installed PC requires its user's consent, the agent and the viewer are
-  told so: the logon screen is refused with that reason in every mode, a refusal by the PC no longer reads as a plain `denied` or
-  `no_user`, and a session ended by the requirement has the reason `consent_required` instead of `client_abort`.
-- **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
-  on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
-  an AI place adds no place of its own. Quick-support PCs behave as before.
-- **A PC can require consent itself.** With the registry policy `RequireConsent` the installed Windows agent asks its user before
-  every session and every new operator, whatever mode the relay sends, and refuses the Windows logon screen. Not set: nothing changes.
-  See [security](https://abt.nz/it-support/en/docs/security/).
-- **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
-  active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
-  logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
+- **PowerShell errors and warnings reach the agent as plain text.** Windows PowerShell 5.1 writes its error stream as CLIXML, and
+  the daemon converted it only in Constrained Language Mode: elsewhere `Write-Warning`, `Write-Host` or
+  `Write-Error -ErrorAction Continue` could leave raw XML in `stderr`. It is now converted for every PowerShell command, sync and
+  background: warning, verbose and debug lines stay in `stderr` with their prefix, and the `Write-Host` record (its text is in
+  `stdout`) and progress records are dropped.
+- **The web viewer speaks English and Russian.** It had Russian texts only. It now follows the browser language (Russian for `ru`,
+  English for any other), and the Language switch in its menu changes it at once without touching the session; the choice is kept in
+  the browser.
 
 ## [0.1.0]
 
@@ -31,6 +27,24 @@ First release.
 - **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).
 - **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
   [releases](https://abt.nz/it-support/en/docs/releases/).
+
+Changes for those who ran it from source before this release:
+
+- **The example Caddy filter checks the address it forwards.** The `path` matcher in `deploy/Caddyfile.example` checked the cleaned
+  path, while Caddy forwards the address as the client sent it. It is now one expression over the raw URI. If you copied the older
+  example, replace its `@relay` line and add your own routes to the expression.
+- **The relay explains a PC's own consent requirement.** When an installed PC requires its user's consent, the agent and the viewer are
+  told so: the logon screen is refused with that reason in every mode, a refusal by the PC no longer reads as a plain `denied` or
+  `no_user`, and a session ended by the requirement has the reason `consent_required` instead of `client_abort`.
+- **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
+  on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
+  an AI place adds no place of its own. Quick-support PCs behave as before.
+- **A PC can require consent itself.** With the registry policy `RequireConsent` the installed Windows agent asks its user before
+  every session and every new operator, whatever mode the relay sends, and refuses the Windows logon screen. Not set: nothing changes.
+  See [security](https://abt.nz/it-support/en/docs/security/).
+- **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
+  active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
+  logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
 
 Start with [getting started](https://abt.nz/it-support/en/docs/getting-started/) and
 [deploy](https://abt.nz/it-support/en/docs/deploy/).

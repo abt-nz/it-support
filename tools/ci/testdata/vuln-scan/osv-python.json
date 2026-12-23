@@ -1,0 +1,26 @@
+{
+  "results": [
+    {
+      "source": {"path": "/repo/server/requirements.lock.txt", "type": "lockfile"},
+      "packages": [
+        {
+          "package": {"name": "pillow", "version": "13.0.0", "ecosystem": "PyPI"},
+          "vulnerabilities": [
+            {
+              "id": "GHSA-aaaa-bbbb-cccc",
+              "aliases": ["CVE-2000-0001"],
+              "summary": "PLANTED-SUMMARY",
+              "affected": [{"package": {"ecosystem": "PyPI", "name": "pillow"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}]
+            }
+          ],
+          "groups": [{"ids": ["GHSA-aaaa-bbbb-cccc"], "aliases": ["CVE-2000-0001", "GHSA-aaaa-bbbb-cccc", "PYSEC-2000-1"]}]
+        },
+        {"package": {"name": "typing-extensions", "version": "4.0.0", "ecosystem": "PyPI"}}
+      ]
+    },
+    {
+      "source": {"path": "/repo/server/requirements-test.lock.txt", "type": "lockfile"},
+      "packages": [{"package": {"name": "pytest", "version": "8.0.0", "ecosystem": "PyPI"}}]
+    }
+  ]
+}

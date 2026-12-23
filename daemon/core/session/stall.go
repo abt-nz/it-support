@@ -23,8 +23,8 @@ import (
 //
 //   - the user's session (run_as=user, quick mode): the helper, which runs in the console session, answers probe_windows
 //     and takes the pictures (probe_shot);
-//   - session 0 (run_as=system): the service itself enumerates the desktops of its own window station and draws each window
-//     with PrintWindow.
+//   - session 0 (run_as=system): the service itself walks the desktops of its own window station and tries to draw each
+//     window with PrintWindow (Windows may paint nothing there: the report then has shot_error and no picture).
 //
 // A stall is reported with a job_event "stalled"; the relay then fetches the report (job_report) and each picture
 // (job_shot). The report and its pictures stay in the job until the next stall replaces them or the job is released.

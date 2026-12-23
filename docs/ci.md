@@ -115,13 +115,15 @@ dialog appears:
 1. An installer with a UI as the user (`msiexec /i x.msi` with `run_as=user`): the stall names the dialog and its buttons, the
    picture shows it.
 2. An MSI or EXE with a dialog as SYSTEM (`run_as=system`, session 0): the stall lists the window on the service's own station
-   (`desktops[].station` like `Service-0x0-3e7$`); check the picture is not black. If it is, `shot_error` must say so (the known
-   risk: `PrintWindow` in a non-interactive station can give blank or partial frames for some UI toolkits).
+   (`desktops[].station` like `Service-0x0-3e7$`) with its title and control texts, and `probe_error` empty. Expect no
+   picture: `PrintWindow` in a non-interactive station returns success and paints nothing on Windows 11, so `shot_error`
+   must say so.
 3. A hung-window app (a process that stops pumping messages): the probe returns within its budget, the hung window shows no
-   control text, no other window is lost.
+   control text, no other window is lost. Run it with `run_as=system` too: the capture skips the hung window and the
+   `stalled` update still arrives, with `shot_error`.
 4. A WPF (or Electron) dialog: expect the title and few or no control texts; the stall is still reported.
-5. The push arrives with a non-black picture; `support_job_status` shows `stalled:true`; clicking the dialog through the
-   viewer lets the job finish (`resumed` is not pushed, the status turns `stalled:false`).
+5. The push arrives (for the `run_as=user` dialog with a non-black picture); `support_job_status` shows `stalled:true`;
+   clicking the dialog through the viewer lets the job finish (`resumed` is not pushed, the status turns `stalled:false`).
 6. A password edit control in the dialog: its text is never in the report.
 7. A job that sleeps without any window (`Start-Sleep 300`): no stall, and `probe_error` empty.
 

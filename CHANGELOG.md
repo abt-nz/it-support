@@ -4,19 +4,6 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
-- **The relay explains a PC's own consent requirement.** When an installed PC requires its user's consent, the agent and the viewer are
-  told so: the logon screen is refused with that reason in every mode, a refusal by the PC no longer reads as a plain `denied` or
-  `no_user`, and a session ended by the requirement has the reason `consent_required` instead of `client_abort`.
-- **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
-  on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
-  an AI place adds no place of its own. Quick-support PCs behave as before.
-- **A PC can require consent itself.** With the registry policy `RequireConsent` the installed Windows agent asks its user before
-  every session and every new operator, whatever mode the relay sends, and refuses the Windows logon screen. Not set: nothing changes.
-  See [security](https://abt.nz/it-support/en/docs/security/).
-- **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
-  active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
-  logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
-
 ## [0.1.0]
 
 First release.
@@ -31,6 +18,21 @@ First release.
 - **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).
 - **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
   [releases](https://abt.nz/it-support/en/docs/releases/).
+
+Changes for those who ran it from source before this release:
+
+- **The relay explains a PC's own consent requirement.** When an installed PC requires its user's consent, the agent and the viewer are
+  told so: the logon screen is refused with that reason in every mode, a refusal by the PC no longer reads as a plain `denied` or
+  `no_user`, and a session ended by the requirement has the reason `consent_required` instead of `client_abort`.
+- **Consent can be enforced.** With the new relay setting `require_consent` (`IT_SUPPORT_REQUIRE_CONSENT`, off by default) no session
+  on an installed PC starts without the PC user's "Allow": `mode=no_prompt` is refused with `consent_required`, and the viewer link of
+  an AI place adds no place of its own. Quick-support PCs behave as before.
+- **A PC can require consent itself.** With the registry policy `RequireConsent` the installed Windows agent asks its user before
+  every session and every new operator, whatever mode the relay sends, and refuses the Windows logon screen. Not set: nothing changes.
+  See [security](https://abt.nz/it-support/en/docs/security/).
+- **An unlocked PC is no longer reported as locked.** The daemon read the wrong field of the Windows session data and took every
+  active user for one behind the lock screen. `mode=ask` was refused with `nobody_logged_in`, and `mode=no_prompt` could open the
+  logon-screen session while somebody was working at the PC. The fix is in the daemon: publish a new build to your PCs.
 
 Start with [getting started](https://abt.nz/it-support/en/docs/getting-started/) and
 [deploy](https://abt.nz/it-support/en/docs/deploy/).

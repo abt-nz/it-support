@@ -37,7 +37,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from ..bodies import CLOSE, BadContentLength, BodyTooLarge, json_object, read_limited
+from ..bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, json_object, read_limited
 from ..clientip import in_networks, rate_key
 from .bearer import MAX_TOKEN_LEN, AuthError, bearer_token, challenge, log_text, unavailable_response
 from ..state import PoolError
@@ -105,6 +105,8 @@ async def _body(request: Request) -> dict[str, Any] | JSONResponse:
         raw = await read_limited(request, MAX_BODY)
     except BodyTooLarge:
         return _err("payload_too_large", 413, headers=CLOSE)
+    except BodyTimeout:
+        return _err("request_timeout", 408, headers=CLOSE)
     except BadContentLength:
         return _err("invalid_request", 400, "bad Content-Length")
     if not raw.strip():

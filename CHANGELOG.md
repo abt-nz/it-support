@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A time limit for request bodies.** The body of `/enroll`, `/admin`, `/bot/reply`, an OAuth request or a gateway request has
+  30 s to arrive, otherwise the answer is `408`. At most 64 gateway request bodies that are not verified yet are read at once;
+  beyond that a request may get `503` with `Retry-After`. An oversized OAuth request body now gets `413` instead of `400`.
+  Bearer `POST /mcp` is unchanged.
 - **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a PC) or
   64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; 16 MiB after it. At most 20 PC logins are in
   progress per client address and `max_preauth` in all, and at most 200 viewers wait to log in: an office with more than 20 PCs

@@ -370,6 +370,10 @@ const STATES = {
   'ended: relay_restart': ended('relay_restart'),
   'ended: no_screen_stream': ended('no_screen_stream'),
   'ended: nobody_logged_in': ended('nobody_logged_in'),
+  'ended: screen_too_large': ended('screen_too_large'),
+  'ended: relay_busy': ended('relay_busy'),
+  'ended: recording_limit': ended('recording_limit'),
+  'ended: recorder_failed': ended('recorder_failed'),
   'ended: a code the viewer does not know': ended('zz_code_q7'),
   'link_ended': linkEnded(),
   'reopening': linkEnded(click('reopenBtn'), frame({ t: 'reopening', pc_name: 'BUH-PC' })),
@@ -395,6 +399,36 @@ for (const [name, s] of Object.entries(STATES)) {
     for (const to of ['ru', 'en']) await sameAsDirect(to, s.drive, { ...s.opts, local: s.local ? s.local() : {} })
   })
 }
+
+const RECORDER_TEXTS = {
+  screen_too_large: ["the PC's screen is larger than the server can record", 'экран ПК больше, чем сервер может записать'],
+  relay_busy: ['the server has no room to record this screen now', 'на сервере сейчас не хватает места для записи этого экрана'],
+  recording_limit: ['the recording reached its size limit', 'запись сеанса достигла предельного размера'],
+  recorder_failed: ['the server could not go on recording', 'сервер не смог продолжить запись'],
+}
+
+test('the recording end reasons and the refused switch have their texts in both languages', () => {
+  for (const [reason, [en, ru]] of Object.entries(RECORDER_TEXTS)) {
+    assert.equal(core.TEXTS.en.reasons[reason], en, reason)
+    assert.equal(core.TEXTS.ru.reasons[reason], ru, reason)
+  }
+  assert.equal(core.TEXTS.en.monitorRefused('why'), 'The screen was not switched: why')
+  assert.equal(core.TEXTS.ru.monitorRefused('why'), 'Экран не переключён: why')
+})
+
+tdom('a session ended by the recording shows the text, not the code', async () => {
+  for (const [reason, [en, ru]] of Object.entries(RECORDER_TEXTS)) {
+    const env = boot()
+    await tick()
+    env.ws().push(attachedMsg())
+    env.ws().push({ t: 'state', state: 'ended', reason })
+    for (const [lang, text] of [['en', en], ['ru', ru]]) {
+      switchTo(env, lang)
+      const banner = env.$('banner').textContent
+      assert.ok(banner.includes(text) && !banner.includes(reason), reason + ' ' + lang + ': ' + banner)
+    }
+  }
+})
 
 tdom('codes and messages from the relay are shown as received', async () => {
   for (const [name, want] of [['error: unknown code', 'zz_code_q7'], ['reopen failed with a relay message', 'Relay says Q7']]) {

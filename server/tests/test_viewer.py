@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
+import re
 import uuid
 
 import httpx
@@ -15,6 +17,7 @@ import websockets
 
 from it_support import frames
 from conftest import OP_ALICE, new_daemon, run
+from fake_daemon import png
 
 
 class Viewer:
@@ -747,6 +750,112 @@ def test_first_viewer_gets_the_snapshot_immediately_on_attach(env):
         assert first.jpeg in snap_jpegs()  # the recorder's canvas, not a daemon tile (those carry non-zero seq/positions)
         # and it is the FIRST frame of the stream, i.e. before the restarted stream could deliver
         assert v.msgs[0]["t"] == "attached"
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+# ---------------------------------------------------------------- recorder limits: refused tiles and monitor switches
+
+async def open_quiet(env, **dkw):
+    """A session whose PC streams nothing by itself: the test sends the tiles."""
+    d, pc_id = await new_daemon(env, **dkw)
+    d.stream_allowed = False
+    await d.connect()
+    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "viewer tests"})
+    assert not r["isError"], r["text"]
+    return d, pc_id, r["data"]
+
+
+async def send_png_as_tile(d, seq: int) -> None:
+    await d.ws.send(frames.encode_tile(frames.Tile(3, 0, seq, 0, 0, 64, 64, 640, 360, png(64, 64))))
+
+
+def refusal_lines(caplog, sid: str) -> list[str]:
+    """Relay log lines about refused tiles of this session, without the session id."""
+    return [m.replace(sid, "") for m in (r.getMessage() for r in caplog.records)
+            if sid in m and ("refused" in m or "JPEG" in m)]
+
+
+def test_a_tile_that_is_not_a_jpeg_is_neither_recorded_nor_shown(env_factory, caplog):
+    env = env_factory(settings={"stream_start_s": 60.0})
+    caplog.set_level(logging.INFO, logger="support")
+
+    async def go():
+        d, pc_id, data = await open_quiet(env)
+        sid = data["session_id"]
+        rec = env.relay.sessions.get(sid).recorder
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"), 20)
+        seqs = lambda: {frames.decode_tile(t).seq for t in v.tiles}  # noqa: E731
+        await d.send_tile(seq=1)
+        await v.wait(lambda: 1 in seqs(), 20)
+        refused = set(range(101, 108))
+        for seq in sorted(refused):
+            await send_png_as_tile(d, seq)
+        await d.send_tile(seq=2)
+        await v.wait(lambda: 2 in seqs(), 20)
+        assert not refused & seqs() and not refused & {t.seq for t in rec.tiles}
+        await d.wait_for(lambda: refused <= {m["seq"] for m in d.acks_seen}, 20)  # its frame is acked all the same
+        assert all(m["session_id"] == sid for m in d.acks_seen if m["seq"] in refused)
+        assert env.relay.sessions.get(sid).state == "active"
+        assert len(refusal_lines(caplog, sid)) == 1
+        assert not (await env.tool("support_session_close", {"session_id": sid}))["isError"]
+        lines = refusal_lines(caplog, sid)
+        assert len(lines) == 2 and re.search(r"\b7\b", lines[1]), lines
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_refused_tiles_alone_do_not_count_as_a_screen_stream(env_factory):
+    env = env_factory(settings={"stream_start_s": 3.0})
+
+    async def go():
+        d, pc_id, data = await open_quiet(env)
+        s = env.relay.sessions.get(data["session_id"])
+        await send_png_as_tile(d, 101)
+        await d.wait_for(lambda: any(m["seq"] == 101 for m in d.acks_seen), 20)
+        assert s.first_tile_at is None
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 30)
+        assert s.end_reason == "no_screen_stream"
+        await d.close()
+    run(go())
+
+
+def test_a_switch_to_a_monitor_that_cannot_be_recorded_is_refused(env_factory):
+    env = env_factory(settings={"stream_start_s": 60.0})
+    monitors = [{"i": 0, "x": 0, "y": 0, "w": 640, "h": 360, "primary": True},
+                {"i": 1, "x": 640, "y": 0, "w": 10000, "h": 5000, "primary": False},
+                {"i": 2, "x": 10640, "y": 0, "w": 800, "h": 600, "primary": False}]
+
+    async def go():
+        d, pc_id, data = await open_quiet(env, monitors=monitors)
+        s = env.relay.sessions.get(data["session_id"])
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"), 20)
+        quality = s.quality
+
+        async def switch(monitor, q):
+            await v.send({"t": "screen_config", "monitor": monitor, "quality": q})
+
+        await d.wait_for(lambda: d.screen_configs and d.screen_configs[-1]["fps_max"] == 15, 20)
+        journal = env.journal()
+        await switch(1, 33)
+        await v.wait(lambda: len(v.of("error")) == 1, 20)
+        s.recorder.fits_result = False
+        await switch(2, 34)
+        await v.wait(lambda: len(v.of("error")) == 2, 20)
+        assert [(e["reason"], e["ref"], e["monitor"]) for e in v.of("error")] == [("screen_too_large", "screen_config", 0), ("relay_busy", "screen_config", 0)]
+        assert (s.state, s.monitor, s.quality, s.recorder.monitor) == ("active", 0, quality, 0)
+        assert env.journal() == journal
+        await switch(0, 44)  # the current monitor needs no room
+        await d.wait_for(lambda: d.screen_configs[-1]["quality"] == 44, 20)
+        assert not any(c["monitor"] != 0 or c["quality"] in (33, 34) for c in d.screen_configs)
+        s.recorder.fits_result = True
+        await switch(2, 45)
+        await d.wait_for(lambda: d.screen_configs[-1]["monitor"] == 2, 20)
+        assert s.monitor == 2 and s.recorder.monitor == 2 and len(v.of("error")) == 2
         await v.ws.close()
         await d.close()
     run(go())

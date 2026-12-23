@@ -8,6 +8,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   30 s to arrive, otherwise the answer is `408`. At most 64 gateway request bodies that are not verified yet are read at once;
   beyond that a request may get `503` with `Retry-After`. An oversized OAuth request body now gets `413` instead of `400`.
   Bearer `POST /mcp` is unchanged.
+- **Recording has limits.** The relay records a monitor of up to 40 megapixels (24 on a quick-support PC; screenshots have the
+  same limits) and at most `recorder_max_mpixels` (512) megapixels of screens at once. A recording holds up to `recording_max_mb`
+  (16384; on a quick-support PC `quick_recording_max_mb`, 4096) and keeps fewer frames after half of it. A session over a limit
+  ends with `screen_too_large`, `relay_busy` or `recording_limit`, and a switch to a monitor that does not fit is refused. When
+  the relay cannot keep up with recording, the pictures from that PC slow down.
 - **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a PC) or
   64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; 16 MiB after it. At most 20 PC logins are in
   progress per client address and `max_preauth` in all, and at most 200 viewers wait to log in: an office with more than 20 PCs

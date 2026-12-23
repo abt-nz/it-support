@@ -442,7 +442,7 @@ func TestE2EEnrollAskSessionJournalAndClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_ = ctx
-	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "e2e contract check", "mode": "ask", "kind": "manual"})
+	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "e2e contract check", "mode": "ask", "kind": "ai"})
 	sid, _ := open["session_id"].(string)
 	if sid == "" || open["consent"] != "granted" {
 		t.Fatalf("an ask session on a consenting PC must open with consent=granted: %v", open)

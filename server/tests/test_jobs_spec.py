@@ -448,6 +448,23 @@ def test_daemon_session_end_marks_jobs_not_running(env):
     run(go())
 
 
+def test_a_manual_place_still_reads_the_jobs_of_its_session(env):
+    async def go():
+        d, pc, sid = await setup(env)
+        b = await open_as(env, OP_BOB, pc, kind="manual", mode="ask")
+        assert not b["isError"], b["text"]
+        d.job_script = {"hold": True}
+        jid = (await start(env, sid))["job_id"]
+        st = await tool(env, "support_job_status", {"job_id": jid}, user=OP_BOB)
+        assert not st["isError"] and st["data"]["state"] == "running", st["text"]
+        out = await tool(env, "support_job_output", {"job_id": jid}, user=OP_BOB)
+        assert not out["isError"], out["text"]
+        lst = await tool(env, "support_job_list", {"session_id": sid}, user=OP_BOB)
+        assert not lst["isError"] and lst["data"]["count"] == 1, lst["text"]
+        await d.close()
+    run(go())
+
+
 def test_owner_ai_place_leaving_kills_only_its_jobs(env):
     async def go():
         d, pc, sid = await setup(env, kind="manual")  # alice manual

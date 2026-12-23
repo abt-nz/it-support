@@ -7,6 +7,7 @@ import base64
 import json
 import struct
 import uuid
+import zlib
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,55 @@ def test_grid_refuses_an_oversized_png_before_decoding():
         grid.crop_and_overlay(png(2000, 1000), None, "grid", limit=(640, 360))
     out, w, h, g, _ = grid.crop_and_overlay(png(640, 360), None, "grid", limit=(640, 360))
     assert (w, h) == (640, 360) and g is not None
+
+
+def _png_header_only(w: int, h: int) -> bytes:
+    """A PNG that claims w x h and carries no pixels: enough to read its size, nothing to decode."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"")) + chunk(b"IEND", b"")
+
+
+def test_grid_refuses_a_screenshot_over_the_pixel_cap():
+    from fake_daemon import png
+
+    with pytest.raises(ValueError, match="over the limit"):
+        grid.crop_and_overlay(png(200, 100), None, "grid", max_pixels=200 * 100 - 1)
+    _out, w, h, _g, _ = grid.crop_and_overlay(png(200, 100), None, "grid", max_pixels=200 * 100)
+    assert (w, h) == (200, 100)
+    with pytest.raises(ValueError, match="over the limit"):  # the default is the cap of a monitor
+        grid.crop_and_overlay(_png_header_only(8000, 5001), None, "none")
+
+
+def test_only_png_is_read_as_a_screenshot():
+    from PIL import UnidentifiedImageError
+
+    from fake_daemon import jpeg
+
+    with pytest.raises(UnidentifiedImageError):
+        grid.crop_and_overlay(jpeg(64, 64, (1, 2, 3)), None, "grid")
+
+
+def test_find_text_and_its_picture_have_the_same_pixel_cap():
+    from fake_daemon import png
+    from it_support import findtext
+
+    shot = png(200, 100)
+    with pytest.raises(ValueError, match="over the limit"):
+        findtext.prepare(shot, None, max_pixels=1000)
+    with pytest.raises(ValueError, match="over the limit"):
+        findtext.annotate(shot, None, None, [], max_pixels=1000)
+    with pytest.raises(ValueError, match="over the limit"):
+        findtext.find_text(shot, "save", "eng", max_pixels=1000, run=lambda *a, **k: "")
+
+
+def test_is_jpeg_looks_at_the_signature():
+    from fake_daemon import jpeg, png
+
+    assert frames.is_jpeg(jpeg(8, 8, (1, 2, 3))) and frames.is_jpeg(b"\xff\xd8\xff\xe0")
+    for other in (png(8, 8), b"GIF89a", b"", b"\xff\xd8", b"\xff\xd8\x00\x00", b" \xff\xd8\xff"):
+        assert not frames.is_jpeg(other), other[:4]
 
 
 def test_open_wait_derived_from_consent_timeout(monkeypatch):

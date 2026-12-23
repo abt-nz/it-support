@@ -9,11 +9,16 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from urllib.parse import urlparse
 
 import pytest
 
-from conftest import OP_ALICE, OP_BOB, OP_EVE, FakeRecorder, new_daemon, run
+from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
+from fake_daemon import FakeDaemon, new_key, pub_b64
+from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv  # noqa: F401  (qenv is a fixture)
+from test_quick import ticket_of as quick_ticket_of
 from test_target_user_spec import refused
 
 
@@ -581,5 +586,328 @@ def test_require_consent_answers_an_offline_pc_the_same_way(env_factory):
         d, pc_id = await new_daemon(env)  # never connected
         refused(await env.tool("support_session_open", {"pc": pc_id, "purpose": "silent fix", "mode": "no_prompt"}), "consent_required")
         refused(await env.tool("support_session_open", {"pc": pc_id, "purpose": "asked fix", "mode": "ask"}), "pc_offline")
+        await d.close()
+    run(go())
+
+
+# ---------------------------------------------------------------- recorder limits: end reasons, thinning
+
+RECORDER_CODES = [
+    ("screen_too_large", "screen_too_large"), ("relay_busy", "relay_busy"), ("recording_limit", "recording_limit"),
+    ("disk_reserve", "recording_limit"), ("disk_full", "recorder_failed"), ("recorder_overflow", "recorder_failed"),
+    ("recorder_tile_too_large", "recorder_failed"), ("recorder_bad_screen_size", "recorder_failed"), ("recorder_write_failed", "recorder_failed"),
+    ("recorder_encode_failed", "recorder_failed"), ("recorder_stuck", "recorder_failed"), ("recorder_error_ValueError", "recorder_failed"),
+    ("ffmpeg_exited", "recorder_failed"), ("ffmpeg_exit_1", "recorder_failed"),
+]
+
+
+async def open_pc(env, *, quiet=False, **dkw):
+    """A connected PC with an active AI session: (daemon, pc_id, session, its FakeRecorder). ``quiet``: the PC streams nothing."""
+    d, pc_id = await new_daemon(env, **dkw)
+    d.stream_allowed = not quiet
+    await d.connect()
+    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "limit tests", "kind": "ai"})
+    assert not r["isError"], r["text"]
+    s = env.relay.sessions.get(r["data"]["session_id"])
+    rec = next(x for x in FakeRecorder.instances if x.path.stem == s.id)
+    return d, pc_id, s, rec
+
+
+def lines_of(env, sid, event):
+    return [ln[4] if len(ln) > 4 else "" for ln in journal_lines(env) if ln[1] == sid and ln[3] == event]
+
+
+@pytest.mark.parametrize("code,reason", RECORDER_CODES)
+def test_recorder_code_becomes_the_end_reason_of_that_session_only(env, code, reason):
+    async def go():
+        d, _pc, s, rec = await open_pc(env)
+        d2, _pc2, other, _rec2 = await open_pc(env)
+        rec.failed = code
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 20)
+        assert s.end_reason == reason
+        end = lines_of(env, s.id, "SESSION_END")
+        assert end == [f"by=relay reason={reason}" + (f" code={code}" if code != reason else "")]
+        st = await env.tool("support_session_status", {"session_id": s.id})
+        assert st["data"]["end_reason"] == reason and st["data"]["recorder_code"] == code
+        assert other.state == "active" and other.recorder_code is None
+        assert not (await env.tool("support_exec", {"session_id": other.id, "command": "whoami"}))["isError"]
+        await d.close()
+        await d2.close()
+    run(go())
+
+
+def test_an_ordinary_end_has_no_recorder_code_and_signals_the_recorder_at_once(env, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(FakeRecorder, "stop", lambda self, timeout=10.0: release.wait(30))
+
+    async def go():
+        d, _pc, s, rec = await open_pc(env)
+        closing = asyncio.create_task(env.tool("support_session_close", {"session_id": s.id}))
+        try:
+            await d.wait_for(lambda: rec.stop_signalled, 20)  # before the recorder has finalised
+            assert not s.ended.is_set()
+        finally:
+            release.set()
+        assert not (await closing)["isError"]
+        end = lines_of(env, s.id, "SESSION_END")
+        assert len(end) == 1 and "reason=operator_close" in end[0] and "code=" not in end[0]
+        st = await env.tool("support_session_status", {"session_id": s.id})
+        assert st["data"]["recorder_code"] is None
+        await d.close()
+    run(go())
+
+
+def test_a_slowly_finalising_recorder_does_not_hold_the_watchdog(env_factory, monkeypatch):
+    env = env_factory(settings={"stream_start_s": 60.0})
+    release = threading.Event()
+
+    async def go():
+        d, _pc, first, rec1 = await open_pc(env, quiet=True)  # no tiles: only the watchdog can notice the failures
+        d2, _pc2, second, rec2 = await open_pc(env, quiet=True)
+        monkeypatch.setattr(rec1, "stop", lambda timeout=10.0: release.wait(60))
+        try:
+            rec1.failed = "disk_full"
+            await d.wait_for(lambda: first.state == "ended", 20)
+            rec2.failed = "disk_full"
+            await d.wait_for(lambda: second.state == "ended", 20)
+            assert second.end_reason == "recorder_failed" and not first.ended.is_set()
+        finally:
+            release.set()
+        await asyncio.wait_for(env.on_relay_loop(first.ended.wait), 20)
+        await d.close()
+        await d2.close()
+    run(go())
+
+
+LIMIT = 100 << 20  # recording_max_mb=100
+
+
+def thinning_env(env_factory):
+    return env_factory(settings={"recording_max_mb": 100, "quick_recording_max_mb": 100, "stream_start_s": 60.0})
+
+
+async def plan(env, s, *, written, frame, wall=None):
+    """One decision, on the relay's loop; returns the interval set on the recorder so far."""
+    async def step():
+        s.recorder.bytes_written, s.recorder.frame_bytes = written, frame
+        s.plan_recording(time.time() if wall is None else wall)
+        return s.recorder.interval
+    return await env.on_relay_loop(step)
+
+
+def test_the_interval_grows_after_half_of_the_limit_with_one_journal_line_first(env_factory):
+    env = thinning_env(env_factory)
+
+    async def go():
+        d, _pc, s, rec = await open_pc(env)
+        assert s.recording_max_bytes == LIMIT and not s.recording_thinned
+        journaled: list[bool] = []
+        set_interval = rec.set_interval
+
+        def noted(seconds):
+            journaled.append(bool(lines_of(env, s.id, "RECORDING_THINNED")))
+            set_interval(seconds)
+        rec.set_interval = noted
+        # the watchdog decides by itself; frames this large would ask for much more than the ceiling
+        rec.frame_bytes = 1_000_000
+        rec.bytes_written = LIMIT * 3 // 4
+        await d.wait_for(lambda: rec.interval is not None, 20)
+        assert rec.interval == 10.0 and journaled[0] is True and s.recording_thinned
+        line = lines_of(env, s.id, "RECORDING_THINNED")
+        assert len(line) == 1 and re.fullmatch(rf"bytes={LIMIT * 3 // 4} limit={LIMIT} interval_s=10\.0", line[0]), line
+        # back towards the usual interval: applied, no further line
+        assert await plan(env, s, written=LIMIT * 3 // 4, frame=1) == env.settings.recorder_interval_s
+        assert len(lines_of(env, s.id, "RECORDING_THINNED")) == 1 and s.state == "active"
+        await d.close()
+    run(go())
+
+
+def test_the_interval_spreads_the_bytes_left_over_the_time_left(env_factory):
+    env = thinning_env(env_factory)
+
+    async def go():
+        d, _pc, s, _rec = await open_pc(env)
+        written = LIMIT * 3 // 4
+        frame = int(3.0 * (LIMIT - written) / env.settings.max_session_s)  # about 3 s between frames
+        got = await plan(env, s, written=written, frame=frame)
+        assert 2.5 < got <= 3.01
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("written,frame,late", [
+    (LIMIT // 2 - 1, 1_000_000, False),   # below half
+    (LIMIT * 3 // 4, 0, False),           # no frame size yet
+    (LIMIT * 3 // 4, 10, False),          # the usual interval already fits
+    (LIMIT * 3 // 4, 1_000_000, True),    # no session time left
+])
+def test_the_interval_is_left_alone(env_factory, written, frame, late):
+    env = thinning_env(env_factory)
+
+    async def go():
+        d, _pc, s, _rec = await open_pc(env)
+        wall = s.expires_at + 1 if late else None
+        if late:
+            async def step():
+                s.recorder.bytes_written, s.recorder.frame_bytes = written, frame
+                s.plan_recording(wall)
+                got = s.recorder.interval
+                s.recorder.bytes_written = s.recorder.frame_bytes = 0  # before the watchdog sees them with the real clock
+                return got
+            assert await env.on_relay_loop(step) is None
+        else:
+            assert await plan(env, s, written=written, frame=frame) is None
+        assert not s.recording_thinned and not lines_of(env, s.id, "RECORDING_THINNED")
+        await d.close()
+    run(go())
+
+
+def test_thinning_that_cannot_be_journaled_ends_the_session(env_factory, monkeypatch):
+    env = thinning_env(env_factory)
+
+    async def go():
+        d, _pc, s, rec = await open_pc(env)
+        from it_support.journal import JournalError
+        real = env.relay.journal.append
+
+        def flaky(pc_name, pc, sess, op, event, detail=""):
+            if event == "RECORDING_THINNED":
+                raise JournalError("journal not writable (OSError)")
+            return real(pc_name, pc, sess, op, event, detail)
+        monkeypatch.setattr(env.relay.journal, "append", flaky)
+        rec.frame_bytes = 1_000_000
+        rec.bytes_written = LIMIT * 3 // 4
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 20)
+        assert s.end_reason == "journal_failed" and rec.interval is None and not s.recording_thinned
+        await d.close()
+    run(go())
+
+
+# ---------------------------------------------------------------- recorder limits: what the recorder is given
+
+BIG_MONITOR = [{"i": 0, "x": 0, "y": 0, "w": 640, "h": 360, "primary": True}, {"i": 1, "x": 640, "y": 0, "w": 6000, "h": 4001, "primary": False}]
+
+
+def test_a_quick_pc_has_the_lower_limits(qenv):
+    async def go():
+        d, pc_id, _link = await launch(qenv, dkw={"monitors": BIG_MONITOR, "quick": True})
+        q = await live_session(qenv, pc_id)
+        assert q.max_pixels == 24_000_000 and q.recording_max_bytes == 4096 << 20
+        assert q.monitor_refusal(1) == "screen_too_large" and q.monitor_refusal(0) is None
+        d2, _pc2, s, _rec = await open_pc(qenv, monitors=BIG_MONITOR)
+        assert s.max_pixels == 40_000_000 and s.recording_max_bytes == 16384 << 20
+        assert s.monitor_refusal(1) is None
+        await d.close()
+        await d2.close()
+    run(go())
+
+
+def stand_in_ffmpeg(tmp_path) -> str:
+    """Copies the pictures into the output file (ffmpeg's last argument)."""
+    p = tmp_path / "ffmpeg-stand-in"
+    p.write_text('#!/bin/sh\nfor a; do out=$a; done\nexec cat > "$out"\n')
+    p.chmod(0o755)
+    return str(p)
+
+
+def test_the_recorder_gets_the_limits_of_its_session(env_factory, tmp_path, monkeypatch):
+    from it_support import sessions
+    seen: list[dict] = []
+
+    class Noted(sessions.Recorder):
+        def __init__(self, path, **kw):
+            seen.append(kw)
+            super().__init__(path, **kw)
+
+    monkeypatch.setattr(sessions, "Recorder", Noted)
+    env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "min_free_mb": 3,
+                                                     "recording_max_mb": 200, "recorder_max_mpixels": 100})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "limits"})
+        assert not r["isError"], r["text"]
+        kw = seen[0]
+        budget = env.relay.sessions.canvas_budget
+        assert kw["pc"] == pc_id and kw["budget"] is budget
+        assert (kw["max_pixels"], kw["max_bytes"], kw["reserve_free_mb"]) == (40_000_000, 200 << 20, 30)
+        await d.wait_for(lambda: budget.used(pc_id) == 640 * 360, 20)
+        assert budget.fits("another", 0, 80_000_000) and not budget.fits(pc_id, 0, 80_000_000)
+        assert not (await env.tool("support_session_close", {"session_id": r["data"]["session_id"]}))["isError"]
+        assert budget.used() == 0
+        await d.close()
+    run(go())
+
+
+def test_a_session_that_does_not_fit_the_relay_ends_and_the_other_goes_on(env_factory, tmp_path):
+    env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "recorder_max_mpixels": 1})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        a = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "fits"}))["data"]["session_id"]
+        budget = env.relay.sessions.canvas_budget
+        await d.wait_for(lambda: budget.used() == 640 * 360, 20)
+        d2, pc2 = await new_daemon(env, monitors=[{"i": 0, "x": 0, "y": 0, "w": 1000, "h": 800, "primary": True}])
+        d2.SCREEN = (1000, 800)  # 0.8 Mpixel: more than what is left of 1
+        await d2.connect()
+        r = await env.tool("support_session_open", {"pc": pc2, "purpose": "does not fit"})
+        assert not r["isError"], r["text"]
+        s = env.relay.sessions.get(r["data"]["session_id"])
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 30)
+        assert s.end_reason == "relay_busy"
+        assert env.relay.sessions.get(a).state == "active" and budget.used() == 640 * 360
+        await d.close()
+        await d2.close()
+    run(go())
+
+
+@pytest.mark.parametrize("screen,quick_pc", [((8000, 5001), False), ((6000, 4001), True)])
+def test_a_screen_over_the_cap_ends_the_session(env_factory, tmp_path, screen, quick_pc):
+    env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "stream_start_s": 60.0, "idle_s": 1200.0})
+    monitors = [{"i": 0, "x": 0, "y": 0, "w": screen[0], "h": screen[1], "primary": True}]
+
+    async def go():
+        dkw = {"monitors": monitors}
+        if quick_pc:
+            publish(env)
+            add_notify_route(env)
+            data = await issue(env)
+            sk = new_key()
+            r = await enroll_quick(env, quick_ticket_of(data["download_url"]), pubkey=pub_b64(sk))
+            assert r.status_code == 200, r.text
+            pc_id = r.json()["pc_id"]
+            d = FakeDaemon(f"{env.ws_base}/tunnel", pc_id, sk, PROJECT_NUM, hostname="WIN-CLIENT", quick=True, **dkw)
+        else:
+            d, pc_id = await new_daemon(env, **dkw)
+        d.SCREEN, d.stream_allowed = screen, False
+        await d.connect()
+        if quick_pc:
+            s = await live_session(env, pc_id)
+        else:
+            r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "large screen"})
+            assert not r["isError"], r["text"]
+            s = env.relay.sessions.get(r["data"]["session_id"])
+        await d.send_tile(seq=1)  # a small tile of a large screen
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 30)
+        assert s.end_reason == "screen_too_large"
+        assert env.relay.sessions.canvas_budget.used() == 0
+        await d.close()
+    run(go())
+
+
+def test_the_recording_limit_ends_the_session(env_factory, tmp_path):
+    env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "recording_max_mb": 0,
+                                                     "recorder_interval_s": 0.05})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "limit"})
+        assert not r["isError"], r["text"]
+        s = env.relay.sessions.get(r["data"]["session_id"])
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 30)
+        assert s.end_reason == "recording_limit" and s.recorder_code == "recording_limit"
         await d.close()
     run(go())

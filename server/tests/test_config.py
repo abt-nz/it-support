@@ -131,6 +131,46 @@ def test_open_wait_validated_for_file_values_too(tmp_path):
         Settings.from_env({"IT_SUPPORT_CONFIG": str(f)})
 
 
+def test_recording_limit_defaults():
+    for s in (Settings(), Settings.from_env({})):
+        assert (s.recorder_max_mpixels, s.recording_max_mb, s.quick_recording_max_mb) == (512, 16384, 4096)
+
+
+@pytest.mark.parametrize("name,low,ok", [("RECORDER_MAX_MPIXELS", "79", "80"), ("RECORDING_MAX_MB", "99", "100"), ("QUICK_RECORDING_MAX_MB", "99", "100")])
+def test_recording_limits_have_a_floor(name, low, ok):
+    with pytest.raises(ValueError, match=f"IT_SUPPORT_{name}"):
+        Settings.from_env({f"IT_SUPPORT_{name}": low})
+    assert getattr(Settings.from_env({f"IT_SUPPORT_{name}": ok}), name.lower()) == int(ok)
+
+
+def test_the_relay_limit_is_at_least_the_limit_of_one_pc():
+    pytest.importorskip("PIL")
+    from it_support import recorder
+
+    assert recorder.PC_MAX_PIXELS == 80 * recorder.MPIXEL >= 2 * recorder.MONITOR_MAX_PIXELS
+    with pytest.raises(ValueError, match="recorder_max_mpixels"):
+        Settings.from_env({"IT_SUPPORT_RECORDER_MAX_MPIXELS": str(recorder.PC_MAX_PIXELS // recorder.MPIXEL - 1)})
+
+
+def test_the_quick_recording_limit_is_at_most_the_normal_one(tmp_path):
+    with pytest.raises(ValueError, match="quick_recording_max_mb"):
+        Settings.from_env({"IT_SUPPORT_RECORDING_MAX_MB": "1000", "IT_SUPPORT_QUICK_RECORDING_MAX_MB": "1001"})
+    f = tmp_path / "c.toml"
+    f.write_text("quick_recording_max_mb = 20000\n")  # over the default of the normal one
+    with pytest.raises(ValueError, match="quick_recording_max_mb"):
+        Settings.from_env({"IT_SUPPORT_CONFIG": str(f)})
+    s = Settings.from_env({"IT_SUPPORT_RECORDING_MAX_MB": "1000", "IT_SUPPORT_QUICK_RECORDING_MAX_MB": "1000"})
+    assert (s.recording_max_mb, s.quick_recording_max_mb) == (1000, 1000)
+
+
+def test_an_unset_quick_recording_limit_follows_a_lowered_normal_one(tmp_path):
+    assert Settings.from_env({"IT_SUPPORT_RECORDING_MAX_MB": "1000"}).quick_recording_max_mb == 1000
+    assert Settings.from_env({"IT_SUPPORT_RECORDING_MAX_MB": "20000"}).quick_recording_max_mb == 4096
+    f = tmp_path / "c.toml"
+    f.write_text("recording_max_mb = 500\n")
+    assert Settings.from_env({"IT_SUPPORT_CONFIG": str(f)}).quick_recording_max_mb == 500
+
+
 def _req(peer: str | None, xff: list[str] | None = None) -> Request:
     headers = [(b"x-forwarded-for", v.encode()) for v in (xff or [])]
     return Request({"type": "http", "headers": headers, "client": (peer, 1) if peer else None})

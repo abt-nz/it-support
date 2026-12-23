@@ -247,6 +247,44 @@ def test_monitor_switch_follows_click(env):
     run(go())
 
 
+HUGE_SECOND = [{"i": 0, "x": 0, "y": 0, "w": 640, "h": 360, "primary": True}, {"i": 1, "x": 640, "y": 0, "w": 10000, "h": 5000, "primary": False}]
+
+
+@pytest.mark.parametrize("why,monitors", [
+    ("screen_too_large", HUGE_SECOND),
+    ("relay_busy", [HUGE_SECOND[0], {"i": 1, "x": 640, "y": 0, "w": 800, "h": 600, "primary": False}]),
+])
+def test_a_monitor_that_cannot_be_recorded_is_refused_and_the_session_goes_on(env, why, monitors):
+    async def go():
+        d, pc_id, sid = await session(env, monitors=monitors)
+        s = env.relay.sessions.get(sid)
+        s.recorder.fits_result = why != "relay_busy"
+        r = await env.tool("support_click", {"session_id": sid, "monitor": 1, "x": 7, "y": 7})
+        assert r["isError"] and why in r["text"] and "monitor 1" in r["text"], r["text"]
+        assert "AI_CLICK" not in env.journal()
+        assert s.state == "active" and s.monitor == 0 and s.recorder.monitor == 0
+        r = await env.tool("support_click", {"session_id": sid, "x": 3, "y": 4})
+        assert not r["isError"], r["text"]
+        await d.wait_for(lambda: len(d.inputs) >= 3, 20)
+        assert d.inputs[0] == {"k": "move", "x": 3, "y": 4} and len(d.inputs) == 3  # nothing of the refused call came before
+        assert all(c["monitor"] == 0 for c in d.screen_configs)
+        await d.close()
+    run(go())
+
+
+def test_screenshot_and_find_text_use_the_pixel_cap_of_the_session(env, monkeypatch):
+    _mock_ocr(monkeypatch, _tsv())
+
+    async def go():
+        d, pc_id, sid = await session(env)
+        env.relay.sessions.get(sid).max_pixels = 1000
+        for tool, args in (("support_screenshot", {}), ("support_find_text", {"query": "save"})):
+            r = await env.tool(tool, {"session_id": sid, **args})
+            assert r["isError"] and "over the limit" in r["text"], (tool, r["text"])
+        await d.close()
+    run(go())
+
+
 # ------------------------------------------------------------------ files and clipboard
 
 def test_file_list_is_untrusted_wrapped(env):

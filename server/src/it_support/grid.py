@@ -8,6 +8,8 @@ import math
 import re
 import string
 
+from .recorder import MONITOR_MAX_PIXELS, MPIXEL
+
 CELL_RE = re.compile(r"^([A-Za-z]{1,2})(\d{1,3})$")
 
 
@@ -36,16 +38,20 @@ MAX_DIM = 16384  # no real screen is wider; bounds what Pillow may allocate for 
 
 
 def crop_and_overlay(png: bytes, region: dict | None, overlay: str,
-                     limit: tuple[int, int] | None = None) -> tuple[bytes, int, int, dict | None, tuple[int, int]]:
+                     limit: tuple[int, int] | None = None,
+                     max_pixels: int = MONITOR_MAX_PIXELS) -> tuple[bytes, int, int, dict | None, tuple[int, int]]:
     """Returns (png, width, height, grid|None, origin). ``region`` crops first; the grid belongs to the returned image.
 
     CPU/memory heavy and fed by untrusted PC data: callers run it off the event loop (asyncio.to_thread). The PNG header is
-    checked against MAX_DIM and ``limit`` (the monitor size from the daemon's hello) before any pixel is decoded."""
+    checked against MAX_DIM, ``limit`` (the monitor size from the daemon's hello) and ``max_pixels`` before any pixel is decoded.
+    Only PNG is opened."""
     from PIL import Image, ImageDraw
 
-    img = Image.open(io.BytesIO(png))  # lazy: only the header is read here
+    img = Image.open(io.BytesIO(png), formats=("PNG",))  # lazy: only the header is read here
     if img.width > MAX_DIM or img.height > MAX_DIM or (limit and (img.width > limit[0] or img.height > limit[1])):
         raise ValueError(f"the PC sent a {img.width}x{img.height} screenshot, larger than its monitor")
+    if img.width * img.height > max_pixels:
+        raise ValueError(f"the PC sent a {img.width}x{img.height} screenshot, over the limit of {max_pixels // MPIXEL} megapixels")
     img = img.convert("RGB")
     origin = (0, 0)
     if region:

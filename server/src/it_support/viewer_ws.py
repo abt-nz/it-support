@@ -438,6 +438,10 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
             mon = m.get("monitor", s.monitor)
             if isinstance(mon, bool) or not isinstance(mon, int) or s.monitor_info(mon) is None:
                 raise ops.OpError("unknown monitor")
+            why = s.monitor_refusal(mon)
+            if why:  # nothing changes and nothing goes to the PC
+                _err(v, why, ref="screen_config", monitor=s.monitor)
+                return
             q = m.get("quality", s.quality)
             s.quality = min(100, max(10, int(q))) if isinstance(q, (int, float)) and not isinstance(q, bool) else s.quality
             s.set_monitor(mon)

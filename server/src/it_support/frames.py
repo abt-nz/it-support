@@ -67,6 +67,11 @@ def kind(raw: bytes) -> int:
     return raw[0] if raw else -1
 
 
+def is_jpeg(data: bytes) -> bool:
+    """A tile payload must be a JPEG: the same prefix test as Pillow's JPEG plugin."""
+    return data[:3] == b"\xff\xd8\xff"
+
+
 def encode_tile(t: Tile) -> bytes:
     return struct.pack(TILE_FMT, T_SCREEN_TILE, t.flags, t.monitor, t.stream, t.seq, t.x, t.y, t.w, t.h, t.screen_w, t.screen_h) + t.jpeg
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import hashlib
 import json
 import secrets
@@ -107,6 +108,8 @@ class Tunnel:
         self.streams: dict[int, Any] = {}
         self._stream_seq = 0
         self.hb_task: asyncio.Task | None = None
+        self.held_acks: collections.deque = collections.deque()  # screen_ack held back while a recorder is behind (sessions._ack)
+        self.ack_flusher: asyncio.Task | None = None
 
     @property
     def logon_screen(self) -> bool:

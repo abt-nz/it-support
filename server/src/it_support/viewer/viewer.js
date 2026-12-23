@@ -459,7 +459,12 @@
         relay_restart: 'the server was restarted',
         no_screen_stream: 'no screen image came from the PC',
         nobody_logged_in: 'nobody is signed in on the PC, so there is no one to allow the session',
+        screen_too_large: "the PC's screen is larger than the server can record",
+        relay_busy: 'the server has no room to record this screen now',
+        recording_limit: 'the recording reached its size limit',
+        recorder_failed: 'the server could not go on recording',
       },
+      monitorRefused: (why) => 'The screen was not switched: ' + why,
       noConnect: 'Cannot connect to the server.',
       rateLimited: 'Too many connection attempts. Wait a minute.',
       journalFailed: 'The server could not write the session journal, so the connection was refused. Ask the agent for a new link.',
@@ -578,7 +583,12 @@
         relay_restart: 'сервер перезапущен',
         no_screen_stream: 'с ПК не пришло изображение экрана',
         nobody_logged_in: 'на ПК никто не вошёл в систему, подтвердить сеанс некому',
+        screen_too_large: 'экран ПК больше, чем сервер может записать',
+        relay_busy: 'на сервере сейчас не хватает места для записи этого экрана',
+        recording_limit: 'запись сеанса достигла предельного размера',
+        recorder_failed: 'сервер не смог продолжить запись',
       },
+      monitorRefused: (why) => 'Экран не переключён: ' + why,
       noConnect: 'Не удаётся подключиться к серверу.',
       rateLimited: 'Слишком много попыток подключения. Подождите минуту.',
       journalFailed: 'Сервер не смог записать журнал сеанса, подключение отклонено. Запросите новую ссылку у агента.',
@@ -1112,6 +1122,14 @@
         if (reason.startsWith('journal_failed')) return fail(() => T.journalFailed)
         if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => T.badTicket)
         return fail(() => T.rejected(reason))
+      }
+      if (m.ref === 'screen_config' && Number.isInteger(m.monitor)) {
+        // the switch was refused: back to the streamed monitor, or onBinary would drop every one of its tiles
+        expectedMonitor = monitor = m.monitor
+        el.monitor.value = String(m.monitor)
+        sendScreenConfig() // its tiles were dropped meanwhile: naming the current monitor brings a whole picture again
+        addTransfer(T.monitorRefused(reasonText(reason)), 'error')
+        return
       }
       const line = (t) => (reason === 'sas_failed' ? t.sasFailed(m.detail) : t.errorLine(reason))
       const key = line(TEXTS.en) // the same in every UI language

@@ -58,6 +58,13 @@ class FakeRecorder:
         self.tiles = []
         self.monitor = 0
         self.stopped = False
+        # what the session manager reads or sets besides the above; a test changes them directly
+        self.backlog_bytes = 0
+        self.bytes_written = 0
+        self.frame_bytes = 0
+        self.interval: float | None = None
+        self.fits_result = True
+        self.stop_signalled = False
         FakeRecorder.instances.append(self)
 
     def start(self, monitor: int = 0) -> None:
@@ -76,6 +83,18 @@ class FakeRecorder:
 
     def pending(self) -> int:
         return 0
+
+    def backlog(self) -> int:
+        return self.backlog_bytes
+
+    def fits(self, w: int, h: int) -> bool:
+        return self.fits_result
+
+    def set_interval(self, seconds: float) -> None:
+        self.interval = seconds
+
+    def signal_stop(self) -> None:
+        self.stop_signalled = True
 
     def snapshot(self):
         if not self.tiles:

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import grid as gridmod
+from .recorder import MONITOR_MAX_PIXELS
 
 LANG_RE = re.compile(r"^[a-z_]{3,}(\+[a-z_]{3,})*$")
 UPSCALE = 2
@@ -91,11 +92,12 @@ def check_lang(lang: str) -> str:
 
 # ---------------------------------------------------------------- image
 
-def prepare(png: bytes, region: dict | None, limit: tuple[int, int] | None = None, *, invert: bool = False) -> Prepared:
+def prepare(png: bytes, region: dict | None, limit: tuple[int, int] | None = None, *, invert: bool = False,
+            max_pixels: int = MONITOR_MAX_PIXELS) -> Prepared:
     """Crop to ``region`` (gridmod.crop_and_overlay: header checks, region bounds -> ValueError), grayscale, LANCZOS x2."""
     from PIL import Image, ImageOps
 
-    cropped, w, h, _grid, origin = gridmod.crop_and_overlay(png, region, "none", limit)
+    cropped, w, h, _grid, origin = gridmod.crop_and_overlay(png, region, "none", limit, max_pixels=max_pixels)
     img = Image.open(io.BytesIO(cropped)).convert("L")
     scale = UPSCALE if w * h * UPSCALE * UPSCALE <= MAX_SCALED_PIXELS else 1
     if scale > 1:
@@ -268,11 +270,12 @@ def _view(m: Match, n: int, prep: Prepared) -> dict[str, Any]:
     return {"n": n, "text": m.text, "score": m.score, "conf": m.conf, **pts}
 
 
-def annotate(png: bytes, region: dict | None, limit: tuple[int, int] | None, matches: list[dict[str, Any]]) -> bytes:
+def annotate(png: bytes, region: dict | None, limit: tuple[int, int] | None, matches: list[dict[str, Any]], *,
+             max_pixels: int = MONITOR_MAX_PIXELS) -> bytes:
     """The (cropped) screenshot with a numbered rectangle on each match box and a dot on `click` and `left`."""
     from PIL import Image, ImageDraw
 
-    cropped, _w, _h, _g, origin = gridmod.crop_and_overlay(png, region, "none", limit)
+    cropped, _w, _h, _g, origin = gridmod.crop_and_overlay(png, region, "none", limit, max_pixels=max_pixels)
     img = Image.open(io.BytesIO(cropped)).convert("RGB")
     d = ImageDraw.Draw(img)
     for m in matches:
@@ -310,7 +313,8 @@ def _pass(prep: Prepared, query: str, lang: str, min_score: float, timeout: floa
 
 def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None,
               min_score: float = 0.8, max_matches: int = 5, timeout: float = TOTAL_TIMEOUT,
-              run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic) -> Found:
+              run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic,
+              max_pixels: int = MONITOR_MAX_PIXELS) -> Found:
     """Search ``query`` on the screenshot. ValueError for a bad region / query / image, FindTextError for Tesseract failures.
     ``timeout`` bounds the whole search (both Tesseract passes): each pass gets what is left of it. The inverted image is
     read only when the normal one yields no match; when it has less than MIN_PASS_SECONDS left or times out, the normal pass's (empty) result is returned with ``inverted_skipped`` set instead of an error."""
@@ -319,7 +323,7 @@ def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, 
         raise ValueError("the query has no letters or digits")
     run = run or run_tesseract  # looked up at call time
     deadline = clock() + timeout
-    prep = prepare(png, region, limit)
+    prep = prepare(png, region, limit, max_pixels=max_pixels)
     n_words, hits, cands = _pass(prep, query, lang, min_score, max(MIN_PASS_SECONDS, deadline - clock()), run)
     inverted = skipped = False
     if not hits:
@@ -327,7 +331,7 @@ def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, 
         if left < MIN_PASS_SECONDS:
             skipped = True
         else:
-            iprep = prepare(png, region, limit, invert=True)
+            iprep = prepare(png, region, limit, invert=True, max_pixels=max_pixels)
             try:
                 n2, hits2, cands2 = _pass(iprep, query, lang, min_score, max(MIN_PASS_SECONDS, deadline - clock()), run)
             except FindTextError as exc:

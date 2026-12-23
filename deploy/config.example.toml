@@ -158,6 +158,12 @@ min_free_mb = 200
 recorder_interval_s = 0.5
 # Seconds after which an unchanged screen is re-recorded as a keepalive frame.
 recorder_keepalive_s = 2.0
+# Megapixels (millions of pixels) of screens the relay records at once, all sessions together; a session that does not fit ends with relay_busy. 512 is about 2 GB of memory; plan twice that. At least 80.
+recorder_max_mpixels = 512
+# Largest recording of one session, in MB. After half of it fewer frames are kept (at least one per 10 s); at the limit the session ends with recording_limit.
+recording_max_mb = 16384
+# The same for a quick-support PC; at most recording_max_mb. Unset = 4096, or recording_max_mb when that is smaller.
+# quick_recording_max_mb = 4096
 # Seconds an operation on the PC (exec, file, clipboard) may take.
 op_timeout_s = 30.0
 # Largest file the relay transfers to or from a PC, in bytes.

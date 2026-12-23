@@ -13,7 +13,9 @@
 package winprobe
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"image"
 	"strings"
 	"time"
@@ -170,6 +172,67 @@ func Visible(ws []Window) int {
 		}
 	}
 	return n
+}
+
+// DesktopNames decides which desktops to walk, from what EnumDesktops gave: names, and err when the call failed. Listed
+// names are walked, after a failure too. Access denied with no names (the station of a LocalSystem service does not let it
+// list its desktops) falls back to current, the calling thread's desktop, or "Default" when that is unknown; any other
+// failure with no names stays an error.
+func DesktopNames(names []string, err error, denied bool, current string) ([]string, error) {
+	if err == nil || len(names) > 0 {
+		return names, nil
+	}
+	if !denied {
+		return nil, err
+	}
+	if current == "" {
+		current = "Default"
+	}
+	return []string{current}, nil
+}
+
+const styleVisible = 0x10000000 // WS_VISIBLE
+
+// TopLevelVisible says whether a top-level window counts as visible: IsWindowVisible (isVisible) says so, or, on a window
+// station other than WinSta0 whose desktop window is itself not visible (IsWindowVisible is then false for every window),
+// the window's own style has WS_VISIBLE.
+func TopLevelVisible(isVisible bool, station string, desktopVisible bool, style uint32) bool {
+	if isVisible {
+		return true
+	}
+	return !strings.EqualFold(station, "WinSta0") && !desktopVisible && style&styleVisible != 0
+}
+
+// bounded runs fn on a goroutine of its own and stops waiting when ctx ends: a Windows call that blocks cannot be
+// cancelled. An abandoned fn keeps its place in slot until it returns, so at most cap(slot) of them (each with its thread)
+// exist at any time, however often bounded is called; a later call waits for a place only as long as its own ctx. The
+// result travels through the channel only: fn must not write anything its caller reads.
+func bounded[T any](ctx context.Context, slot chan struct{}, fn func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	select {
+	case slot <- struct{}{}:
+	case <-ctx.Done():
+		return zero, fmt.Errorf("an earlier call has not returned: %w", ctx.Err())
+	}
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-slot }()
+		v, err := fn()
+		done <- result{v, err}
+	}()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 }
 
 // Blank reports an image with no visible content: every pixel one colour (a black frame from a window the system did not

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"slices"
 	"unsafe"
 )
 
@@ -34,7 +35,7 @@ func onCaptureWin(hwnd, token uintptr) uintptr {
 	}
 	var pid uint32
 	_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	if !w.want(int(pid)) || !visible(hwnd) {
+	if !w.want(int(pid)) || !topVisible(w, hwnd) {
 		return enumContinue
 	}
 	r := rectOf(hwnd)
@@ -47,8 +48,19 @@ func onCaptureWin(hwnd, token uintptr) uintptr {
 // Capture composes a picture of the visible top-level windows of pids, one per desktop of this window station that has any
 // (at most two). A desktop of a non-interactive window station is never rendered to a screen, so a BitBlt of it is black;
 // PrintWindow asks each window to paint itself into a bitmap instead (PW_RENDERFULLCONTENT first, then flags 0). A window
-// that paints nothing is left out; when no window gives a picture the error says so.
+// that paints nothing is left out; when no window gives a picture the error says so. That is the normal outcome in session 0
+// (Windows 11: PrintWindow succeeds there and paints nothing), so a caller must do without the picture.
+//
+// Capture returns when ctx ends, even while PrintWindow blocks on a window that stopped answering. The one capture in
+// flight is then left to finish on its own; until it does, later calls fail when their ctx ends (see bounded).
 func Capture(ctx context.Context, pids []int) ([]ShotImage, error) {
+	pids = slices.Clone(pids) // an abandoned capture must not read the caller's slice
+	return bounded(ctx, captureSlot, func() ([]ShotImage, error) { return capture(ctx, pids) })
+}
+
+var captureSlot = make(chan struct{}, 1)
+
+func capture(ctx context.Context, pids []int) ([]ShotImage, error) {
 	if len(pids) == 0 {
 		return nil, errors.New("no processes")
 	}
@@ -74,6 +86,7 @@ func Capture(ctx context.Context, pids []int) ([]ShotImage, error) {
 		token := register(w)
 		var img *image.RGBA
 		err := onDesktop(name, func() {
+			w.deskVisible = desktopWindowVisible()
 			_, _, _ = procEnumWindows.Call(enumCaptureCB, token)
 			if len(w.wins) > 0 {
 				img = compose(ctx, w.wins)
@@ -126,6 +139,9 @@ func compose(ctx context.Context, wins []capWin) *image.RGBA {
 			break
 		}
 		ww, wh := min(w.rect[2], MaxShotSide), min(w.rect[3], MaxShotSide)
+		if !answers(w.hwnd) { // PrintWindow has no timeout of its own
+			continue
+		}
 		pix := printWindow(memDC, w.hwnd, ww, wh)
 		if pix == nil {
 			continue

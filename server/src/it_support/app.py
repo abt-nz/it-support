@@ -47,7 +47,7 @@ from .clientip import client_ip, rate_key
 from .config import Settings
 from .dist import Dist
 from .jobs import JobManager
-from .journal import Journal, JournalError
+from .journal import Journal, JournalError, quote_value
 from .mcp_push import McpPush, McpSession, ResourceNotFound
 from .msi import MsiBuilder, MsiError
 from .notify import Notifier
@@ -949,7 +949,7 @@ def _enroll_quick(r: Relay, request: Request, body: dict[str, Any], ip: str) -> 
     pc = r.store.pc(pc_id)
     qid = quick_id(row["ticket_hash"])
     try:
-        r.journal.append(pc["name"], pc_id, "-", row["issuer_name"], "QUICK_ENROLL", f"issuer={row['issuer_id']} quick_id={qid} ip={ip} hostname={hostname}")
+        r.journal.append(pc["name"], pc_id, "-", row["issuer_name"], "QUICK_ENROLL", f"issuer={row['issuer_id']} quick_id={qid} ip={ip} hostname={quote_value(hostname)}")
     except JournalError:
         pass  # the session open re-checks the journal and fails closed
     r.audit("enroll_quick", pc_id=pc_id, quick_id=qid, hostname=hostname, ip=ip)

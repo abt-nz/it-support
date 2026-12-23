@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Values in journal lines.** A free-text value (a purpose, a path, a name, an error) that holds a space, `=`, `"` or `'` is
+  written in double quotes, with a `"` inside it doubled: `purpose="fix the printer"`. A value longer than 2048 characters is
+  cut. A failed file transfer of the viewer reads `result=error error=...`, and `region=` holds four integers (`x,y,w,h`).
+  An `exit_code` or `duration_ms` that is not an integer is null in the answer of `support_exec` and `None` in the journal.
+  Lines already on disk are not rewritten. A program that parses these lines must read the quotes.
 - **Journal lines.** Non-printable characters are written as visible codes (such as `\u2028`), also when older lines are read
   or exported. The start line of an `AI_EXEC` holds the whole command, with `command_length` and `command_sha256` before it.
 - **Limits on background jobs.** The relay fetches a stall report of a job at most every 30 seconds and keeps the pictures of

@@ -6,14 +6,19 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 
 import pytest
 
-from conftest import new_daemon, run
+from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from it_support import frames
 from it_support import journal as journalmod
-from it_support.journal import MAX_DETAIL, Journal, escape_text
+from it_support.journal import MAX_DETAIL, MAX_VALUE, Journal, escape_text, quote_value
 from test_jobs import ai_session, job_of, start, until
-from test_requests import msg, rdaemon
+from test_quick import enroll_quick, issue, journal_has, launch, live_session, qenv, ticket_of as quick_ticket  # noqa: F401 (qenv: a fixture)
+from test_requests import SID, msg, ok, rdaemon
+from test_tools import _mock_ocr, _tsv, _uia_out, _w, session as tool_session, tmp_slot
+from test_viewer import attach, open_session, ticket_of
 
 PC_NAME, PC_ID = "WIN-TEST", "pc_0123456789abcdef"
 
@@ -285,5 +290,358 @@ def test_output_incomplete_is_written_before_stdout_head(env):
         (line,) = ends()
         detail = fields(line)[4]
         assert detail.index(" stderr_sha256=") < detail.index(" output_incomplete=") < detail.index(" stdout_head=")
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ quote_value
+
+@pytest.mark.parametrize("value, shown", [
+    ("plain", "plain"), ("", ""), (None, "None"), (7, "7"), ("C:\\dir\\", "C:\\dir\\"), ("a\nb", "a\nb"), ("a\u2028b", "a\u2028b"),
+    ("a\xa0b\tc", "a\xa0b\tc"), ("two words", '"two words"'), ("a=b", '"a=b"'), ('say"so', '"say""so"'), ("it's", '"it\'s"'),
+    ('"start', '"""start"'), ('"', '""""'), ("C:\\my dir\\", '"C:\\my dir\\"'), ('a\\"b', '"a\\""b"'),
+], ids=ascii)
+def test_quote_value(value, shown):
+    assert quote_value(value) == shown
+
+
+def test_quote_value_cuts_the_source_text_and_then_quotes():
+    assert MAX_VALUE == 2048
+    assert quote_value("a" * 2048) == "a" * 2048
+    assert quote_value("a" * 2049) == '"' + "a" * 2048 + '…[+1 chars]"'  # the mark holds a space
+    assert quote_value('"' * 3000) == '"' + '""' * 2048 + '…[+952 chars]"'
+    assert quote_value("abcdef", limit=4) == '"abcd…[+2 chars]"'
+    assert quote_value("abcd efgh", limit=4) == '"abcd…[+5 chars]"'
+    assert quote_value("abcd", limit=4) == "abcd"
+
+
+@pytest.mark.parametrize("value, shown", [
+    ("a\nb c", '"a\\nb c"'), ("a\u2028b c", '"a\\u2028b c"'), ("a\nb", "a\\nb"), ("a\u2028=", '"a\\u2028="'),
+], ids=ascii)
+def test_a_quoted_value_through_append_is_one_line_with_codes(tmp_path, value, shown):
+    j = Journal(tmp_path)
+    j.append(PC_NAME, PC_ID, "s", "o", "EV", f"v={quote_value(value)} next=1")
+    (line,) = raw_lines(j.abs_path(PC_NAME, PC_ID))
+    assert fields(line)[4] == f"v={shown} next=1"
+
+
+# ------------------------------------------------------------------ values in the lines of each event
+
+def details(env, event):
+    return [fields(ln)[4] for ln in env_lines(env, event)]
+
+
+async def written(env, event, count=1):
+    """The details of an event's lines, once there are `count` of them."""
+    await until(lambda: len(details(env, event)) >= count)
+    out = details(env, event)
+    assert len(out) == count, out
+    return out
+
+
+@pytest.mark.parametrize("error, shown", [
+    ('no exit_code=0 "x"', '"no exit_code=0 ""x"""'), ("no_user", "no_user"), ("e" * 3000, '"' + "e" * 2048 + '…[+952 chars]"'),
+], ids=["quoted", "bare", "cut"])
+def test_exec_end_error(env, error, shown):
+    async def go():
+        d, _, sid = await ai_session(env)
+        d.exec_result = {"ok": False, "error": error}
+        r = await env.tool("support_exec", {"session_id": sid, "command": "whoami"})
+        assert r["isError"]
+        assert (await written(env, "AI_EXEC", 2))[1] == f"phase=end error={shown}"
+        await d.close()
+    run(go())
+
+
+def test_background_exec_end_error(env):
+    async def go():
+        d, _, sid = await ai_session(env)
+
+        async def refuse(m):
+            await d._res(m, ok=False, error="no room: state=exited")
+        d._job_start = refuse
+        r = await env.tool("support_exec", {"session_id": sid, "command": "whoami", "background": True})
+        assert r["isError"]
+        end = (await written(env, "AI_EXEC", 2))[1]
+        assert re.fullmatch(r'phase=end job_id=\S+ error="no room: state=exited"', end), end
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("exit_code, duration_ms, shown_exit, shown_duration", [
+    (1.5, "7 truncated=True", None, None), ("0 a=b", 7.5, None, None), (True, False, None, None), (None, None, None, None), (3, 12, 3, 12),
+], ids=["float_string", "string_float", "bool", "null", "integers"])
+def test_exec_integers_of_another_type_are_null(env, exit_code, duration_ms, shown_exit, shown_duration):
+    async def go():
+        d, _, sid = await ai_session(env)
+        d.exec_result = {"exit_code": exit_code, "stdout": "", "stderr": "", "truncated": False, "duration_ms": duration_ms}
+        r = await env.tool("support_exec", {"session_id": sid, "command": "whoami"})
+        assert not r["isError"], r["text"]
+        for key, want in (("exit_code", shown_exit), ("duration_ms", shown_duration)):
+            assert r["data"][key] == want and type(r["data"][key]) is type(want), key
+        end = (await written(env, "AI_EXEC", 2))[1]
+        assert end.startswith(f"phase=end exit_code={shown_exit} duration_ms={shown_duration} truncated=False stdout_sha256="), end
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("exit_code", [1.5, "1 a=b", True, None], ids=["float", "string", "bool", "null"])
+def test_ui_failure_with_an_exit_code_of_another_type(env, exit_code):
+    async def go():
+        d, _, sid = await tool_session(env)
+        d.exec_result = {"exit_code": exit_code, "stdout": "", "stderr": "", "truncated": False, "duration_ms": 5}
+        r = await env.tool("support_ui_find", {"session_id": sid})
+        assert r["isError"] and "uia_failed" in r["text"] and "exit_code=None" in r["text"], r["text"]
+        assert (await written(env, "AI_UI", 2))[1] == "phase=end op=find error=uia_failed exit_code=None"
+        await d.close()
+    run(go())
+
+
+def test_ui_end_error_of_the_exec(env):
+    async def go():
+        d, _, sid = await tool_session(env)
+        d.exec_result = {"ok": False, "error": "no ok=True"}
+        r = await env.tool("support_ui_find", {"session_id": sid})
+        assert r["isError"]
+        assert (await written(env, "AI_UI", 2))[1] == 'phase=end op=find error="no ok=True"'
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("error, dpi, shown", [
+    ("a b=c", 'x "y"', 'error="a b=c" dpi="x ""y"""'), ("", "unaware", "error= dpi=unaware"),
+], ids=["quoted", "bare"])
+def test_ui_end_error_and_dpi_of_the_script(env, error, dpi, shown):
+    async def go():
+        d, _, sid = await tool_session(env)
+        d.exec_result = _uia_out({"ok": True, "windows": [], "error": error, "dpi": dpi})
+        r = await env.tool("support_ui_find", {"session_id": sid})
+        assert not r["isError"], r["text"]
+        assert (await written(env, "AI_UI", 2))[1] == f"phase=end op=find ok=True {shown} exit_code=0"
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("path, shown", [("C:\\data", "C:\\data"), ("C:\\my dir=1\\", '"C:\\my dir=1\\"')], ids=["bare", "quoted"])
+def test_file_list_path(env, path, shown):
+    async def go():
+        d, _, sid = await tool_session(env)
+        r = await env.tool("support_file_list", {"session_id": sid, "path": path})
+        assert not r["isError"], r["text"]
+        assert details(env, "FILE_LIST") == [f"path={shown}"]
+        await d.close()
+    run(go())
+
+
+def answer_uploads_with(d, path):
+    """The PC names `path` as the file it wrote."""
+    original = d._res
+
+    async def res(req, ok=True, **extra):
+        if req["t"] == "file_put" and ok:
+            extra["path"] = path
+        await original(req, ok, **extra)
+    d._res = res
+
+
+def test_file_put_by_the_agent_paths_and_source(env):
+    async def go():
+        d, _, sid = await tool_session(env)
+        (tmp_slot(env) / "my file=1.bin").write_bytes(b"abc")
+        answer_uploads_with(d, "C:\\drop\\a b result=error")
+        args = {"session_id": sid, "file_path": f"storage/tmp/{OP_ALICE}/my file=1.bin", "dest_path": "C:\\drop\\my dest"}
+        r = await env.tool("support_file_push", args)
+        assert not r["isError"], r["text"]
+        sha = hashlib.sha256(b"abc").hexdigest()
+        assert details(env, "FILE_PUT") == [f'path="C:\\drop\\my dest" size=3 sha256={sha} via=agent source="my file=1.bin"',
+                                            'path="C:\\drop\\a b result=error" result=ok']
+        d.files["C:\\drop\\taken now"] = b"x"
+        r = await env.tool("support_file_push", {**args, "dest_path": "C:\\drop\\taken now"})
+        assert r["isError"]
+        assert details(env, "FILE_PUT")[2:] == [f'path="C:\\drop\\taken now" size=3 sha256={sha} via=agent source="my file=1.bin"']
+        await d.close()
+    run(go())
+
+
+def test_file_get_by_the_agent_path(env):
+    async def go():
+        d, _, sid = await tool_session(env)
+        d.files["C:\\my dir\\a=b.txt"] = b"abc"
+        r = await env.tool("support_file_pull", {"session_id": sid, "path": "C:\\my dir\\a=b.txt"})
+        assert not r["isError"], r["text"]
+        r = await env.tool("support_file_pull", {"session_id": sid, "path": "C:\\no such"})
+        assert r["isError"]
+        assert details(env, "FILE_GET") == ['path="C:\\my dir\\a=b.txt" via=agent',
+                                            f'path="C:\\my dir\\a=b.txt" size=3 sha256={hashlib.sha256(b"abc").hexdigest()} result=ok',
+                                            'path="C:\\no such" via=agent']
+        await d.close()
+    run(go())
+
+
+async def upload(d, v, dest_dir):
+    """One viewer upload of b"abc" to `dest_dir`, until the relay reports it done."""
+    tid = str(uuid.uuid4())
+    await v.send({"t": "file_put", "transfer_id": tid, "name": "a.bin", "size": 3, "sha256": hashlib.sha256(b"abc").hexdigest(),
+                  "dest_dir": dest_dir})
+    await d.wait_for(lambda: tid in d.uploads)
+    await v.ws.send(frames.encode_chunk(tid, 0, b"abc", True))
+    await v.wait(lambda: any(m.get("transfer_id") == tid for m in v.of("file_done")))
+
+
+def test_file_put_by_the_viewer_paths_and_error(env):
+    async def go():
+        d, _, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        answer_uploads_with(d, "D:\\pc dir\\a.bin")
+        await upload(d, v, "D:\\my dir=1")
+        sha = hashlib.sha256(b"abc").hexdigest()
+        start_line = f'path="D:\\my dir=1\\a.bin" size=3 sha256={sha} via=viewer'
+        assert await written(env, "FILE_PUT", 2) == [start_line, 'path="D:\\pc dir\\a.bin" result=ok']
+        d.files["D:\\my dir=1\\a.bin"] = b"old"
+        await upload(d, v, "D:\\my dir=1")
+        assert (await written(env, "FILE_PUT", 4))[2:] == [start_line, 'path="D:\\my dir=1\\a.bin" result=error error="exists: file exists"']
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_file_get_by_the_viewer_path_and_error(env):
+    async def go():
+        d, _, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        d.files["C:\\my logs\\a=b.txt"] = b"abc"
+        await v.send({"t": "file_get", "path": "C:\\my logs\\a=b.txt"})
+        await v.wait(lambda: v.of("file_ready"))
+        assert await written(env, "FILE_GET", 2) == [
+            'path="C:\\my logs\\a=b.txt" via=viewer',
+            f'path="C:\\my logs\\a=b.txt" size=3 sha256={hashlib.sha256(b"abc").hexdigest()} result=ok']
+        await v.send({"t": "file_get", "path": "C:\\no such"})
+        await v.wait(lambda: any(m.get("ref") == "file_get" for m in v.of("error")))
+        assert (await written(env, "FILE_GET", 4))[2:] == [
+            'path="C:\\no such" via=viewer', 'path="C:\\no such" result=error error="not_found: no such file"']
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("purpose, shown", [("printer", "printer"), ("fix mode=no_prompt 'now'", '"fix mode=no_prompt \'now\'"')],
+                         ids=["bare", "quoted"])
+def test_purpose_of_open_and_join(env, purpose, shown):
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        for user in (OP_ALICE, OP_BOB):
+            r = await env.tool("support_session_open", {"pc": pc_id, "purpose": purpose, "kind": "ai"}, user=user)
+            assert not r["isError"], r["text"]
+        assert details(env, "SESSION_OPEN") == [f"mode=ask kind=ai purpose={shown}"]
+        (join,) = details(env, "PARTICIPANT_JOIN")
+        assert re.fullmatch(f"pid=p_[0-9a-f]+ mode=ask kind=ai purpose={re.escape(shown)}", join), join
+        await d.close()
+    run(go())
+
+
+def test_consent_detail_of_a_refused_open(env):
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        d.start_error = {"error": "helper_failed", "detail": 'a "b" result=granted'}
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "try"})
+        assert r["isError"]
+        assert details(env, "CONSENT") == ['result=helper_failed detail="a ""b"" result=granted"']
+        await d.close()
+    run(go())
+
+
+def test_consent_detail_of_a_refused_join(env):
+    async def go():
+        d, pc_id, _ = await ai_session(env)
+        d.join_error = {"error": "helper_failed", "detail": "x pid=p_0"}
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "try", "kind": "ai"}, user=OP_BOB)
+        assert r["isError"]
+        refused = details(env, "CONSENT")[-1]
+        assert re.fullmatch(r'result=helper_failed pid=p_[0-9a-f]+ detail="x pid=p_0"', refused), refused
+        await d.close()
+    run(go())
+
+
+def test_sas_failed_detail(env):
+    async def go():
+        d, _, sid = await ai_session(env)
+
+        async def report():
+            session = env.relay.sessions.get(sid)
+            env.relay.sessions.on_daemon_error(session.tunnel, {"session_id": sid, "error": "sas_failed", "detail": 'said "no" a=1'})
+        await env.on_relay_loop(report)
+        assert details(env, "SAS_FAILED") == ['detail="said ""no"" a=1"']
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("by, shown", [("closed code=0", '"closed code=0"'), ("it's", '"it\'s"'), ("client_abort", "client_abort")],
+                         ids=["space", "apostrophe", "bare"])
+def test_session_end_and_job_end_reason(env, by, shown):
+    async def go():
+        d, _, sid = await ai_session(env)
+        d.job_script = {"hold": True}
+        jid = (await start(env, sid))["job_id"]
+        await d.end_session(by)
+        assert await written(env, "SESSION_END") == [f"by=daemon reason={shown}"]
+        assert await written(env, "JOB_END") == [f"job_id={jid} reason=session_ended session_end={shown} state=killed"]
+        await d.close()
+    run(go())
+
+
+def test_request_open_values_and_close_reason(env):
+    async def go():
+        d, _ = await rdaemon(env)
+        ack = await msg(d, "hello", login="EXAMPLE\\o p=1", full_name='Ann "A" B', company="Smith's")
+        assert ack["ok"] is True, ack
+        rid = ack["request_id"]
+        assert details(env, "REQUEST_OPEN") == [
+            f'request_id={rid} sid={SID} login="EXAMPLE\\o p=1" full_name="Ann ""A"" B" company="Smith\'s"']
+        await ok(env, "support_request_close", {"request_id": rid, "reason": "fixed by=idle"})
+        assert details(env, "REQUEST_CLOSE") == [f'request_id={rid} by=support reason="fixed by=idle"']
+        await d.close()
+    run(go())
+
+
+def test_quick_enroll_hostname(qenv):
+    async def go():
+        link = await issue(qenv)
+        r = await enroll_quick(qenv, quick_ticket(link["download_url"]), hostname='WIN "A" ip=1')
+        assert r.status_code == 200, r.text
+        (line,) = details(qenv, "QUICK_ENROLL")
+        assert line == f'issuer={OP_ALICE} quick_id={link["quick_id"]} ip=127.0.0.1 hostname="WIN ""A"" ip=1"'
+    run(go())
+
+
+def test_quick_launch_user_and_host_and_quick_end_reason(qenv):
+    async def go():
+        d, pc_id, _ = await launch(qenv, hostname="WIN CLIENT", dkw={"user": "Alice Smith"})
+        await live_session(qenv, pc_id)
+        assert details(qenv, "QUICK_LAUNCH") == ['elevated=False user="Alice Smith" host="WIN CLIENT"']
+        await d.end_session("closed by=relay")
+        await journal_has(qenv, pc_id, "QUICK_END")
+        assert details(qenv, "QUICK_END") == ['reason="closed by=relay"']
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool, args, event, tail", [
+    ("support_screenshot", {}, "SCREENSHOT", "overlay=grid"), ("support_find_text", {"query": "Save"}, "FIND_TEXT", "query='Save'"),
+], ids=["screenshot", "find_text"])
+def test_region_is_written_as_four_integers(env, monkeypatch, tool, args, event, tail):
+    _mock_ocr(monkeypatch, _tsv(_w("Save", 200, 100)))
+
+    async def go():
+        d, _, sid = await tool_session(env)
+        region = {"h": 120, "note": "a b=c", "w": 240, "y": 50, "x": 100}
+        r = await env.tool(tool, {"session_id": sid, **args, "region": region})
+        assert not r["isError"], r["text"]
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert not r["isError"], r["text"]
+        assert details(env, event) == [f"monitor=0 region=100,50,240,120 {tail}", f"monitor=0 region=None {tail}"]
         await d.close()
     run(go())

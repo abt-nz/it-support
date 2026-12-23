@@ -26,7 +26,7 @@ from typing import Any
 from . import mcp_push
 from .auth import Operator
 from .conversation import conversation_id as make_conversation_id
-from .journal import JournalError
+from .journal import JournalError, quote_value
 from .notify import EVENT_SUPPORT_REQUEST, Event
 from .state import ANY_POOL, is_quick
 from .surrogates import has_surrogate
@@ -818,7 +818,7 @@ class RequestManager:
             return fail("too_many_requests")
         request_id = "rq_" + secrets.token_hex(10) if opened else req["request_id"]
         msg_id = 1 if opened else req["last_msg_id"] + 1
-        open_detail = f"request_id={request_id} sid={sid} login={login} full_name={name} company={company}"
+        open_detail = f"request_id={request_id} sid={sid} login={quote_value(login)} full_name={quote_value(name)} company={quote_value(company)}"
         msg_detail = f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)} sha256={sha16(text)}"
         q.append(mono)  # before the journal: the message counts also when the journal or the store then fails
         try:
@@ -1135,7 +1135,7 @@ class RequestManager:
         who = operator if kind == "support" else "-"
         why = _plain(reason, 200) or kind
         try:
-            self._journal(req["pc_name"], req["pc_id"], who, "REQUEST_CLOSE", f"request_id={request_id} by={kind} reason={why}")
+            self._journal(req["pc_name"], req["pc_id"], who, "REQUEST_CLOSE", f"request_id={request_id} by={kind} reason={quote_value(why)}")
         except JournalError:
             if kind != "pc_removed":
                 raise RequestError("journal_failed", "the journal is not writable; the request stays open") from None

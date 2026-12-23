@@ -30,7 +30,7 @@ from . import storage
 from . import targets
 from . import uia
 from .config import MAX_OPERATORS
-from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, JournalError, file_stem
+from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, JournalError, file_stem, quote_value
 from .msi import MsiError
 from .auth import Operator
 from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id, request_uri
@@ -659,7 +659,7 @@ async def t_support_exec(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     try:
         res = await ops.run_exec(s, command, shell, run_as, timeout_s)
     except ops.OpError as exc:
-        _quiet_log(c, s, "AI_EXEC", f"phase=end error={exc}")
+        _quiet_log(c, s, "AI_EXEC", f"phase=end error={quote_value(exc)}")
         raise
     out, err = str(res.get("stdout") or ""), str(res.get("stderr") or "")
     c.log(s, "AI_EXEC", f"phase=end exit_code={res.get('exit_code')} duration_ms={res.get('duration_ms')} truncated={bool(res.get('truncated'))} "
@@ -679,7 +679,7 @@ async def _exec_background(c: Ctx, s: Session, command: str, shell: str, run_as:
     except BaseException as exc:
         jobs.discard(job)
         if not isinstance(exc, JournalError):
-            _quiet_log(c, s, "AI_EXEC", f"phase=end job_id={job.job_id} error={exc}")
+            _quiet_log(c, s, "AI_EXEC", f"phase=end job_id={job.job_id} error={quote_value(exc)}")
         raise
     if c.mcp is not None:  # D5: the MCP session that starts a job is subscribed to it (no round trip, clients that never subscribe)
         c.mcp.subscribe(job.uri)
@@ -745,7 +745,7 @@ async def t_support_screenshot(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     monitor = _int(a, "monitor", s.monitor, 0, 64)
     overlay = _enum(a, "overlay", ("grid", "none"), "grid")
     region = _region_arg(a)
-    c.log(s, "SCREENSHOT", f"monitor={monitor} region={region} overlay={overlay}")
+    c.log(s, "SCREENSHOT", f"monitor={monitor} region={_region_text(region)} overlay={overlay}")
     png, _w, _h = await ops.screenshot(s, monitor)
     mon = s.monitor_info(monitor)
     limit = (int(mon["w"]), int(mon["h"])) if mon and mon.get("w") and mon.get("h") else None
@@ -766,6 +766,11 @@ def _region_arg(a: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(region, dict) or any(isinstance(region.get(k), bool) or not isinstance(region.get(k), int) for k in ("x", "y", "w", "h")):
             raise ToolError("region must be {x,y,w,h} integers")
     return region
+
+
+def _region_text(region: dict[str, Any] | None) -> str:
+    """The journal form of a checked region: ``x,y,w,h``, or ``None``."""
+    return "None" if region is None else ",".join(str(region[k]) for k in ("x", "y", "w", "h"))
 
 
 def _float(args: dict[str, Any], key: str, default: float, lo: float, hi: float) -> float:
@@ -809,7 +814,7 @@ async def t_support_find_text(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     annotate = _bool(a, "annotate")
     if not findtext.normalize(query):
         raise ToolError("query must contain letters or digits")
-    c.log(s, "FIND_TEXT", f"monitor={monitor} region={region} query={query!r}")
+    c.log(s, "FIND_TEXT", f"monitor={monitor} region={_region_text(region)} query={query!r}")
     png, _w, _h = await ops.screenshot(s, monitor)
     mon = s.monitor_info(monitor)
     lim = (int(mon["w"]), int(mon["h"])) if mon and mon.get("w") and mon.get("h") else None
@@ -991,7 +996,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
     try:
         res = await ops.run_exec(s, command, "powershell", "user", timeout_s + UIA_EXEC_GRACE_S)
     except ops.OpError as exc:
-        _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={exc}")
+        _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={quote_value(exc)}")
         raise
     stdout, stderr = str(res.get("stdout") or ""), str(res.get("stderr") or "")
     try:
@@ -1000,7 +1005,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         timed_out = bool(res.get("timed_out"))  # the daemon answers ok with partial output when it had to kill the command
         if not exc.data and not timed_out and uia.clm_blocked(stdout, stderr):
             exc = uia.UiaError("uia_unavailable", data={"ok": False, "error": "uia_unavailable", "detail": "language mode ConstrainedLanguage"})
-        _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={'timeout' if timed_out and not exc.data else exc.code} exit_code={res.get('exit_code')}")
+        _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={quote_value('timeout' if timed_out and not exc.data else exc.code)} exit_code={res.get('exit_code')}")
         if exc.data:  # an error the script itself reported, or the CLM answer above
             mons, scale = _uia_geo(s, exc.data)
             raise _uia_error(c, exc.data, mons, scale, str(args.get("name") or "")) from None
@@ -1008,8 +1013,8 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
             raise ToolError(f"timeout: {_UIA_TIMEOUT_HINT[op]} (exec timeout {timeout_s + UIA_EXEC_GRACE_S} s)") from None
         why = f"exit_code={res.get('exit_code')}" + (f", stderr: {_wrap(stderr[:300], c.mid)}" if stderr.strip() else "")
         raise ToolError(f"uia_failed: {_UIA_HINTS['uia_failed']} ({why})") from None
-    _quiet_log(c, s, "AI_UI", f"phase=end op={op} ok={bool(out.get('ok'))} error={out.get('error') if isinstance(out.get('error'), str) else ''} "
-                              f"dpi={out.get('dpi') if isinstance(out.get('dpi'), str) else ''} exit_code={res.get('exit_code')}")
+    _quiet_log(c, s, "AI_UI", f"phase=end op={op} ok={bool(out.get('ok'))} error={quote_value(out.get('error') if isinstance(out.get('error'), str) else '')} "
+                              f"dpi={quote_value(out.get('dpi') if isinstance(out.get('dpi'), str) else '')} exit_code={res.get('exit_code')}")
     return out
 
 
@@ -1191,7 +1196,7 @@ async def t_support_file_list(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     _ai_only(c.who, "support_file_list")
     path = _str(a, "path", max_len=2048)
     s.require_active(c.who)
-    c.log(s, "FILE_LIST", f"path={path}")
+    c.log(s, "FILE_LIST", f"path={quote_value(path)}")
     entries = await ops.file_list(s, path)
     lines = [f"{'d' if e.get('dir') else 'f'}\t{e.get('size', '')}\t{e.get('mtime', '')}\t{e.get('name', '')}" for e in entries[:2000]]
     return {"path": path, "count": len(entries), "listing_columns": "type(d|f)\tsize\tmtime\tname", "listing": _wrap("\n".join(lines), c.mid)}
@@ -1213,12 +1218,12 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(str(exc)) from None
     s.require_active(c.who)
     digest = sha.hexdigest()
-    c.log(s, "FILE_PUT", f"path={dest} size={size} sha256={digest} via=agent source={src.name}")
+    c.log(s, "FILE_PUT", f"path={quote_value(dest)} size={size} sha256={digest} via=agent source={quote_value(src.name)}")
     try:
         final = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite)
     except storage.StorageError as exc:
         raise ToolError(str(exc)) from None
-    _quiet_log(c, s, "FILE_PUT", f"path={final} result=ok")
+    _quiet_log(c, s, "FILE_PUT", f"path={quote_value(final)} result=ok")
     return {"path": final, "size": size, "sha256": digest}
 
 
@@ -1227,7 +1232,7 @@ async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     _ai_only(c.who, "support_file_pull")
     path = _str(a, "path", max_len=2048)
     s.require_active(c.who)
-    c.log(s, "FILE_GET", f"path={path} via=agent")
+    c.log(s, "FILE_GET", f"path={quote_value(path)} via=agent")
     name = storage.clean_leaf(path, "download.bin")
     try:
         writer = storage.TmpWriter(c.relay.settings.storage_dir, c.op.user_id, s.id, name, c.agent)
@@ -1242,7 +1247,7 @@ async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     except BaseException:
         writer.abort()
         raise
-    _quiet_log(c, s, "FILE_GET", f"path={path} size={size} sha256={sha} result=ok")
+    _quiet_log(c, s, "FILE_GET", f"path={quote_value(path)} size={size} sha256={sha} result=ok")
     return {"executor_path": rel, "size": size, "sha256": sha, "name": name}
 
 

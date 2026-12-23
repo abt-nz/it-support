@@ -30,7 +30,7 @@ from . import quick
 from . import targets
 from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
-from .journal import MAX_DETAIL, JournalError
+from .journal import MAX_DETAIL, JournalError, quote_value
 from .auth import Operator
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available, reserve_mb)
@@ -966,7 +966,7 @@ class SessionManager:
         try:
             try:
                 self.relay.journal.check_writable(s.pc_name, s.pc_id)
-                s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={purpose}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
+                s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={quote_value(purpose)}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: join refused (fail closed)") from None
             self.relay.store.participant_insert(s.id, {"pid": p.pid, "operator_id": op.user_id, "operator_name": op.name, "kind": kind,
@@ -993,7 +993,7 @@ class SessionManager:
                 err = err if err in DAEMON_ERRORS else "helper_failed"
                 detail = _clean_detail(res.get("detail"))
                 try:
-                    s.log("CONSENT", f"result={err} pid={p.pid}" + (f" detail={detail}" if detail else ""), who=p)
+                    s.log("CONSENT", f"result={err} pid={p.pid}" + (f" detail={quote_value(detail)}" if detail else ""), who=p)
                 except JournalError:
                     pass
                 if err == "busy_other_user":
@@ -1100,7 +1100,7 @@ class SessionManager:
                 raise SessionError("journal_unavailable", f"{exc}: session refused (fail closed)") from None
             self._preflight_recorder()
             try:
-                s.log("SESSION_OPEN", f"mode={mode} kind={kind} purpose={purpose}" + self._target_detail(s.target)
+                s.log("SESSION_OPEN", f"mode={mode} kind={kind} purpose={quote_value(purpose)}" + self._target_detail(s.target)
                       + (" logon_screen=1" if logon else ""))
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: session refused (fail closed)") from None
@@ -1133,7 +1133,7 @@ class SessionManager:
                 reason = res.get("reason") if res.get("reason") in REASONS else None
                 try:
                     s.log("CONSENT", f"result={err}" + (f" reason={reason}" if err in TARGET_ERRORS and reason else "")
-                          + (f" detail={detail}" if detail else ""))
+                          + (f" detail={quote_value(detail)}" if detail else ""))
                 except JournalError:
                     pass
                 # an answer the relay could not read is not a refusal: the PC may have started the session
@@ -1308,7 +1308,7 @@ class SessionManager:
                 self.relay.log.warning("jobs: kill_session failed for %s: %r", s.id, exc)
             try:
                 code = f" code={s.recorder_code}" if s.recorder_code and s.recorder_code != reason else ""  # our constants, never PC text
-                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={reason}{code}")
+                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={quote_value(reason)}{code}")
             except JournalError:
                 pass
             try:
@@ -1413,7 +1413,7 @@ class SessionManager:
             return
         detail = _clean_detail(m.get("detail"))
         try:
-            s.log("SAS_FAILED", f"detail={detail}" if detail else "")
+            s.log("SAS_FAILED", f"detail={quote_value(detail)}" if detail else "")
         except JournalError:
             return  # s.log already ended the session (fail closed)
         s.last_error = {"error": "sas_failed", "detail": detail, "at": _iso(time.time())}

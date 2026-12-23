@@ -113,7 +113,7 @@ def test_message_opens_a_request_and_is_journaled_without_text(env, capsys):
         opens, msgs = journal_lines(env, "REQUEST_OPEN"), journal_lines(env, "REQUEST_MSG")
         assert len(opens) == 1 and len(msgs) == 2
         parts = [p.strip() for p in opens[0].split(" | ", 4)]
-        assert parts[1] == "-" and parts[2] == "-" and parts[4] == f"request_id={ack['request_id']} sid={SID} login={LOGIN} full_name={NAME} company="
+        assert parts[1] == "-" and parts[2] == "-" and parts[4] == f"request_id={ack['request_id']} sid={SID} login={LOGIN} full_name=\"{NAME}\" company="
         assert msgs[0].split(" | ", 4)[4] == f"request_id={ack['request_id']} msg_id=1 dir=from_user length={len(SECRET)} sha256={sha16(SECRET)}"
         assert SECRET not in env.journal() and "second one" not in env.journal()
         row = env.relay.requests.store.get(ack["request_id"])

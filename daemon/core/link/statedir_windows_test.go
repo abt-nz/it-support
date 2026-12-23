@@ -581,7 +581,7 @@ func TestWindowsTrialCheckChangesNothing(t *testing.T) {
 	}
 }
 
-// holdKey writes a key file into a new state directory and opens it so that no other handle can read it.
+// holdKey writes a key file into a new state directory and locks its bytes so that no other handle can read them.
 func holdKey(t *testing.T) (dir string, release func()) {
 	t.Helper()
 	dir = newStateDir(t)
@@ -591,14 +591,23 @@ func holdKey(t *testing.T) (dir string, release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
+		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release = sync.OnceFunc(func() { _ = windows.CloseHandle(h) })
+	ol := new(windows.Overlapped) // the lock starts at offset 0
+	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1<<30, 0, ol); err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() {
+		_ = windows.UnlockFileEx(h, 0, 1<<30, 0, ol)
+		_ = windows.CloseHandle(h)
+	})
 	t.Cleanup(release)
-	if _, err := os.ReadFile(path); err == nil {
-		t.Fatal("setup: the held key can be read")
+	if _, err := os.ReadFile(path); !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		t.Fatalf("setup: read of the held key: %v, want a lock violation", err)
 	}
 	return dir, release
 }

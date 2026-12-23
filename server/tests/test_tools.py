@@ -533,8 +533,49 @@ def test_ai_tools_are_refused_in_a_manual_session(env, tool, args):
         assert r["isError"] and "manual_session" in r["text"] and "kind=ai" in r["text"]
         assert "AI_" not in env.journal()  # nothing was journaled as an AI action, nothing reached the PC
         assert not any(m["t"] in ("exec", "input") for m in d.received)
-        # the non-AI tools still work for the operator's session
-        assert not (await env.tool("support_clipboard_get", {"session_id": sid}))["isError"]
+        # the tools that neither act on nor look at the PC still work for the operator's session
+        assert not (await env.tool("support_job_list", {"session_id": sid}))["isError"]
+        await d.close()
+    run(go())
+
+
+# tool, arguments, the frame it sends to the PC, its journal event
+LOOK_AND_TOUCH = [
+    ("support_screenshot", {}, "screenshot", "SCREENSHOT"),
+    ("support_find_text", {"query": "Save"}, "screenshot", "FIND_TEXT"),
+    ("support_ui_find", {}, "exec", "AI_UI"),
+    ("support_clipboard_get", {}, "clip_get", "CLIP_GET"),
+    ("support_clipboard_set", {"text": "from the agent"}, "clip_set", "CLIP_SET"),
+    ("support_file_list", {"path": "C:\\data"}, "file_list", "FILE_LIST"),
+    ("support_file_push", {"file_path": f"storage/tmp/{OP_ALICE}/in.bin", "dest_path": "C:\\in.bin"}, "file_put", "FILE_PUT"),
+    ("support_file_pull", {"path": "C:\\data\\blob.bin"}, "file_get", "FILE_GET"),
+]
+
+
+@pytest.mark.parametrize("tool,args,frame,event", LOOK_AND_TOUCH, ids=[c[0] for c in LOOK_AND_TOUCH])
+def test_a_tool_that_looks_at_or_acts_on_the_pc_needs_an_ai_place(env, monkeypatch, tool, args, frame, event):
+    ocr = _mock_ocr(monkeypatch, _tsv(_w("Save", 200, 100)))
+
+    async def go():
+        d, pc_id, sid = await session(env, kind="manual")
+        d.exec_result = _uia_out({"ok": True, "windows": []})
+        d.files["C:\\data\\blob.bin"] = b"blob"
+        sent = lambda: [m for m in d.received if m["t"] == frame]  # noqa: E731
+        journaled = lambda: re.findall(r"\| (SCREENSHOT|FIND_TEXT|CLIP_\w+|FILE_\w+|AI_UI|UI_FIND) \|", env.journal())  # noqa: E731
+        # the file to push does not exist yet: the refusal comes before the relay looks for it
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert r["isError"] and "manual_session" in r["text"] and "support_session_open" in r["text"] and "kind=ai" in r["text"], r["text"]
+        assert not re.search(r"close (it|this session|the session|your place)?\s*(and|, then|then) open", r["text"].lower()), r["text"]
+        assert journaled() == [] and sent() == [] and ocr == []
+        assert not [p for p in (env.root / "storage" / "tmp").rglob("*") if p.is_file()]
+        # an AI place beside the manual one, without closing anything
+        (tmp_slot(env) / "in.bin").write_bytes(b"abc")
+        j = await env.tool("support_session_open", {"pc": pc_id, "purpose": "tool tests", "kind": "ai"})
+        assert not j["isError"] and j["data"]["joined"] is True and j["data"]["session_id"] == sid, j["text"]
+        r = await env.tool(tool, {"session_id": sid, **args})
+        assert not r["isError"], r["text"]
+        assert len(sent()) == 1  # the refused call sent nothing: the tunnel is ordered, an earlier frame would be here too
+        assert set(journaled()) == {event}  # some tools write two lines, at the start and at the end
         await d.close()
     run(go())
 
@@ -837,14 +878,14 @@ def test_find_text_journals_and_wraps_pc_text(env, monkeypatch):
     run(go())
 
 
-def test_find_text_works_for_a_manual_participant(env, monkeypatch):
-    _mock_ocr(monkeypatch, _tsv(_w("Save", 200, 100)))
+def test_find_text_is_refused_for_a_manual_participant(env, monkeypatch):
+    calls = _mock_ocr(monkeypatch, _tsv(_w("Save", 200, 100)))
 
     async def go():
         d, pc_id, sid = await session(env, kind="manual")
         r = await env.tool("support_find_text", {"session_id": sid, "query": "Save"})
-        assert not r["isError"], r["text"]
-        assert r["data"]["found"] == 1
+        assert r["isError"] and "manual_session" in r["text"] and "kind=ai" in r["text"], r["text"]
+        assert calls == [] and "FIND_TEXT" not in env.journal() and not any(m["t"] == "screenshot" for m in d.received)
         await d.close()
     run(go())
 
@@ -964,17 +1005,16 @@ def test_ui_find_windows_runs_powershell_as_user_and_wraps_pc_strings(env):
     run(go())
 
 
-def test_ui_find_works_in_manual_session_but_ui_act_is_refused(env):
+def test_ui_find_and_ui_act_are_refused_in_a_manual_session(env):
     async def go():
         d, pc_id, sid = await session(env, kind="manual")
         d.exec_result = _uia_out({"ok": True, "windows": []})
-        r = await env.tool("support_ui_find", {"session_id": sid})
-        assert not r["isError"], r["text"]
-        n = sum(1 for m in d.received if m["t"] == "exec")
-        r = await env.tool("support_ui_act", {"session_id": sid, "window": "Setup", "name": "Install", "action": "invoke"})
-        assert r["isError"] and "manual_session" in r["text"] and "kind=ai" in r["text"]
-        assert sum(1 for m in d.received if m["t"] == "exec") == n
-        assert "AI_UI" not in env.journal()
+        for tool, args in (("support_ui_find", {}), ("support_ui_find", {"window": "Setup"}),
+                           ("support_ui_act", {"window": "Setup", "name": "Install", "action": "invoke"})):
+            r = await env.tool(tool, {"session_id": sid, **args})
+            assert r["isError"] and "manual_session" in r["text"] and "kind=ai" in r["text"], (tool, r["text"])
+        assert not any(m["t"] == "exec" for m in d.received)
+        assert "AI_UI" not in env.journal() and "UI_FIND" not in env.journal()
         await d.close()
     run(go())
 

@@ -193,7 +193,7 @@ def test_refused_joiner_only_is_refused_and_the_session_goes_on(env, answer, exp
     async def go():
         d, pc_id = await new_daemon(env, join_consent=answer)
         await d.connect()
-        a = await open_as(env, OP_ALICE, pc_id)
+        a = await open_as(env, OP_ALICE, pc_id, kind="ai")
         sid = a["data"]["session_id"]
         r = await open_as(env, OP_BOB, pc_id)
         assert r["isError"] and (expect in r["text"].lower() or expect in r["text"]), r["text"]
@@ -266,7 +266,7 @@ def test_same_operator_reopening_gets_a_fresh_link_not_a_new_slot(env):
 
 def test_leave_relabels_and_the_last_leave_ends_the_session(env):
     async def go():
-        d, pc_id, a, b = await two(env)
+        d, pc_id, a, b = await two(env, alice_kind="ai")
         sid = a["session_id"]
         pid_bob = d.joins[0]["participant_id"]
         r = await env.tool("support_session_close", {"session_id": sid}, user=OP_BOB)
@@ -297,7 +297,7 @@ def test_leave_relabels_and_the_last_leave_ends_the_session(env):
 
 def test_opener_may_leave_first_the_session_goes_on(env):
     async def go():
-        d, pc_id, a, b = await two(env)
+        d, pc_id, a, b = await two(env, bob_kind="ai")
         sid = a["session_id"]
         r = await env.tool("support_session_close", {"session_id": sid})
         assert r["data"]["ended"] is False and r["data"]["operators_left"] == ["Bob"]
@@ -397,7 +397,7 @@ def test_idle_makes_only_that_participant_leave(env_factory):
     env = env_factory(settings={"idle_s": 1.0})
 
     async def go():
-        d, pc_id, a, b = await two(env)
+        d, pc_id, a, b = await two(env, alice_kind="ai")
         sid = a["session_id"]
         pid_bob = d.joins[0]["participant_id"]
         # Alice keeps working, Bob does nothing
@@ -422,7 +422,7 @@ def test_idle_makes_only_that_participant_leave(env_factory):
 
 def test_journal_lines_carry_each_actors_name(env):
     async def go():
-        d, pc_id, a, b = await two(env, bob_kind="ai")
+        d, pc_id, a, b = await two(env, alice_kind="ai", bob_kind="ai")
         sid = a["session_id"]
         assert not (await env.tool("support_exec", {"session_id": sid, "command": "whoami"}, user=OP_BOB))["isError"]
         assert not (await env.tool("support_clipboard_set", {"session_id": sid, "text": "x"}))["isError"]

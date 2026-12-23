@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Behaviour change: a manual place no longer lets an agent look at the PC or move data.** `support_screenshot`,
+  `support_find_text`, `support_ui_find`, `support_clipboard_get`, `support_clipboard_set`, `support_file_list`,
+  `support_file_push` and `support_file_pull` now need an AI place, like `support_exec`, and answer `manual_session` otherwise.
+  From a manual place, call `support_session_open` with `kind=ai`: it adds an AI place beside the manual one (in `ask` mode the
+  PC user is asked again). The viewer's file and clipboard functions are unchanged. `support_ui_find` is journaled as `AI_UI`;
+  `UI_FIND` is no longer written.
 - **`support_session_open` opens an AI place by default.** Without `kind` it used to open a manual place; pass `kind=manual` when
   the operator will drive through the viewer link. What follows from the new default: an operator who opens the viewer link takes
   a second place (their own manual one, out of the 3); the AI place still leaves when it is idle; with `require_consent` on, the

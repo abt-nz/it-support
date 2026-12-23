@@ -157,9 +157,9 @@ consent prompt: an operator may ask for the `no_prompt` mode, unless the relay (
   by length only.
 - **Manual and AI places.** `kind` (`ai` when the agent drives, `manual` when the operator does) is a label that the caller
   declares; the relay does not verify it. `support_session_open` uses `ai` unless `manual` is passed; `support_quick_link` uses
-  `manual`, because its viewer link goes to the human operator. A `manual` place refuses commands (`support_exec`), clicks,
-  typing, keys, scrolling, acting on controls (`support_ui_act`) and stopping jobs (`support_job_kill`). It can still take
-  screenshots, find text and controls on the screen, read and set the clipboard, and list, send and fetch files.
+  `manual`, because its viewer link goes to the human operator. A `manual` place gives the agent no tool that acts on or looks
+  at the PC: no commands, clicks, typing, keys, scrolling, screenshots, finding text or controls, acting on controls,
+  clipboard, files or stopping jobs. The agent needs an `ai` place for these.
 - **Recording.** Every session is recorded as video on the relay, with or without a viewer. No ffmpeg, low disk or a failing
   recorder refuses or ends the session.
 - **Signed updates.** The daemon installs a new build only if its manifest carries a valid ed25519 signature from a key

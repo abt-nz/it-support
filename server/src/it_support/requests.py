@@ -1113,7 +1113,7 @@ class RequestManager:
 
     async def close(self, request_id: str, *, kind: str, operator: str | None = None, reason: str = "") -> dict[str, Any]:
         """Close a request (idempotent). ``kind`` is `support` (needs ``operator``), `idle` or `pc_removed`; it is kept apart from the operator's name.
-        Raises RequestError(journal_failed) fail closed."""
+        Raises RequestError(journal_failed) fail closed, except for `pc_removed`: removing a PC is never blocked by the journal."""
         if kind not in ("support", "idle", "pc_removed") or (kind == "support" and not operator):
             raise ValueError("close: kind must be support (with an operator), idle or pc_removed")
         req = self.store.get(request_id)
@@ -1126,7 +1126,9 @@ class RequestManager:
         try:
             self._journal(req["pc_name"], req["pc_id"], who, "REQUEST_CLOSE", f"request_id={request_id} by={kind} reason={why}")
         except JournalError:
-            raise RequestError("journal_failed", "the journal is not writable; the request stays open") from None
+            if kind != "pc_removed":
+                raise RequestError("journal_failed", "the journal is not writable; the request stays open") from None
+            _LOG.warning("closing request %s of a removed PC without its journal line: the journal is not writable", request_id)
         if self.store.close(request_id, kind, who, time.time()):
             req = self.store.get(request_id)
             self.publish("closed", req)

@@ -73,7 +73,7 @@ async def pc_entry(env, pc_id):
 
 
 async def open_for(env, pc_id, op=OP_ALICE, **extra):
-    return await env.tool("support_session_open", {"pc": pc_id, "purpose": "rds target test", **extra}, user=op)
+    return await env.tool("support_session_open", {"pc": pc_id, "purpose": "rds target test", "kind": "manual", **extra}, user=op)
 
 
 async def open_ok(env, pc_id, op=OP_ALICE, **extra):

@@ -212,7 +212,7 @@ async def ended_link(env, d, data, secret, first):
 def test_ended_session_is_reopened_with_a_new_consented_session(env):
     async def go():
         d, pc_id, data = await open_session(env)
-        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests"})  # same place again: no new session
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests", "kind": "manual"})  # same place again: no new session
         first, secret = await first_open(env, data)
         old_pid = first.of("attached")[0]["participant_id"]
         v = await ended_link(env, d, data, secret, first)
@@ -236,7 +236,7 @@ def test_a_no_prompt_place_is_reopened_in_ask_mode(env):
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
-        data = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests", "mode": "no_prompt"}))["data"]
+        data = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests", "mode": "no_prompt", "kind": "manual"}))["data"]
         first, secret = await first_open(env, data)
         v = await ended_link(env, d, data, secret, first)
         await v.send({"t": "reopen"})
@@ -340,8 +340,8 @@ def test_a_joiners_link_returns_to_the_joiners_own_place(env):
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
-        a = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests"}, user=OP_ALICE))["data"]
-        b = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests"}, user=OP_BOB))["data"]
+        a = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests", "kind": "manual"}, user=OP_ALICE))["data"]
+        b = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "link tests", "kind": "manual"}, user=OP_BOB))["data"]
         sid = a["session_id"]
         s = env.relay.sessions.get(sid)
         opener = s.opener
@@ -423,7 +423,7 @@ def test_a_stale_link_never_rebinds_to_a_later_session_of_the_same_operator(env)
         first, secret = await first_open(env, data)
         v = await ended_link(env, d, data, secret, first)
         # the same operator opens a fresh session on that PC (no_prompt): the stale link must not slip into it unconfirmed
-        data2 = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt"}))["data"]
+        data2 = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt", "kind": "manual"}))["data"]
         n = len(starts(d)) + len(d.joins)
         await v.send({"t": "reopen"})
         await v.wait(lambda: any(e.get("ref") == "reopen" for e in v.of("error")))

@@ -50,7 +50,7 @@ async def refused(env, ticket, secret=None, xff=None):
 async def open_pc(env, user=OP_ALICE, **args):
     d, pc_id = await new_daemon(env)
     await d.connect()
-    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "link reuse", **args}, user=user)
+    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "link reuse", "kind": "manual", **args}, user=user)
     assert not r["isError"], r["text"]
     return d, pc_id, r["data"]
 
@@ -299,7 +299,7 @@ def test_closing_during_consent_withdraws_the_request(env):
 def test_joiner_returns_to_own_place_and_never_becomes_opener(env):
     async def go():
         d, pc_id, data = await open_pc(env, user=OP_ALICE)
-        b = await env.tool("support_session_open", {"pc": pc_id, "purpose": "join"}, user=OP_BOB)
+        b = await env.tool("support_session_open", {"pc": pc_id, "purpose": "join", "kind": "manual"}, user=OP_BOB)
         assert not b["isError"], b["text"]
         sid = data["session_id"]
         s = mgr(env).get(sid)
@@ -333,7 +333,7 @@ def test_joiner_returns_to_own_place_and_never_becomes_opener(env):
 def test_joiner_after_whole_session_ends_opens_new_session(env):
     async def go():
         d, pc_id, data = await open_pc(env, user=OP_ALICE)
-        b = await env.tool("support_session_open", {"pc": pc_id, "purpose": "join"}, user=OP_BOB)
+        b = await env.tool("support_session_open", {"pc": pc_id, "purpose": "join", "kind": "manual"}, user=OP_BOB)
         tb = ticket_of(b["data"])
         vb, ab = await first_open(env, tb)
         await d.end_session("client_abort")

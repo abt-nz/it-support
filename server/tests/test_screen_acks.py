@@ -33,7 +33,7 @@ async def open_quiet(env):
     d, pc_id = await new_daemon(env)
     d.stream_allowed = False
     await d.connect()
-    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "ack tests"})
+    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "ack tests", "kind": "manual"})
     assert not r["isError"], r["text"]
     sid = r["data"]["session_id"]
     return d, pc_id, r["data"], recorder_of(sid)

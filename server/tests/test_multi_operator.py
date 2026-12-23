@@ -34,7 +34,7 @@ def more_members():
 
 
 async def open_as(env, user, pc, **extra):
-    return await env.tool("support_session_open", {"pc": pc, "purpose": "multi operator test", **extra}, user=user)
+    return await env.tool("support_session_open", {"pc": pc, "purpose": "multi operator test", "kind": "manual", **extra}, user=user)
 
 
 async def two(env, *, bob_kind="manual", alice_kind="manual", bob_mode="ask", **dkw):

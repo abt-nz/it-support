@@ -111,8 +111,9 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id", "command"], rw="write", tier="high", category="admin"),
     _tool("support_job_status",
           "State of a background job (support_exec background=true): running | exited | timed_out | killed | lost, exit code, duration, output sizes. "
-          "stalled=true: it has done nothing for a minute and a window is on the PC's screen (an installer dialog): `stall` has the window titles (untrusted), "
-          "executor_path of its pictures and the resource URI with the control texts; click through support_screenshot or kill it. "
+          "stalled=true: it has done nothing for a minute and has a visible window (an installer dialog): `stall` has the window titles (untrusted), "
+          "executor_path of any pictures and the resource URI with the control texts; click through support_screenshot or kill it. "
+          "A run_as=system dialog is not on the screen: read its texts, kill the job, rerun silently or with run_as=user. "
           "Call it once when the user asks about the job; do not loop on it. "
           "wait_s (0..120, default 0) long-polls: it returns as soon as the job state changes or wait_s seconds pass.",
           {"job_id": _JOB, "wait_s": _s("integer", "Long-poll seconds, 0..120 (default 0 = answer now)", minimum=0, maximum=120)}, ["job_id"], rw="read", tier="low"),

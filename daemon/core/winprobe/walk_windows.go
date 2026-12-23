@@ -33,6 +33,7 @@ var (
 	procCloseDesktop              = modUser32.NewProc("CloseDesktop")
 	procSetThreadDesktop          = modUser32.NewProc("SetThreadDesktop")
 	procGetThreadDesktop          = modUser32.NewProc("GetThreadDesktop")
+	procGetDesktopWindow          = modUser32.NewProc("GetDesktopWindow")
 	procEnumWindows               = modUser32.NewProc("EnumWindows")
 	procEnumChildWindows          = modUser32.NewProc("EnumChildWindows")
 	procGetWindowThreadProcessID  = modUser32.NewProc("GetWindowThreadProcessId")
@@ -55,10 +56,11 @@ var (
 const (
 	uoiName = 2 // UOI_NAME
 
-	// DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_ENUMERATE | DESKTOP_SWITCHDESKTOP: the last one is what
-	// SetThreadDesktop demands of the handle.
-	desktopAccess = 0x0001 | 0x0080 | 0x0040 | 0x0100
+	// DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_ENUMERATE: enough for SetThreadDesktop. DESKTOP_SWITCHDESKTOP
+	// is not asked for: a service's own desktop does not grant it to LocalSystem and the whole open would be denied.
+	desktopAccess = 0x0001 | 0x0080 | 0x0040
 
+	wmNull         = 0x0000
 	wmGetText      = 0x000D
 	smtoAbortHung  = 0x0002
 	esPassword     = 0x0020
@@ -81,6 +83,8 @@ type walk struct {
 	col     *Collector
 	station string
 	desktop string
+	// deskVisible is IsWindowVisible of the desktop's own desktop window, read on the thread attached to it
+	deskVisible bool
 
 	// shots (Capture): the visible top-level windows of the job, in z-order of enumeration
 	want func(pid int) bool
@@ -138,13 +142,32 @@ func stationName() (uintptr, string, error) {
 	if h == 0 {
 		return 0, "", fmt.Errorf("GetProcessWindowStation: %v", e)
 	}
+	name, err := objectName(h)
+	return h, name, err
+}
+
+// objectName is the name of a window station or desktop handle.
+func objectName(h uintptr) (string, error) {
 	var buf [maxDesktopName]uint16
 	var needed uint32
 	r, _, e := procGetUserObjectInformationW.Call(h, uoiName, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&needed)))
 	if r == 0 {
-		return h, "", fmt.Errorf("GetUserObjectInformation: %v", e)
+		return "", fmt.Errorf("GetUserObjectInformation: %v", e)
 	}
-	return h, windows.UTF16ToString(buf[:]), nil
+	return windows.UTF16ToString(buf[:]), nil
+}
+
+// threadDesktopName is the name of the calling thread's desktop, "" when it cannot be read. The thread is locked so that
+// the thread id and the call that takes it are of the same thread.
+func threadDesktopName() string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	h, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+	if h == 0 {
+		return ""
+	}
+	name, _ := objectName(h) // the handle is not ours to close
+	return name
 }
 
 func desktopsOf(hwinsta uintptr) ([]string, error) {
@@ -153,10 +176,11 @@ func desktopsOf(hwinsta uintptr) ([]string, error) {
 	deskWalks.Store(token, d)
 	defer deskWalks.Delete(token)
 	r, _, e := procEnumDesktopsW.Call(hwinsta, enumDesktopsCB, token)
-	if r == 0 && len(d.names) == 0 {
-		return nil, fmt.Errorf("EnumDesktops: %v", e)
+	var err error
+	if r == 0 {
+		err = fmt.Errorf("EnumDesktops: %v", e)
 	}
-	return d.names, nil
+	return DesktopNames(d.names, err, errors.Is(e, windows.ERROR_ACCESS_DENIED), threadDesktopName())
 }
 
 // onDesktop runs fn with a thread attached to the named desktop of this window station. Windows only lets a thread
@@ -229,6 +253,7 @@ func Probe(ctx context.Context, pids []int) (Result, error) {
 		w := &walk{ctx: ctx, col: col, station: station, desktop: name}
 		token := register(w)
 		err := onDesktop(name, func() {
+			w.deskVisible = desktopWindowVisible()
 			_, _, _ = procEnumWindows.Call(enumWindowsCB, token)
 		})
 		walks.Delete(token)
@@ -256,7 +281,7 @@ func onTopLevel(hwnd, token uintptr) uintptr {
 		return enumContinue
 	}
 	win := Window{PID: int(pid), Station: w.station, Desktop: w.desktop, Title: windowText(hwnd, maxTitleChars), Class: className(hwnd),
-		Rect: rectOf(hwnd), Visible: visible(hwnd), Controls: []Control{}}
+		Rect: rectOf(hwnd), Visible: topVisible(w, hwnd), Controls: []Control{}}
 	idx := w.col.Add(win)
 	if idx < 0 {
 		return enumStop
@@ -310,8 +335,12 @@ func isPasswordEdit(hwnd uintptr, class string) bool {
 	if !strings.Contains(strings.ToLower(class), "edit") {
 		return false
 	}
+	return windowStyle(hwnd)&esPassword != 0
+}
+
+func windowStyle(hwnd uintptr) uint32 {
 	style, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(^uintptr(-gwlStyle-1)))
-	return style&esPassword != 0
+	return uint32(style)
 }
 
 func windowText(hwnd uintptr, max int) string {
@@ -336,6 +365,13 @@ func sendGetText(hwnd uintptr) string {
 	return windows.UTF16ToString(buf[:])
 }
 
+// answers reports whether the window's thread handles a message within MsgTimeout.
+func answers(hwnd uintptr) bool {
+	var result uintptr
+	r, _, _ := procSendMessageTimeoutW.Call(hwnd, wmNull, 0, 0, smtoAbortHung, uintptr(MsgTimeout.Milliseconds()), uintptr(unsafe.Pointer(&result)))
+	return r != 0
+}
+
 func className(hwnd uintptr) string {
 	var buf [maxClassChars]uint16
 	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
@@ -348,6 +384,17 @@ func className(hwnd uintptr) string {
 func visible(hwnd uintptr) bool {
 	r, _, _ := procIsWindowVisible.Call(hwnd)
 	return r != 0
+}
+
+// desktopWindowVisible must run on a thread attached to the desktop in question.
+func desktopWindowVisible() bool {
+	h, _, _ := procGetDesktopWindow.Call()
+	return visible(h)
+}
+
+// topVisible is the visibility of a top-level window of the walk, the same for the probe and the capture.
+func topVisible(w *walk, hwnd uintptr) bool {
+	return TopLevelVisible(visible(hwnd), w.station, w.deskVisible, windowStyle(hwnd))
 }
 
 func rectOf(hwnd uintptr) [4]int {

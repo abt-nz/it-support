@@ -3,7 +3,7 @@
 
 module github.com/abt-nz/it-support/daemon
 
-go 1.24
+go 1.27.5
 
 require (
 	github.com/Microsoft/go-winio v0.6.2

@@ -96,7 +96,7 @@ read -r -d '' BUILD <<'BUILD_EOF' || true
 	for m in a b c; do
 		mkdir -p out/$m
 		for t in ServiceInstall ServiceControl Registry Upgrade File Component Directory Property \
-			LaunchCondition InstallExecuteSequence MsiFileHash; do
+			LaunchCondition InstallExecuteSequence InstallUISequence MsiFileHash AppSearch RegLocator; do
 			msiinfo export out/$m.msi $t >out/$m/$t.idt
 		done
 	done
@@ -219,6 +219,15 @@ for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, gui
           p + "InstallExecute -> RemoveExistingProducts -> InstallFinalize, nothing in between")
     lc = [r["Description"] for r in table(which, "LaunchCondition")]
     check(any("64-bit" in d for d in lc), p + "64-bit Windows launch condition")
+    cond = [r["Condition"] for r in table(which, "LaunchCondition")]
+    check("Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD >= 10240" in cond, p + "Windows 10 / Server 2016 launch condition")
+    found = {r["Property"]: r["Signature_"] for r in table(which, "AppSearch")}
+    loc = {r["Signature_"]: r for r in table(which, "RegLocator")}.get(found.get("WINDOWSBUILD"), {})
+    check(loc.get("Root") == "2" and loc.get("Key") == "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
+          and loc.get("Name") == "CurrentBuildNumber", p + "WINDOWSBUILD is read from the registry")
+    check(0 < seqn.get("AppSearch", -1) < seqn.get("LaunchConditions", -1), p + "AppSearch before LaunchConditions")
+    uin = {r["Action"]: int(r["Sequence"]) for r in table(which, "InstallUISequence")}
+    check(0 < uin.get("AppSearch", -1) < uin.get("LaunchConditions", -1), p + "AppSearch before LaunchConditions (UI sequence)")
 
 pa = {r["Property"]: r["Value"] for r in table("a", "Property")}
 pb = {r["Property"]: r["Value"] for r in table("b", "Property")}

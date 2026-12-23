@@ -109,9 +109,9 @@ brand_upgrade_code = "5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C"
 heartbeat_s = 20.0
 # Seconds of tunnel silence after which the PC is considered gone.
 dead_after_s = 60.0
-# Seconds a new tunnel has to send its hello.
+# Seconds a new tunnel has to send its hello. The whole login has 30 s.
 hello_timeout_s = 15.0
-# Seconds a daemon has to answer the proof-of-possession challenge.
+# Seconds a daemon has to answer the proof-of-possession challenge. The whole login has 30 s.
 proof_timeout_s = 5.0
 # Refuse every session on an installed PC that its user did not allow: mode=no_prompt, which skips the prompt and opens the Windows logon screen,
 # is answered consent_required and nothing is sent to the PC; a viewer link never adds a place without a prompt. Quick-support PCs are exempt
@@ -144,13 +144,13 @@ quick_orphan_s = 120.0
 
 # Maximum simultaneous daemon tunnels.
 max_tunnels = 1000
-# Maximum tunnels connected but not yet authenticated.
+# Maximum tunnel logins in progress, all addresses together; one address (an IPv6 /64 counts as one) has at most 20.
 max_preauth = 200
-# Enroll requests per minute per client IP.
+# Enroll requests per minute per client address (an IPv6 /64 counts as one).
 enroll_per_min = 20
-# Tunnel handshakes per minute per client IP.
+# Tunnel handshakes per minute per client address (an IPv6 /64 counts as one).
 handshake_per_min = 120
-# Wrong install keys / quick tickets per 10 minutes per IP before enroll is blocked.
+# Wrong install keys / quick tickets per 10 minutes per client address (an IPv6 /64 counts as one) before enroll is blocked.
 enroll_bad_key_per_10min = 5
 # Free disk space (MB) required where recordings are written (recordings_dir, else storage_dir) to start a recorded session.
 min_free_mb = 200

@@ -29,7 +29,6 @@ an operator token and does not work on /mcp. Every answer is ``Cache-Control: no
 from __future__ import annotations
 
 import hmac
-import json
 import re
 import sqlite3
 import uuid
@@ -38,6 +37,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from ..bodies import CLOSE, BadContentLength, BodyTooLarge, json_object, read_limited
 from ..clientip import in_networks, rate_key
 from .bearer import MAX_TOKEN_LEN, AuthError, bearer_token, challenge, log_text, unavailable_response
 from ..state import PoolError
@@ -63,8 +63,8 @@ def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -
     return JSONResponse(body, status_code=status, headers={**_NOSTORE, **(headers or {})})
 
 
-def _err(code: str, status: int, detail: str = "") -> JSONResponse:
-    return _json({"error": code, **({"error_description": detail} if detail else {})}, status)
+def _err(code: str, status: int, detail: str = "", headers: dict[str, str] | None = None) -> JSONResponse:
+    return _json({"error": code, **({"error_description": detail} if detail else {})}, status, headers)
 
 
 def _gate(request: Request) -> JSONResponse | None:
@@ -102,20 +102,15 @@ def _gate(request: Request) -> JSONResponse | None:
 async def _body(request: Request) -> dict[str, Any] | JSONResponse:
     """The JSON object in the request body (empty = {}), or the 400 to return."""
     try:
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
-            return _err("payload_too_large", 413)
-    except ValueError:
+        raw = await read_limited(request, MAX_BODY)
+    except BodyTooLarge:
+        return _err("payload_too_large", 413, headers=CLOSE)
+    except BadContentLength:
         return _err("invalid_request", 400, "bad Content-Length")
-    raw = await request.body()
-    if len(raw) > MAX_BODY:
-        return _err("payload_too_large", 413)
     if not raw.strip():
         return {}
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = None
-    if not isinstance(data, dict):
+    data = json_object(raw)
+    if data is None:
         return _err("invalid_request", 400, "expected a JSON object")
     return data
 

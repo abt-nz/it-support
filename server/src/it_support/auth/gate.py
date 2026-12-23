@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
+from ..bodies import CLOSE, BadContentLength, BodyTooLarge, read_limited
 from .bearer import log_text
 from .gateway_identity import (
     OPERATOR_TOKEN_HEADER, SIGNATURE_HEADER, DELEGATED_TOKEN_HEADER, USE_PUSH, IdentityError, SignedRequest, VerifiedToken,
@@ -118,24 +119,14 @@ def preflight(request: Request, *, rpc: bool = False) -> JSONResponse | None:
 
 
 async def read_body(request: Request, limit: int = GATEWAY_BODY_MAX, *, rpc: bool = False) -> bytes | JSONResponse:
-    """The body of a gateway request, or a 413 when it is over ``limit``: judged on Content-Length before a byte is read, and again
-    while a chunked body streams in (reading stops at the first byte over the limit)."""
-    too_big = JSONResponse(_body("payload_too_large", f"the body is limited to {limit} bytes", rpc=rpc, code=-32600) if rpc else
-                           {"error": "payload_too_large"}, status_code=413, headers={**_NOSTORE, "Connection": "close"})
+    """The body of a gateway request, or a 413 when it is over ``limit`` (bodies.read_limited)."""
     try:
-        declared = int(request.headers.get("content-length") or 0)
-    except ValueError:
+        return await read_limited(request, limit)
+    except BodyTooLarge:
+        return JSONResponse(_body("payload_too_large", f"the body is limited to {limit} bytes", rpc=rpc, code=-32600) if rpc else
+                            {"error": "payload_too_large"}, status_code=413, headers={**_NOSTORE, **CLOSE})
+    except BadContentLength:
         return JSONResponse({"error": "invalid_request", "error_description": "bad Content-Length"}, status_code=400, headers=_NOSTORE)
-    if declared > limit:
-        return too_big
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            return too_big
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 def verify(request: Request, body: bytes, *, rpc: bool = False, use: str = USE_PUSH) -> GatewayAuth | JSONResponse:

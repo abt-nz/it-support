@@ -178,11 +178,41 @@ async def _open_failed(relay: Any, pc: dict[str, Any], q: dict[str, Any], code: 
                   host=host, code=code, quick_id=quick_id(q["ticket_hash"]))
 
 
+def _issuer(relay: Any, pc: dict[str, Any], q: dict[str, Any]) -> Operator | str:
+    """The operator the run of a quick PC belongs to while the issuer of its link still has access, else the reason the run ends with (the
+    issuer is told nothing then). Synchronous."""
+    issuer_id, issuer_name = q["issuer_id"], q["issuer_name"]
+    agent_id = relay.store.quick_issuer_agent(q)
+    if agent_id:  # a gateway principal issued the link: no operators row, no credential; its access is the pool being active and no `principals/end` since the link
+        st = relay.store
+        if st.agent_id_of_active_pool(pc["pc_id"]) != agent_id or st.principal_ended_since(issuer_id, agent_id, float(q["created_at"])):
+            return "issuer_revoked"  # the pool was suspended or closed, or the issuer's access ended, after the PC enrolled
+        return Operator(issuer_id, issuer_name, None, agent_id)
+    op = relay.auth.operator(issuer_id)  # the issuer may have been disabled since the link was issued
+    if op is None:
+        return "issuer_disabled"
+    cred = issuer_credential(q)
+    try:
+        live = relay.auth.credential_live(issuer_id, cred)
+    except Exception:  # noqa: BLE001 — fail closed
+        relay.log.exception("quick credential check of %s failed", pc["pc_id"])
+        live = False
+    if not live:  # the token / grant that issued the link was revoked: the link dies with it
+        return "issuer_revoked"
+    return Operator(op.user_id, op.name, cred)  # the participant carries it, so the watchdog drops it when the credential is revoked
+
+
 def refused(relay: Any, pc: dict[str, Any], code: str) -> None:
     """A quick PC whose tunnel the relay refuses with ``code``: the run ends for good (its program's next try gets `revoked`) and the issuer
-    is told, once. Synchronous: called by serve_tunnel before its reject."""
+    is told, once — unless it has no access any more. Synchronous: called by serve_tunnel before its reject."""
     q = relay.store.quick_for_pc(pc["pc_id"])
-    if end_pc(relay, pc, f"open_failed_{code}", (q or {}).get("issuer_name") or "-") and q is not None:
+    if q is None:
+        end_pc(relay, pc, f"open_failed_{code}")
+        return
+    op = _issuer(relay, pc, q)
+    if isinstance(op, str):
+        end_pc(relay, pc, op, q["issuer_name"] or "-")
+    elif end_pc(relay, pc, f"open_failed_{code}", q["issuer_name"] or "-"):
         relay.sessions.spawn(_open_failed(relay, pc, q, code))
 
 
@@ -205,28 +235,10 @@ async def quick_start(relay: Any, tunnel: Any, pc: dict[str, Any]) -> None:
                           f"A client started quick support (PC {host}), but another operator already has a session on this PC. "
                           "Join it with support_session_open (it joins the running session).", host=host, quick_id=qid)
             return
-        agent_id = relay.store.quick_issuer_agent(q)
-        if agent_id:  # a gateway principal issued the link: no operators row, no credential; its access is the pool being active and no `principals/end` since the link
-            st = relay.store
-            if st.agent_id_of_active_pool(pc["pc_id"]) != agent_id or st.principal_ended_since(issuer_id, agent_id, float(q["created_at"])):
-                await finish(relay, pc, "issuer_revoked", issuer_name)  # the pool was suspended or closed, or the issuer's access ended, after the PC enrolled
-                return
-            op = Operator(issuer_id, issuer_name, None, agent_id)
-        else:
-            op = relay.auth.operator(issuer_id)  # the issuer may have been disabled since the link was issued
-            if op is None:
-                await finish(relay, pc, "issuer_disabled", issuer_name)
-                return
-            cred = issuer_credential(q)
-            try:
-                live = relay.auth.credential_live(issuer_id, cred)
-            except Exception:  # noqa: BLE001 — fail closed
-                relay.log.exception("quick credential check of %s failed", pc["pc_id"])
-                live = False
-            if not live:  # the token / grant that issued the link was revoked: the link dies with it
-                await finish(relay, pc, "issuer_revoked", issuer_name)
-                return
-            op = Operator(op.user_id, op.name, cred)  # the participant carries it, so the watchdog drops it when the credential is revoked
+        op = _issuer(relay, pc, q)
+        if isinstance(op, str):
+            await finish(relay, pc, op, issuer_name)
+            return
         from .sessions import SessionError  # lazy: sessions imports this module
         try:
             s, p, _joined = await relay.sessions.open_participant(op, pc, q["purpose"], "no_prompt", q["kind"])

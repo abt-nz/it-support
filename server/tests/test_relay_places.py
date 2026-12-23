@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from conftest import new_daemon, run
+from conftest import OP_BOB, new_daemon, run
 from fake_daemon import FakeDaemon, Rejected, pub_b64
 from it_support import quick, wsguard
 from it_support import tunnel as tunnel_mod
@@ -450,6 +450,25 @@ def test_a_quick_pc_with_no_place_to_take_ends_its_run_and_tells_the_issuer_once
         assert journal_of(env, q_id).count("QUICK_END") == 1
         assert registered(env) == {busy.pc_id} and env.relay.sessions.live_for_pc(busy.pc_id)
         stays(busy)
+        await busy.close()
+    run(go())
+
+
+def test_a_refused_quick_pc_tells_nothing_to_an_issuer_without_access(env_factory):
+    env = relay(env_factory, 1, **QUICK)
+    publish(env)
+    notes = add_notify_route(env)
+
+    async def go():
+        (busy,) = await fleet(env, 1)
+        await busy.connect()
+        await open_on(env, busy)
+        q, q_id, _ = await launch(env, user=OP_BOB, connect=False)
+        assert env.relay.auth.disable_operator(OP_BOB)
+        await refused(q)
+        assert_ended(env, q_id, reason="issuer_disabled")
+        await asyncio.sleep(0.3)  # a notice would be out by now
+        assert not [c for c in notes if c["body"]["event"] == "quick_open_failed"]
         await busy.close()
     run(go())
 

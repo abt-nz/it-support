@@ -485,7 +485,8 @@ class Store:
 
     def new_pcs(self, since: float, *, pool_id: Any = ANY_POOL) -> int:
         """The PCs enrolled after ``since`` that are still there, quick-support ones left out (``pool_id``: see `pcs`)."""
-        sql, args = "SELECT COUNT(*) FROM pcs WHERE state='active' AND machine_id NOT LIKE ? AND created_at>?", [QUICK_MACHINE_PREFIX + "%", since]
+        # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
+        sql, args = "SELECT COUNT(*) FROM pcs WHERE state='active' AND machine_id NOT GLOB ? AND created_at>?", [QUICK_MACHINE_PREFIX + "*", since]
         if pool_id is not ANY_POOL:
             sql, args = sql + " AND pool_id IS ?", [*args, pool_id]
         with self._lock:

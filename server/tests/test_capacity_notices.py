@@ -284,6 +284,7 @@ def test_enrolment_and_login_do_not_wait_for_the_receiver(env_factory):
         return {"ok": True}
 
     async def go():
+        env.relay.notifier._timeout = 120.0  # above the bounds below: a relay that waited for the receiver would exceed them
         try:
             a, _ = await asyncio.wait_for(new_daemon(env), 20)
             b, _ = await asyncio.wait_for(new_daemon(env), 20)  # reaches the limit
@@ -424,7 +425,8 @@ def test_the_list_counts_the_new_pcs_without_removed_and_quick_ones(env_factory)
     publish(env)
 
     async def go():
-        pcs = [(await new_daemon(env))[1] for _ in range(4)]
+        pcs = [(await new_daemon(env))[1] for _ in range(3)]
+        pcs.append((await new_daemon(env, machine_id="QUICK:1"))[1])  # an installed PC: only the exact lower-case prefix is quick support
         set_created(env, pcs[0], time.time() - 2 * 86400)
         set_created(env, pcs[1], time.time() - 8 * 86400)
         data = await listing(env)

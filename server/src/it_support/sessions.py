@@ -35,6 +35,7 @@ from .auth import Operator
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RESERVE_FACTOR, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available)
 from .state import is_quick, pcid8, safe_name
+from .surrogates import replace_surrogates
 from .targets import Target, TargetError
 from .tunnel import Tunnel, TunnelClosed
 
@@ -287,13 +288,16 @@ def _plain(v: Any, depth: int = 0) -> Any:
 
 
 def encode_message(obj: dict[str, Any]) -> bytes:
-    """A message to a viewer as UTF-8 JSON. Characters UTF-8 cannot carry are replaced; NaN and infinity become null (a browser
+    """A message to a viewer as UTF-8 JSON. Characters UTF-8 cannot carry become U+FFFD; NaN and infinity become null (a browser
     refuses a message that holds them)."""
     try:
         text = json.dumps(obj, ensure_ascii=False, allow_nan=False)
     except (ValueError, RecursionError):
         text = json.dumps(_plain(obj), ensure_ascii=False, allow_nan=False)
-    return text.encode("utf-8", "replace")
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:  # only surrogates have no UTF-8 form
+        return replace_surrogates(text).encode("utf-8")
 
 
 class Viewer:

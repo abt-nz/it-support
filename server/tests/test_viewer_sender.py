@@ -423,7 +423,7 @@ def test_a_broadcast_that_cannot_be_encoded_closes_nobody(env):
 
 # ---------------------------------------------------------------- values from the PC
 
-@pytest.mark.parametrize("value, expected", [(float("nan"), None), (float("inf"), None), (float("-inf"), None), ("a\ud800b", "a?b")],
+@pytest.mark.parametrize("value, expected", [(float("nan"), None), (float("inf"), None), (float("-inf"), None), ("a\ud800b", "a\ufffdb")],
                          ids=["nan", "inf", "minus_inf", "lone_surrogate"])
 def test_values_without_a_json_form(value, expected):
     got = strict(sessions.encode_message({"t": "x", "v": value, "list": [value], "map": {"k": value}}))
@@ -451,7 +451,7 @@ def test_a_monitor_list_with_odd_values_still_attaches(env):
         v = await attach(env, ticket_of(data))
         await v.wait(lambda: v.of("attached") and v.tiles, 10)
         monitor = v.of("attached")[0]["monitors"][0]
-        assert monitor["name"] == "?" and monitor["scale"] is None
+        assert monitor["name"] == "\ufffd" and monitor["scale"] is None
         assert not v.closed.is_set()
         await v.ws.close()
         await d.close()
@@ -465,7 +465,7 @@ def test_the_clipboard_text_is_cleaned(env):
         d.clipboard = "a\ud800b"
         await v.send({"t": "clip_fetch"})
         await v.wait(lambda: v.of("clip"), 10)
-        assert v.of("clip")[0]["text"] == "a?b"
+        assert v.of("clip")[0]["text"] == "a\ufffdb"
         d.clipboard = "next"
         await v.send({"t": "clip_fetch"})
         await v.wait(lambda: len(v.of("clip")) == 2, 10)
@@ -561,7 +561,7 @@ def test_attached_is_the_first_frame():
     assert v.take() == ("j", b"C")
 
 
-@pytest.mark.parametrize("by, expected", [("z" * 500, "z" * 64), ("a\ud800\nb", "a  b")], ids=["long", "unprintable"])
+@pytest.mark.parametrize("by, expected", [("z" * 500, "z" * 64), ("a\ud800\nb", "a\ufffd b")], ids=["long", "unprintable"])
 def test_an_end_reason_from_the_pc_is_short(env, by, expected):
     async def go():
         d, pc_id, data = await open_session(env)

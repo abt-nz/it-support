@@ -345,7 +345,7 @@ async def _serve_attached(relay: Any, ws: WebSocket, ip: str, s: Session, p: Par
         s.touch(p)
         reader = asyncio.create_task(_reader(relay, ws, s, viewer))
         await asyncio.wait({reader, writer}, return_when=asyncio.FIRST_COMPLETED)
-        if not reader.done() or reader.exception() is None:
+        if not reader.done() or reader.cancelled() or reader.exception() is None:
             code = 1000
     except asyncio.CancelledError:
         if reader is not None:
@@ -441,7 +441,7 @@ async def _reader(relay: Any, ws: WebSocket, s: Session, v: Viewer) -> None:
                 continue
             try:
                 m = json.loads(text)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(m, dict):
                 if may_hold_surrogate(text):  # it could not be sent on to the PC
@@ -496,7 +496,12 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
                 raise ops.OpError("path is required")
             relay.sessions.spawn(_file_get(relay, s, v, path.strip()))
         elif t == "end":  # this participant leaves; the session ends when it was the last one
-            await asyncio.shield(relay.sessions.spawn(_end_places(relay, s, p)))
+            ending = relay.sessions.spawn(_end_places(relay, s, p))
+            try:
+                await asyncio.shield(ending)
+            except asyncio.CancelledError:
+                ending.add_done_callback(_log_end_failure)  # nobody awaits it any more
+                raise
     except ops.OpError as exc:
         _err(v, str(exc), ref=str(t))
     except SessionError as exc:
@@ -511,6 +516,11 @@ async def _end_places(relay: Any, s: Session, p: Participant) -> None:
     await relay.sessions.leave(s, p, "operator", "operator_close")
     if ai is not None and s.state == "active":  # End in the viewer of an AI link also stops that AI (as before the own place)
         await relay.sessions.leave(s, ai, "operator", "operator_close")
+
+
+def _log_end_failure(task: asyncio.Task) -> None:
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        _LOG.warning("viewer end failed: error=%s", type(exc).__name__)
 
 
 async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.Upload], m: dict[str, Any]) -> None:

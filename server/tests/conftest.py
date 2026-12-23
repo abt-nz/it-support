@@ -20,11 +20,10 @@ pytest.importorskip("PIL")
 pytest.importorskip("httpx")
 
 import httpx  # noqa: E402
-import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 
 from it_support import app as srv  # noqa: E402
-from it_support.cli import GRACEFUL_SHUTDOWN_S, relay_server  # noqa: E402
+from it_support.cli import relay_server, server_config  # noqa: E402
 from it_support.config import Settings  # noqa: E402
 from it_support import notify as notify_mod  # noqa: E402
 from it_support.notify import Notifier  # noqa: E402
@@ -130,10 +129,7 @@ class Env:
             recorder_factory=FakeRecorder if use_fake else None,
         )
         self.app = srv.create_app(self.relay)
-        # proxy_headers off as in the CLI: clientip is the only reader of X-Forwarded-For
-        # timeout_graceful_shutdown as in the CLI: an open MCP SSE stream must not hold the stop forever
-        self.server = relay_server(uvicorn.Config(self.app, log_level="warning", ws_max_size=16 * 1024 * 1024, proxy_headers=False,
-                                                  timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S))
+        self.server = relay_server(server_config(self.app, log_level="warning"))  # the configuration of `it-support serve`
         self.loop: asyncio.AbstractEventLoop | None = None
 
         def serve() -> None:

@@ -15,6 +15,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **Removing a PC is journaled before anything happens.** `support_pc_remove` writes `PC_REMOVE` before sessions end, requests
   close and the PC is revoked. If the journal cannot be written the PC is removed all the same: the result has
   `journal: "missing"` and a note that says so, and the relay's audit log records `pc_remove_journal_failed`.
+- **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a PC) or
+  64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; 16 MiB after it. At most 20 PC logins are in
+  progress per client address and `max_preauth` in all, and at most 200 viewers wait to log in: an office with more than 20 PCs
+  behind one address comes back in turns after a relay restart, there is nothing to configure. The request bodies of `/enroll`,
+  `/admin` and `/bot/reply` are limited while they are read.
+- **An IPv6 /64 counts as one address** in the enrollment, tunnel and viewer limits.
+- **Start the relay with `it-support serve`.** Under another server its WebSocket endpoints are refused, and the relay does not
+  start when the installed uvicorn does not apply its limits (uvicorn 0.54 or newer is required).
+- **The example Caddy file limits `/enroll` to 64 KiB.**
 - **PowerShell errors and warnings reach the agent as plain text.** Windows PowerShell 5.1 writes its error stream as CLIXML, and
   the daemon converted it only in Constrained Language Mode: elsewhere `Write-Warning`, `Write-Host` or
   `Write-Error -ErrorAction Continue` could leave raw XML in `stderr`. It is now converted for every PowerShell command, sync and

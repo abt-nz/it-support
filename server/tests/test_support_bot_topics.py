@@ -28,6 +28,7 @@ from it_support.requests import RequestStore
 from it_support.state import Store
 from test_jobs import journal_lines, tool_in, until
 from test_mcp_push import initialize, read_events, sse_headers
+from test_prelogin_bodies import send
 from test_quick import add_notify_route
 from test_requests import FEATS, LOGIN, NAME, SECRET, SID, SID2, ok, rdaemon, tool
 
@@ -879,8 +880,10 @@ def test_body_validation(benv):
 
     async def go():
         d, pc_id, a, cv = await bot_ready(env, "hello")
-        big = await breply(env, rbody(cv, "x" * 40000))
-        assert big.status_code == 413 and big.json()["error"] == "payload_too_large"
+        size = len(json.dumps(rbody(cv, "x" * 40000), ensure_ascii=False).encode())
+        big = await send(env, "POST", "/bot/reply",  # the head only: the relay does not read the body
+                         {"Authorization": f"Bearer {BOT_TOKEN}", "Content-Length": str(size)})
+        assert big[0] == 413 and json.loads(big[2])["error"] == "payload_too_large", big
         assert (await breply(env, raw=b"{not json")).status_code == 400
         assert (await breply(env, raw=b"[1,2]")).status_code == 400
         assert (await breply(env, raw=b"")).status_code == 400

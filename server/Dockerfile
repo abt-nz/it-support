@@ -50,7 +50,7 @@ USER itsupport
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8130/healthz', timeout=4).status == 200 else 1)"]
 
-# `it-support serve` starts uvicorn with the right flags: a 16 MiB websocket message cap (an exec result frame carries
-# up to 1 MiB of stdout and stderr each, JSON-escaped), per-message deflate off (screen tiles are JPEG already) and proxy
-# headers off (the relay itself decides whose X-Forwarded-For to believe: IT_SUPPORT_TRUSTED_PROXIES).
+# `it-support serve` starts uvicorn with the right flags: the relay's own websocket limits (small until login, then a
+# 16 MiB message cap: an exec result frame carries up to 1 MiB of stdout and stderr each, JSON-escaped), per-message
+# deflate off (screen tiles are JPEG already) and proxy headers off (the relay itself decides whose X-Forwarded-For to believe: IT_SUPPORT_TRUSTED_PROXIES).
 CMD ["it-support", "serve"]

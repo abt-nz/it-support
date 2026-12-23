@@ -149,7 +149,7 @@ def test_exec_daemon_error_is_reported(env):
         d._res = failing
         r = await env.tool("support_exec", {"session_id": sid, "command": "whoami", "run_as": "user"})
         assert r["isError"] and "no_user" in r["text"]
-        assert "phase=end error=no_user" in env.journal()
+        assert 'phase=end error="no_user: nobody is logged on"' in env.journal()
         await d.close()
     run(go())
 

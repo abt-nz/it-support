@@ -228,11 +228,11 @@ func TestPwshFullModeMatchesTheOldWrapper(t *testing.T) {
 			now := runScript(t, pwsh, psWrap(c.cmd))
 			was.stdout, now.stdout = canonUIA(was.stdout), canonUIA(now.stdout)
 			if now != was {
-				t.Errorf("new %+q\nold %+q", now, was)
+				t.Errorf("new %#v\nold %#v", now, was)
 			}
 			// and both really ran the command
 			if now.code != c.code {
-				t.Errorf("code %d, want %d (%+q)", now.code, c.code, now)
+				t.Errorf("code %d, want %d (%#v)", now.code, c.code, now)
 			}
 			if strings.Contains(now.stdout, "sup-clm") {
 				t.Errorf("mark in Full mode: %q", now.stdout)

@@ -102,8 +102,9 @@ does not apply, and an expiry at most 90 days ahead. The file is public: the rea
 An `osv-scanner.toml` is not read: only this file hides a hit.
 
 **Scanners.** govulncheck and osv-scanner, pinned in `tools/ci/install-scanner.sh`: change a version and its checksum together.
-govulncheck is built with a newer Go than the daemon's, but it must analyse with the version of `daemon/go.mod`; the scan
+govulncheck is built with the Go version pinned there, but it must analyse with the version of `daemon/go.mod`; the scan
 fails when the two differ. The result holds for the Go version that CI uses.
+When `scan-go` turns red on the standard library, raise the `go` line of `daemon/go.mod` to the newest patch release.
 
 **Not covered.** npm packages (tests only; Dependabot alerts are meant for them), Python itself and pip inside the base image,
 tools that CI installs.

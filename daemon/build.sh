@@ -50,6 +50,9 @@ fi
 cd "$(dirname "$0")"
 export TMPDIR="${TMPDIR:-/var/tmp}" GOTMPDIR="${GOTMPDIR:-${TMPDIR:-/var/tmp}}"
 export CGO_ENABLED=0
+# Assigned first: set -e does not see a failing command substitution inside an echo.
+GO_VERSION="$(go env GOVERSION)"
+echo ">> go: ${GO_VERSION}"
 
 GOWINRES="github.com/tc-hib/go-winres@v0.3.3"
 DIST="dist"
@@ -173,7 +176,9 @@ go run "$GOWINRES" make --arch amd64 --in "$WORK/winres.json" --out rsrc \
 [[ -f "$SYSO" ]] || { echo "!! go-winres did not produce $SYSO" >&2; exit 1; }
 
 echo ">> windows/amd64"
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w ${LDX}" -o "$DIST/${STEM}-windows-amd64.exe" .
+# variablemake is off for lxn/walk: since Go 1.25 a small make([]uint16, n) can live on the goroutine stack, and
+# walk passes such a buffer to WM_GETTEXT as a uintptr, which is not adjusted when the callback moves the stack.
+GOOS=windows GOARCH=amd64 go build -trimpath -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' -ldflags="-s -w ${LDX}" -o "$DIST/${STEM}-windows-amd64.exe" .
 rm -f "$SYSO"
 echo ">> linux/amd64 (headless, helper stub)"
 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w ${LDX}" -o "$DIST/${STEM}-linux-amd64" .

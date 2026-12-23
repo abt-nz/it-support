@@ -12,6 +12,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **The web viewer speaks English and Russian.** It had Russian texts only. It now follows the browser language (Russian for `ru`,
   English for any other), and the Language switch in its menu changes it at once without touching the session; the choice is kept in
   the browser.
+- **The daemon build needs Go 1.27.5.** Go 1.24 gets no security fixes any more. An older Go (1.21 or newer) downloads 1.27.5 itself
+  by default.
+- **The Windows agent needs Windows 10, Windows Server 2016 or newer, 64-bit.** The exe built with the new Go does not start on
+  older Windows, and the MSI refuses to install there. Do not publish this release to a relay with an older PC enrolled: its
+  self-update would leave that PC offline until it is repaired by hand.
 
 ## [0.1.0]
 

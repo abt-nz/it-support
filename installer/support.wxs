@@ -73,6 +73,15 @@
     <MediaTemplate EmbedCab="yes" />
 
     <Condition Message="$(var.ProductName) needs 64-bit Windows.">VersionNT64</Condition>
+    <!-- The exe does not start below Windows 10 / Server 2016 (Go's linker marks it 10.0). VersionNT stays 603 on
+         Windows 10, so the build number is read: 10240 is the first Windows 10. Installed: repair and uninstall stay possible.
+         NOT WINDOWSBUILD: in an interactive install AppSearch runs on the client side and the property (not a secure
+         one) may not reach the elevated execute sequence. An empty value passes: an older Windows is still refused
+         by whichever sequence runs AppSearch first. -->
+    <Property Id="WINDOWSBUILD">
+      <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" />
+    </Property>
+    <Condition Message="$(var.ProductName) needs Windows 10, Windows Server 2016 or newer.">Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD &gt;= 10240</Condition>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">

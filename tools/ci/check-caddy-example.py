@@ -57,6 +57,12 @@ REFUSED = [
     "/view/..%2fadmin/operators",
     "/mcp/../admin/operators",
     "/.well-known/../admin/operators",
+    # cleaned, these name an open route: a `path` matcher forwards them
+    "/admin/../view/viewer.js",
+    "/admin/%2e%2e/view/viewer.js",
+    "/admin/..%2fview/viewer.js",
+    "/healthz/../mcp",
+    "/bot/../dist/manifest.json",
     "/dist/./manifest.json",
     "//mcp",
     "/view//viewer.js",

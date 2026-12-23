@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
 """The route filter of deploy/Caddyfile.example. It must match the raw request URI, the string reverse_proxy forwards: a
-`path` matcher checks the cleaned path, so /view/../admin/operators would pass. The regex is taken from the file and run here
-with Python; tools/ci/check-caddy-example.py runs the same file in a real Caddy."""
+`path` matcher checks the cleaned path: /admin/../view/viewer.js is cleaned to /view/viewer.js, so it passes a /view/* matcher,
+but the relay receives /admin/../view/viewer.js. The regex is taken from the file and run here with Python; tools/ci/check-caddy-example.py runs the same file in a real Caddy."""
 from __future__ import annotations
 
 import re
@@ -64,6 +64,12 @@ REFUSED = [
     "/enroll/../admin/operators",
     "/.well-known/../admin/operators",
     "/../admin/operators",
+    # cleaned, these name an open route: a `path` matcher forwards them
+    "/admin/../view/viewer.js",
+    "/admin/%2e%2e/view/viewer.js",
+    "/admin/..%2fview/viewer.js",
+    "/healthz/../mcp",
+    "/bot/../dist/manifest.json",
     # dot segments and separators, percent-encoded
     "/view/%2e%2e/admin/operators",
     "/view/%2E%2E/admin/operators",

@@ -8,8 +8,9 @@ support.example.com {
 	@compressible not path /mcp
 	encode @compressible zstd gzip
 
-	# Not a `path` matcher: that one checks the cleaned path, while reverse_proxy forwards the URI as the client sent it, so
-	# /view/../admin/operators would pass. This expression checks the forwarded string: in the path it refuses %, // and segments
+	# Not a `path` matcher: that one checks the cleaned path, while reverse_proxy forwards the URI as the client sent it:
+	# /admin/../view/viewer.js is cleaned to /view/viewer.js, so it would pass a /view/* matcher, but the relay receives
+	# /admin/../view/viewer.js. This expression checks the forwarded string: in the path it refuses %, // and segments
 	# that start with a dot. To open one more route, append an alternative inside the quotes, never a `path` matcher; for the
 	# bot's reply endpoint: |^/bot/reply([?].*)?$
 	@relay expression {http.request.uri}.matches('^/(tunnel|enroll|mcp|view/?)([?].*)?$|^/(dist|view|viewer|oauth|[.]well-known)(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+([?].*)?$')

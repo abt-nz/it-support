@@ -1,0 +1,6 @@
+{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "go_version": "go1.22.5", "scan_level": "symbol", "scan_mode": "source"}}
+{"SBOM": {"go_version": "go1.22.5", "modules": [{"path": "example.org/app"}], "roots": ["example.org/app"]}}
+{"progress": {"message": "Checking the code against the vulnerabilities..."}}
+{"osv": {"id": "GO-2000-0002", "aliases": ["CVE-2000-0002"]}}
+{"finding": {"osv": "GO-2000-0002", "trace": [{"module": "golang.org/x/example", "version": "v0.1.0"}]}}
+{"finding": {"osv": "GO-2000-0002", "trace": [{"module": "golang.org/x/example", "version": "v0.1.0", "package": "golang.org/x/example/pkg"}]}}

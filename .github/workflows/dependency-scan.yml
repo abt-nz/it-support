@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+# Known vulnerabilities in our dependencies (see docs/ci.md, "Dependency scan"). Not a required status check. The job ids
+# must stay different from those of pr.yml: a required check is matched by name.
+name: Dependency scan
+
+on:
+  schedule:
+    - cron: '17 19 * * *'
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - server/requirements.lock.txt
+      - server/requirements-test.lock.txt
+      - server/uv.lock
+      - server/Dockerfile
+      - daemon/go.mod
+      - daemon/go.sum
+      - .github/workflows/dependency-scan.yml
+      - tools/ci/vuln_scan.py
+      - tools/ci/vuln-exceptions.toml
+      - tools/ci/install-scanner.sh
+      - tools/ci/check-public-image.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# a new push to a pull request cancels its older run; a run in progress on main is never cancelled
+concurrency:
+  group: dependency-scan-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan-go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: daemon/go.mod
+          cache: false
+      - name: Install govulncheck (pinned)
+        run: tools/ci/install-scanner.sh govulncheck "$RUNNER_TEMP"
+      - name: Scan the Windows daemon and the Go standard library
+        run: PATH="$RUNNER_TEMP:$PATH" python3 tools/ci/vuln_scan.py go
+
+  scan-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner (pinned, checksum verified)
+        run: tools/ci/install-scanner.sh osv-scanner "$RUNNER_TEMP"
+      - name: Scan the Python lock files
+        run: PATH="$RUNNER_TEMP:$PATH" python3 tools/ci/vuln_scan.py python
+
+  scan-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IMAGE: it-support-scan:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker build (newest base image)
+        run: docker build --pull -f server/Dockerfile --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE" .
+      - name: Install osv-scanner (pinned, checksum verified)
+        run: tools/ci/install-scanner.sh osv-scanner "$RUNNER_TEMP"
+      - name: Scan the Debian packages of the image
+        run: PATH="$RUNNER_TEMP:$PATH" python3 tools/ci/vuln_scan.py image "$IMAGE"
+
+  scan-published-image:
+    # a pull request cannot change what is already published
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner (pinned, checksum verified)
+        run: tools/ci/install-scanner.sh osv-scanner "$RUNNER_TEMP"
+      - name: Scan the Debian packages of the published image (skipped while it cannot be pulled anonymously)
+        run: PATH="$RUNNER_TEMP:$PATH" python3 tools/ci/vuln_scan.py published-image ghcr.io/abt-nz/it-support:latest

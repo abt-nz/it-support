@@ -112,6 +112,11 @@ class Tunnel:
         return targets.LOGON_SCREEN in self.features and targets.FEATURE in self.features
 
     @property
+    def consent_required(self) -> bool:
+        """The PC itself requires its user's consent (PROTOCOL.md "Consent required by the PC"): a hint, the daemon's refusals are the authority."""
+        return targets.CONSENT_REQUIRED in self.features
+
+    @property
     def multi_session(self) -> bool:
         """Parallel support sessions, one per Windows user (PROTOCOL.md "Parallel sessions"): both features in the hello (a quick PC has it stripped)."""
         return targets.MULTI_SESSION in self.features and targets.FEATURE in self.features
@@ -301,6 +306,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         if is_quick(row):
             tunnel.features.discard(targets.MULTI_SESSION)  # a quick PC runs one session
             tunnel.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
+            tunnel.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
         old = relay.registry.put(tunnel)
         relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version, user_name=tunnel.user_name)
         if old is not None and old is not tunnel:

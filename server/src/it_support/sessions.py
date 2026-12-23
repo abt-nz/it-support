@@ -54,6 +54,14 @@ def error_text(code: str, brand: Brand) -> str:
     return text
 
 
+def daemon_error_text(code: str, detail: str, brand: Brand) -> str:
+    """error_text, except for a refusal the PC made because it requires its user's consent (`detail` itself is never shown to the agent)."""
+    if code in ("no_user", "denied") and detail.startswith(targets.CONSENT_REQUIRED):
+        return ("this PC requires its user's consent (set by the PC's administrator), and no user allowed this request: a user must be signed in "
+                "and unlocked at the PC; then call support_session_open again with mode=ask, and that user must press Allow")
+    return error_text(code, brand)
+
+
 def sessions_info(sessions: "list[Session]") -> str:
     """` sessions=[...]` for a refusal text: the PC's running sessions (id, state, user, Windows session, operators)."""
     return " sessions=" + targets.sessions_json([
@@ -64,7 +72,7 @@ def sessions_info(sessions: "list[Session]") -> str:
 
 def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users: list[dict[str, Any]] | None, *,
                  session: "Session | None" = None, version: str = "", sessions: "list[Session] | None" = None, same_win: bool = False,
-                 consent_only: bool = False) -> str:
+                 consent_only: bool = False, pc_consent: bool = False) -> str:
     """The agent-facing message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
     so the agent can pick (the agent renders `code: message`)."""
     ul = " users=" + targets.users_json(users)
@@ -88,6 +96,9 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
         if consent_only:
             return head + ("This relay opens sessions only with the PC user's consent, so the Windows logon screen cannot be opened: "
                            "a user must sign in or unlock the PC first, then use mode=ask.") + ul
+        if pc_consent:
+            return head + ("This PC itself requires its user's consent (set by the PC's administrator), so the Windows logon screen cannot be "
+                           "opened: a user must sign in or unlock the PC first, then use mode=ask.") + ul
         return head + "Only a mode=no_prompt session can open the Windows logon screen: ask the operator whether to use it." + ul
     if code == "someone_present":
         return (f"a user is signed in and unlocked at PC {pc_name} (the PC's own list is newer than the relay's): the Windows logon screen is only for a PC "
@@ -718,9 +729,9 @@ class SessionManager:
             if nobody:
                 # Nobody is at the PC (nobody signed in, only disconnected users, or the only user behind the lock screen): nobody can
                 # answer a consent prompt and a disconnected Windows session has no screen. Refused before anything is sent to the PC.
-                if mode != "no_prompt":
+                if mode != "no_prompt" or tunnel.consent_required:
                     raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, label, pc["name"], users,
-                                                                        consent_only=self._consent_only(pc)))
+                                                                        consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
                 if not tunnel.logon_screen:
                     raise SessionError("daemon_outdated", refusal_text("daemon_outdated", "logon_screen", label, pc["name"], users,
                                                                        version=tunnel.daemon_version))
@@ -778,7 +789,7 @@ class SessionManager:
         if mode == "ask" and s.screen != "desktop":
             # The session shows the logon or lock screen: nobody there could answer the consent prompt.
             raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
-                                                                consent_only=self._consent_only(pc)))
+                                                                consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
         if mode == "ask" and s.target and targets.FEATURE in tunnel.features:
             # The pinned user's Windows session is disconnected (the relay's current list): nobody there could answer the consent
             # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session).
@@ -826,7 +837,7 @@ class SessionManager:
                     pass
                 if err == "busy_other_user":
                     raise SessionError(err, refusal_text(err, None, "", pc["name"], tunnel.win_users, session=s))
-                raise SessionError(err, error_text(err, self.settings.brand))
+                raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             consent = res.get("consent")
             ok_values = ("granted",) if mode == "ask" else ("granted", "not_required")
             if consent not in ok_values:
@@ -968,7 +979,7 @@ class SessionManager:
                 await self._abort_open(s, err, notify_daemon=False)
                 if err in TARGET_ERRORS:
                     raise SessionError(err, refusal_text(err, reason, label or "the user", s.pc_name, tunnel.win_users))
-                raise SessionError(err, error_text(err, self.settings.brand))
+                raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             placed = _target_from_res(res.get("target"))  # where the helper really runs (the daemon re-picks live by SID)
             if placed is not None:
                 s.target = placed
@@ -1210,6 +1221,8 @@ class SessionManager:
         s = self._tunnel_session(t, m.get("session_id"))
         if s is not None:
             by = str(m.get("by") or "client_abort")
+            if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
+                by = "consent_required"  # the PC's consent requirement ended the session, not its user
             await self.end(s, "daemon", by, notify_daemon=False)
 
     def on_daemon_error(self, t: Tunnel, m: dict[str, Any]) -> None:

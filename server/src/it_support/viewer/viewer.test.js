@@ -952,6 +952,34 @@ tdom('REASONS: no_screen_stream and nobody_logged_in have Russian texts', async 
   }
 })
 
+tdom('consent_required: its own Russian text in the ended banner, the reopen button as after client_abort', async () => {
+  const shown = {}
+  for (const reason of ['client_abort', 'consent_required']) {
+    const env = boot({ local: LK() })
+    const ws = await attach(env, { state: 'active', link_reuse_s: 3600 })
+    ws.push({ t: 'state', state: 'ended', reason })
+    shown[reason] = banner(env)
+    assert.equal(banner(env).includes(reason), false)
+    assert.equal(env.d.getElementById('endBtn').disabled, true)
+    assert.equal(env.w.sessionStorage.getItem('it-support-resume:TICKET1'), null)
+    assert.equal(reopenBtn(env).classList.contains('hidden'), false)
+  }
+  assert.match(shown.consent_required, /согласи/)
+  assert.notEqual(shown.consent_required, shown.client_abort)
+})
+
+tdom('consent_required: link_ended shows its text and offers to reopen', async () => {
+  const env = boot({ local: LK() })
+  await tick()
+  const ws = FakeWS.all[0]
+  ws.push({ t: 'link_ended', pc_name: 'BUH-PC', reason: 'consent_required' })
+  assert.match(banner(env), /Сеанс на ПК BUH-PC завершён: .*согласи/)
+  assert.equal(banner(env).includes('consent_required'), false)
+  assert.equal(reopenBtn(env).classList.contains('hidden'), false)
+  reopenBtn(env).click()
+  assert.equal(ws.json().filter((m) => m.t === 'reopen').length, 1)
+})
+
 tdom('sas_failed shows a Russian text by the cause, in the transfers list', async () => {
   const cases = [
     ['policy: SoftwareSASGeneration=0 does not allow services', 'Не удалось отправить Ctrl+Alt+Del: политика ПК запрещает (SoftwareSASGeneration)'],

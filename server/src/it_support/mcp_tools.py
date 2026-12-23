@@ -85,7 +85,7 @@ TOOLS: list[dict[str, Any]] = [
           "and the session follows the user who signs in (screen and target change; read them with support_session_status).",
           {"pc": _PC, "purpose": _s(desc="Why: the operator's request, one sentence (journaled)"),
            "mode": _s(enum=["ask", "no_prompt"], desc="ask = the user on the PC confirms (default); no_prompt only when the operator says so"),
-           "kind": _s(enum=["manual", "ai"], desc="manual = the operator drives through the viewer link; ai = you drive on their behalf (required for exec/click/type/keys/scroll); the viewer link of an ai place gives the person who opens it their own manual place (same operator), which stays when you close (the close result then has viewer_place_left; end it with support_session_close kind=manual); End in that viewer also closes your ai place"),
+           "kind": _s(enum=["manual", "ai"], desc="ai (default) = you drive on their behalf (required for exec/click/type/keys/scroll); pass manual when the operator will drive through the link; the viewer link of an ai place gives the person who opens it their own manual place (same operator), which stays when you close (the close result then has viewer_place_left; end it with support_session_close kind=manual); End in that viewer also closes your ai place"),
            "request_id": _s(desc="A tray request (rq_...): open for the Windows user who wrote it; must be a request of this PC"),
            "user": _s(desc="Windows user: DOMAIN\\name, name or SID (S-1-...)"),
            "win_session": _s("integer", "Windows session id from support_list_pcs users: only to break target_ambiguous", minimum=1)},
@@ -240,7 +240,7 @@ TOOLS: list[dict[str, Any]] = [
           "After the client launches it the session opens by itself and the viewer link arrives in your chat. The run ends the session, "
           "the PC leaves the list.",
           {"purpose": _s(desc="Why: one sentence (journaled), at least 3 chars"),
-           "kind": _s(enum=["manual", "ai"], desc="manual = the operator drives (default); ai = you drive; fixed for the session")},
+           "kind": _s(enum=["manual", "ai"], desc="manual (default, unlike support_session_open: the relay opens the session and the viewer link goes to the human operator) = the operator drives; ai = you drive; fixed for the session")},
           ["purpose"], rw="write", tier="high", category="admin"),
     _tool("support_pc_remove", "Revoke a PC: its tunnel is dropped (4403) and it can enroll again only after a key rotation.", {"pc": _PC}, ["pc"], rw="write", tier="high"),
 ]
@@ -382,6 +382,9 @@ class Ctx:
                 raise ToolError("ambiguous_place: you hold kind=manual and kind=ai places here; pass kind")
         p = s.participant_for(self.op, kind)
         if p is None:
+            if kind is None and need_kind and any(q.via_ai_link for q in s.places_for(self.op)):
+                raise ToolError("not_a_participant: you are not connected to this session; your only place here is the manual one made by "
+                                "the viewer link of your ai place: pass kind=manual (to end it, call support_session_close with kind=manual)")
             raise ToolError("not_a_participant: you are not connected to this session"
                             + (f" with a place of kind={kind}" if kind else "") + " (open it with support_session_open to join)")
         if p.state == "joining" and not allow_joining:
@@ -500,7 +503,7 @@ async def t_support_session_open(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     if len(purpose) < 3:
         raise ToolError("purpose is required: say why the session is opened")
     mode = _enum(a, "mode", ("ask", "no_prompt"), "ask")
-    kind = _enum(a, "kind", ("manual", "ai"), "manual")
+    kind = _enum(a, "kind", ("manual", "ai"), "ai")
     target = _target_arg(c, a, pc)
     if not c.relay.viewer_base():
         raise ToolError("not_configured: IT_SUPPORT_PUBLIC_URL is not set on the relay")
@@ -1486,16 +1489,22 @@ async def t_support_delivery_resend(c: Ctx, a: dict[str, Any]) -> dict[str, Any]
 async def t_support_pc_remove(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     pc = c.pc(_str(a, "pc", max_len=200))
     r = c.relay
+    journaled = True
+    try:  # first of all; a journal that cannot be written never blocks a revocation
+        r.journal.append(pc["name"], pc["pc_id"], "-", c.op.name, "PC_REMOVE", f"pc_id={pc['pc_id']}")
+    except JournalError:
+        journaled = False
+        r.audit("pc_remove_journal_failed", pc_id=pc["pc_id"], user=c.op.user_id, **({"agent_id": c.agent} if c.agent else {}))
     for sess in r.sessions.live_for_pc(pc["pc_id"]):  # every session of the PC
         await r.sessions.end(sess, "operator", "pc_removed")
     await r.requests.close_pc(pc["pc_id"], kind="pc_removed")  # before the tunnel goes: the user's tray is told the request closed
     r.store.revoke(pc["pc_id"])
-    try:
-        r.journal.append(pc["name"], pc["pc_id"], "-", c.op.name, "PC_REMOVE", f"pc_id={pc['pc_id']}")
-    except JournalError:
-        pass
     was_online = await kick_revoked(r, pc["pc_id"])
-    return {"pc_id": pc["pc_id"], "removed": True, "was_online": was_online}
+    out = {"pc_id": pc["pc_id"], "removed": True, "was_online": was_online}
+    if not journaled:
+        out["journal"] = "missing"
+        out["note"] = "The PC was removed, but the PC_REMOVE line is missing from its journal: the journal could not be written."
+    return out
 
 
 HANDLERS = {t["name"]: globals()["t_" + t["name"]] for t in TOOLS}

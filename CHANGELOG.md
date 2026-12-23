@@ -4,6 +4,17 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **`support_session_open` opens an AI place by default.** Without `kind` it used to open a manual place; pass `kind=manual` when
+  the operator will drive through the viewer link. What follows from the new default: an operator who opens the viewer link takes
+  a second place (their own manual one, out of the 3); the AI place still leaves when it is idle; with `require_consent` on, the
+  viewer gets no place of its own on an installed PC and is tied to the AI place, so its view ends with it; opening again
+  without `kind` next to a manual place adds an AI place, and in `ask` mode the PC user is asked again. `support_quick_link`
+  still defaults to `manual`, because its viewer link goes to the human operator.
+- **Closing without `kind` names the right call.** When your only live place is the one the viewer link of your AI place made,
+  `support_session_close` or `support_session_link` without `kind` now says to pass `kind=manual`.
+- **Removing a PC is journaled before anything happens.** `support_pc_remove` writes `PC_REMOVE` before sessions end, requests
+  close and the PC is revoked. If the journal cannot be written the PC is removed all the same: the result has
+  `journal: "missing"` and a note that says so, and the relay's audit log records `pc_remove_journal_failed`.
 - **Recording has limits.** The relay records a monitor of up to 40 megapixels (24 on a quick-support PC; screenshots have the
   same limits) and at most `recorder_max_mpixels` (512) megapixels of screens at once. A recording holds up to `recording_max_mb`
   (16384; on a quick-support PC `quick_recording_max_mb`, 4096) and keeps fewer frames after half of it. A session over a limit
@@ -40,7 +51,8 @@ First release.
   types and moves files. It has a web viewer and builds the MSI installer for your PCs.
 - **Consent and visibility.** By default the PC user must click "Allow" before a session starts. Every session shows an
   indicator with an Abort button.
-- **Journal and recording.** Every action is journaled before it is performed, and every session is recorded as video.
+- **Journal and recording.** Every action the agent takes on a PC in a session is journaled before it is performed; what a person
+  does with the mouse and keyboard in the viewer is not journaled, only the recording shows it. Every session is recorded as video.
 - **Operators.** Bearer tokens, or OAuth for claude.ai and Claude Desktop.
 - **Signed updates.** The daemon installs a new build only when it is signed with your release key.
 - **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).

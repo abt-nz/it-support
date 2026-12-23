@@ -25,6 +25,7 @@ from test_requests import FEATS, LOGIN, NAME, SID, SID2, msg, ok, rdaemon, sha16
 from test_quick import add_notify_route
 from test_support_bot_topics import BOT_TOKEN, HOOK_URL, bot_ready, breply, rbody
 from test_tools import session
+from test_viewer import attach, open_session, ticket_of
 
 BS = "\\"
 LONE = "a\ud800b"
@@ -219,6 +220,81 @@ def test_a_message_that_cannot_be_encoded_does_not_close_the_tunnel(env):
         with pytest.raises(UnicodeError):
             await env.on_relay_loop(lambda: t.send_json({"t": "probe", "v": "\ud800"}))
         assert t.closed is False
+        await d.close()
+    run(go())
+
+
+def test_viewer_message_with_such_a_code_point_is_delivered_with_u_fffd(env):
+    async def go():
+        d, _, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        texts = [LONE, "hi \U0001F600", "C:\\udata"]
+        await v.send({"t": "input", "ev": [{"k": "text", "s": x} for x in texts]})
+        await d.wait_for(lambda: len(d.inputs) >= 3)
+        assert [e["s"] for e in d.inputs] == ["a\ufffdb", "hi \U0001F600", "C:\\udata"]
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+async def raw_tool(env, name, args):
+    """Call a tool with an ASCII body (json.dumps escapes a lone code point) and return the MCP result."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+    async with httpx.AsyncClient(timeout=15) as c:
+        r = await c.post(f"{env.base}/mcp", headers=env.headers(OP_ALICE), content=body.encode("ascii"))
+    assert r.status_code == 200
+    return r.json()["result"]
+
+
+@pytest.mark.parametrize("name,bad,good,sent,error,line", [
+    ("support_keys", {"keys": "ctrl+\ud800"}, {"keys": "enter"}, "input", "keys must not hold surrogate code points", "AI_KEYS"),
+    ("support_keys", {"keys": ["enter", "\udfff"]}, {"keys": "enter"}, "input", "keys must not hold surrogate code points", "AI_KEYS"),
+    ("support_clipboard_set", {"text": LONE}, {"text": "ok"}, "clip_set", "without surrogate code points", "CLIP_SET"),
+])
+def test_tool_text_with_such_a_code_point_is_not_sent_to_the_pc(env, name, bad, good, sent, error, line):
+    async def go():
+        d, pc_id, sid = await session(env)
+        t = env.relay.registry.get(pc_id)
+        res = await raw_tool(env, name, {"session_id": sid, **bad})
+        assert res["isError"] and error in res["content"][0]["text"]
+        assert journal_lines(env, line) == []
+        # frames of one tunnel arrive in order: once the valid call is through, nothing of the refused one can still be on its way
+        assert not (await env.tool(name, {"session_id": sid, **good}))["isError"]
+        assert len([m for m in d.received if m["t"] == sent]) == 1
+        assert env.relay.registry.get(pc_id) is t and t.closed is False
+        await d.close()
+    run(go())
+
+
+def test_session_open_user_with_such_a_code_point_is_invalid_target(env):
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        t = env.relay.registry.get(pc_id)
+        args = {"pc": pc_id, "purpose": "tool tests"}
+        res = await raw_tool(env, "support_session_open", {**args, "user": "EXAMPLE\\o\ud800"})
+        assert res["isError"] and "invalid_target" in res["content"][0]["text"]
+        r = await env.tool("support_session_open", args)
+        assert not r["isError"], r["text"]
+        assert len([m for m in d.received if m["t"] == "session_start"]) == 1
+        assert env.relay.registry.get(pc_id) is t and t.closed is False
+        await d.close()
+    run(go())
+
+
+def test_reply_that_the_store_cannot_encode_is_store_failed(env, caplog):
+    async def go():
+        d, _ = await rdaemon(env)
+        a = await msg(d)
+        st = env.relay.requests.store
+        st.add_support_message = raiser(UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"))
+        caplog.clear()
+        r = await env.tool("support_request_reply", {"request_id": a["request_id"], "text": "hello"})
+        assert r["isError"] and "store_failed" in r["text"] and "conversation_closed" not in r["text"]
+        assert [x.getMessage() for x in traces(caplog)] == [f"support request store failed for {a['request_id']}"]
+        assert len(st.messages(a["request_id"])) == 1 and d.replies == []
+        del st.add_support_message
         await d.close()
     run(go())
 
@@ -656,8 +732,12 @@ def test_stale_entries_are_removed(env, caplog, clock):
         fail(f"pc_{i}")
         fail(f"pc_{i}")  # one skipped each
     assert max(state_sizes(log)) == 50
+    fail("pc_once")  # nothing skipped: dropped without a line
     clock.offset = 25 * 3600.0
+    caplog.clear()
     fail("pc_new")
+    dropped = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert sorted(dropped) == sorted(f"1 more failures of pc_{i} not logged" for i in range(50))
     assert state_sizes(log) and max(state_sizes(log)) <= 1
     assert traces(caplog)[-1].getMessage() == "failed for pc_new"
 

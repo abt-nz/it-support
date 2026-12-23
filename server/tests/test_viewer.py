@@ -50,10 +50,10 @@ class Viewer:
         await self.ws.send(json.dumps(obj))
 
 
-async def open_session(env, **dkw):
+async def open_session(env, kind="manual", **dkw):
     d, pc_id = await new_daemon(env, **dkw)
     await d.connect()
-    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "viewer tests"})
+    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "viewer tests", "kind": kind})
     assert not r["isError"], r["text"]
     return d, pc_id, r["data"]
 

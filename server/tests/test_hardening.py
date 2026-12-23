@@ -52,12 +52,12 @@ def token_id_of(env, user) -> str:
     return op["tokens"][0]["id"]
 
 
-async def two_operators(env, **dkw):
+async def two_operators(env, kind="manual", **dkw):
     d, pc_id = await new_daemon(env, **dkw)
     await d.connect()
-    a = await env.tool("support_session_open", {"pc": pc_id, "purpose": "hardening"}, user=OP_ALICE)
+    a = await env.tool("support_session_open", {"pc": pc_id, "purpose": "hardening", "kind": kind}, user=OP_ALICE)
     assert not a["isError"], a["text"]
-    b = await env.tool("support_session_open", {"pc": pc_id, "purpose": "hardening"}, user=OP_BOB)
+    b = await env.tool("support_session_open", {"pc": pc_id, "purpose": "hardening", "kind": kind}, user=OP_BOB)
     assert not b["isError"], b["text"]
     return d, pc_id, a["data"]["session_id"]
 

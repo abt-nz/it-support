@@ -43,7 +43,7 @@ def test_ask_session_full_cycle(env):
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
-        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "fix printer"})
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "fix printer", "kind": "manual"})
         assert not r["isError"], r["text"]
         data = r["data"]
         assert data["state"] == "active" and data["consent"] == "granted"
@@ -75,7 +75,7 @@ def test_ask_session_full_cycle(env):
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", first[0]) and first[1] == data["session_id"]
         assert first[2] == "Алиса Админова" and "purpose=fix printer" in first[4] and "mode=ask" in first[4]
         # the PC can be used again right away
-        r2 = await env.tool("support_session_open", {"pc": "WIN-TEST", "purpose": "again please"})
+        r2 = await env.tool("support_session_open", {"pc": "WIN-TEST", "purpose": "again please", "kind": "manual"})
         assert not r2["isError"]
         await d.close()
     run(go())

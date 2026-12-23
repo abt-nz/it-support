@@ -27,6 +27,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   started. If the helper dies mid-session, it is restarted and must confirm the indicator again, otherwise
   the session ends. The daemon waits 10 s for that confirmation (the helper's own show timeout is 5 s)
   and 20 s in all for a respawn (process launch, pipe accept, hello, indicator).
+  One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
+  screens; it stays on the user's desktop.
 - **Abort ends the session at once.** The relay is told (`session_ended client_abort`). Nothing
   leaves the PC after that.
 - **Every session is journaled and recorded on the server.** The relay owns the journal and the
@@ -40,7 +42,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 - **Logoff ends the session.** A logoff or disconnect of the target user's Windows session (the user who
   consented) ends the session (`user_logoff`). On a multi-user PC (RDS) other users logging on or connecting
   do not end it; on a PC with one user a console switch away from that user does, because the session gets
-  its disconnect.
+  its disconnect. One exception: a session opened for the Windows logon or lock screen of the console (`no_prompt`
+  only) is not ended by a logoff; it goes on at the logon screen.
 - **On a multi-user PC every Windows user's support session is separate.** With several users (RDS) the PC runs
   one support session per Windows session at the same time (feature `multi_session`, up to 8). Each has its own
   helper running in that user's Windows session, its own consent prompt, indicator, screen stream, recording,
@@ -257,7 +260,8 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    B again while B's session runs: the relay joins it (a second operator line in B's indicator, nothing in A's).
    Stop the service: both end.
 7. At the logon screen (nobody logged on) a `no_prompt` session uses the classic helper with its indicator at
-   the primary monitor's corner.
+   the primary monitor's corner of the default desktop: it is not visible on the logon screen, only after the
+   sign-in.
 8. Uninstall: the service and trays are gone; `HKCU\Software\<Manufacturer>\<RegistryProduct>\SupportRequests`
    (values `FullName` and `Company`) stay in each user's profile. There is no Run key and no scheduled task at any time
    (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `schtasks /query`).

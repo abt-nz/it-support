@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The web viewer speaks English and Russian.** It had Russian texts only. It now follows the browser language (Russian for `ru`,
+  English for any other), and the Language switch in its menu changes it at once without touching the session; the choice is kept in
+  the browser.
+
 ## [0.1.0]
 
 First release.

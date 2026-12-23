@@ -369,7 +369,264 @@
     return { t: 'attach', ticket }
   }
 
+  // ---- UI texts
+  const LANG_KEY = 'it-support-viewer-lang'
+
+  /** The stored choice wins, else the browser language: Russian for "ru", "ru-*", "ru_*", English for anything else. */
+  function selectLang(stored, browserLang) {
+    if (stored === 'en' || stored === 'ru') return stored
+    return /^ru(?:$|[-_])/i.test(String(browserLang || '').trim()) ? 'ru' : 'en'
+  }
+
+  // Ctrl+Alt+Del failure (R->V error sas_failed {detail}); detail is the daemon's text: `policy: ...`, `not the console session`, `unsupported`
+  const sasCause = (detail) => {
+    const d = String(detail || '')
+    return d.startsWith('policy') ? 'policy' : d.startsWith('not the console') ? 'console' : d === 'unsupported' ? 'unsupported' : 'other'
+  }
+
+  const TEXTS = {
+    en: {
+      title: 'Support session',
+      participantsAria: 'Connected operators',
+      menu: 'Menu',
+      menuAria: 'Session controls',
+      screenLabel: 'Screen',
+      qualityLabel: 'Quality',
+      qualityLow: 'Low',
+      qualityMedium: 'Medium',
+      qualityHigh: 'High',
+      langLabel: 'Language',
+      keyboard: 'Keyboard',
+      clipboard: 'Clipboard',
+      sendFile: 'Send file',
+      downloadFile: 'Download file',
+      clipPlaceholder: 'Text for the PC clipboard, or text received from the PC',
+      clipSend: 'Send to PC',
+      clipFetch: 'Get from PC',
+      downloadPlaceholder: 'Path on the PC, for example C:\\Users\\Public\\log.txt',
+      download: 'Download',
+      uploadAria: 'Sending a file',
+      destPlaceholder: "Folder on the PC (by default the user's Desktop)",
+      screenAria: 'Remote PC screen',
+      dropHint: 'Drop the file to send it to the PC',
+      focusHint: 'Click the screen to control it with the keyboard',
+      transfersAria: 'File transfers',
+      connecting: 'Connecting…',
+      pending: 'Waiting for the user on the PC to allow the session…',
+      active: 'Session is active',
+      ended: 'Session ended',
+      lost: 'Connection lost. Reconnecting…',
+      noTicket: 'The link has no access key. Ask the agent for a new link.',
+      badTicket: 'The link is invalid or has expired (it must first be opened within 10 minutes). Ask the agent for a new one.',
+      linkOtherBrowser: 'This link is already open in another browser. It can be reopened only in the browser that first opened it. Ask the agent for a new link.',
+      linkIp: 'The link can be reopened only from the IP address that first opened it, and your address has changed. Ask the agent for a new link.',
+      linkExpired: (s) => 'The time to reopen the link has run out (it works for ' + Math.round((s || 3600) / 60) + ' min after the last disconnect). Ask the agent for a new one.',
+      linkGone: 'The link no longer works (it has expired or the server was restarted). Ask the agent for a new one.',
+      linkIdle: 'The page has been waiting for a long time. Reload it to request a new session.',
+      linkCheckFailed: 'The server could not check the link. Try again later.',
+      linkEnded: (pc, why) => 'The session on PC ' + pc + ' has ended' + (why ? ': ' + why : '') + '. You can request a new session: the PC user will have to allow the connection.',
+      reopening: 'New session requested. Waiting for the user on the PC to allow it…',
+      reopenBtn: 'Request a new session',
+      reopenRetry: 'Request again',
+      reopenFailed: (why) => 'Could not request a new session: ' + why,
+      reopenErrors: {
+        pc_offline: 'The PC is offline now. A new session cannot be requested, try again later.',
+        denied: 'The user on the PC denied the connection.',
+        timeout: 'The user on the PC did not answer in time.',
+        no_user: 'Nobody is signed in on the PC.',
+        busy: 'The PC is busy: a session is running and there is no free place.',
+        helper_failed: 'The helper on the PC did not start.',
+        helper_blocked: 'The helper on the PC did not start.',
+        journal_unavailable: 'The server cannot record the session, so the connection was refused.',
+        recorder_unavailable: 'The server cannot record the session, so the connection was refused.',
+        disk_full: 'The server cannot record the session, so the connection was refused.',
+        rate_limited: 'Wait a few seconds before the next request.',
+        pc_gone: 'The PC was removed or this was one-time support: a new session is not possible through this link.',
+        operator_revoked: "The operator's access was revoked: the link no longer works.",
+      },
+      reasons: {
+        client_abort: 'the user aborted the session on the PC',
+        consent_required: "the PC requires its user's consent to connect (set by the PC administrator)",
+        helper_lost: 'lost contact with the helper on the PC',
+        user_logoff: 'the user signed out',
+        service_stop: 'the service on the PC was stopped',
+        denied: 'the user denied access',
+        timeout: 'the waiting time ran out',
+        idle: 'no activity for 30 minutes',
+        max_duration: 'the 8-hour limit was reached',
+        operator_close: 'the operator closed the session',
+        closed: 'the session was closed',
+        relay_restart: 'the server was restarted',
+        no_screen_stream: 'no screen image came from the PC',
+        nobody_logged_in: 'nobody is signed in on the PC, so there is no one to allow the session',
+      },
+      noConnect: 'Cannot connect to the server.',
+      rateLimited: 'Too many connection attempts. Wait a minute.',
+      journalFailed: 'The server could not write the session journal, so the connection was refused. Ask the agent for a new link.',
+      rejected: (reason) => 'Connection refused: ' + reason,
+      errorLine: (reason) => 'Error: ' + (reason || 'unknown'),
+      kindAi: 'AI on behalf of the operator',
+      operator: (name) => 'operator: ' + name,
+      endArm: 'Really end?',
+      end: 'End',
+      leaveArm: 'Really leave?',
+      leave: 'Leave',
+      participants: 'in the session',
+      you: 'you',
+      ai: 'AI',
+      monitor: (n) => 'Screen ' + n,
+      primary: 'primary',
+      tooBig: 'the file is larger than 100 MB',
+      noPcReply: 'no reply from the PC',
+      screenLogon: 'Windows sign-in screen',
+      screenLocked: 'Screen is locked',
+      screenDesktop: (login) => 'Desktop: ' + login,
+      sasFailed: (detail) => 'Could not send Ctrl+Alt+Del: ' + {
+        policy: 'the PC policy does not allow it (SoftwareSASGeneration)',
+        console: 'the session is not on the PC console',
+        unsupported: 'the service on the PC does not support it',
+        other: 'error on the PC',
+      }[sasCause(detail)],
+      clipEmpty: 'The clipboard is empty: type the text in the field',
+      clipTooBig: 'Clipboard: the text is larger than 1 MB',
+      clipSent: (n) => 'Text sent to the PC clipboard (' + n + ' chars)',
+      clipCopied: (n) => 'PC clipboard copied to your clipboard (' + n + ' chars)',
+      clipReceived: 'PC clipboard received: copy the text from the field by hand',
+      fileError: 'error',
+      delivered: 'delivered to the PC',
+      preparing: 'preparing…',
+      notActive: 'the session is not active',
+      connectionLost: 'connection lost',
+      sentToServer: 'sent to the server',
+      noServer: 'No connection to the server',
+      fileRequest: (path) => 'Requesting file: ' + path,
+      downloading: 'downloading…',
+      downloaded: (n) => 'downloaded (' + n + ' bytes)',
+      downloadError: 'download failed',
+    },
+    ru: {
+      title: 'Сеанс поддержки',
+      participantsAria: 'Подключённые операторы',
+      menu: 'Меню',
+      menuAria: 'Управление сеансом',
+      screenLabel: 'Экран',
+      qualityLabel: 'Качество',
+      qualityLow: 'Низкое',
+      qualityMedium: 'Среднее',
+      qualityHigh: 'Высокое',
+      langLabel: 'Язык',
+      keyboard: 'Клавиатура',
+      clipboard: 'Буфер обмена',
+      sendFile: 'Отправить файл',
+      downloadFile: 'Скачать файл',
+      clipPlaceholder: 'Текст для буфера обмена ПК или полученный с ПК',
+      clipSend: 'Отправить на ПК',
+      clipFetch: 'Получить с ПК',
+      downloadPlaceholder: 'Путь на ПК, например C:\\Users\\Public\\log.txt',
+      download: 'Скачать',
+      uploadAria: 'Отправка файла',
+      destPlaceholder: 'Папка на ПК (по умолчанию Рабочий стол пользователя)',
+      screenAria: 'Экран удалённого ПК',
+      dropHint: 'Отпустите файл, чтобы отправить его на ПК',
+      focusHint: 'Нажмите на экран, чтобы управлять клавиатурой',
+      transfersAria: 'Передача файлов',
+      connecting: 'Подключение…',
+      pending: 'Ожидание разрешения пользователя на ПК…',
+      active: 'Сеанс активен',
+      ended: 'Сеанс завершён',
+      lost: 'Связь потеряна. Переподключение…',
+      noTicket: 'В ссылке нет ключа доступа. Запросите новую ссылку у агента.',
+      badTicket: 'Ссылка недействительна или устарела (впервые её нужно открыть в течение 10 минут). Запросите новую у агента.',
+      linkOtherBrowser: 'Эта ссылка уже открыта в другом браузере. Повторно её можно открыть только в том браузере, где её открыли впервые. Запросите новую ссылку у агента.',
+      linkIp: 'Повторно открыть ссылку можно только с того же IP-адреса, с которого её открыли впервые, а ваш адрес изменился. Запросите новую ссылку у агента.',
+      linkExpired: (s) => 'Срок повторного открытия ссылки истёк (она действует ' + Math.round((s || 3600) / 60) + ' мин после последнего отключения). Запросите новую у агента.',
+      linkGone: 'Ссылка больше не действует (истёк срок или сервер перезапускался). Запросите новую у агента.',
+      linkIdle: 'Страница долго ждала. Обновите её, чтобы запросить новый сеанс.',
+      linkCheckFailed: 'Сервер не смог проверить ссылку. Попробуйте позже.',
+      linkEnded: (pc, why) => 'Сеанс на ПК ' + pc + ' завершён' + (why ? ': ' + why : '') + '. Можно запросить новый сеанс: пользователь ПК должен будет подтвердить подключение.',
+      reopening: 'Запрошен новый сеанс. Ожидание подтверждения пользователя на ПК…',
+      reopenBtn: 'Запросить новый сеанс',
+      reopenRetry: 'Повторить запрос',
+      reopenFailed: (why) => 'Не удалось запросить новый сеанс: ' + why,
+      reopenErrors: {
+        pc_offline: 'ПК сейчас не в сети. Новый сеанс запросить нельзя, попробуйте позже.',
+        denied: 'Пользователь на ПК отклонил подключение.',
+        timeout: 'Пользователь на ПК не ответил вовремя.',
+        no_user: 'На ПК никто не вошёл в систему.',
+        busy: 'ПК занят: идёт сеанс, свободного места нет.',
+        helper_failed: 'Помощник на ПК не запустился.',
+        helper_blocked: 'Помощник на ПК не запустился.',
+        journal_unavailable: 'Сервер не может записать сеанс, подключение отклонено.',
+        recorder_unavailable: 'Сервер не может записать сеанс, подключение отклонено.',
+        disk_full: 'Сервер не может записать сеанс, подключение отклонено.',
+        rate_limited: 'Подождите несколько секунд перед новым запросом.',
+        pc_gone: 'ПК удалён или это была разовая поддержка: по этой ссылке новый сеанс невозможен.',
+        operator_revoked: 'Доступ оператора отозван: ссылка больше не действует.',
+      },
+      reasons: {
+        client_abort: 'пользователь прервал сеанс на ПК',
+        consent_required: 'ПК требует согласия пользователя на подключение (настройка администратора ПК)',
+        helper_lost: 'потеряна связь с помощником на ПК',
+        user_logoff: 'пользователь вышел из системы',
+        service_stop: 'служба на ПК остановлена',
+        denied: 'пользователь отказал в доступе',
+        timeout: 'время ожидания истекло',
+        idle: 'нет активности 30 минут',
+        max_duration: 'достигнут лимит 8 часов',
+        operator_close: 'сеанс закрыт оператором',
+        closed: 'сеанс закрыт',
+        relay_restart: 'сервер перезапущен',
+        no_screen_stream: 'с ПК не пришло изображение экрана',
+        nobody_logged_in: 'на ПК никто не вошёл в систему, подтвердить сеанс некому',
+      },
+      noConnect: 'Не удаётся подключиться к серверу.',
+      rateLimited: 'Слишком много попыток подключения. Подождите минуту.',
+      journalFailed: 'Сервер не смог записать журнал сеанса, подключение отклонено. Запросите новую ссылку у агента.',
+      rejected: (reason) => 'Подключение отклонено: ' + reason,
+      errorLine: (reason) => 'Ошибка: ' + (reason || 'неизвестная'),
+      kindAi: 'ИИ от имени оператора',
+      operator: (name) => 'оператор: ' + name,
+      endArm: 'Точно завершить?',
+      end: 'Завершить',
+      leaveArm: 'Точно выйти?',
+      leave: 'Выйти',
+      participants: 'на сеансе',
+      you: 'вы',
+      ai: 'ИИ',
+      monitor: (n) => 'Экран ' + n,
+      primary: 'основной',
+      tooBig: 'файл больше 100 МБ',
+      noPcReply: 'нет ответа от ПК',
+      screenLogon: 'Экран входа Windows',
+      screenLocked: 'Экран заблокирован',
+      screenDesktop: (login) => 'Рабочий стол: ' + login,
+      sasFailed: (detail) => 'Не удалось отправить Ctrl+Alt+Del: ' + {
+        policy: 'политика ПК запрещает (SoftwareSASGeneration)',
+        console: 'сеанс не на консоли ПК',
+        unsupported: 'служба на ПК это не поддерживает',
+        other: 'ошибка на ПК',
+      }[sasCause(detail)],
+      clipEmpty: 'Буфер пуст: введите текст в поле',
+      clipTooBig: 'Буфер: текст больше 1 МБ',
+      clipSent: (n) => 'Текст отправлен в буфер обмена ПК (' + n + ' симв.)',
+      clipCopied: (n) => 'Буфер ПК скопирован в ваш буфер (' + n + ' симв.)',
+      clipReceived: 'Буфер ПК получен: скопируйте текст из поля вручную',
+      fileError: 'ошибка',
+      delivered: 'доставлен на ПК',
+      preparing: 'подготовка…',
+      notActive: 'сеанс не активен',
+      connectionLost: 'связь потеряна',
+      sentToServer: 'отправлено на сервер',
+      noServer: 'Нет связи с сервером',
+      fileRequest: (path) => 'Запрос файла: ' + path,
+      downloading: 'скачивание…',
+      downloaded: (n) => 'скачан (' + n + ' байт)',
+      downloadError: 'ошибка скачивания',
+    },
+  }
+
   const core = {
+    LANG_KEY, selectLang, TEXTS,
     linkStoreKey, readLinkSecret, writeLinkSecret, dropLinkSecret, pruneLinkSecrets, firstFrame,
     T_TILE, T_CHUNK, TILE_HDR, CHUNK_HDR, CHUNK_MAX, FILE_MAX,
     parseTile, parseChunkHeader, buildChunk, uuidToBytes, bytesToUuid, newTransferId,
@@ -378,82 +635,6 @@
   }
 
   // ---------------------------------------------------------------- app (DOM)
-
-  const TXT = {
-    connecting: 'Подключение…',
-    pending: 'Ожидание разрешения пользователя на ПК…',
-    active: 'Сеанс активен',
-    ended: 'Сеанс завершён',
-    lost: 'Связь потеряна. Переподключение…',
-    noTicket: 'В ссылке нет ключа доступа. Запросите новую ссылку у агента.',
-    badTicket: 'Ссылка недействительна или устарела (впервые её нужно открыть в течение 10 минут). Запросите новую у агента.',
-    linkOtherBrowser: 'Эта ссылка уже открыта в другом браузере. Повторно её можно открыть только в том браузере, где её открыли впервые. Запросите новую ссылку у агента.',
-    linkIp: 'Повторно открыть ссылку можно только с того же IP-адреса, с которого её открыли впервые, а ваш адрес изменился. Запросите новую ссылку у агента.',
-    linkExpired: (s) => 'Срок повторного открытия ссылки истёк (она действует ' + Math.round((s || 3600) / 60) + ' мин после последнего отключения). Запросите новую у агента.',
-    linkGone: 'Ссылка больше не действует (истёк срок или сервер перезапускался). Запросите новую у агента.',
-    linkIdle: 'Страница долго ждала. Обновите её, чтобы запросить новый сеанс.',
-    linkCheckFailed: 'Сервер не смог проверить ссылку. Попробуйте позже.',
-    linkEnded: (pc, why) => 'Сеанс на ПК ' + pc + ' завершён' + (why ? ': ' + why : '') + '. Можно запросить новый сеанс: пользователь ПК должен будет подтвердить подключение.',
-    reopening: 'Запрошен новый сеанс. Ожидание подтверждения пользователя на ПК…',
-    reopenBtn: 'Запросить новый сеанс',
-    reopenRetry: 'Повторить запрос',
-    reopenErrors: {
-      pc_offline: 'ПК сейчас не в сети. Новый сеанс запросить нельзя, попробуйте позже.',
-      denied: 'Пользователь на ПК отклонил подключение.',
-      timeout: 'Пользователь на ПК не ответил вовремя.',
-      no_user: 'На ПК никто не вошёл в систему.',
-      busy: 'ПК занят: идёт сеанс, свободного места нет.',
-      helper_failed: 'Помощник на ПК не запустился.',
-      helper_blocked: 'Помощник на ПК не запустился.',
-      journal_unavailable: 'Сервер не может записать сеанс, подключение отклонено.',
-      recorder_unavailable: 'Сервер не может записать сеанс, подключение отклонено.',
-      disk_full: 'Сервер не может записать сеанс, подключение отклонено.',
-      rate_limited: 'Подождите несколько секунд перед новым запросом.',
-      pc_gone: 'ПК удалён или это была разовая поддержка: по этой ссылке новый сеанс невозможен.',
-      operator_revoked: 'Доступ оператора отозван: ссылка больше не действует.',
-    },
-    noConnect: 'Не удаётся подключиться к серверу.',
-    rateLimited: 'Слишком много попыток подключения. Подождите минуту.',
-    journalFailed: 'Сервер не смог записать журнал сеанса, подключение отклонено. Запросите новую ссылку у агента.',
-    kindAi: 'ИИ от имени оператора',
-    endArm: 'Точно завершить?',
-    end: 'Завершить',
-    leaveArm: 'Точно выйти?',
-    leave: 'Выйти',
-    participants: 'на сеансе',
-    you: 'вы',
-    ai: 'ИИ',
-    tooBig: 'файл больше 100 МБ',
-    noPcReply: 'нет ответа от ПК',
-    screenLogon: 'Экран входа Windows',
-    screenLocked: 'Экран заблокирован',
-    screenDesktop: (login) => 'Рабочий стол: ' + login,
-    // The PC could not send Ctrl+Alt+Del (R->V error sas_failed {detail}); detail is the daemon's text: `policy: ...`, `not the console session`, `unsupported`
-    sasFailed: (detail) => {
-      const d = String(detail || '')
-      const why = d.startsWith('policy') ? 'политика ПК запрещает (SoftwareSASGeneration)'
-        : d.startsWith('not the console') ? 'сеанс не на консоли ПК'
-        : d === 'unsupported' ? 'служба на ПК это не поддерживает'
-        : 'ошибка на ПК'
-      return 'Не удалось отправить Ctrl+Alt+Del: ' + why
-    },
-  }
-  const REASONS = {
-    client_abort: 'пользователь прервал сеанс на ПК',
-    consent_required: 'ПК требует согласия пользователя на подключение (настройка администратора ПК)',
-    helper_lost: 'потеряна связь с помощником на ПК',
-    user_logoff: 'пользователь вышел из системы',
-    service_stop: 'служба на ПК остановлена',
-    denied: 'пользователь отказал в доступе',
-    timeout: 'время ожидания истекло',
-    idle: 'нет активности 30 минут',
-    max_duration: 'достигнут лимит 8 часов',
-    operator_close: 'сеанс закрыт оператором',
-    closed: 'сеанс закрыт',
-    relay_restart: 'сервер перезапущен',
-    no_screen_stream: 'с ПК не пришло изображение экрана',
-    nobody_logged_in: 'на ПК никто не вошёл в систему, подтвердить сеанс некому',
-  }
 
   function start(win) {
     const doc = win.document
@@ -495,6 +676,23 @@
       },
     }
 
+    let lang = 'en'
+    try {
+      const nav = win.navigator
+      lang = selectLang(null, nav.language || (nav.languages && nav.languages[0]))
+      lang = selectLang(win.localStorage.getItem(LANG_KEY), lang)
+    } catch (_) {}
+    let T = TEXTS[lang]
+    // What is on screen is kept as data, so that a language switch can render it again.
+    let bannerText = () => T.connecting
+    let reopenKey = 'reopenBtn'
+    let armedKey = 'endArm'
+    let pcName = ''
+    let operator = ''
+    let screen = ''
+    let screenLogin = ''
+    let monitorList = []
+
     let ws = null
     let attached = false
     // Operators connected to the session (up to 3, all see the screen and all can drive): [{pid, name, kind}], and which one is this tab.
@@ -531,19 +729,22 @@
       reopenBtn: $('reopenBtn'), endBtn: $('endBtn'), endLbl: $('endBtn').querySelector('.lbl'), cursor: $('remoteCursor'), wrap: $('screenWrap'), stage: $('stage'), dropHint: $('dropHint'), focusHint: $('focusHint'),
       kbd: $('kbd'), transfers: $('transfers'),
       menuBtn: $('menuBtn'), menu: $('menu'), menuWrap: $('tools'),
+      lang: $('lang'),
     }
     const controls = [el.monitor, el.quality, el.kbdBtn, el.sasBtn, el.clipToggle, el.uploadBtn, el.downloadToggle, el.endBtn]
 
-    function showReopen(label) {
+    function showReopen(key) {
       if (!el.reopenBtn) return
-      el.reopenBtn.textContent = label
+      reopenKey = key
+      el.reopenBtn.textContent = T[reopenKey]
       el.reopenBtn.classList.remove('hidden')
     }
     function hideReopen() {
       if (el.reopenBtn) el.reopenBtn.classList.add('hidden')
     }
     function banner(text, level) {
-      el.banner.textContent = text
+      bannerText = text
+      el.banner.textContent = bannerText()
       el.banner.setAttribute('data-level', level || '')
     }
     function setEnabled(on) {
@@ -606,22 +807,23 @@
       }
     }
 
+    const reasonText = (reason) => T.reasons[reason] || String(reason)
+
     function applyState(next, reason) {
       state = next
       if (next === 'pending_consent') {
-        banner(TXT.pending, 'warn')
+        banner(() => T.pending, 'warn')
         setEnabled(false)
       } else if (next === 'active') {
-        banner(TXT.active, 'ok')
+        banner(() => T.active, 'ok')
         setEnabled(true)
       } else if (next === 'ended') {
         ended = true
         store.set('')
         releaseAll()
         setEnabled(false)
-        const why = reason ? REASONS[reason] || String(reason) : ''
-        banner(why ? TXT.ended + ': ' + why : TXT.ended, 'error')
-        if (linkReuse) showReopen(TXT.reopenBtn)
+        banner(() => (reason ? T.ended + ': ' + reasonText(reason) : T.ended), 'error')
+        if (linkReuse) showReopen('reopenBtn')
         if (ws) {
           try { ws.close() } catch (_) {}
         }
@@ -649,13 +851,13 @@
         resumeToken = m.resume_token
         store.set(resumeToken)
       }
-      el.pcName.textContent = m.pc_name || 'Сеанс поддержки'
-      doc.title = (m.pc_name ? m.pc_name + ' — ' : '') + 'Сеанс поддержки'
-      el.who.textContent = m.operator ? 'оператор: ' + m.operator : ''
+      pcName = m.pc_name || ''
+      operator = m.operator || ''
+      renderNames()
       myPid = m.participant_id || myPid
       setParticipants(m.participants)
       if (m.kind === 'ai') {
-        el.kind.textContent = TXT.kindAi
+        el.kind.textContent = T.kindAi
         el.kind.classList.remove('hidden')
       }
       setScreen(m.screen, m.login)
@@ -665,9 +867,14 @@
     }
 
     // What the PC shows: the Windows logon screen, the lock screen, or the desktop of a user. Absent (old relay) = nothing shown.
-    function setScreen(screen, login) {
-      const text = screen === 'logon' ? TXT.screenLogon : screen === 'locked' ? TXT.screenLocked
-        : screen === 'desktop' && typeof login === 'string' && login ? TXT.screenDesktop(login) : ''
+    function setScreen(kind, login) {
+      screen = kind
+      screenLogin = login
+      renderScreen()
+    }
+    function renderScreen() {
+      const text = screen === 'logon' ? T.screenLogon : screen === 'locked' ? T.screenLocked
+        : screen === 'desktop' && typeof screenLogin === 'string' && screenLogin ? T.screenDesktop(screenLogin) : ''
       el.screenBadge.textContent = text
       el.screenBadge.setAttribute('data-screen', text ? screen : '')
       el.screenBadge.classList.toggle('hidden', !text)
@@ -682,41 +889,72 @@
     function setParticipants(list) {
       participants = Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string') : []
       if (el.participants) {
-        const names = participants.map((p) => (p.kind === 'ai' ? TXT.ai + ' ' : '') + p.name + (myPid && p.pid === myPid ? ' (' + TXT.you + ')' : ''))
-        el.participants.textContent = participants.length > 1 ? TXT.participants + ': ' + names.join(', ') : ''
+        const names = participants.map((p) => (p.kind === 'ai' ? T.ai + ' ' : '') + p.name + (myPid && p.pid === myPid ? ' (' + T.you + ')' : ''))
+        el.participants.textContent = participants.length > 1 ? T.participants + ': ' + names.join(', ') : ''
         el.participants.classList.toggle('hidden', participants.length <= 1)
       }
       refreshEndLabel()
     }
 
-    const endLabel = () => (participants.length > 1 ? TXT.leave : TXT.end)
-    const endArmLabel = () => (participants.length > 1 ? TXT.leaveArm : TXT.endArm)
+    // An armed button keeps the question it was armed with, whoever joins or leaves meanwhile.
     function refreshEndLabel() {
-      if (el.endBtn.getAttribute('data-armed') !== '1') el.endLbl.textContent = endLabel()
+      const armed = el.endBtn.getAttribute('data-armed') === '1'
+      el.endLbl.textContent = T[armed ? armedKey : participants.length > 1 ? 'leave' : 'end']
     }
 
+    const monitorLabel = (mm) =>
+      T.monitor(Number(mm.i) + 1) + (mm.w && mm.h ? ' (' + mm.w + '×' + mm.h + ')' : '') + (mm.primary ? ', ' + T.primary : '')
+
     function fillMonitors(list) {
+      monitorList = list.length ? list : [{ i: 0 }]
       el.monitor.textContent = ''
-      list.forEach((mm) => {
+      monitorList.forEach((mm) => {
         const o = doc.createElement('option')
         o.value = String(mm.i)
-        o.textContent = 'Экран ' + (Number(mm.i) + 1) + (mm.w && mm.h ? ' (' + mm.w + '×' + mm.h + ')' : '') + (mm.primary ? ', основной' : '')
+        o.textContent = monitorLabel(mm)
         el.monitor.appendChild(o)
         if (mm.primary && expectedMonitor === null) el.monitor.value = o.value
       })
-      if (!list.length) {
-        const o = doc.createElement('option')
-        o.value = '0'
-        o.textContent = 'Экран 1'
-        el.monitor.appendChild(o)
-      }
       if (expectedMonitor !== null) el.monitor.value = String(expectedMonitor)
       monitor = Number(el.monitor.value) || 0
     }
 
+    // -------- language
+    function renderNames() {
+      el.pcName.textContent = pcName || T.title
+      doc.title = (pcName ? pcName + ' — ' : '') + T.title
+      el.who.textContent = operator ? T.operator(operator) : ''
+    }
+
+    // Only texts change here: nothing is rebuilt, so selections, typed text and the connection stay as they are.
+    function render() {
+      doc.documentElement.lang = lang
+      el.lang.value = lang
+      ;[['data-i18n', 'textContent'], ['data-i18n-aria-label', 'aria-label'], ['data-i18n-placeholder', 'placeholder']].forEach(([data, target]) => {
+        doc.querySelectorAll('[' + data + ']').forEach((n) => {
+          const text = T[n.getAttribute(data)]
+          if (target === 'textContent') n.textContent = text
+          else n.setAttribute(target, text)
+        })
+      })
+      renderNames()
+      if (!el.kind.classList.contains('hidden')) el.kind.textContent = T.kindAi
+      renderScreen()
+      setParticipants(participants) // also the end button
+      Array.prototype.forEach.call(el.monitor.options, (o, i) => (o.textContent = monitorLabel(monitorList[i])))
+      el.banner.textContent = bannerText()
+      if (el.reopenBtn) el.reopenBtn.textContent = T[reopenKey]
+    }
+    el.lang.addEventListener('change', () => {
+      lang = el.lang.value === 'ru' ? 'ru' : 'en'
+      T = TEXTS[lang]
+      try { win.localStorage.setItem(LANG_KEY, lang) } catch (_) {}
+      render()
+    })
+
     // -------- connection
     function connect() {
-      if (!ticket && !resumeToken) return fail(TXT.noTicket)
+      if (!ticket && !resumeToken) return fail(() => T.noTicket)
       const sock = new WS(wsUrl(win.location))
       sock.binaryType = 'arraybuffer'
       ws = sock
@@ -746,11 +984,11 @@
           resumeFallback = false
           return connect()
         }
-        if (ev && ev.code >= 4000 && ev.code < 5000) return fail(wasAttached ? TXT.ended : TXT.badTicket)
+        if (ev && ev.code >= 4000 && ev.code < 5000) return fail(() => (wasAttached ? T.ended : T.badTicket))
         attempts += 1
-        if (!wasAttached && attempts > 6) return fail(TXT.noConnect)
+        if (!wasAttached && attempts > 6) return fail(() => T.noConnect)
         setEnabled(false)
-        banner(TXT.lost, 'warn')
+        banner(() => T.lost, 'warn')
         const delay = Math.min(1000 * Math.pow(2, attempts - 1), 10000)
         retryTimer = win.setTimeout(() => {
           resumeToken = store.get() || resumeToken
@@ -771,7 +1009,7 @@
         }
         if (--left <= 0) {
           waitSecret = false
-          return fail(TXT.linkOtherBrowser)
+          return fail(() => T.linkOtherBrowser)
         }
         retryTimer = win.setTimeout(tick, 250)
       }
@@ -788,7 +1026,7 @@
       fatal = false
       attempts = 0
       hideReopen()
-      banner(TXT.connecting)
+      banner(() => T.connecting)
       if (ws) {
         try { ws.close() } catch (_) {}
       }
@@ -803,9 +1041,8 @@
         send({ t: 'reopen' })
         return
       }
-      const why = m.reason ? REASONS[m.reason] || String(m.reason) : ''
-      banner(TXT.linkEnded(m.pc_name || '', why), 'warn')
-      showReopen(TXT.reopenBtn)
+      banner(() => T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : ''), 'warn')
+      showReopen('reopenBtn')
     }
 
     function onJson(m) {
@@ -813,7 +1050,7 @@
         case 'link_ended': return onLinkEnded(m)
         case 'reopening':
           hideReopen()
-          return banner(TXT.reopening, 'warn')
+          return banner(() => T.reopening, 'warn')
         case 'attached': return onAttached(m)
         case 'state': return applyState(m.state, m.reason)
         case 'participants': return setParticipants(m.list)
@@ -831,15 +1068,15 @@
     function onError(m) {
       const reason = String(m.reason || m.error || m.message || '')
       if (m.ref === 'reopen') {
-        if (reason === 'pc_gone' || reason === 'operator_revoked') return fail(TXT.reopenErrors[reason])
+        if (reason === 'pc_gone' || reason === 'operator_revoked') return fail(() => T.reopenErrors[reason])
         // the socket stays open in link_ended: the user may ask again
         awaitingReopen = true
-        banner(TXT.reopenErrors[reason] || 'Не удалось запросить новый сеанс: ' + (m.message || reason), 'error')
-        return showReopen(TXT.reopenRetry)
+        banner(() => T.reopenErrors[reason] || T.reopenFailed(m.message || reason), 'error')
+        return showReopen('reopenRetry')
       }
       if (!attached) {
         if (reason === 'link_secret_required') {
-          if (sentSecret) return fail(TXT.linkOtherBrowser)
+          if (sentSecret) return fail(() => T.linkOtherBrowser)
           waitSecret = true // the close handler polls localStorage for the secret of the tab that won the race
           return
         }
@@ -851,29 +1088,30 @@
             resumeFallback = true
             return
           }
-          return fail(TXT.linkIp)
+          return fail(() => T.linkIp)
         }
         if (reason === 'link_expired') {
           linkStore.drop()
-          return fail(TXT.linkExpired(m.window_s))
+          return fail(() => T.linkExpired(m.window_s))
         }
         if (reason === 'bad_ticket' && sentSecret) {
           linkStore.drop()
-          return fail(TXT.linkGone)
+          return fail(() => T.linkGone)
         }
-        if (reason === 'operator_revoked') return fail(TXT.reopenErrors.operator_revoked)
-        if (reason === 'link_idle') return fail(TXT.linkIdle)
-        if (reason === 'link_check_failed') return fail(TXT.linkCheckFailed)
+        if (reason === 'operator_revoked') return fail(() => T.reopenErrors.operator_revoked)
+        if (reason === 'link_idle') return fail(() => T.linkIdle)
+        if (reason === 'link_check_failed') return fail(() => T.linkCheckFailed)
         // The relay closes right after this frame; only a bad ticket is the 'invalid link' case.
-        if (reason === 'rate_limited') return banner(TXT.rateLimited, 'warn') // the close handler retries with backoff
-        if (reason.startsWith('journal_failed')) return fail(TXT.journalFailed)
-        if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(TXT.badTicket)
-        return fail('Подключение отклонено: ' + reason)
+        if (reason === 'rate_limited') return banner(() => T.rateLimited, 'warn') // the close handler retries with backoff
+        if (reason.startsWith('journal_failed')) return fail(() => T.journalFailed)
+        if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => T.badTicket)
+        return fail(() => T.rejected(reason))
       }
-      const text = reason === 'sas_failed' ? TXT.sasFailed(m.detail) : 'Ошибка: ' + (reason || 'неизвестная')
-      if (text === lastErr) return // a refused input repeats per batch: one line, not a flood
-      lastErr = text
-      addTransfer(text, 'error')
+      const line = (t) => (reason === 'sas_failed' ? t.sasFailed(m.detail) : t.errorLine(reason))
+      const key = line(TEXTS.en) // the same in every UI language
+      if (key === lastErr) return // a refused input repeats per batch: one line, not a flood
+      lastErr = key
+      addTransfer(line(T), 'error')
     }
 
     // -------- screen
@@ -1107,19 +1345,19 @@
           el.clipText.value = text
         } catch (_) {}
       }
-      if (!text) return addTransfer('Буфер пуст: введите текст в поле', 'error')
-      if (text.length > 1048576) return addTransfer('Буфер: текст больше 1 МБ', 'error')
+      if (!text) return addTransfer(T.clipEmpty, 'error')
+      if (text.length > 1048576) return addTransfer(T.clipTooBig, 'error')
       send({ t: 'clip_send', text })
-      addTransfer('Текст отправлен в буфер обмена ПК (' + text.length + ' симв.)', 'ok')
+      addTransfer(T.clipSent(text.length), 'ok')
     })
     el.clipFetch.addEventListener('click', () => send({ t: 'clip_fetch' }))
     async function onClip(text) {
       el.clipText.value = text
       try {
         await win.navigator.clipboard.writeText(text)
-        addTransfer('Буфер ПК скопирован в ваш буфер (' + text.length + ' симв.)', 'ok')
+        addTransfer(T.clipCopied(text.length), 'ok')
       } catch (_) {
-        addTransfer('Буфер ПК получен: скопируйте текст из поля вручную', 'ok')
+        addTransfer(T.clipReceived, 'ok')
       }
     }
 
@@ -1135,7 +1373,8 @@
         return
       }
       el.endBtn.setAttribute('data-armed', '1')
-      el.endLbl.textContent = endArmLabel()
+      armedKey = participants.length > 1 ? 'leaveArm' : 'endArm'
+      refreshEndLabel()
       armTimer = win.setTimeout(() => {
         el.endBtn.removeAttribute('data-armed')
         refreshEndLabel()
@@ -1157,7 +1396,7 @@
       const p = pending.get(m.transfer_id)
       if (!p) return
       pending.delete(m.transfer_id)
-      p.li.textContent = m.ok === false ? p.name + ': ошибка' + (m.error ? ' (' + m.error + ')' : '') : p.name + ': доставлен на ПК' + (m.path ? ' → ' + m.path : '')
+      p.li.textContent = m.ok === false ? p.name + ': ' + T.fileError + (m.error ? ' (' + m.error + ')' : '') : p.name + ': ' + T.delivered + (m.path ? ' → ' + m.path : '')
       p.li.setAttribute('data-level', m.ok === false ? 'error' : 'ok')
     }
 
@@ -1169,10 +1408,10 @@
     }
 
     async function upload(file) {
-      const li = addTransfer(file.name + ': подготовка…')
+      const li = addTransfer(file.name + ': ' + T.preparing)
       try {
-        if (!canInput()) throw new Error('сеанс не активен')
-        if (file.size > FILE_MAX) throw new Error(TXT.tooBig)
+        if (!canInput()) throw new Error(T.notActive)
+        if (file.size > FILE_MAX) throw new Error(T.tooBig)
         const data = new Uint8Array(await file.arrayBuffer())
         const sha = await sha256Hex(data)
         const tid = newTransferId()
@@ -1186,14 +1425,14 @@
           while (ws && ws.readyState === 1 && ws.bufferedAmount > CHUNK_MAX * 8) await new Promise((r) => win.setTimeout(r, 25))
           const end = Math.min(off + CHUNK_MAX, data.length)
           const ok = send(buildChunk(tid, off, end >= data.length, data.subarray(off, end)))
-          if (!ok) throw new Error('связь потеряна')
+          if (!ok) throw new Error(T.connectionLost)
           off = end
           li.textContent = file.name + ': ' + Math.floor((off / Math.max(data.length, 1)) * 100) + '%'
         } while (off < data.length)
-        li.textContent = file.name + ': отправлено на сервер'
+        li.textContent = file.name + ': ' + T.sentToServer
         li.setAttribute('data-level', 'ok')
       } catch (err) {
-        li.textContent = file.name + ': ' + (err && err.message ? err.message : 'ошибка')
+        li.textContent = file.name + ': ' + (err && err.message ? err.message : T.fileError)
         li.setAttribute('data-level', 'error')
       }
     }
@@ -1229,8 +1468,8 @@
     el.downloadGo.addEventListener('click', () => {
       const path = el.downloadPath.value.trim()
       if (!path) return
-      if (!send({ t: 'file_get', path })) addTransfer('Нет связи с сервером', 'error')
-      else addTransfer('Запрос файла: ' + path)
+      if (!send({ t: 'file_get', path })) addTransfer(T.noServer, 'error')
+      else addTransfer(T.fileRequest(path))
     })
     el.downloadPath.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') el.downloadGo.click()
@@ -1238,7 +1477,7 @@
 
     async function startDownload(m) {
       const name = safeName(m.name)
-      const li = addTransfer(name + ': скачивание…')
+      const li = addTransfer(name + ': ' + T.downloading)
       try {
         const r = await win.fetch(base + '/viewer/download/' + encodeURIComponent(m.transfer_id), {
           headers: { 'X-Support-Resume': resumeToken },
@@ -1255,17 +1494,18 @@
         a.click()
         a.remove()
         win.setTimeout(() => win.URL.revokeObjectURL(url), 30000)
-        li.textContent = name + ': скачан (' + blob.size + ' байт)'
+        li.textContent = name + ': ' + T.downloaded(blob.size)
         li.setAttribute('data-level', 'ok')
       } catch (err) {
-        li.textContent = name + ': ' + (err && err.message ? err.message : 'ошибка скачивания')
+        li.textContent = name + ': ' + (err && err.message ? err.message : T.downloadError)
         li.setAttribute('data-level', 'error')
       }
     }
 
     if (el.reopenBtn) el.reopenBtn.addEventListener('click', requestReopen)
     setEnabled(false)
-    banner(TXT.connecting)
+    banner(() => T.connecting)
+    render()
     connect()
 
     return {

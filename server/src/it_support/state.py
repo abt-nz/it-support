@@ -207,6 +207,10 @@ def quick_id(ticket_hash: str) -> str:
     return ticket_hash[:8]
 
 
+class RemovalChanged(Exception):
+    """Store.revoke_many: not every listed PC can be removed any more; none was."""
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         prepare_sqlite_file(path)
@@ -593,6 +597,34 @@ class Store:
             cur = self._db.execute("UPDATE pcs SET state='revoked', revoked_key_version=? WHERE pc_id=? AND state!='revoked'",
                                    (self.key_version(row["pool_id"]), pc_id))
             return cur.rowcount > 0
+
+    def removal_rows(self, pool_id: str | None, since: float, until: float, key_version: int | None = None) -> list[dict[str, Any]]:
+        """What a bulk removal looks at, newest first: the active PCs of ``pool_id`` (None: those of the relay-wide key, neither in a pool
+        nor left over from a closed one) enrolled from ``since`` to ``until``, with the given key version when one is given;
+        quick-support ones left out. ``had_session``: any session was ever opened on the PC."""
+        sql = ("SELECT pc_id, name, created_at, key_version, (pc_id IN (SELECT pc_id FROM sessions)) AS had_session FROM pcs "
+               "WHERE pool_id IS ? AND former_agent_id IS NULL AND state='active' AND machine_id NOT GLOB ? AND created_at>=? AND created_at<=?")
+        args: list[Any] = [pool_id, QUICK_MACHINE_PREFIX + "*", since, until]
+        if key_version is not None:
+            sql, args = sql + " AND key_version=?", [*args, key_version]
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql + " ORDER BY created_at DESC, pc_id", args).fetchall()]
+
+    def revoke_many(self, pc_ids: list[str], pool_id: str | None) -> None:
+        """Revoke all of ``pc_ids`` (distinct, of ``pool_id`` as in `removal_rows`) in one transaction, stamped like `revoke`.
+        Raises RemovalChanged, with nothing revoked, when one of them is not an active PC there."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._db.execute(
+                    "UPDATE pcs SET state='revoked', revoked_key_version=? WHERE state='active' AND pool_id IS ? AND former_agent_id IS NULL "
+                    "AND pc_id IN (SELECT value FROM json_each(?))", (self.key_version(pool_id), pool_id, json.dumps(pc_ids)))
+                if cur.rowcount != len(pc_ids):
+                    raise RemovalChanged
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
 
     # -- sessions
     def session_insert(self, s: dict[str, Any]) -> None:

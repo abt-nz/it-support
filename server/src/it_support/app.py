@@ -95,7 +95,7 @@ DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 
 _ANN_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 _ANN_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
-_DESTRUCTIVE = {"support_exec", "support_pc_remove", "support_file_push", "support_job_kill"}
+_DESTRUCTIVE = {"support_exec", "support_pc_remove", "support_pc_remove_bulk", "support_file_push", "support_job_kill"}
 
 _AUDIT = logging.getLogger("support.audit")
 
@@ -283,6 +283,7 @@ class Relay:
         self.bot_fail_limiter = Limiter(support_bot.BOT_FAIL_LIMIT, support_bot.BOT_FAIL_WINDOW_S)  # wrong/missing bot bearers of POST /bot/reply only
         self.admin_network_log_limiter = Limiter(1, 60)  # admin_network_refused log + audit: once a minute per client IP
         self.oauth_key = secrets.token_bytes(32)  # signs the login pages' CSRF tokens and tickets; per process
+        self.bulk_key = secrets.token_bytes(32)  # signs the confirm_token of support_pc_remove_bulk; per process
 
     def client_ip(self, conn: Any) -> str:
         """The caller's IP (Request or WebSocket) honouring trusted_proxies; use this everywhere, never raw headers."""

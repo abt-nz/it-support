@@ -76,14 +76,15 @@ func clmMark(command string) string {
 //     redirected and the command arrives encoded, the host writes its error
 //     stream as CLIXML (`#< CLIXML <Objs ...>`). `-OutputFormat Text` (psArgs)
 //     stops that only from PowerShell 6.2 on; Windows PowerShell 5.1 probably
-//     writes CLIXML whatever it says. That is why the catch formats the error
-//     with Out-String and writes it with [Console]::Error.WriteLine (straight
-//     to the stderr handle, never through the host's stream serializer). The
-//     Write-Error fallback of the catch is for a command that switched its own
-//     session to Constrained Language Mode, where [Console] is blocked.
+//     writes CLIXML whatever it says. The daemon turns it into text
+//     (clixml.go). The catch still formats the error with Out-String and writes
+//     it with [Console]::Error.WriteLine (straight to the stderr handle, never
+//     through the host's stream serializer). The Write-Error fallback of the
+//     catch is for a command that switched its own session to Constrained
+//     Language Mode, where [Console] is blocked.
 //   - a session that STARTS in Constrained Language Mode never gets past line 1
-//     (psCLM). Its errors go through the host; the daemon turns the CLIXML into
-//     text (clixml.go).
+//     (psCLM). Its errors go through the host, as warnings, verbose and debug
+//     lines and a Write-Error with its own -ErrorAction do in either mode.
 //   - the user's command is a single-quoted PowerShell literal (every quote
 //     character PowerShell treats as a single quote is doubled, see psQuote):
 //     nothing in it can end the literal, so no `$`, double quote, here-string
@@ -152,7 +153,8 @@ func psQuote(s string) string {
 
 // psArgs are the powershell.exe arguments (after the program name) for one
 // command; the script goes in -EncodedCommand only. -OutputFormat Text: see
-// psWrap (it stops CLIXML only from PowerShell 6.2 on).
+// psWrap (it stops CLIXML only from PowerShell 6.2 on; before that clixml.go
+// converts it).
 func psArgs(command string) []string {
 	return []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodePS(psWrap(command))}
 }

@@ -134,6 +134,8 @@ func chunkings(s []byte) [][][]byte {
 	return all
 }
 
+// Outside CLM nothing is decoded: stdout keeps every byte, stderr every byte
+// that is not CLIXML.
 func TestCLMFullModePassesEveryByte(t *testing.T) {
 	injectOEM(t, cp866) // any decoding would show
 	mark := clmMark(pipeCommand)
@@ -158,17 +160,16 @@ func TestCLMFullModePassesEveryByte(t *testing.T) {
 			for _, c := range chunks {
 				p.write(p.o, c)
 			}
-			var sent []byte
 			for _, c := range chunks {
 				p.write(p.e, c)
-				sent = append(sent, c...)
-				if !bytes.Equal(p.errb.Bytes(), sent) { // stderr is never held outside CLM
-					t.Fatalf("%s: stderr %q after writing %q", name, p.errb.String(), sent)
-				}
 			}
 			p.flush()
-			if p.out.String() != in || p.errb.String() != in {
-				t.Errorf("%s (%d chunks): stdout %q stderr %q, want %q", name, len(chunks), p.out.String(), p.errb.String(), in)
+			wantErr := in
+			if name == "clixml" {
+				wantErr = "a\r\x80"
+			}
+			if p.out.String() != in || p.errb.String() != wantErr {
+				t.Errorf("%s (%d chunks): stdout %q stderr %q, want %q and %q", name, len(chunks), p.out.String(), p.errb.String(), in, wantErr)
 			}
 		}
 	}

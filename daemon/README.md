@@ -129,12 +129,20 @@ runs another helper program for integration tests.
 - A PowerShell command is wrapped (`core/ops/pswrap.go`). In Constrained Language Mode the wrapper's
   first line runs the command through `Invoke-Expression`, which stays in that mode, and ends the
   script; its first `stdout` line is a mark (0x1E, `sup-clm`, a hash of the command). Seeing the mark,
-  the daemon removes it, decodes both streams from the OEM code page and turns CLIXML on `stderr` into
-  plain text (`core/ops/clmout.go`, `clixml.go`), before output is counted, capped or paged. Without
-  the mark no byte is changed. Limits there: a program that always writes UTF-8 shows wrong non-ASCII
-  characters, a character outside the OEM page becomes `?`, and `stderr` read before the mark would
-  stay as it came. `shell=cmd` is not wrapped. Not verified on Windows PowerShell 5.1, see
-  `docs/ci.md`.
+  the daemon removes it and decodes both streams from the OEM code page (`core/ops/clmout.go`). In
+  every language mode it turns CLIXML on `stderr`, which Windows PowerShell 5.1 writes when the stream
+  is redirected, into plain text (`core/ops/clixml.go`): warning, verbose and debug lines get their
+  prefix, the `Write-Host` record (its text is on `stdout`) and progress records are dropped. Both
+  steps run before output is counted, capped or paged. Without the mark nothing is decoded: `stdout`,
+  and whatever on `stderr` is not CLIXML, pass byte for byte. A line that
+  another program or the wrapper writes to `stderr` while the XML there is half written comes out when
+  it ends in a newline, at times with a fragment of the XML around it. Text without a line end that
+  arrives inside a dropped record is lost, as can be the start of a line over 16 KiB there. Limits in Constrained Language Mode: a
+  program that always writes UTF-8 shows wrong non-ASCII characters, a character outside the OEM page
+  becomes `?`, and `stderr` read before the mark is not decoded. Known limits in every mode: the
+  position text of a `Write-Error` that the command continues past (`-ErrorAction Continue`) shows the
+  wrapper's own code, and one error, warning, verbose or debug record longer than 64 KiB stays XML.
+  `shell=cmd` is not wrapped. Not verified on Windows PowerShell 5.1, see `docs/ci.md`.
 
 `clip_get` answers `too_large` for clipboard text over 1 MiB, the same limit as `clip_set`.
 

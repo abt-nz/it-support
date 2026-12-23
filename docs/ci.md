@@ -143,9 +143,13 @@ Before a release that touches the wrapper or the output decoding, on a PC with t
 4. `Get-Service | Select -First 3` and `ipconfig`: readable non-ASCII text. The same as a background job, read while it
    runs.
 5. `support_ui_find`: `uia_unavailable`, with the new daemon and with an old one.
-6. Remove the variable and repeat 2 to 4: the same as before the change.
+6. Remove the variable and repeat 2 to 4: `stdout` and exit codes the same as before the change, no `CLIXML` in `stderr`.
 7. With the variable set, send a file from the viewer without a destination folder: with a new daemon it lands on the
    user's Desktop, with an old one the answer is `desktop_unknown`.
+8. Without the variable (full language mode), with `run_as` `user` and `system`, sync and as a background job:
+   `Write-Warning 'careful'; Write-Error 'oops' -ErrorAction Continue; Write-Warning '<non-ASCII text>';
+   Write-Host ('x' * 100000)`. Exit code 0; the `x` line is in `stdout`; `stderr` has `WARNING: careful`, the `oops`
+   error and readable non-ASCII text, and no `CLIXML`, no XML tags, no `_x000D_`.
 
 ## Local equivalents
 

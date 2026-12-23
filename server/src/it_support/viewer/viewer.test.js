@@ -996,3 +996,30 @@ tdom('sas_failed shows a Russian text by the cause, in the transfers list', asyn
     assert.equal(items.some((t) => t.includes('sas_failed')), false)
   }
 })
+
+tdom('a refused monitor switch puts the selector back and the old screen is drawn again', async () => {
+  const env = boot()
+  const ws = await attach(env, { state: 'active' })
+  const select = env.d.getElementById('monitor')
+  const lines = () => Array.from(env.d.getElementById('transfers').children).map((li) => li.textContent)
+  const drawn = async (monitor) => {
+    ws.push(tileFrame({ monitor, sw: 1920, sh: 1080 }))
+    await env.w.supportViewer.settled()
+    return env.w.supportViewer.stats().tilesDrawn
+  }
+  assert.equal(await drawn(0), 1)
+  for (const times of [1, 2]) { // the same refusal twice is listed twice
+    select.value = '1'
+    select.dispatchEvent(new env.w.Event('change', { bubbles: true }))
+    assert.equal(ws.json().filter((m) => m.t === 'screen_config' && m.monitor === 1).length, times)
+    assert.equal(await drawn(0), times) // waiting for the other screen
+    ws.push({ t: 'error', reason: 'screen_too_large', ref: 'screen_config', monitor: 0 })
+    assert.deepEqual(ws.json().pop(), { t: 'screen_config', monitor: 0, quality: 60 }) // asks for a whole picture
+    assert.equal(select.value, '0')
+    assert.equal(env.w.supportViewer.stats().monitor, 0)
+    assert.equal(await drawn(0), times + 1)
+    assert.equal(lines().filter((t) => t.includes('Экран не переключён: экран ПК больше, чем сервер может записать')).length, times)
+  }
+  assert.equal(await drawn(1), 3) // tiles of the refused screen stay out
+  assert.equal(lines().some((t) => t.includes('screen_too_large')), false)
+})

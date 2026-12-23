@@ -42,6 +42,7 @@ from .auth.gateway_identity import GatewayIdentity, parse_pubkeys
 from .auth.principal import KIND_BEARER, Principal
 from . import support_bot
 from .auth.bearer import AuthError, authenticate, network_refusal, unauthorized, unavailable_response
+from .capacity import Capacity
 from .clientip import client_ip, rate_key
 from .config import Settings
 from .dist import Dist
@@ -54,7 +55,7 @@ from .pools import PoolManager
 from .pop import b64d
 from .requests import LIST_URI as REQUESTS_URI, RequestManager
 from .sessions import SessionError, SessionManager
-from .state import QUICK_MACHINE_PREFIX, PoolError, Store, quick_id
+from .state import ENROLL_LIMIT, QUICK_MACHINE_PREFIX, PoolError, Store, quick_id
 from .surrogates import replace_surrogates
 from .tunnel import Registry, TunnelClosed, serve_tunnel
 from .viewer_ws import serve_viewer
@@ -263,6 +264,7 @@ class Relay:
             self.notifier.agent_of = self.store.agent_id_of_pc  # every event is stamped with its PC's pool at send time
         self.recorder_factory = recorder_factory  # tests inject a fake; None = the ffmpeg Recorder
         self.sessions = SessionManager(self)
+        self.capacity = Capacity(self)  # who keeps a place when full, and the notices about the limits (capacity.py)
         self.pools = PoolManager(self)  # pool life cycle on the live relay (pools.py), driven by the admin API
         # connections logging in (wsguard); the limiters below count by clientip.rate_key
         self.tunnel_slots = loginslots.LoginSlots(settings.max_preauth, per_key=loginslots.TUNNEL_LOGINS_PER_ADDRESS,
@@ -585,14 +587,21 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             f"{machine_id}{hostname}{version}".encode()  # what cannot be stored is a bad request
         except (KeyError, ValueError, RecursionError):
             return JSONResponse({"error": "bad_request"}, status_code=400)
+        pool_id = pool["pool_id"] if pool else None
+        limit = r.settings.enroll_new_per_day
         pc_id, err = r.store.enroll(machine_id=machine_id, hostname=hostname, os_info=os_info, pubkey=pubkey, version=version, ip=ip,
-                                    pool_id=pool["pool_id"] if pool else None)
+                                    pool_id=pool_id, new_per_day=limit)
+        if err == ENROLL_LIMIT:
+            r.log.info("enroll refused enroll_limit ip=%s", ip)  # no audit line per refusal: the notice has one a day
+            r.capacity.on_enroll(pool)
+            return JSONResponse({"error": ENROLL_LIMIT}, status_code=429, headers={"Retry-After": str(r.store.enroll_retry_after(pool_id, limit))})
         if err == "pc_exists":
             r.audit("enroll_refused", pc_id=pc_id, reason=err, ip=ip)
             return JSONResponse({"error": err}, status_code=409)
         if err:
             return JSONResponse({"error": err}, status_code=403)
         r.audit("enroll", pc_id=pc_id, hostname=hostname, ip=ip, **({"pool": pool["agent_id"]} if pool else {}))
+        r.capacity.on_enroll(pool)  # this PC may have been the last one the limit has room for
         return {"pc_id": pc_id, "project_num": r.settings.instance_id, "ws_url": _ws_url(r, request), "heartbeat_s": int(r.settings.heartbeat_s)}
 
     # -- dist

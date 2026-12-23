@@ -53,7 +53,7 @@ SECTIONS: list[tuple[str, str, list[str]]] = [
      ["job_default_timeout_s", "job_max_timeout_s", "job_max_per_session"]),
     ("Support requests", "Messages that PC users write to support from the tray icon (`PROTOCOL.md`, \"Support requests (PC user <-> support)\").",
      ["request_ring", "request_rate_per_min", "request_reply_rate_per_min", "request_max_open_per_pc", "request_idle_close_s", "request_retention_days", "requests_autosubscribe"]),
-    ("Limits, recording and operations", "", ["max_tunnels", "max_preauth", "enroll_per_min", "handshake_per_min", "enroll_bad_key_per_10min",
+    ("Limits, recording and operations", "", ["max_tunnels", "max_preauth", "enroll_per_min", "enroll_new_per_day", "handshake_per_min", "enroll_bad_key_per_10min",
                                               "min_free_mb", "recorder_interval_s", "recorder_keepalive_s",
                                               "recorder_max_mpixels", "recording_max_mb", "quick_recording_max_mb", "op_timeout_s", "file_max_bytes", "watchdog_s"]),
 ]

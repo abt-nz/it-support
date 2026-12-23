@@ -34,6 +34,10 @@ EVENT_SUPPORT_MESSAGE = "support_message"  # a PC user's message for the operato
 EVENT_SUPPORT_REPLY = "support_reply"  # a support reply that was stored, echoed to the other responsible operators (support_bot.py)
 EVENT_POOL_CLOSED = "pool_closed"  # an agent's pool was closed (pools.py): fields agent_id, pcs_orphaned
 EVENT_PC_ORPHANED = "pc_orphaned"  # a PC lost its pool because the pool was closed (pools.py): fields pc_id, former_agent_id
+# About the relay's limits (capacity.py): `agent_id` null is for the relay's owner, set is for that pool, with its own numbers only
+EVENT_ENROLL_LIMIT = "enroll_limit_reached"  # a key reached its daily limit of new PCs: fields key_version, new_pcs_24h, limit
+EVENT_TUNNELS_HIGH = "tunnels_high"  # 80 % of max_tunnels in use: fields tunnels, max_tunnels, new_pcs_24h
+EVENT_TUNNELS_FULL = "tunnels_full"  # no free place, a PC refused or pushed off: fields reason, tunnels, max_tunnels (a pool: pcs_online, pcs), new_pcs_24h
 HEADER_DELIVERY = "X-It-Support-Delivery"
 # Wait before attempt 1, 2, 3...: the first attempt is inline (its entry is never slept), so this is three attempts, the retries
 # after 10 s and 30 s. A one-entry schedule means no retries.

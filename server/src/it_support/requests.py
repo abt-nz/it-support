@@ -776,7 +776,7 @@ class RequestManager:
             return {"t": "request_ack", "cmid": cmid, "ok": False, "error": code, **extra}, None
 
         pc = self.relay.store.pc(pc_id)
-        if pc is None or is_quick(pc):
+        if pc is None or pc["state"] != "active" or is_quick(pc):  # a removed PC may still be connected for a moment
             return fail("unavailable")
         user = self._valid_user(m.get("user"))
         if cmid is None or user is None:

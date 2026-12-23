@@ -170,6 +170,22 @@ async def _notify(relay: Any, pc: dict[str, Any], session: Any | None, event: st
     return result
 
 
+async def _open_failed(relay: Any, pc: dict[str, Any], q: dict[str, Any], code: str) -> None:
+    """Tell the issuer of a quick link that its run could not start."""
+    host = _text(pc.get("hostname"), 60) or "?"
+    await _notify(relay, pc, None, "quick_open_failed", q["issuer_id"], q["issuer_name"],
+                  f"Quick support did not start: PC {host}, code {code}. Ask the client to run the program again from a new link.",
+                  host=host, code=code, quick_id=quick_id(q["ticket_hash"]))
+
+
+def refused(relay: Any, pc: dict[str, Any], code: str) -> None:
+    """A quick PC whose tunnel the relay refuses with ``code``: the run ends for good (its program's next try gets `revoked`) and the issuer
+    is told, once. Synchronous: called by serve_tunnel before its reject."""
+    q = relay.store.quick_for_pc(pc["pc_id"])
+    if end_pc(relay, pc, f"open_failed_{code}", (q or {}).get("issuer_name") or "-") and q is not None:
+        relay.sessions.spawn(_open_failed(relay, pc, q, code))
+
+
 async def quick_start(relay: Any, tunnel: Any, pc: dict[str, Any]) -> None:
     """Auto-open of a quick PC after its tunnel is up. Spawned (not awaited) by serve_tunnel: the open waits for a `res` that only
     the tunnel's receive loop resolves. Every failure path revokes the PC and drops the tunnel (nothing persists)."""
@@ -216,10 +232,7 @@ async def quick_start(relay: Any, tunnel: Any, pc: dict[str, Any]) -> None:
             s, p, _joined = await relay.sessions.open_participant(op, pc, q["purpose"], "no_prompt", q["kind"])
         except SessionError as exc:
             await finish(relay, pc, f"open_failed_{exc.code}", issuer_name)
-            host = _text(pc.get("hostname"), 60) or "?"
-            await _notify(relay, pc, None, "quick_open_failed", issuer_id, issuer_name,
-                          f"Quick support did not start: PC {host}, code {exc.code}. Ask the client to run the program again from a new link.",
-                          host=host, code=exc.code, quick_id=qid)
+            await _open_failed(relay, pc, q, exc.code)
             return
         links = relay.sessions.viewer_links(s, p, ttl=relay.settings.idle_s)
         if links is None:
@@ -252,16 +265,6 @@ def sweep(relay: Any, now_wall: float) -> list[dict[str, Any]]:
         if end_pc(relay, pc, "orphan", (q or {}).get("issuer_name") or "-"):
             out.append(pc)
     return out
-
-
-async def sweep_revoked(relay: Any) -> int:
-    """Kick the tunnel of a quick PC that is revoked but still connected (an end() cancelled between its revoke and its kick)."""
-    n = 0
-    for tun in relay.registry.all():
-        pc = relay.store.pc(tun.pc_id)
-        if is_quick(pc) and pc.get("state") == "revoked" and await kick(relay, tun.pc_id):
-            n += 1
-    return n
 
 
 def recover(relay: Any) -> None:

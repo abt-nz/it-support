@@ -37,7 +37,7 @@ from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RES
 from .state import is_quick, pcid8, safe_name
 from .surrogates import replace_surrogates
 from .targets import Target, TargetError
-from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
+from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed, drop_revoked
 
 ERROR_TEXTS = {"denied": "the user on the PC denied access", "timeout": "the user on the PC did not answer in time",
                "no_user": "nobody is logged on to the PC", "busy": "the PC reports a session already running",
@@ -1865,9 +1865,16 @@ class SessionManager:
             if n % 5 == 0:
                 try:
                     quick.sweep(self.relay, wall)
-                    await quick.sweep_revoked(self.relay)
                 except Exception as exc:  # noqa: BLE001
                     self.relay.log.warning("quick sweep error: %r", exc)
+                try:
+                    drop_revoked(self.relay)
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("revoked PC sweep error: %r", exc)
+                try:
+                    self.relay.capacity.check()
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("capacity check error: %r", exc)
             try:
                 self.relay.mcp_push.expire()
                 self.relay.jobs.prune()

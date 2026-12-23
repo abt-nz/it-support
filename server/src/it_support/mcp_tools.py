@@ -34,7 +34,7 @@ from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id,
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
 from .surrogates import has_surrogate, replace_surrogates
 from .sessions import Participant, Session, SessionError
-from .state import PoolError, is_quick, pcid8, safe_name
+from .state import NEW_PC_WINDOW_S, PoolError, is_quick, pcid8, safe_name
 from .tunnel import kick_revoked
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 
@@ -74,7 +74,8 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_list_pcs", "List enrolled PCs with online state, active session, connected operators and free places (slots_free). "
           "users: the Windows users logged on to the PC ([{login, sid, state: active|disconnected, console, win_session, locked}] (locked = behind the lock screen); several on a multi-user PC (RDS); null = offline or "
           "the program cannot report them). sessions: every running session of the PC, oldest first ([{session_id, state, session_user: {login, sid, win_session} or null, operators, slots_free, created_at}]): "
-          "a multi-user PC runs one session per Windows user in parallel. active_session, session_user, operators and slots_free describe the only running session (the oldest when there are several).",
+          "a multi-user PC runs one session per Windows user in parallel. active_session, session_user, operators and slots_free describe the only running session (the oldest when there are several). "
+          "total: how many PCs match, truncated: the list was cut at limit, new_pcs_24h / new_pcs_7d: PCs enrolled lately; notice: the relay is nearly full or an install key reached its daily limit: tell the operator.",
           {"query": _s(desc="Substring of name/hostname/pc_id"), "online": _s("boolean"), "limit": _s("integer", minimum=1, maximum=200)},
           [], rw="read", tier="low"),
     _tool("support_session_open",
@@ -448,13 +449,16 @@ async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     want_online = a.get("online")
     if want_online is not None and not isinstance(want_online, bool):
         raise ToolError("online must be true or false")
-    out = []
+    out, total = [], 0
     for p in c.relay.store.pcs(pool_id=c.scope):
         tun = c.relay.registry.get(p["pc_id"])
         if q and q not in p["name"].casefold() and q not in (p["hostname"] or "").casefold() and q not in p["pc_id"]:
             continue
         if want_online is not None and (tun is not None) != want_online:
             continue
+        total += 1
+        if len(out) >= limit:
+            continue  # counted only
         live = c.relay.sessions.live_for_pc(p["pc_id"])
         sess = live[0] if live else None  # the only running session, or the oldest of several (`sessions` lists all)
         cap = MAX_OPERATORS if tun is not None and "multi_operator" in tun.features else 1
@@ -474,9 +478,12 @@ async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             "operators": [x.operator.name for x in sess.live_participants()] if sess else [],
             "slots_free": sess.slots_free() if sess else cap,
         })
-        if len(out) >= limit:
-            break
-    return {"pcs": out}
+    now = time.time()
+    notice = c.relay.capacity.list_notice(c.pool_id, c.agent)
+    return {"pcs": out, "total": total, "truncated": total > len(out),
+            "new_pcs_24h": c.relay.store.new_pcs(now - NEW_PC_WINDOW_S, pool_id=c.scope),
+            "new_pcs_7d": c.relay.store.new_pcs(now - 7 * NEW_PC_WINDOW_S, pool_id=c.scope),
+            **({"notice": notice} if notice else {})}
 
 
 def _target_arg(c: Ctx, a: dict[str, Any], pc: dict[str, Any]) -> targets.Target | None:
@@ -1521,6 +1528,7 @@ async def t_support_pc_remove(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     await r.requests.close_pc(pc["pc_id"], kind="pc_removed")  # before the tunnel goes: the user's tray is told the request closed
     r.store.revoke(pc["pc_id"])
     was_online = await kick_revoked(r, pc["pc_id"])
+    await r.requests.close_pc(pc["pc_id"], kind="pc_removed")  # one that was opened while the first close was awaited; else nothing
     out = {"pc_id": pc["pc_id"], "removed": True, "was_online": was_online}
     if not journaled:
         out["journal"] = "missing"

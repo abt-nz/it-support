@@ -21,7 +21,8 @@ Handshake:
 - R→D `welcome {server_time, heartbeat_s:20, update:{version,sha256}|null, features?:["support_requests"]}` (`features`: what the relay serves to this PC; absent = none of them. `"support_requests"` is sent only to an installed PC whose hello listed it, never to a quick PC; see "Support requests")
 
 Rejection:
-- R→D `reject {reason}`, then a close code: 4401 auth, 4403 revoked, 4404 unknown_pc, 4409 replaced.
+- R→D `reject {reason}`, then a close code: 4401 auth, 4403 revoked, 4404 unknown_pc, 4409 replaced, 1013 `busy`/`capacity`.
+- Close code 1009: a message over the size limit ("Limits before login" under "Handshake and tunnel"; no `reject` precedes it).
 
 Heartbeat: R→D `ping {ts}` every 20 s; D→R `pong {ts}`. Daemon read deadline 60 s.
 
@@ -136,7 +137,7 @@ R→D request_state {user:{sid}, request_id, state:"open"|"closed", seen_upto?, 
 
 ### §C Relay HTTP (port 8130)
 Public, reached through the reverse proxy at `public_url` (the relay serves these at its root; a proxy may mount them under a path prefix, https://abt.nz/it-support/en/docs/deploy/):
-- `POST /enroll {install_key, machine_id, hostname, os, daemon_pubkey(b64 32B), daemon_version}` → `{pc_id:"pc_<26 base32>", project_num, ws_url, heartbeat_s}`. Rate-limited per IP; `403 bad_key`; `409 pc_exists` (see Enrollment below).
+- `POST /enroll {install_key, machine_id, hostname, os, daemon_pubkey(b64 32B), daemon_version}` → `{pc_id:"pc_<26 base32>", project_num, ws_url, heartbeat_s}`. The body is at most 64 KiB (`413 too_large`). Rate-limited per client address (an IPv6 /64 counts as one); `403 bad_key`; `409 pc_exists` (see Enrollment below).
 - `POST /enroll {quick_ticket, hostname, os, daemon_pubkey(b64 32B), daemon_version}` (no `install_key`, no `machine_id`) → the same reply plus `quick:true`; `403 bad_ticket` (unknown, spent or expired; counts toward the bad-key limiter). The body is validated before the ticket is spent. See "Quick support".
 - `GET /dist/manifest.json`, `GET /dist/manifest.sig` (b64 ed25519 over the exact manifest bytes), `GET /dist/file?name=<basename>&v=<sha256>` (allowlisted against the manifest). No auth.
   - `manifest.json`: `{version, artifacts:[{os:"windows", arch:"amd64", file, sha256, size}]}`.
@@ -272,6 +273,7 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 - Viewer HTTP/WS paths are relative to the page: the viewer lives at `<base>/view`, its socket at `<base>/viewer/ws`, downloads at `<base>/viewer/download/<id>`.
 
 ### Handshake and tunnel
+- Limits before login: until the `welcome` a message is at most 256 KiB, the connection may send that much plus 16 KiB, in at most 256 frames (data, continuation and control frames), and has 30 s; over any of the last three it is closed without a close frame. At most 20 logins in progress per client address (an IPv6 /64 counts as one) and `max_preauth` in all: when there is no room, the oldest login that has been unfinished for more than 10 s is dropped for the newcomer, otherwise the newcomer gets `reject{reason:"busy"}` and 1013. A `busy` for these two caps does not count toward `handshake_per_min`. After the `welcome` a message is at most 16 MiB. A client sends no frame before the `101` answer to its upgrade request.
 - `reject` + close: `unknown_pc` 4404 right after `hello`; a bad proof 4401; a revoked PC gets 4403 only AFTER a valid proof (only the key holder learns it); `bad_hello`/`bad_proto` 4401; `capacity` and `busy` 1013 (retry later). A live tunnel that is replaced gets `reject{reason:"replaced"}` then 4409.
 - `welcome.update` is `{version, sha256}` of the windows/amd64 artifact whenever `manifest.version != hello.daemon_version`, else `null`.
 - A PC revoked with `support_pc_remove` can enroll again only after the install key was rotated.
@@ -283,7 +285,8 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 - The viewer's default upload folder is resolved once per session with `exec{shell:powershell, run_as:user, command:"try { [Environment]::GetFolderPath('Desktop') } catch { (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').Desktop }"}` (journaled as `EXEC`; the registry read serves PowerShell in Constrained Language Mode, which blocks the .NET call). An agent `ok:false` is passed on as its own `error`. A nonzero `exit_code` or an answer that is not one absolute Windows path (`X:\...` or `\\server\share...`, at most 1024 characters) fails the upload with `desktop_unknown: ...` (it advises a destination folder and names Constrained Language Mode when `stderr` shows it); nothing is cached then. Viewer uploads use `overwrite:false`.
 
 ### Viewer WS additions (a viewer ignores unknown `t`)
-- Close codes: 4401 bad/used/expired ticket or resume token, and every reusable-link refusal (a `{t:"error",reason}` frame precedes it), 1013 rate limited.
+- Close codes: 4401 bad/used/expired ticket or resume token, and every reusable-link refusal (a `{t:"error",reason}` frame precedes it), 1013 rate limited (also: too many viewers logging in), 1009 a message over the size limit.
+- Limits before login: until `attached` a message is at most 64 KiB, so a viewer sends only its first message and `reopen` before it (16 MiB after it). The first message is due within 10 s. At most 200 connections may be logging in (no credential accepted yet): when there is no room, the oldest that has been so for more than 5 s is dropped, otherwise the newcomer gets `error rate_limited` and 1013. A viewer whose credential was accepted no longer counts, also while it waits for consent or in `link_ended`. Until a credential is accepted the connection may send 80 KiB in at most 256 frames and has 30 s; over any of these it is closed without a close frame.
 - A new viewer receives only a keyframe tile first (the recorder's canvas snapshot at once, for the first viewer too, then the daemon's keyframe); delta tiles are skipped until then (at most 3 s).
 - Slow viewer: the relay bounds each viewer's queued tile bytes (`VIEWER_BACKLOG_BYTES`). Past it only DELTA tiles are dropped (queued keyframe tiles are never dropped), deltas are skipped until a keyframe, and a keyframe is requested only when none is already in flight. A viewer whose backlog passes `VIEWER_BACKLOG_HARD_BYTES` gets `{t:"error",reason:"viewer_too_slow"}` and close 1013.
 - Trace: per viewer the relay logs (`support` logger) attach -> first tile ms, first complete keyframe (tiles, bytes) and drop counters; `GET /healthz` returns the same in `stream`.

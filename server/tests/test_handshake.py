@@ -288,5 +288,5 @@ def test_failed_welcome_does_not_leave_a_dead_tunnel_in_the_registry(env, monkey
                 break
             await __import__("asyncio").sleep(0.05)
         assert env.relay.registry.count() == 0 and env.relay.registry.get(pc_id) is None
-        assert env.relay.preauth == 0
+        assert len(env.relay.tunnel_slots) == 0
     run(go())

@@ -695,6 +695,7 @@
 
     let ws = null
     let attached = false
+    let liveSock = null // the socket that got `attached`: anything but the login messages goes out only there
     // Operators connected to the session (up to 3, all see the screen and all can drive): [{pid, name, kind}], and which one is this tab.
     let participants = []
     let myPid = ''
@@ -779,10 +780,14 @@
 
     const canInput = () => attached && state === 'active' && !ended
 
-    function send(obj) {
+    // The relay takes only small messages from a socket it has not attached yet: the first one and `reopen`.
+    function sendLogin(obj) {
       if (!ws || ws.readyState !== 1) return false
       ws.send(typeof obj === 'string' || obj instanceof Uint8Array ? obj : JSON.stringify(obj))
       return true
+    }
+    function send(obj) {
+      return ws === liveSock && sendLogin(obj)
     }
     const batcher = InputBatcher(
       (ev) => send({ t: 'input', ev }),
@@ -831,6 +836,7 @@
     }
 
     function onAttached(m) {
+      liveSock = ws
       attached = true
       attempts = 0
       resumeOnly = false
@@ -1017,7 +1023,7 @@
     }
 
     function requestReopen() {
-      if (awaitingReopen && send({ t: 'reopen' })) {
+      if (awaitingReopen && sendLogin({ t: 'reopen' })) {
         awaitingReopen = false
         return
       }
@@ -1038,7 +1044,7 @@
       if (wantReopen) {
         wantReopen = false
         awaitingReopen = false
-        send({ t: 'reopen' })
+        sendLogin({ t: 'reopen' })
         return
       }
       banner(() => T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : ''), 'warn')
@@ -1418,13 +1424,14 @@
         const msg = { t: 'file_put', transfer_id: tid, name: safeName(file.name), size: data.length, sha256: sha }
         const dest = el.destDir.value.trim()
         if (dest) msg.dest_dir = dest
-        send(msg)
+        const sock = ws // the chunks of this upload never go to a later connection
+        if (!send(msg)) throw new Error(T.connectionLost)
         pending.set(tid, { li, name: file.name })
         let off = 0
         do {
           while (ws && ws.readyState === 1 && ws.bufferedAmount > CHUNK_MAX * 8) await new Promise((r) => win.setTimeout(r, 25))
           const end = Math.min(off + CHUNK_MAX, data.length)
-          const ok = send(buildChunk(tid, off, end >= data.length, data.subarray(off, end)))
+          const ok = ws === sock && send(buildChunk(tid, off, end >= data.length, data.subarray(off, end)))
           if (!ok) throw new Error(T.connectionLost)
           off = end
           li.textContent = file.name + ': ' + Math.floor((off / Math.max(data.length, 1)) * 100) + '%'

@@ -17,7 +17,8 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, targets
+from . import frames, targets, wsguard
+from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
 
@@ -25,6 +26,7 @@ PROTO_VERSION = 1
 CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 4409
 FEATURES = {"exec", "screen", "input", "files", "clipboard"}
 HELLO_LIMIT = 256 * 1024  # a hello may carry up to 200 win_users (a 256-rune login each)
+PROOF_LIMIT = 64 * 1024
 SUPPORT_REQUESTS = "support_requests"  # hello feature (installed service) and welcome feature (PROTOCOL.md "Support requests")
 
 
@@ -252,32 +254,38 @@ async def _reject(ws: WebSocket, reason: str, code: int) -> None:
         pass
 
 
-async def _recv_json(ws: WebSocket, timeout: float, limit: int = 65536) -> dict[str, Any] | None:
+def _storable(hello: dict[str, Any]) -> bool:
+    """The strings the relay takes from a hello can be made and written (a lone surrogate cannot be stored)."""
+    user = hello.get("user")
     try:
-        raw = await asyncio.wait_for(ws.receive_text(), timeout)
-    except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
-        return None
-    if len(raw) > limit:
-        return None
-    try:
-        msg = json.loads(raw)
-    except ValueError:
-        return None
-    return msg if isinstance(msg, dict) else None
+        for value in (hello.get("pc_id"), hello.get("hostname"), hello.get("daemon_version"), user.get("name") if isinstance(user, dict) else None):
+            str(value or "").encode()
+    except (UnicodeEncodeError, RecursionError):
+        return False
+    return True
 
 
 async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
     s = relay.settings
+    guard = wsguard.of(ws)
     ip = relay.client_ip(ws)
-    await ws.accept()
-    if relay.preauth >= s.max_preauth or not relay.handshake_limiter.allow(ip):
+    key = rate_key(ip)
+    guard.label = f"tunnel ip={ip!r}"
+    slot = relay.tunnel_slots.admit(key, guard.drop)  # the cap first: what it refuses does not count toward handshake_per_min
+    if slot is not None and not relay.handshake_limiter.allow(key):
+        slot.release()
+        slot = None
+    if slot is None:
+        await ws.accept()
         await _reject(ws, "busy", 1013)
         return
-    relay.preauth += 1
+    guard.hold(slot)  # given back by the guard alone: at the login, or when the connection ends
+    guard.raise_limit(HELLO_LIMIT)  # before the 101: the PC sends nothing until then
     tunnel: Tunnel | None = None
     try:
-        hello = await _recv_json(ws, s.hello_timeout_s, HELLO_LIMIT)
-        pc_id = str(hello.get("pc_id") or "") if hello else ""
+        await ws.accept()
+        hello = await wsguard.recv_json(ws, s.hello_timeout_s, HELLO_LIMIT)
+        pc_id = str(hello.get("pc_id") or "") if hello and _storable(hello) else ""
         if not hello or hello.get("t") != "hello" or not PC_ID_RE.match(pc_id):
             await _reject(ws, "bad_hello", CLOSE_AUTH)
             return
@@ -291,8 +299,9 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             return
         nonce = secrets.token_bytes(32)
         await ws.send_text(json.dumps({"t": "challenge", "nonce": base64.b64encode(nonce).decode()}))
-        proof = await _recv_json(ws, s.proof_timeout_s)
-        if not proof or proof.get("t") != "proof" or not verify_pop(row["pubkey"], str(proof.get("sig") or ""), nonce, pc_id, s.instance_id):
+        proof = await wsguard.recv_json(ws, s.proof_timeout_s, PROOF_LIMIT)
+        sig = proof.get("sig") if proof else None
+        if not proof or proof.get("t") != "proof" or not verify_pop(row["pubkey"], sig if isinstance(sig, str) else "", nonce, pc_id, s.instance_id):
             relay.log.info("tunnel reject auth %s ip=%s", pc_id, ip)
             await _reject(ws, "auth", CLOSE_AUTH)
             return
@@ -302,6 +311,9 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         if relay.registry.count() >= s.max_tunnels and relay.registry.get(pc_id) is None:
             await _reject(ws, "capacity", 1013)
             return
+        if not guard.logged_in():  # dropped meanwhile: the PC's live tunnel is not replaced by a dead one
+            return
+        guard.raise_limit(wsguard.LOGGED_IN_MAX_MESSAGE)  # before the welcome: the PC sends nothing until then
         tunnel = Tunnel(ws, pc_id, hello, ip)
         if is_quick(row):
             tunnel.features.discard(targets.MULTI_SESSION)  # a quick PC runs one session
@@ -331,8 +343,6 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             relay.registry.drop(tunnel)
             await relay.sessions.on_tunnel_closed(tunnel, "tunnel_lost")
         return
-    finally:
-        relay.preauth -= 1
     tunnel.hb_task = asyncio.create_task(_heartbeat(relay, tunnel))
     if is_quick(row):
         from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)

@@ -25,12 +25,15 @@ from starlette.websockets import WebSocketDisconnect
 
 from . import frames
 from . import ops
+from . import wsguard
+from .clientip import rate_key
 from .journal import JournalError
 from .sessions import LINK_REOPEN_COOLDOWN_S, Participant, Session, SessionError, Viewer, ViewerLink, link_key
 from .storage import clean_leaf
 
 _LOG = logging.getLogger("support")
 CLOSE_BAD_TICKET, CLOSE_NO_SESSION = 4401, 4404
+FIRST_MESSAGE_WAIT_S = 10
 LINK_ENDED_WAIT_S = 900.0
 MAX_TEXT = 2 * 1024 * 1024
 MAX_DOWNLOADS_PER_SESSION = 8
@@ -55,21 +58,37 @@ def _sas_reachable(s: Any) -> bool:
     return any(u["win_session"] == s.target["win_session"] and u["console"] for u in (s.tunnel.win_users or []))
 
 
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
 async def serve_viewer(relay: Any, ws: WebSocket) -> None:
-    await ws.accept()
+    guard = wsguard.of(ws)
     ip = relay.client_ip(ws)
-    if not relay.viewer_limiter.allow(ip):
+    key = rate_key(ip)
+    guard.label = f"viewer ip={ip!r}"
+    slot = relay.viewer_slots.admit(key, guard.drop)
+    if slot is not None and not relay.viewer_limiter.allow(key):
+        slot.release()
+        slot = None
+    if slot is None:
+        await ws.accept()
         await _close(ws, {"t": "error", "reason": "rate_limited"}, 1013)
         return
-    try:
-        first = json.loads(await asyncio.wait_for(ws.receive_text(), 10))
-    except (asyncio.TimeoutError, WebSocketDisconnect, ValueError, RuntimeError):
+    guard.hold(slot)  # given back by the guard alone: at the login, or when the connection ends
+    await ws.accept()
+    first = await wsguard.recv_json(ws, FIRST_MESSAGE_WAIT_S)
+    if first is None:
         await _close(ws, {"t": "error", "reason": "bad_attach"}, CLOSE_BAD_TICKET)
         return
+    if not guard.alive:  # dropped meanwhile: no ticket is spent
+        return
     mgr = relay.sessions
-    t = first.get("t") if isinstance(first, dict) else None
+    t = first.get("t")
+    # guard.logged_in() the moment a credential is accepted: a viewer that waits (consent, a parked link) is logged in, with the
+    # small message limit until it is attached
     if t == "attach":
-        ticket = str(first.get("ticket") or "")[:256]
+        ticket = _text(first.get("ticket"))[:256]
         link = mgr.links.get(link_key(ticket)) if ticket else None
         if link is not None:  # REOPEN of a link opened before (the secret and the ticket are never logged)
             window = relay.settings.link_reuse_window_s
@@ -79,6 +98,7 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
                 extra = {"window_s": int(window)} if why == "link_expired" else {}
                 await _close(ws, {"t": "error", "reason": why, **extra}, CLOSE_BAD_TICKET)
                 return
+            guard.logged_in()
             await _serve_link(relay, ws, ip, link)
             return
         claimed = mgr.claim_ticket(ticket, ip)  # FIRST OPEN (the ticket ttl is unchanged)
@@ -86,6 +106,7 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
             await _close(ws, {"t": "error", "reason": "bad_ticket"}, CLOSE_BAD_TICKET)
             return
         s, p, link, secret = claimed
+        guard.logged_in()
         p = await _own_place(relay, ws, s, p, link)
         if p is None or p.state != "active" or s.state != "active":  # the browser left, or the place was closed meanwhile
             if link is not None:
@@ -105,8 +126,9 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
             _link_released(link)
         return
     if t == "resume":
-        found = mgr.by_resume(str(first.get("resume_token") or ""))
+        found = mgr.by_resume(_text(first.get("resume_token")))
         if found is not None:
+            guard.logged_in()
             await _serve_attached(relay, ws, ip, found[0], found[1])
             return
     await _close(ws, {"t": "error", "reason": "bad_ticket"}, CLOSE_BAD_TICKET)
@@ -207,7 +229,7 @@ async def _await_reopen(relay: Any, ws: WebSocket, link: ViewerLink) -> tuple[Se
             return None
         try:
             m = json.loads(msg.get("text") or "")
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(m, dict) or m.get("t") != "reopen":
             continue
@@ -284,6 +306,7 @@ async def _serve_attached(relay: Any, ws: WebSocket, ip: str, s: Session, p: Par
             on_fail()
         await _close(ws, {"t": "error", "reason": "journal_failed"}, 1011)
         return
+    wsguard.of(ws).raise_limit(wsguard.LOGGED_IN_MAX_MESSAGE)  # before `attached`: only then does the viewer send more
     first_viewer = not s.viewers
     s.viewers.add(viewer)
     p.viewers.add(viewer)

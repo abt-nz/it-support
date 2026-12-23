@@ -53,6 +53,9 @@ async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s:
     res = await _req(s, "exec", timeout_s + 15, shell=shell, command=command, run_as=run_as, timeout_s=timeout_s, max_output=1048576)
     if not res.get("ok"):
         raise _fail(res, "exec failed")
+    for key in ("exit_code", "duration_ms"):
+        if not isinstance(res.get(key), int) or isinstance(res.get(key), bool):
+            res[key] = None
     return res
 
 

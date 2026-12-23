@@ -27,7 +27,7 @@ from . import frames
 from . import ops
 from . import wsguard
 from .clientip import rate_key
-from .journal import JournalError
+from .journal import JournalError, quote_value
 from .sessions import LINK_REOPEN_COOLDOWN_S, Participant, Session, SessionError, Viewer, ViewerLink, encode_message, link_key
 from .storage import clean_leaf
 from .surrogates import may_hold_surrogate, replace_surrogates
@@ -538,7 +538,7 @@ async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.
         raise ops.OpError("dest_dir is invalid")
     directory = dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s)
     path = ops.join_win(directory, name)
-    s.log("FILE_PUT", f"path={path} size={size} sha256={sha} via=viewer", who=v.participant)
+    s.log("FILE_PUT", f"path={quote_value(path)} size={size} sha256={sha} via=viewer", who=v.participant)
     up = await ops.Upload.start(s, tid, path, size, sha, overwrite=False)
     uploads[uuid.UUID(tid).bytes] = up
     if size == 0:
@@ -550,10 +550,10 @@ async def _upload_done(s: Session, v: Viewer, up: ops.Upload) -> None:
     try:
         path = await up.result()
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": True, "path": path})
-        _safe_log(s, "FILE_PUT", f"path={path} result=ok", v.participant)
+        _safe_log(s, "FILE_PUT", f"path={quote_value(path)} result=ok", v.participant)
     except ops.OpError as exc:
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)[:ERROR_TEXT_MAX]})
-        _safe_log(s, "FILE_PUT", f"path={up.dest_path} result=error {exc}", v.participant)
+        _safe_log(s, "FILE_PUT", f"path={quote_value(up.dest_path)} result=error error={quote_value(exc)}", v.participant)
 
 
 def _safe_log(s: Session, event: str, detail: str, who: Participant | None = None) -> None:
@@ -588,7 +588,7 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
     tdir = relay.settings.data_dir / "transfers"
     dest = None
     try:
-        s.log("FILE_GET", f"path={path} via=viewer", who=v.participant)
+        s.log("FILE_GET", f"path={quote_value(path)} via=viewer", who=v.participant)
         tdir.mkdir(parents=True, exist_ok=True)
         tid = str(uuid.uuid4())
         dest = tdir / f"{tid}.part"
@@ -604,13 +604,13 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
             raise ops.OpError("session ended")
         name = clean_leaf(path, "download.bin")
         v.participant.downloads[tid] = {"path": str(final), "name": name, "size": size}
-        _safe_log(s, "FILE_GET", f"path={path} size={size} sha256={sha} result=ok", v.participant)
+        _safe_log(s, "FILE_GET", f"path={quote_value(path)} size={size} sha256={sha} result=ok", v.participant)
         v.send_json({"t": "file_ready", "transfer_id": tid, "name": name, "size": size})
         dest = None
     except (ops.OpError, SessionError) as exc:
         _drop_partial(dest)
         dest = None
-        _safe_log(s, "FILE_GET", f"path={path} result=error {exc}", v.participant)
+        _safe_log(s, "FILE_GET", f"path={quote_value(path)} result=error error={quote_value(exc)}", v.participant)
         _err(v, getattr(exc, "message", None) or str(exc), ref="file_get")
     except JournalError as exc:
         _drop_partial(dest)

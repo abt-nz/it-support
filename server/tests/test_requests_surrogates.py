@@ -137,7 +137,7 @@ def test_valid_surrogate_pairs_are_accepted_everywhere(env):
         assert row["windows_login"] == "EXAMPLE\\" + smile and row["full_name"] == "Ann " + smile
         assert env.relay.requests.store.messages(ack["request_id"])[0]["text"] == "hi " + smile
         assert f"sha256={sha16('hi ' + smile)}" in journal_lines(env, "REQUEST_MSG")[0]
-        assert f"full_name=Ann {smile} company=Acme {smile}" in journal_lines(env, "REQUEST_OPEN")[0]
+        assert f'full_name="Ann {smile}" company="Acme {smile}"' in journal_lines(env, "REQUEST_OPEN")[0]
         await d.close()
     run(go())
 

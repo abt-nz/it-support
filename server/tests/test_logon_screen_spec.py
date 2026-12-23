@@ -430,7 +430,7 @@ def test_sas_failed_is_journaled_shown_to_viewers_and_read_by_the_agent(env):
         assert v.of("error")[0] == {"t": "error", "reason": "sas_failed", "detail": detail}
         st = (await env.tool("support_session_status", {"session_id": sid_}))["data"]
         assert st["last_error"]["error"] == "sas_failed" and st["last_error"]["detail"] == detail and st["last_error"]["at"]
-        assert f"SAS_FAILED | detail={detail}" in env.journal()
+        assert f'SAS_FAILED | detail="{detail}"' in env.journal()
         r = await env.tool("support_keys", {"session_id": sid_, "keys": "ctrl+alt+del"})  # a new attempt clears the old error
         assert not r["isError"] and "support_session_status" in r["data"]["sas"]
         st = (await env.tool("support_session_status", {"session_id": sid_}))["data"]

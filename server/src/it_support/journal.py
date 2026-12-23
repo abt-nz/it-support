@@ -6,6 +6,7 @@ Line: ``<UTC ISO8601> | <session_id> | <operator> | <EVENT> | <detail>``. In ses
 become spaces and outer spaces are dropped; the detail is the LAST field (split with maxsplit=4), so it may contain `` | ``, and
 its newlines are written as ``\\n``. Every character that is not printable (``str.isprintable``) is written as a visible code
 (see ``escape_text``), when a line is written and when it is read.
+A value in a detail that may hold free text is built with ``quote_value``.
 A write failure raises JournalError: the caller fails closed (refuse the action / end the session)."""
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from .state import pcid8, safe_name
 
 MAX_DETAIL = 8192  # source characters of a detail
 MAX_COMMAND_DETAIL = MAX_DETAIL + 8000  # for a line that holds a whole command (up to 8000 characters)
+MAX_VALUE = 2048  # source characters of one value of a detail
 
 
 class JournalError(RuntimeError):
@@ -37,6 +39,18 @@ def escape_text(text: str) -> str:
 
 def _field(value: str) -> str:
     return escape_text(str(value).replace("|", "¦").replace("\r", " ").replace("\n", " ").strip(" "))
+
+
+def quote_value(value: object, limit: int = MAX_VALUE) -> str:
+    """One value of a ``key=value`` detail. ``str(value)`` is cut to ``limit`` source characters with the mark ``…[+N chars]``; a result
+    that holds a space, ``=``, ``"`` or ``'`` is written as ``"..."`` with every inner ``"`` doubled, any other one bare. The backslash
+    stays as it is; newlines and non-printable characters are written as codes later, over the whole line."""
+    s = str(value)
+    if len(s) > limit:
+        s = f"{s[:limit]}…[+{len(s) - limit} chars]"
+    if not any(ch in s for ch in " =\"'"):
+        return s
+    return '"' + s.replace('"', '""') + '"'
 
 
 def _detail(value: str, limit: int = MAX_DETAIL) -> str:

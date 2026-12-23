@@ -15,7 +15,7 @@ import struct
 from typing import Any, Callable
 
 from .config import QUICK_MIN_RELEASE
-from .journal import JournalError
+from .journal import JournalError, quote_value
 from .notify import Event
 from .auth.store import Credential, Operator
 from .state import is_quick, quick_id
@@ -104,7 +104,7 @@ def end_pc(relay: Any, pc: dict[str, Any], reason: str, issuer_name: str = "-") 
         except Exception:  # noqa: BLE001
             relay.log.exception("quick notice drop of %s failed", pc.get("pc_id"))
         relay.audit("quick_end", pc_id=pc["pc_id"], reason=reason)
-        _journal(relay, pc, "QUICK_END", f"reason={reason}", issuer_name)
+        _journal(relay, pc, "QUICK_END", f"reason={quote_value(reason)}", issuer_name)
         return True
     except Exception:  # noqa: BLE001
         relay.log.exception("quick end of %s failed", pc.get("pc_id"))
@@ -226,7 +226,7 @@ async def quick_start(relay: Any, tunnel: Any, pc: dict[str, Any]) -> None:
     issuer_id, issuer_name = q["issuer_id"], q["issuer_name"]
     qid = quick_id(q["ticket_hash"])  # the id support_quick_link returned: the receiver matches the notice to the link it issued
     try:
-        _journal(relay, pc, "QUICK_LAUNCH", f"elevated={bool(getattr(tunnel, 'elevated', False))} user={_text(tunnel.user_name, 60) or '-'} host={_text(tunnel.hostname or pc['hostname'], 60) or '?'}", issuer_name)
+        _journal(relay, pc, "QUICK_LAUNCH", f"elevated={bool(getattr(tunnel, 'elevated', False))} user={quote_value(_text(tunnel.user_name, 60) or '-')} host={quote_value(_text(tunnel.hostname or pc['hostname'], 60) or '?')}", issuer_name)
         if relay.sessions.for_pc(pc["pc_id"]) is not None:
             # Another operator opened first (joins are forced to `ask`, so consent holds); the issuer must still hear of it.
             _journal(relay, pc, "QUICK_PREEMPTED", "another operator opened the session first", issuer_name)

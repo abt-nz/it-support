@@ -30,7 +30,7 @@ from . import ops
 from . import storage
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 from .auth import Operator
-from .journal import JournalError
+from .journal import JournalError, quote_value
 from .recorder import MPIXEL, reserve_mb
 from .sessions import Participant, Session, SessionError
 from .tunnel import TunnelClosed
@@ -811,7 +811,7 @@ class JobManager:
             job.duration_ms = max(0, int((job.ended_at - (job.started_at or job.created)) * 1000))
             owner = s.participants.get(job.owner_pid)
             try:
-                s.log("JOB_END", f"job_id={job.job_id} reason=session_ended session_end={reason} state={job.state}", who=owner)
+                s.log("JOB_END", f"job_id={job.job_id} reason=session_ended session_end={quote_value(reason)} state={job.state}", who=owner)
             except JournalError:
                 pass
             except Exception as exc:  # noqa: BLE001 — one job's error never leaves it or the others unsettled

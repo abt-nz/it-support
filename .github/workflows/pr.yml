@@ -66,6 +66,8 @@ jobs:
           # parallel when pytest-xdist is installed
           if python -c 'import xdist' 2>/dev/null; then args=(-n auto); fi
           tools/ci/python-tests.sh "${args[@]}"
+      - name: The route filter of deploy/Caddyfile.example in a real Caddy (pinned image, docker)
+        run: python3 tools/ci/check-caddy-example.py
 
   go:
     runs-on: ubuntu-24.04

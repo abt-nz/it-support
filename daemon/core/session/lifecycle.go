@@ -35,8 +35,8 @@ type startReq struct {
 	// session, is bad_request.
 	Stream int `json:"stream"`
 	// Logon (feature "logon_screen"): the relay allows the Windows logon or lock screen and following the console
-	// (PROTOCOL.md "Logon screen"). The daemon treats the start as no_prompt. Ignored by a launcher that is not a
-	// ConsoleLauncher (the start then stays as asked).
+	// (PROTOCOL.md "Logon screen"). The daemon treats the start as no_prompt, and refuses it while the PC requires
+	// consent. Ignored by a launcher that is not a ConsoleLauncher (the start then stays as asked).
 	Logon bool `json:"logon"`
 }
 
@@ -178,6 +178,7 @@ func (m *Manager) start(req startReq) {
 		timeoutS = MaxConsentS
 	}
 
+	ban := m.CheckConsentPolicy() // the PC admits nobody without its user's Allow
 	ctx, cancel := context.WithCancel(context.Background())
 	cl, logonOK := m.launcher.(ConsoleLauncher)
 	logon := req.Logon && logonOK
@@ -189,6 +190,9 @@ func (m *Manager) start(req startReq) {
 	if logon {
 		s.mode = "no_prompt" // nobody could answer a prompt: the relay opened this start as a no_prompt one
 		s.follow = true
+	}
+	if ban {
+		s.mode = "ask" // a logon start stays `logon` and is refused below: nobody could answer
 	}
 	_, canTarget := m.launcher.(TargetLauncher)
 	s.awaitPin = canTarget // until start() pins, SessionEvent ignores OS events: they are other users' as far as we know
@@ -218,7 +222,7 @@ func (m *Manager) start(req startReq) {
 	m.sessions[s.id] = s
 	m.quickUsed = true
 	m.mu.Unlock()
-	m.logf("session %s: start mode=%s kind=%s operator=%q", s.id, s.mode, s.kind, s.operator)
+	m.logf("session %s: start mode=%s requested=%q kind=%s operator=%q", s.id, s.mode, cleanText(req.Mode, 20), s.kind, s.operator)
 
 	failDetail := func(code, detail string) {
 		m.logf("session %s: refused: %s", s.id, code)
@@ -316,6 +320,12 @@ func (m *Manager) start(req startReq) {
 				}
 			}
 		}
+		// Under the PC's policy only a signed-in, connected user can be asked: never the logon screen, a disconnected
+		// session or a logon start.
+		if ban && (logon || u.SID == "" || u.State != winusers.StateActive) {
+			failDetail("no_user", detailNobodyToAsk)
+			return
+		}
 		if logon {
 			if c, ok := cl.ConsoleSession(); ok {
 				onConsole = c == u.WinSession
@@ -347,7 +357,11 @@ func (m *Manager) start(req startReq) {
 	// A pinned target is active (or reached with no_prompt) by the pick; otherwise somebody must be there to
 	// answer the consent prompt.
 	if s.mode == "ask" && target == nil && !m.launcher.UserPresent() {
-		fail("no_user")
+		if ban {
+			failDetail("no_user", detailNobodyToAsk)
+		} else {
+			fail("no_user")
+		}
 		return
 	}
 	hctx, hcancel := context.WithTimeout(s.ctx, m.t.Hello)
@@ -396,6 +410,9 @@ func (m *Manager) start(req startReq) {
 		return
 	}
 
+	if consent != "granted" {
+		m.CheckConsentPolicy() // it may have come on while the start was being opened
+	}
 	m.mu.Lock()
 	if s.state != stStarting || s.hc != hc {
 		m.mu.Unlock()
@@ -408,6 +425,15 @@ func (m *Manager) start(req startReq) {
 		m.end(s, "client_abort", true)
 		m.replyErr(req.ID, "client_abort")
 		return
+	}
+	if m.consentOn && consent != "granted" {
+		m.mu.Unlock()
+		failDetail("denied", detailNotAsked)
+		return
+	}
+	s.openGranted = consent == "granted"
+	for i := range s.operators { // only the opener can be there: a join needs an active session
+		s.operators[i].granted, s.operators[i].covered = s.openGranted, s.openGranted
 	}
 	s.state = stActive
 	s.indicatorOK = true
@@ -664,6 +690,11 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 		m.mu.Lock()
 		if s.state != stRespawning || s.hc != hc {
 			m.mu.Unlock()
+			return
+		}
+		if !m.consentOKLocked(s) {
+			m.mu.Unlock()
+			m.endUnconsented(s)
 			return
 		}
 		s.state = stActive

@@ -25,21 +25,6 @@ const (
 	wtsSessionInfoEx = 25
 )
 
-// wtsInfoExHead is the head of WTSINFOEXW (Level, then WTSINFOEX_LEVEL1_W: SessionId, SessionState, SessionFlags):
-// all that is read of it.
-type wtsInfoExHead struct {
-	Level        uint32
-	SessionID    uint32
-	SessionState int32
-	SessionFlags int32
-}
-
-// WTSINFOEX_LEVEL1 SessionFlags.
-const (
-	wtsSessionStateLock   = 0x0
-	wtsSessionStateUnlock = 0x1
-)
-
 // buildInvertsLock: Windows 7 / Server 2008 R2 (build below 9200) report the lock flag inverted (documented quirk
 // of WTSSessionInfoEx).
 func buildInvertsLock() bool {
@@ -56,23 +41,7 @@ func SessionLocked(wts uint32) bool {
 		return false
 	}
 	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buf)))
-	if n < uint32(unsafe.Sizeof(wtsInfoExHead{})) {
-		return false
-	}
-	head := (*wtsInfoExHead)(unsafe.Pointer(buf))
-	if head.Level != 1 {
-		return false
-	}
-	flags := head.SessionFlags
-	if buildInvertsLock() {
-		switch flags {
-		case wtsSessionStateLock:
-			flags = wtsSessionStateUnlock
-		case wtsSessionStateUnlock:
-			flags = wtsSessionStateLock
-		}
-	}
-	return flags == wtsSessionStateLock
+	return lockedFromInfoEx(unsafe.Slice(buf, n), buildInvertsLock())
 }
 
 // List enumerates the Windows sessions that have a user: every session id other than 0 in state WTSActive or

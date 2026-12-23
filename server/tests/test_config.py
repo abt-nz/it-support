@@ -25,6 +25,7 @@ def test_defaults_are_single_instance_and_platform_independent():
     assert s.dist_dir == Path("/var/lib/it-support/dist")
     assert s.notify_webhook_url == "" and s.notify_webhook_secret == "" and s.public_url == "" and s.mcp_allowed_networks == () and s.trusted_proxies == ()
     assert s.open_wait_s == 90.0
+    assert s.require_consent is False
 
 
 def test_env_sets_everything_and_strips_trailing_slash():
@@ -32,8 +33,9 @@ def test_env_sets_everything_and_strips_trailing_slash():
         "IT_SUPPORT_INSTANCE_ID": " 42 ", "IT_SUPPORT_STORAGE_DIR": "/s", "IT_SUPPORT_DATA_DIR": "/d", "IT_SUPPORT_DIST_DIR": "/x",
         "IT_SUPPORT_PUBLIC_URL": "https://h.example/", "IT_SUPPORT_NOTIFY_WEBHOOK_URL": "http://hook:1/n", "IT_SUPPORT_NOTIFY_WEBHOOK_SECRET": "s3", "IT_SUPPORT_MAX_TUNNELS": "7",
         "IT_SUPPORT_IDLE_S": "5", "IT_SUPPORT_MCP_ALLOWED_NETWORKS": "10.0.0.0/8, 192.168.1.5",
-        "IT_SUPPORT_TRUSTED_PROXIES": "127.0.0.1",
+        "IT_SUPPORT_TRUSTED_PROXIES": "127.0.0.1", "IT_SUPPORT_REQUIRE_CONSENT": "true",
     })
+    assert s.require_consent is True
     assert (s.instance_id, s.storage_dir, s.data_dir, s.dist_dir) == ("42", Path("/s"), Path("/d"), Path("/x"))
     assert (s.public_url, s.notify_webhook_url, s.notify_webhook_secret, s.max_tunnels, s.idle_s) == ("https://h.example", "http://hook:1/n", "s3", 7, 5.0)
     assert s.mcp_allowed_networks == (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("192.168.1.5/32"))
@@ -98,11 +100,19 @@ def test_unknown_toml_key_is_an_error_naming_it(tmp_path):
         Settings.from_env({"IT_SUPPORT_CONFIG": str(f)})
 
 
+def test_require_consent_from_a_toml_file(tmp_path):
+    f = tmp_path / "c.toml"
+    f.write_text("require_consent = true\n")
+    assert Settings.from_env({"IT_SUPPORT_CONFIG": str(f)}).require_consent is True
+
+
 def test_bad_values_and_files_are_errors(tmp_path):
     with pytest.raises(ValueError, match="IT_SUPPORT_MAX_TUNNELS"):
         Settings.from_env({"IT_SUPPORT_MAX_TUNNELS": "many"})
     with pytest.raises(ValueError, match="not a CIDR"):
         Settings.from_env({"IT_SUPPORT_TRUSTED_PROXIES": "10.0.0.0/8,nope"})
+    with pytest.raises(ValueError, match="IT_SUPPORT_REQUIRE_CONSENT"):  # a typo must not silently leave consent optional
+        Settings.from_env({"IT_SUPPORT_REQUIRE_CONSENT": "ture"})
     with pytest.raises(ValueError, match="cannot read"):
         Settings.from_env({"IT_SUPPORT_CONFIG": str(tmp_path / "missing.toml")})
     f = tmp_path / "bad.toml"

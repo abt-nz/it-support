@@ -25,6 +25,8 @@
 //     already connected), one prompt at a time; the indicator names every
 //     connected operator and is re-confirmed with the full list BEFORE the
 //     join is answered ok.
+//   - the PC's own consent policy (SetConsentPolicy; consent.go): while it is on, a `no_prompt` request is asked like
+//     an `ask` one, and a session or participant the PC user did not allow is refused or ended.
 //   - logon screen (feature "logon_screen", ConsoleLauncher only; follow.go): a `logon:true` start opens the console's
 //     logon or lock screen of a PC with nobody at it as a no_prompt session, FOLLOWS the console (a user signing
 //     in, another session taking the console, a logoff: the helper goes there) and reports where it is
@@ -220,6 +222,12 @@ type Manager struct {
 
 	sas func() error // sends Ctrl+Alt+Del (SendSAS) for the console session; nil = unsupported (guarded by mu)
 
+	// The PC's consent policy (consent.go), guarded by mu. consentOn is a latch: it never goes back to false.
+	consentPolicy            ConsentPolicy
+	consentOn                bool
+	consentSeen, consentRead bool // the last read, for logging a change
+	consentNote              string
+
 	teardown teardownGroup // helper teardowns started by end() that have not finished
 	down     bool          // Shutdown is draining: no new sessions (guarded by mu)
 
@@ -410,6 +418,9 @@ func (g *teardownGroup) Wait() {
 // opRec is one connected operator of a session (the first is the opener).
 type opRec struct {
 	pid, name, kind string
+	// Recorded whether or not the PC requires consent, so that switching the policy on can judge a running session.
+	granted bool // the PC user pressed Allow for this very place
+	covered bool // granted, or admitted as the second place of a granted, connected operator
 }
 
 type sess struct {
@@ -431,6 +442,7 @@ type sess struct {
 	gen         int
 	indicatorOK bool
 	abortReq    bool // the PC user aborted while stStarting: start() refuses after the indicator confirmed
+	openGranted bool // the PC user allowed the opener; it stays true when the opener leaves
 	cfg         *streamCfg
 	respawns    int
 	shots       map[[16]byte]*shot

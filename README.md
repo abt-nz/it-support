@@ -31,7 +31,8 @@ These are rules of the product, enforced by the relay and the daemon, not option
 
 - **Consent.** In the default `ask` mode the PC user sees a dialog and only an explicit "Allow" starts the session. No answer,
   "Deny", a crashed dialog or any unexpected answer refuses it (the relay also treats anything but an explicit grant as a denial).
-  A second or third operator joining a running session is asked again.
+  In `ask` mode a second or third operator joining a running session is asked again. A PC can also require consent for
+  every session, whatever mode the relay sends (the `RequireConsent` policy).
 - **A visible indicator.** Every session, in every mode, shows an always-on-top indicator naming who is connected (an AI
   session says so), with an Abort button. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
   command is served.

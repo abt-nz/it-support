@@ -19,6 +19,7 @@ import pytest
 from conftest import OP_ALICE, OP_BOB, PROJECT_NUM, new_daemon, run
 from fake_daemon import DEFAULT_FEATURES
 from gw_helpers import Gateway
+from it_support import app as srv
 from it_support.auth import Operator
 from it_support.mcp_push import McpPush
 from it_support.storage import StorageError, resolve_source, write_tmp
@@ -998,3 +999,37 @@ def test_a_bearer_quick_ticket_moved_by_migrate_legacy_stays_a_bearer_run(env_fa
         assert fm(Operator(OP_ALICE, "n", None, "a"), pc, "no_prompt") == "ask"  # a gateway principal of the same id is
         await d.close()
     run(go())
+
+
+# ------------------------------------------------------------------ setting require_consent on the gateway path
+
+def test_require_consent_refuses_a_principals_no_prompt_and_hides_foreign_pcs_as_before(env_factory, caplog):
+    env = pools_env(env_factory, require_consent=True)
+
+    async def go():
+        da, pa = await pool_daemon(env, "a")
+        db, pb = await pool_daemon(env, "b")
+        args = {"purpose": "silent fix", "mode": "no_prompt"}
+        with caplog.at_level(logging.INFO, logger="support.audit"):
+            r = await g(env, "a", "support_session_open", {**args, "pc": pa})
+        assert r["isError"] and "consent_required:" in r["text"], r["text"]
+        rows = [json.loads(x.getMessage()) for x in caplog.records if x.name == "support.audit"]
+        rows = [x for x in rows if x.get("event") == "tool"]
+        assert len(rows) == 1 and rows[0]["outcome"] == "consent_required" and rows[0]["agent_id"] == "a", rows
+        missing = await g(env, "a", "support_session_open", {**args, "pc": "pc_nope"})
+        foreign = await g(env, "a", "support_session_open", {**args, "pc": pb})
+        assert missing["isError"] and "unknown_pc" in missing["text"], missing
+        assert foreign["isError"] and missing_form(foreign["text"]) == missing_form(missing["text"]), foreign
+        assert not [m for d in (da, db) for m in d.received if m["t"] == "session_start"]
+        await da.close(); await db.close()
+    run(go())
+
+
+def test_require_consent_is_reflected_to_a_signed_initialize_and_tools_list(env_factory):
+    env = pools_env(env_factory, require_consent=True)
+    r = gpost(env, rpc("initialize", {"protocolVersion": "2025-03-26"}), agent="a")
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["instructions"] == srv.INSTRUCTIONS_CONSENT.strip()
+    r = gpost(env, rpc("tools/list"), agent="a")
+    assert r.status_code == 200, r.text
+    assert r.json()["result"] == srv._tools_list(True)

@@ -8,6 +8,7 @@ untrusted data."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import difflib
 import hashlib
 import json
@@ -80,7 +81,7 @@ TOOLS: list[dict[str, Any]] = [
           "Without user/request_id it joins the only running session; with several running, or several users active, target_required lists the sessions and users: pick, don't guess. "
           "busy_other_user: that Windows session already has a session, or the PC's old program runs one session per PC. "
           "Nobody logged in at the PC (or only a locked/disconnected user): mode=ask is refused with nobody_logged_in (nobody could answer); "
-          "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen, the answer's screen is logon|locked|desktop, "
+          "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in), the answer's screen is logon|locked|desktop, "
           "and the session follows the user who signs in (screen and target change; read them with support_session_status).",
           {"pc": _PC, "purpose": _s(desc="Why: the operator's request, one sentence (journaled)"),
            "mode": _s(enum=["ask", "no_prompt"], desc="ask = the user on the PC confirms (default); no_prompt only when the operator says so"),
@@ -242,6 +243,36 @@ TOOLS: list[dict[str, Any]] = [
           ["purpose"], rw="write", tier="high", category="admin"),
     _tool("support_pc_remove", "Revoke a PC: its tunnel is dropped (4403) and it can enroll again only after a key rotation.", {"pc": _PC}, ["pc"], rw="write", tier="high"),
 ]
+
+
+def swap_text(text: str, pairs: list[tuple[str, str]]) -> str:
+    """`text` with each old part replaced by its new one. ValueError unless the old part occurs exactly once: a later edit of the
+    original then fails at import instead of leaving the variant unchanged."""
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise ValueError(f"expected exactly one {old!r} in the text")
+        text = text.replace(old, new)
+    return text
+
+
+def _consent_tools() -> list[dict[str, Any]]:
+    """TOOLS as listed when require_consent is on: support_session_open does not offer mode=no_prompt."""
+    tools = copy.deepcopy(TOOLS)
+    tool = next(t for t in tools if t["name"] == "support_session_open")
+    tool["description"] = swap_text(tool["description"], [(
+        "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in), the answer's screen is logon|locked|desktop, "
+        "and the session follows the user who signs in (screen and target change; read them with support_session_status).",
+        "this relay refuses mode=no_prompt (consent_required): a user must sign in or unlock the PC first.")])
+    props = tool["inputSchema"]["properties"]
+    props["mode"] = _s(enum=["ask"], desc="the user on the PC confirms; this relay allows no other mode")
+    props["kind"]["description"] = swap_text(props["kind"]["description"], [(
+        "the viewer link of an ai place gives the person who opens it their own manual place (same operator), which stays when you close "
+        "(the close result then has viewer_place_left; end it with support_session_close kind=manual); End in that viewer also closes your ai place",
+        "the viewer link of an ai place shows your ai place and ends with it; for a place of their own the operator opens kind=manual (the PC user is asked)")])
+    return tools
+
+
+TOOLS_CONSENT = _consent_tools()
 TOOL_NAMES = {t["name"] for t in TOOLS}
 TOOL_SCHEMAS = {t["name"]: t["inputSchema"] for t in TOOLS}
 

@@ -29,6 +29,9 @@ import (
 //	the target Windows session is taken        -> end user_logoff, detail target_taken
 //
 // Every move re-confirms the indicator and sends session_target.
+//
+// A following session was opened without consent, so the PC's consent policy (consent.go) ends it. The policy is read
+// again before the session takes a user or moves, and a session it no longer allows does neither.
 
 // Screens a session can show (session_target.screen, res.screen).
 const (
@@ -149,17 +152,21 @@ func (m *Manager) endNoted(s *sess, by, note string) {
 }
 
 // repin moves s's pin to u (a Windows session that holds the console now, or the logon screen: u.SID "") under
-// m.mu, atomically with the one-support-session-per-Windows-session check. It reports a clash.
-func (m *Manager) repin(s *sess, u winusers.User, onConsole bool) (taken bool) {
+// m.mu, atomically with the one-support-session-per-Windows-session check. It reports a clash, or that the PC's consent
+// policy no longer allows s (the pin then stays).
+func (m *Manager) repin(s *sess, u winusers.User, onConsole bool) (taken, banned bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.consentOKLocked(s) {
+		return false, true
+	}
 	for _, o := range m.sessions {
 		if o != s && o.winSet && o.win == u.WinSession {
-			return true
+			return true, false
 		}
 	}
 	s.win, s.winSet, s.targetSID, s.targetLogin, s.onConsole = u.WinSession, true, u.SID, u.Login, onConsole
-	return false
+	return false, false
 }
 
 // followPoll runs the console poll of a follow session until it ends.
@@ -209,8 +216,9 @@ func (m *Manager) followReconcile(s *sess) {
 			// (or the helper's loss) says what happens next
 			return
 		}
+		m.CheckConsentPolicy() // before the session takes a user
 		m.mu.Lock()
-		if s.win != win || s.moving || s.state != stActive {
+		if s.win != win || s.moving || s.state != stActive || !m.consentOKLocked(s) {
 			m.mu.Unlock()
 			return
 		}
@@ -291,7 +299,16 @@ func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool, cfg 
 			m.endNoted(s, "user_logoff", "")
 			return
 		case placeGo:
-			if m.repin(s, u, onConsole) {
+			m.CheckConsentPolicy() // before the session reaches another place
+			if s.ctx.Err() != nil {
+				return // the policy ended it
+			}
+			taken, banned := m.repin(s, u, onConsole)
+			if banned {
+				m.endUnconsented(s)
+				return
+			}
+			if taken {
 				m.logf("session %s: Windows session %d already has a support session", s.id, u.WinSession)
 				m.endNoted(s, "user_logoff", DetailTargetTaken)
 				return
@@ -343,6 +360,11 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) {
 	m.mu.Lock()
 	if s.state != stRespawning || s.hc != hc {
 		m.mu.Unlock()
+		return
+	}
+	if !m.consentOKLocked(s) {
+		m.mu.Unlock()
+		m.endUnconsented(s)
 		return
 	}
 	s.state = stActive

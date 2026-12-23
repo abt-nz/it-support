@@ -54,6 +54,14 @@ def error_text(code: str, brand: Brand) -> str:
     return text
 
 
+def daemon_error_text(code: str, detail: str, brand: Brand) -> str:
+    """error_text, except for a refusal the PC made because it requires its user's consent (`detail` itself is never shown to the agent)."""
+    if code in ("no_user", "denied") and detail.startswith(targets.CONSENT_REQUIRED):
+        return ("this PC requires its user's consent (set by the PC's administrator), and no user allowed this request: a user must be signed in "
+                "and unlocked at the PC; then call support_session_open again with mode=ask, and that user must press Allow")
+    return error_text(code, brand)
+
+
 def sessions_info(sessions: "list[Session]") -> str:
     """` sessions=[...]` for a refusal text: the PC's running sessions (id, state, user, Windows session, operators)."""
     return " sessions=" + targets.sessions_json([
@@ -63,7 +71,8 @@ def sessions_info(sessions: "list[Session]") -> str:
 
 
 def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users: list[dict[str, Any]] | None, *,
-                 session: "Session | None" = None, version: str = "", sessions: "list[Session] | None" = None, same_win: bool = False) -> str:
+                 session: "Session | None" = None, version: str = "", sessions: "list[Session] | None" = None, same_win: bool = False,
+                 consent_only: bool = False, pc_consent: bool = False) -> str:
     """The agent-facing message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
     so the agent can pick (the agent renders `code: message`)."""
     ul = " users=" + targets.users_json(users)
@@ -82,9 +91,15 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
                if reason == "disconnected" else "nobody with that name is logged on")
         return f"{label} is not usable on PC {pc_name} (reason={reason or 'not_logged_on'}; {why})." + ul
     if code == "nobody_logged_in":
-        return (f"nobody is logged in on PC {pc_name}: no Windows user is signed in and unlocked, so the PC shows the logon or lock screen "
-                f"and nobody could answer a confirmation. Only a mode=no_prompt session can open the Windows logon screen: "
-                f"ask the operator whether to use it." + ul)
+        head = (f"nobody is logged in on PC {pc_name}: no Windows user is signed in and unlocked, so the PC shows the logon or lock screen "
+                f"and nobody could answer a confirmation. ")
+        if consent_only:
+            return head + ("This relay opens sessions only with the PC user's consent, so the Windows logon screen cannot be opened: "
+                           "a user must sign in or unlock the PC first, then use mode=ask.") + ul
+        if pc_consent:
+            return head + ("This PC itself requires its user's consent (set by the PC's administrator), so the Windows logon screen cannot be "
+                           "opened: a user must sign in or unlock the PC first, then use mode=ask.") + ul
+        return head + "Only a mode=no_prompt session can open the Windows logon screen: ask the operator whether to use it." + ul
     if code == "someone_present":
         return (f"a user is signed in and unlocked at PC {pc_name} (the PC's own list is newer than the relay's): the Windows logon screen is only for a PC "
                 f"where nobody is at it. Use mode=ask (that user confirms), or pass user=<that user> to open a session for them." + ul)
@@ -103,6 +118,12 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     if code == "daemon_outdated":
         return f"the program on PC {pc_name} (version {version or 'unknown'}) cannot choose the Windows user; it must be updated"
     return code
+
+
+def consent_required_text(pc_name: str) -> str:
+    """The refusal of a session or place that would not ask the user of an installed PC (setting require_consent)."""
+    return (f"this relay opens a session on PC {pc_name} only with the consent of the user at the PC: mode=no_prompt is switched off by the relay's "
+            f"administrator. Call support_session_open again with mode=ask; the user at the PC must press Allow. Do not retry mode=no_prompt.")
 
 
 def _target_from_res(raw: Any) -> dict[str, Any] | None:
@@ -674,6 +695,7 @@ class SessionManager:
         if not self.relay.store.pc_open_allowed(op.agent_id, pc["pc_id"]):  # the tools check this first; a gateway principal opens only a PC of its own ACTIVE pool
             raise SessionError("unknown_pc", f"no PC {pc['pc_id']!r}")
         mode = self._forced_mode(op, pc, mode)
+        self._check_consent_mode(pc, mode)
         tunnel = self.relay.registry.get(pc["pc_id"])
         if target is not None:
             if tunnel is None:
@@ -707,8 +729,9 @@ class SessionManager:
             if nobody:
                 # Nobody is at the PC (nobody signed in, only disconnected users, or the only user behind the lock screen): nobody can
                 # answer a consent prompt and a disconnected Windows session has no screen. Refused before anything is sent to the PC.
-                if mode != "no_prompt":
-                    raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, label, pc["name"], users))
+                if mode != "no_prompt" or tunnel.consent_required:
+                    raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, label, pc["name"], users,
+                                                                        consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
                 if not tunnel.logon_screen:
                     raise SessionError("daemon_outdated", refusal_text("daemon_outdated", "logon_screen", label, pc["name"], users,
                                                                        version=tunnel.daemon_version))
@@ -732,11 +755,21 @@ class SessionManager:
         q = self.relay.store.quick_for_pc(pc["pc_id"])
         return "no_prompt" if q is not None and q["issuer_id"] == op.user_id and self.relay.store.quick_issuer_agent(q) == op.agent_id else "ask"
 
+    def _consent_only(self, pc: dict[str, Any]) -> bool:
+        """require_consent applies to this PC: every one but a quick PC, whose user consented by starting the program."""
+        return self.settings.require_consent and not is_quick(pc)
+
+    def _check_consent_mode(self, pc: dict[str, Any], mode: str) -> None:
+        """Refuse, before anything is sent to the PC, a session or place that would not ask its user (setting require_consent)."""
+        if mode != "ask" and self._consent_only(pc):
+            raise SessionError("consent_required", consent_required_text(pc["name"]))
+
     def _busy(self, s: Session, pc: dict[str, Any], why: str = "") -> SessionError:
         names = ", ".join(p.operator.name for p in s.live_participants())
         return SessionError("busy", f"PC {pc['name']} is busy: a session of {names} is running" + (f" ({why})" if why else ""))
 
     async def _join(self, s: Session, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str, via: str = "") -> tuple[Session, Participant, bool]:
+        self._check_consent_mode(pc, mode)  # the backstop for the caller that does not come through open_participant
         mine = s.places_for(op)
         same = [p for p in mine if p.kind == kind]
         if same and same[-1].state == "active" and s.state == "active":
@@ -755,7 +788,8 @@ class SessionManager:
             raise self._busy(s, pc, f"all {MAX_OPERATORS} places are taken")
         if mode == "ask" and s.screen != "desktop":
             # The session shows the logon or lock screen: nobody there could answer the consent prompt.
-            raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, "", pc["name"], tunnel.win_users))
+            raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
+                                                                consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
         if mode == "ask" and s.target and targets.FEATURE in tunnel.features:
             # The pinned user's Windows session is disconnected (the relay's current list): nobody there could answer the consent
             # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session).
@@ -803,7 +837,7 @@ class SessionManager:
                     pass
                 if err == "busy_other_user":
                     raise SessionError(err, refusal_text(err, None, "", pc["name"], tunnel.win_users, session=s))
-                raise SessionError(err, error_text(err, self.settings.brand))
+                raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             consent = res.get("consent")
             ok_values = ("granted",) if mode == "ask" else ("granted", "not_required")
             if consent not in ok_values:
@@ -945,7 +979,7 @@ class SessionManager:
                 await self._abort_open(s, err, notify_daemon=False)
                 if err in TARGET_ERRORS:
                     raise SessionError(err, refusal_text(err, reason, label or "the user", s.pc_name, tunnel.win_users))
-                raise SessionError(err, error_text(err, self.settings.brand))
+                raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             placed = _target_from_res(res.get("target"))  # where the helper really runs (the daemon re-picks live by SID)
             if placed is not None:
                 s.target = placed
@@ -1187,6 +1221,8 @@ class SessionManager:
         s = self._tunnel_session(t, m.get("session_id"))
         if s is not None:
             by = str(m.get("by") or "client_abort")
+            if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
+                by = "consent_required"  # the PC's consent requirement ended the session, not its user
             await self.end(s, "daemon", by, notify_daemon=False)
 
     def on_daemon_error(self, t: Tunnel, m: dict[str, Any]) -> None:
@@ -1425,7 +1461,9 @@ class SessionManager:
         """A human opening the viewer link of an AI place gets their OWN manual place of the same operator in this session (the AI
         leaving must not drop the human's viewer): the operator's live manual place, else a new one joined without a second consent
         prompt (the operator is already here). The link is rebound to it, so it survives the AI's close. Falls back to the AI place
-        itself (the old behaviour, logged) when the place cannot be made. Any other place is returned unchanged."""
+        itself (the old behaviour, logged) when the place cannot be made. Any other place is returned unchanged.
+        With require_consent no place is made on an installed PC (it would join without a prompt): an existing manual place is
+        used, else the viewer attaches to the AI place."""
         if p.kind != "ai" or p.state != "active" or s.state != "active":
             return p
         log = self.relay.log
@@ -1435,6 +1473,9 @@ class SessionManager:
             return p
         if mine is None:
             pc = self.relay.store.pc(s.pc_id)
+            if pc is not None and self._consent_only(pc):
+                log.info("viewer of AI place %s in %s: require_consent is on, no own place: attached to the AI place", p.pid, s.id)
+                return p
             if pc is not None and self._forced_mode(p.operator, pc, "no_prompt") != "no_prompt":
                 # a quick PC asks every operator but its issuer: no second prompt, so no own place
                 log.info("viewer of AI place %s in %s: not the quick PC's issuer, no own place: attached to the AI place", p.pid, s.id)
@@ -1552,16 +1593,18 @@ class SessionManager:
         except TargetError:
             idx = None
         joined = live[idx] if idx is not None else None
-        if joined is not None and joined.state == "active" and any(q.kind == link.kind and q.state == "active" for q in joined.places_for(link.operator)):
+        # With require_consent an opened AI link is never rebound to a manual place: a person reopens it, so ask for a manual one here.
+        kind = "manual" if self._consent_only(pc) else link.kind
+        if joined is not None and joined.state == "active" and any(q.kind == kind and q.state == "active" for q in joined.places_for(link.operator)):
             # This link was not issued for that session: never rebind it to a place consented elsewhere (no PC-side confirmation).
             raise SessionError("busy", f"PC {pc['name']}: you already hold a place in the running session; use that place's own link")
-        s, p, _ = await self.open_participant(link.operator, pc, link.purpose, "ask", link.kind, target)
+        s, p, _ = await self.open_participant(link.operator, pc, link.purpose, "ask", kind, target)
         if link.revoked or (link.operator.agent_id and not self._principal_live(link.operator, link.issued_at)):  # revoked while the PC user was asked: the place made for it must not outlive that
             if s.state != "ended" and p.state != "left":
                 await self.leave(s, p, "relay", link.revoked or "access_revoked")
             raise SessionError(link.revoked or "operator_revoked", "the link was revoked")
         prev = (link.session_id, link.pid)
-        link.session_id, link.pid, link.pc_name = s.id, p.pid, s.pc_name
+        link.session_id, link.pid, link.pc_name, link.kind = s.id, p.pid, s.pc_name, p.kind
         try:
             s.log("VIEWER_LINK_REOPEN", f"pid={p.pid} prev_session={prev[0]} prev_pid={prev[1]}", who=p)
         except JournalError as exc:

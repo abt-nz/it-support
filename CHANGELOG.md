@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Journal lines.** Non-printable characters are written as visible codes (such as `\u2028`), also when older lines are read
+  or exported. The start line of an `AI_EXEC` holds the whole command, with `command_length` and `command_sha256` before it.
 - **Limits on background jobs.** The relay fetches a stall report of a job at most every 30 seconds and keeps the pictures of
   the latest one only. Their files go when the relay forgets the job (1 hour after its end), and the pictures of a PC's
   finished jobs are kept up to 64 MiB. A picture must have a PNG header of at most 40 megapixels (24 on a quick-support PC);

@@ -2,8 +2,10 @@
 # Copyright (c) 2026 Andrei Shvechkov
 """Forced journal (PROTOCOL.md §I): storage/support/journal/<PCNAME>_<pcid8>.log, one fsynced line per event.
 
-Line: ``<UTC ISO8601> | <session_id> | <operator> | <EVENT> | <detail>``. session/operator are stripped of ``|``
-and newlines; the detail is the LAST field (split with maxsplit=4), so it may contain `` | `` but never a raw newline.
+Line: ``<UTC ISO8601> | <session_id> | <operator> | <EVENT> | <detail>``. In session/operator/event ``|`` becomes ``¦``, newlines
+become spaces and outer spaces are dropped; the detail is the LAST field (split with maxsplit=4), so it may contain `` | ``, and
+its newlines are written as ``\\n``. Every character that is not printable (``str.isprintable``) is written as a visible code
+(see ``escape_text``), when a line is written and when it is read.
 A write failure raises JournalError: the caller fails closed (refuse the action / end the session)."""
 from __future__ import annotations
 
@@ -17,20 +19,31 @@ from ._vendor import safe_fs
 
 from .state import pcid8, safe_name
 
-MAX_DETAIL = 8192
+MAX_DETAIL = 8192  # source characters of a detail
+MAX_COMMAND_DETAIL = MAX_DETAIL + 8000  # for a line that holds a whole command (up to 8000 characters)
 
 
 class JournalError(RuntimeError):
     pass
 
 
+def escape_text(text: str) -> str:
+    """Every non-printable character as its Python repr code (``\\t``, ``\\xNN``, ``\\uNNNN``, ``\\UNNNNNNNN``). The backslash stays
+    as it is, so a second pass changes nothing."""
+    if text.isprintable():
+        return text
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
 def _field(value: str) -> str:
-    return str(value).replace("|", "¦").replace("\r", " ").replace("\n", " ").strip()
+    return escape_text(str(value).replace("|", "¦").replace("\r", " ").replace("\n", " ").strip(" "))
 
 
-def _detail(value: str) -> str:
-    s = str(value).replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
-    return s if len(s) <= MAX_DETAIL else s[:MAX_DETAIL] + f"…[+{len(s) - MAX_DETAIL} chars]"
+def _detail(value: str, limit: int = MAX_DETAIL) -> str:
+    s = str(value)
+    cut = f"…[+{len(s) - limit} chars]" if len(s) > limit else ""
+    s = s[:limit].replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+    return escape_text(s) + cut
 
 
 def now_iso() -> str:
@@ -72,8 +85,9 @@ class Journal:
                 agent = None
         return f"pool={_field(agent)} {detail}" if agent else detail
 
-    def append(self, pc_name: str, pc_id: str, session_id: str, operator: str, event: str, detail: str = "") -> None:
-        line = f"{now_iso()} | {_field(session_id) or '-'} | {_field(operator) or '-'} | {_field(event)} | {_detail(self._tagged(pc_id, str(detail)))}\n"
+    def append(self, pc_name: str, pc_id: str, session_id: str, operator: str, event: str, detail: str = "", *,
+               detail_limit: int = MAX_DETAIL) -> None:
+        line = f"{now_iso()} | {_field(session_id) or '-'} | {_field(operator) or '-'} | {_field(event)} | {_detail(self._tagged(pc_id, str(detail)), detail_limit)}\n"
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             dfd = safe_fs.open_dir_beneath(self.root, *self.sub, create=True)
@@ -116,7 +130,9 @@ class Journal:
             return []
         except OSError as exc:
             raise JournalError(f"journal not readable ({exc.__class__.__name__})") from None
-        lines = raw.decode("utf-8", "replace").splitlines()
+        lines = raw.decode("utf-8", "replace").split("\n")
+        if not lines[-1]:
+            lines.pop()
         if date:
             lines = [ln for ln in lines if ln.startswith(date)]
-        return lines
+        return [escape_text(ln) for ln in lines]

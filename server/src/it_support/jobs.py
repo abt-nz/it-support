@@ -587,7 +587,7 @@ class JobManager:
             s.log("AI_EXEC", f"phase=end job_id={job.job_id} state={job.state} exit_code={job.exit_code} duration_ms={job.duration_ms} "
                              f"truncated={job.truncated} stdout_total={job.stdout.total} stderr_total={job.stderr.total} "
                              f"stdout_sha256={hashlib.sha256(out.encode()).hexdigest()} stderr_sha256={hashlib.sha256(err.encode()).hexdigest()} "
-                             f"stdout_head={out[:2048]!r}" + (f" output_incomplete={job.fetch_error!r}" if job.fetch_error else ""), who=owner)
+                             + (f"output_incomplete={job.fetch_error!r} " if job.fetch_error else "") + f"stdout_head={out[:2048]!r}", who=owner)
         except JournalError:
             pass  # s.log already ends the session (fail closed)
         if owner is not None and owner.live:

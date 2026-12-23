@@ -384,7 +384,8 @@ const STATES = {
   'error: bad_ticket': fatal({ reason: 'bad_ticket' }),
   'error: link_idle': fatal({ reason: 'link_idle' }),
   'error: link_check_failed': fatal({ reason: 'link_check_failed' }),
-  'error: rate_limited': fatal({ reason: 'rate_limited' }),
+  // not fatal: the socket stays open here, since its close would replace the banner before the switch
+  'error: rate_limited': { drive: frame({ t: 'error', reason: 'rate_limited' }) },
   'error: journal_failed': fatal({ reason: 'journal_failed' }),
   'error: unknown code': fatal({ reason: 'zz_code_q7' }),
 }

@@ -6,9 +6,9 @@ here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
 requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
 
 `CI` uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
-comment next to it). A new push to a pull request cancels the run in progress for that pull request; runs on `main`
-are never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with apt in
-the job that needs them.
+comment next to it). A new push to a pull request cancels the run in progress for that pull request; a run in progress
+on `main` is never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with
+apt in the job that needs them.
 
 ## Jobs
 
@@ -99,6 +99,7 @@ Before each scan the same scanner runs on a small input that is known to be vuln
 
 **Exceptions.** `tools/ci/vuln-exceptions.toml`: the scan, the advisory id, the package, one line that says why the advisory
 does not apply, and an expiry at most 90 days ahead. The file is public: the reason never describes a weakness of it-support.
+An `osv-scanner.toml` is not read: only this file hides a hit.
 
 **Scanners.** govulncheck and osv-scanner, pinned in `tools/ci/install-scanner.sh`: change a version and its checksum together.
 govulncheck is built with a newer Go than the daemon's, but it must analyse with the version of `daemon/go.mod`; the scan

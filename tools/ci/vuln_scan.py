@@ -294,7 +294,7 @@ def parse_osv(text: str, kind: str, expected) -> list[Hit]:
         if not expected or not all(expected.values()):
             raise CouldNotCheck("no package was read from a lock file", retry=False)
         for lock, wanted in expected.items():
-            missing = {(normalise(n), v) for n, v in wanted} - reported.get(os.path.normpath(str(lock)), set())
+            missing = wanted - reported.get(os.path.normpath(str(lock)), set())
             if missing:
                 raise CouldNotCheck(f"{what}: {len(missing)} entries of a lock file are missing")
     elif kind == "image":
@@ -306,7 +306,14 @@ def parse_osv(text: str, kind: str, expected) -> list[Hit]:
 
 
 def lock_entries(text: str) -> set[tuple[str, str]]:
-    return set(re.findall(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", text, re.MULTILINE))
+    """(normalised name, version) of every requirement. A line of any other form is refused, not left out: the scanner
+    may skip it without a word, and the dependency would not be scanned."""
+    found = re.findall(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", text, re.MULTILINE)
+    # every line that is not blank, a comment or a continuation holds one requirement
+    unread = len(re.findall(r"^[^#\s]", text, re.MULTILINE)) - len(found)
+    if unread:
+        raise CouldNotCheck(f"{unread} line(s) of a lock file cannot be read", retry=False)
+    return {(normalise(name), version) for name, version in found}
 
 
 # ---- exceptions and verdict ----------------------------------------------------------------------------------------
@@ -450,7 +457,11 @@ def scan_go() -> list[Hit]:
 def osv_scanner(step: str, options: list[str], targets: list[str]) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "result.json"
+        # in place of any osv-scanner.toml the scanner would find: only vuln-exceptions.toml may hide a hit
+        config = Path(tmp) / "osv-scanner.toml"
+        config.write_text("", encoding="utf-8")
         argv = ["osv-scanner", "scan", *options, "--all-packages", "--verbosity", "error", "--format", "json"]
+        argv += ["--config", str(config)]
         result = run(step, [*argv, "--output-file", str(output), *targets], OSV_TIMEOUT)
         # 1 can come with partial results after an error: anything on stderr means the scan is not complete
         if result.returncode not in (0, 1) or result.stderr:

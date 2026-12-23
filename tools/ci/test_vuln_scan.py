@@ -48,8 +48,12 @@ def brief(hits):
     return sorted((hit.id, hit.package, hit.version, hit.red) for hit in hits)
 
 
+# one date for the whole run, given to the script under test too (RUNNER): no test can straddle midnight UTC
+TODAY = datetime.now(timezone.utc).date()
+
+
 def today_utc():
-    return datetime.now(timezone.utc).date()
+    return TODAY
 
 
 def entry(expires, scan="python", advisory="GHSA-aaaa-bbbb-cccc", package="pillow", reason="The function is not used."):
@@ -253,6 +257,19 @@ class LockFiles(unittest.TestCase):
                 self.assertTrue(lines)
                 expected = {(re.sub(r"[-_.]+", "-", package).lower(), version) for package, version in lines}
                 self.assertEqual(vuln_scan.lock_entries(text), expected)
+
+    def test_a_line_of_another_form_is_not_left_out(self):
+        for line in (
+            "pillow[extra]==13.0.0",
+            "git+https://example.org/pkg.git@v1",
+            "pkg @ https://example.org/pkg.tar.gz",
+            "pkg>=1.0",
+            "-r other.txt",
+        ):
+            with self.subTest(line):
+                with self.assertRaises(vuln_scan.CouldNotCheck) as caught:
+                    vuln_scan.lock_entries(PY_LOCK + line + "\n")
+                self.assertFalse(caught.exception.retry)
 
 
 class PythonOutput(unittest.TestCase):
@@ -643,6 +660,8 @@ def osv_scanner():
         if canary:
             files = {os.path.basename(path): read(path) for path in locks}
     key = "osv.canary" if canary else "osv.real"
+    if "--config" in ARGV:
+        files["@config"] = read(ARGV[ARGV.index("--config") + 1])
     act = action(key, record(key, files))
     time.sleep(act.get("sleep", 0))
     blind = act.get("blind")
@@ -801,6 +820,15 @@ spec = importlib.util.spec_from_file_location("vuln_scan", script)
 module = importlib.util.module_from_spec(spec)
 sys.modules["vuln_scan"] = module
 spec.loader.exec_module(module)
+
+
+class Clock(module.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromisoformat(settings["today"] + "T12:00:00+00:00")
+
+
+module.datetime = Clock
 for name, value in settings["constants"].items():
     if not hasattr(module, name):
         sys.exit("no constant " + name)
@@ -886,7 +914,7 @@ class Running(unittest.TestCase):
         for path in (os.path.join(self.bin, "calls.jsonl"), self.pause_log):
             if os.path.exists(path):
                 os.remove(path)
-        settings = {"pauses": self.pause_log, "constants": constants or {}}
+        settings = {"pauses": self.pause_log, "constants": constants or {}, "today": today_utc().isoformat()}
         environment = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": self.elsewhere, "TMPDIR": self.tmp, **(env or {})}
         script = os.path.join(self.repo, "tools", "ci", "vuln_scan.py")
         done = subprocess.run(
@@ -972,6 +1000,18 @@ class RunningPython(Running):
                 for name in ("requirements.lock.txt", "requirements-test.lock.txt")
             ),
         )
+
+    def test_only_the_exceptions_file_can_hide_a_hit(self):
+        self.scan("python")
+        for key in ("osv.canary", "osv.real"):
+            with self.subTest(key):
+                self.assertEqual(self.calls(key)[0]["files"].get("@config"), "", "an empty --config is given")
+
+    def test_a_lock_line_that_cannot_be_read(self):
+        write(os.path.join(self.repo, "server", "requirements.lock.txt"), PY_LOCK + "git+https://example.org/p.git\n")
+        self.assert_could_not_check(self.scan("python"))
+        self.assertEqual(read_calls(self.bin), [])
+        self.assertEqual(self.pauses(), [])
 
     def test_a_hit(self):
         self.hit()
@@ -1122,7 +1162,7 @@ class RunningPython(Running):
 
     def test_a_scanner_that_hangs(self):
         self.on("osv.real", {"sleep": 30})
-        self.assert_could_not_check(self.scan("python", constants={"OSV_TIMEOUT": 2}))
+        self.assert_could_not_check(self.scan("python", constants={"OSV_TIMEOUT": 5}))
         self.assertEqual(len(self.calls("osv.real")), 3)
         self.assertEqual(os.listdir(self.tmp), [])
 
@@ -1239,7 +1279,7 @@ class RunningGo(Running):
 
     def test_a_scanner_that_hangs(self):
         self.on("go.real", {"sleep": 30})
-        self.assert_could_not_check(self.scan("go", constants={"GO_TIMEOUT": 2}))
+        self.assert_could_not_check(self.scan("go", constants={"GO_TIMEOUT": 5}))
         self.assertEqual(len(self.calls("go.real")), 3)
 
     def test_a_name_cannot_write_a_workflow_command(self):
@@ -1267,6 +1307,8 @@ class RunningImage(Running):
         for flag, value in (("--x-plugins", "os/dpkg"), ("--verbosity", "error"), ("--format", "json")):
             self.assertEqual(argv[argv.index(flag) + 1], value)
         self.assertEqual(argv[-1], LOCAL_REF)
+        for key in ("osv.canary", "osv.real"):
+            self.assertEqual(self.calls(key)[0]["files"].get("@config"), "", "an empty --config is given")
         build = self.calls("docker.build")[0]
         built = "\n".join(list(build["files"]) + list(build["files"].values()))
         for text in (

@@ -59,6 +59,10 @@ class Journal:
     def abs_path(self, pc_name: str, pc_id: str) -> Path:
         return self.root.joinpath(*self.sub, file_stem(pc_name, pc_id) + ".log")
 
+    def exists(self, pc_name: str, pc_id: str) -> bool:
+        """Whether the PC has a journal file."""
+        return self.abs_path(pc_name, pc_id).is_file()
+
     def _tagged(self, pc_id: str, detail: str) -> str:
         agent = None
         if self.agent_of is not None:

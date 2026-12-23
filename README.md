@@ -53,7 +53,8 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 - Click, type, press keys and scroll.
 - List, send and fetch files; read and set the clipboard.
 - Read and export the session journal, and list recordings.
-- Make an installer link or a one-off quick-help link, and remove a PC.
+- Make an installer link or a one-off quick-help link, and remove a PC, or many recently enrolled ones at once
+  after a confirmation.
 - Read, answer and close requests that PC users send from the tray, and manage the responsible operators.
 
 ## Quickstart

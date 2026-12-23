@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Removing many PCs at once.** The new tool `support_pc_remove_bulk` removes the PCs enrolled since a given time, optionally
+  only those of one install key version. The first call only lists them; the same call with its `confirm_token` removes exactly
+  the listed set. PCs that ever had a session are skipped unless asked for; PCs with a running session and quick-help PCs are
+  never removed.
 - **A limit on new PCs: at most 200 per install key in 24 hours** (`enroll_new_per_day`, 0 = no limit). A rollout of more PCs a
   day waits and goes on by itself, so raise the setting first. The database gains the column `pcs.key_version`, added at the
   first start and empty for PCs enrolled before.

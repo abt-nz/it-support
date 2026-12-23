@@ -22,7 +22,7 @@ SPEC_TOOLS = [
     "support_exec", "support_job_status", "support_job_output", "support_job_kill", "support_job_list",
     "support_requests_list", "support_request_read", "support_request_reply", "support_request_close", "support_responsibles_list", "support_responsible_add", "support_responsible_remove", "support_delivery_resend", "support_screenshot", "support_find_text", "support_ui_find", "support_ui_act", "support_click", "support_type", "support_keys", "support_scroll",
     "support_file_list", "support_file_push", "support_file_pull", "support_clipboard_get", "support_clipboard_set",
-    "support_journal_read", "support_journal_export", "support_recordings", "support_installer_link", "support_quick_link", "support_pc_remove",
+    "support_journal_read", "support_journal_export", "support_recordings", "support_installer_link", "support_quick_link", "support_pc_remove", "support_pc_remove_bulk",
 ]
 
 
@@ -63,10 +63,11 @@ def test_initialize_tools_list_and_protocol(env):
             assert tools["support_list_pcs"]["_meta"]["tier"] == "low"
             for n in ("support_session_open", "support_exec"):
                 assert tools[n]["_meta"]["tier"] == "high" and tools[n]["_meta"]["category"] == "admin"
-            for n in ("support_installer_link", "support_pc_remove"):
+            for n in ("support_installer_link", "support_pc_remove", "support_pc_remove_bulk"):
                 assert tools[n]["_meta"]["tier"] == "high"
             assert tools["support_list_pcs"]["annotations"]["readOnlyHint"] is True
             assert tools["support_exec"]["annotations"]["destructiveHint"] is True
+            assert tools["support_pc_remove_bulk"]["annotations"]["destructiveHint"] is True
             for n in ("support_job_status", "support_job_output", "support_job_list"):
                 assert tools[n]["annotations"]["readOnlyHint"] is True and tools[n]["annotations"]["destructiveHint"] is False
             assert tools["support_job_kill"]["annotations"]["readOnlyHint"] is False and tools["support_job_kill"]["annotations"]["destructiveHint"] is True

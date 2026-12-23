@@ -11,9 +11,12 @@ import asyncio
 import copy
 import difflib
 import hashlib
+import hmac
 import json
 import re
+import secrets
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +37,7 @@ from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id,
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
 from .surrogates import has_surrogate, replace_surrogates
 from .sessions import Participant, Session, SessionError
-from .state import NEW_PC_WINDOW_S, PoolError, is_quick, pcid8, safe_name
+from .state import NEW_PC_WINDOW_S, PoolError, RemovalChanged, is_quick, pcid8, safe_name
 from .tunnel import kick_revoked
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 
@@ -246,6 +249,15 @@ TOOLS: list[dict[str, Any]] = [
            "kind": _s(enum=["manual", "ai"], desc="manual (default, unlike support_session_open: the relay opens the session and the viewer link goes to the human operator) = the operator drives; ai = you drive; fixed for the session")},
           ["purpose"], rw="write", tier="high", category="admin"),
     _tool("support_pc_remove", "Revoke a PC: its tunnel is dropped (4403) and it can enroll again only after a key rotation.", {"pc": _PC}, ["pc"], rw="write", tier="high"),
+    _tool("support_pc_remove_bulk",
+          "Remove many recently enrolled PCs in one step. First call without confirm_token: only lists (counts, sample rows, what is skipped "
+          "and why, confirm_token). Show it to the operator; call again with the same arguments plus confirm_token only when they agree. "
+          "PCs that ever had a session are skipped unless include_had_session; PCs with a running session and quick-help PCs never go.",
+          {"since": _s(desc="Enrolled at or after this time: ISO 8601 date or date-time, no offset = UTC", maxLength=40),
+           "key_version": _s("integer", desc="Only PCs enrolled with this install key version (PCs of unknown version then do not match)", minimum=1),
+           "include_had_session": _s("boolean", default=False),
+           "confirm_token": _s(desc="From the first call's answer", maxLength=128)},
+          ["since"], rw="write", tier="high"),
 ]
 
 
@@ -1534,6 +1546,127 @@ async def t_support_pc_remove(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         out["journal"] = "missing"
         out["note"] = "The PC was removed, but the PC_REMOVE line is missing from its journal: the journal could not be written."
     return out
+
+
+# support_pc_remove_bulk: the first call lists, the second removes exactly what was listed
+BULK_TOKEN_TTL_S = 900
+BULK_SAMPLE = 40
+BULK_SKIPPED_SAMPLE = 10
+BULK_AUDIT_IDS = 100  # pc_ids in one audit line
+BULK_FINISH_AT_ONCE = 20
+_BULK_TOKEN_RE = re.compile(r"([0-9]{1,16})\.([0-9a-f]{32})\.([0-9a-f]{32})")  # listed_at (ms), MAC of the call, MAC of the set
+_BULK_BAD_TOKEN = ("invalid_token: confirm_token is not valid for this call (other arguments or caller, older than 15 minutes, or the relay "
+                   "restarted); nothing was removed: call again without it to list")
+_BULK_CHANGED = ("changed: the PCs to remove are no longer the listed ones; nothing was removed: "
+                 "call again without confirm_token to list")
+
+
+def _since_arg(a: dict[str, Any]) -> tuple[float, str]:
+    """`since` as (UNIX time, the same instant written in UTC). An ISO 8601 date or date-time; without an offset it is UTC."""
+    try:
+        when = datetime.fromisoformat(a.get("since"))
+        when = when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        raise ToolError("invalid_argument: since must be an ISO 8601 date or date-time") from None
+    if when.timestamp() > time.time():
+        raise ToolError("invalid_argument: since is in the future")
+    return when.timestamp(), when.isoformat().replace("+00:00", "Z")
+
+
+def _bulk_mac(key: bytes, text: str) -> str:
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+async def _bulk_finish(relay: Any, rows: list[dict[str, Any]], op: Operator, agent: str, batch: str) -> None:
+    """What follows the revocation of each PC: its journal line, its open requests, its tunnel. Nobody waits for it; what a restart
+    cuts off here is left to the watchdog and the login (the audit lines are written before)."""
+    slots = asyncio.Semaphore(BULK_FINISH_AT_ONCE)
+
+    async def finish(pc: dict[str, Any]) -> None:
+        pc_id = pc["pc_id"]
+        async with slots:
+            try:  # only a PC that has a journal gets the line: a removal of many makes no new files
+                if relay.journal.exists(pc["name"], pc_id):
+                    try:
+                        await asyncio.to_thread(relay.journal.append, pc["name"], pc_id, "-", op.name, "PC_REMOVE", f"pc_id={pc_id} batch={batch}")
+                    except JournalError:
+                        relay.audit("pc_remove_journal_failed", pc_id=pc_id, user=op.user_id, **({"agent_id": agent} if agent else {}))
+            except Exception:  # noqa: BLE001
+                relay.log.exception("support bulk removal: the journal of %s failed", pc_id)
+            try:
+                await relay.requests.close_pc(pc_id, kind="pc_removed")
+                await kick_revoked(relay, pc_id)
+            except Exception:  # noqa: BLE001
+                relay.log.exception("support bulk removal: finishing %s failed", pc_id)
+
+    await asyncio.gather(*(finish(pc) for pc in rows))
+
+
+async def t_support_pc_remove_bulk(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
+    r = c.relay
+    since, since_text = _since_arg(a)
+    key_version = _int(a, "key_version", None, 1, 2**63 - 1) if a.get("key_version") is not None else None
+    include_had_session = _bool(a, "include_had_session")
+    token = a.get("confirm_token")
+    # No await anywhere in this handler: nothing changes between choosing the set, revoking it and handing it to the background.
+    now_ms = int(time.time() * 1000)
+    listed_at, given_call, given_set = now_ms, "", ""  # listed_at is taken before the query and bounds it, in both calls
+    if token is not None:
+        found = _BULK_TOKEN_RE.fullmatch(token)
+        if found is None or now_ms - int(found[1]) > BULK_TOKEN_TTL_S * 1000:
+            raise ToolError(_BULK_BAD_TOKEN)
+        listed_at, given_call, given_set = int(found[1]), found[2], found[3]
+    call_mac = _bulk_mac(r.bulk_key, json.dumps([c.op.user_id, c.op.agent_id, since, key_version, include_had_session, listed_at]))
+    if token is not None and not hmac.compare_digest(call_mac, given_call):
+        raise ToolError(_BULK_BAD_TOKEN)
+
+    to_remove: list[dict[str, Any]] = []
+    skipped_rows: list[tuple[dict[str, Any], str]] = []
+    for row in r.store.removal_rows(c.pool_id, since, listed_at / 1000, key_version):
+        if r.sessions.live_for_pc(row["pc_id"]):  # never removed, whatever include_had_session says
+            skipped_rows.append((row, "live_session"))
+        elif row["had_session"] and not include_had_session:
+            skipped_rows.append((row, "had_session"))
+        else:
+            to_remove.append(row)
+    ids = sorted(row["pc_id"] for row in to_remove)
+    set_mac = _bulk_mac(r.bulk_key, call_mac + "\n" + "\n".join(ids))
+    skipped = {why: sum(1 for _, reason in skipped_rows if reason == why) for why in ("live_session", "had_session")}
+
+    if token is None:
+        def shown(row: dict[str, Any]) -> dict[str, Any]:
+            return {"pc_id": row["pc_id"], "name": _wrap(row["name"], c.mid), "enrolled_at": _iso(row["created_at"]),
+                    "key_version": row["key_version"], "online": r.registry.get(row["pc_id"]) is not None}
+
+        current = r.store.key_version(c.pool_id)
+        on_current = sum(1 for row in to_remove if row["key_version"] == current)
+        out = {"confirm_token": f"{listed_at}.{call_mac}.{set_mac}" if ids else None,
+               "expires_at": _iso(listed_at / 1000 + BULK_TOKEN_TTL_S) if ids else None, "since": since_text, "to_remove": len(ids),
+               "skipped": skipped, "sample": [shown(row) for row in to_remove[:BULK_SAMPLE]],
+               "skipped_sample": [{**shown(row), "reason": why} for row, why in skipped_rows[:BULK_SKIPPED_SAMPLE]],
+               "current_key_version": current, "on_current_key": on_current}
+        if on_current:
+            out["note"] = (f"{on_current} of the PCs to remove were enrolled with the install key version that is still valid, so more PCs "
+                           "can be enrolled with that key: rotate it with support_installer_link rotate_key=true.")
+        return out
+
+    if not hmac.compare_digest(set_mac, given_set):
+        raise ToolError(_BULK_CHANGED)
+    was_online = sum(1 for pc_id in ids if r.registry.get(pc_id) is not None)
+    try:
+        r.store.revoke_many(ids, c.pool_id)
+    except RemovalChanged:
+        raise ToolError(_BULK_CHANGED) from None
+    except Exception:  # noqa: BLE001
+        r.log.exception("support bulk removal failed")
+        raise ToolError("store_failed: the relay could not store the change; nothing was removed: retry") from None
+    batch = secrets.token_hex(4)
+    chunks = [ids[i:i + BULK_AUDIT_IDS] for i in range(0, len(ids), BULK_AUDIT_IDS)]
+    for part, chunk in enumerate(chunks, 1):  # every removed pc_id is in exactly one line
+        r.audit("pc_remove_bulk", user=c.op.user_id, **({"agent_id": c.agent} if c.agent else {}), batch=batch, part=part, parts=len(chunks),
+                removed=len(ids), since=since_text, key_version=key_version, include_had_session=include_had_session, pc_ids=chunk)
+    r.sessions.spawn(_bulk_finish(r, to_remove, c.op, c.agent, batch))
+    return {"removed": len(ids), "was_online": was_online, "skipped": skipped, "batch": batch}
 
 
 HANDLERS = {t["name"]: globals()["t_" + t["name"]] for t in TOOLS}

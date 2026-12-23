@@ -247,6 +247,8 @@ def test_resumed_while_the_report_waits(env, monkeypatch):
         await until(lambda: len(history(job_of(env, jid))) == 4)
         job = job_of(env, jid)
         assert history(job) == [("stalled", 1), ("resumed", 1), ("stalled", 2), ("resumed", 2)] and job.stalled is False
+        times = [h["at"] for h in job.stall_history]
+        assert times == sorted(times)  # a report that waited keeps the time its event arrived
         assert (await status(env, jid))["stall"]["open"] is False
         await d.close()
     run(go())
@@ -577,6 +579,22 @@ def test_the_png_header_and_the_pixel_limit(env, data, quick, reason):
     run(go())
 
 
+def test_the_relays_reason_is_added_to_the_one_of_the_pc(env):
+    theirs, ours = "unavailable: window 2 is blank", too_big(8000, 5001, 40)
+
+    async def go():
+        d, pc_id, sid = await stall_session(env)
+        jid = (await start(env, sid))["job_id"]
+        big = png_head(8000, 5001)
+        await d.stall_job(jid, shots=[big, big], report_extra={"shot_error": theirs})
+        st = await report_in(env, jid, 1)
+        assert st["shots"] == [] and st["report"]["shot_error"] == f"{theirs}; {ours}"  # the same reason is named once
+        doc, _ = await document(env, jid)
+        assert theirs in doc["stall"]["shot_error"] and ours in doc["stall"]["shot_error"]
+        await d.close()
+    run(go())
+
+
 # ------------------------------------------------------------------ the disk
 
 def test_low_disk_keeps_the_picture_readable_without_a_file(env_factory, tmp_path, monkeypatch):
@@ -767,6 +785,26 @@ def test_the_largest_output_passes_whole(env, fill):
         line = [ln for ln in journal_lines(env, "AI_EXEC") if "phase=end" in ln][0]
         sha = hashlib.sha256(text.encode()).hexdigest()
         assert f"stdout_sha256={sha}" in line and f"stderr_sha256={sha}" in line and "output_incomplete" not in line
+        await until(lambda: asked(d, "job_release"))
+        await d.close()
+    run(go())
+
+
+def test_an_empty_page_that_moves_forward_does_not_end_a_stream(env):
+    raw = bytearray(b"a" * (2 * MIB))
+    raw[jobsmod.PAGE_BYTES - 1] = 0xE0  # the first page ends one byte early, so the next ones are shifted by it
+    raw[MIB - 1] = 0xA0  # what is left of the head is this one byte, which the agent skips: an empty page
+    raw = bytes(raw)
+    text = to_text(raw[:MIB - 1]) + to_text(raw[MIB:])
+
+    async def go():
+        d, pc_id, sid = await ai_session(env)
+        d.job_script = {"hold": True, "stdout": raw}
+        jid = (await start(env, sid))["job_id"]
+        job = await finish(env, d, jid)
+        assert job.fetch_error is None and job.truncated is False
+        assert job.stdout.total == 2 * MIB and job.stdout.held() == 2 * MIB - 1 and job.stdout.text() == text
+        assert MIB - 1 in [x["offset"] for x in asked(d, "job_output") if x["stream"] == "stdout"]
         await until(lambda: asked(d, "job_release"))
         await d.close()
     run(go())

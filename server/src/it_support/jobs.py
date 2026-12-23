@@ -54,6 +54,7 @@ PUSH_EVENT = {"exited": "finished", "timed_out": "timed_out", "killed": "killed"
 STALL_FETCH_GRACE_S = 45.0  # the final output waits this long for a stall report still being fetched
 STALL_REPORT_TIMEOUT_S = 20.0
 MAX_STALL_SHOTS = 2
+MAX_SHOT_ERROR = 800  # the PC's reason (300) and the relay's for each picture
 STALL_REPORT_EVERY_S = 30.0  # a job's stall reports are fetched at most this often; only the newest waits
 MAX_STALL_SEQ = 999_999  # what SHOT_URI_RE can address
 FINISHED_SHOTS_BYTES = 64 << 20  # the pictures of a PC's finished jobs, over all its sessions
@@ -186,6 +187,7 @@ class Job:
         self.stall_history: list[dict[str, Any]] = []  # {event: stalled|resumed, stall_seq, at}
         self.stall_task: asyncio.Task | None = None
         self.stall_pending: int | None = None  # the newest stall_seq not handled yet
+        self.stall_arrived = 0.0  # when the event of the newest stall_seq arrived
         self.stall_next = 0.0  # monotonic: the earliest start of the next report
         self.stall_timer: asyncio.TimerHandle | None = None
         self.deadline: float | None = None  # monotonic: when the relay ends the job itself
@@ -257,6 +259,13 @@ def _png_size(b: bytes) -> tuple[int, int] | None:
     return (w, h) if w and h else None
 
 
+def _add_reason(text: str, reason: str) -> str:
+    """``shot_error`` with one more reason of the relay: what the PC said stays, a reason is named once."""
+    if reason in text:
+        return text
+    return (f"{text}; {reason}" if text else reason)[:MAX_SHOT_ERROR]
+
+
 def _clean_report(rep: dict[str, Any], seq: int) -> dict[str, Any] | None:
     """Re-validate a stall report from the PC: types, counts and string lengths are bounded here again (the PC is not trusted), text is
     reduced to printable characters. The texts are still PC data: they only ever leave the relay wrapped untrusted."""
@@ -297,7 +306,7 @@ def _clean_report(rep: dict[str, Any], seq: int) -> dict[str, Any] | None:
         if isinstance(sh, dict):
             index = _int(sh.get("index"), i, 0, MAX_STALL_SHOTS - 1)
             if any(x["index"] == index for x in shots):  # one URI and one file name per index
-                shot_error = shot_error or "unavailable: two pictures with the same index"
+                shot_error = _add_reason(shot_error, "unavailable: two pictures with the same index")
                 continue
             shots.append({"index": index, "station": _plain(sh.get("station"), 128),
                           "desktop": _plain(sh.get("desktop"), 128), "w": _int(sh.get("w"), 0, 0, 65536), "h": _int(sh.get("h"), 0, 0, 65536),
@@ -536,6 +545,7 @@ class JobManager:
                 if seq <= job.stall_seen or not job.stall_detection:
                     return
                 job.stall_seen = job.stall_pending = seq  # it replaces an older one that still waits
+                job.stall_arrived = time.time()
                 self._next_report(s, job)
             else:  # not pushed to MCP: it is kept in the job's history and wakes a long-poll
                 job.resumed_seen = max(job.resumed_seen, seq)
@@ -609,7 +619,10 @@ class JobManager:
             cap.total = page["total"]
             if page["gap"]:
                 job.truncated = True
-            if not page["data"]:  # an empty page ends the stream
+            if not page["data"]:
+                if offset < page["next_offset"] < page["total"]:  # the agent skipped the rest of a cut rune: what follows is still there
+                    offset = page["next_offset"]
+                    continue
                 job.truncated = job.truncated or page["offset"] < page["total"]
                 return True
             span = page["next_offset"] - page["offset"]
@@ -654,7 +667,7 @@ class JobManager:
             return
         seq, job.stall_pending = job.stall_pending, None
         job.stall_next = time.monotonic() + STALL_REPORT_EVERY_S  # counted from the start of the handling
-        job.stall_task = self._spawn(self._stall(s, job, seq))
+        job.stall_task = self._spawn(self._stall(s, job, seq, job.stall_arrived))
         job.stall_task.add_done_callback(lambda _t: self._next_report(s, job))
 
     def _report_due(self, s: Session, job: Job) -> None:
@@ -676,13 +689,13 @@ class JobManager:
             del job.stall_history[:-50]
             job.changed()
 
-    async def _stall(self, s: Session, job: Job, seq: int) -> None:
+    async def _stall(self, s: Session, job: Job, seq: int, arrived: float) -> None:
         """Fetch the stall report and its pictures from the PC, journal, keep them in the job, then push. One report of a job is handled
         at a time (``_next_report``). A record that is not installed in the job has its picture files removed."""
         if s.state != "active" or not job.running:
             return  # the session or the job ended meanwhile: nothing is fetched or journaled after the end
         owner = s.participants.get(job.owner_pid)
-        record: dict[str, Any] = {"seq": seq, "at": time.time(), "report": None, "shots": [], "error": None, "removed": "", "resumed": False}
+        record: dict[str, Any] = {"seq": seq, "at": arrived, "report": None, "shots": [], "error": None, "removed": "", "resumed": False}
         try:
             try:
                 try:
@@ -731,7 +744,7 @@ class JobManager:
         seq, report = record["seq"], record["report"]
 
         def refuse(reason: str) -> None:
-            report["shot_error"] = report["shot_error"] or reason
+            report["shot_error"] = _add_reason(report["shot_error"], reason)
 
         for meta in report["shots"][:MAX_STALL_SHOTS]:
             idx = meta["index"]

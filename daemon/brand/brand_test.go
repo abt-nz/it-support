@@ -25,6 +25,9 @@ func TestDerivedNames(t *testing.T) {
 	if RegistrySubkey() != "IT Support" {
 		t.Fatal(RegistrySubkey())
 	}
+	if PolicyKey() != `SOFTWARE\Policies\it-support\IT Support` {
+		t.Fatal(PolicyKey())
+	}
 	t.Setenv("IT_SUPPORT_LANG", "ru")
 	if Getenv("LANG") != "ru" {
 		t.Fatal("Getenv")
@@ -38,5 +41,8 @@ func TestRegistryProductOverridesDisplayName(t *testing.T) {
 	defer func() { RegistryProduct = old }()
 	if RegistryKey() != `SOFTWARE\it-support\Support` || RegistrySubkey() != "Support" {
 		t.Fatal(RegistryKey(), RegistrySubkey())
+	}
+	if PolicyKey() != `SOFTWARE\Policies\it-support\Support` {
+		t.Fatal(PolicyKey())
 	}
 }

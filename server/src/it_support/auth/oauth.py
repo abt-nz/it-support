@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
+from ..bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, read_limited
 from ..clientip import rate_key
 from .bearer import network_refusal
 from .store import Operator, OAuthClient
@@ -125,7 +126,12 @@ def guarded(fn: Callable[[Request], Awaitable[Response]]) -> Callable[[Request],
         else:
             resp = network_refusal(request)
         if resp is None:
-            resp = await fn(request)
+            try:
+                resp = await fn(request)
+            except BodyTooLarge:
+                resp = _unread(request, 413, "payload_too_large", "The form is too large.")
+            except BodyTimeout:
+                resp = _unread(request, 408, "request_timeout", "The form took too long to arrive.")
         for k, v in _NOSTORE.items():
             resp.headers.setdefault(k, v)
         return resp
@@ -141,19 +147,19 @@ def _err(error: str, description: str = "", status: int = 400) -> JSONResponse:
     return _json({"error": error, **({"error_description": description} if description else {})}, status)
 
 
+def _unread(request: Request, status: int, error: str, message: str) -> Response:
+    """The answer to a body not read to the end: a page on the authorization endpoint (a browser posts there), else JSON."""
+    resp = _error_page(message, status) if request.url.path.endswith("/oauth/authorize") else _err(error, status=status)
+    resp.headers.update(CLOSE)
+    return resp
+
+
 async def _body(request: Request) -> bytes | None:
-    """The request body, or None when it is over MAX_BODY."""
+    """The request body, or None for a bad Content-Length. Over MAX_BODY or too slow raises, and ``guarded`` answers."""
     try:
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
-            return None
-    except ValueError:
+        return await read_limited(request, MAX_BODY)
+    except BadContentLength:
         return None
-    raw = b""
-    async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > MAX_BODY:
-            return None
-    return raw
 
 
 async def _form(request: Request) -> dict[str, list[str]] | None:

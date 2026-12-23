@@ -8,6 +8,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   and the page reconnects, with growing pauses; after five short connections that end this way it stops and asks to reload the
   page or open the link again. A page that was connected and is refused on a reconnect says that the session has ended. A viewer
   that does not take what it is sent is disconnected. A PC clipboard text over 1 MiB is refused with an error.
+- **Text that cannot be encoded is refused.** A support message or reply whose text holds a lone surrogate code point gets
+  `text_invalid`, and `bad_request` when the sender's name, company or login does; in other messages from a PC such code points
+  become U+FFFD, as they do in the viewer's messages; MCP tool arguments and a bot reply's
+  operator name that hold one are refused. A support message now counts toward the rate limit also when journaling or storing it fails, and a failed
+  store adds a `REQUEST_MSG ... result=store_failed` journal line. The relay logs at most one failure traceback a minute per
+  PC, and the Docker Compose file limits the container log to 5 files of 10 MB.
 - **Behaviour change: a manual place no longer lets an agent look at the PC or move data.** `support_screenshot`,
   `support_find_text`, `support_ui_find`, `support_clipboard_get`, `support_clipboard_set`, `support_file_list`,
   `support_file_push` and `support_file_pull` now need an AI place, like `support_exec`, and answer `manual_session` otherwise.

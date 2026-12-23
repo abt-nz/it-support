@@ -30,7 +30,8 @@ from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
 from .journal import JournalError
 from .auth import Operator
-from .recorder import Recorder, RecorderError, ffmpeg_available
+from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RESERVE_FACTOR, CanvasBudget, Recorder, RecorderError,
+                       ffmpeg_available)
 from .state import is_quick, pcid8, safe_name
 from .targets import Target, TargetError
 from .tunnel import Tunnel, TunnelClosed
@@ -152,6 +153,14 @@ LINK_REOPEN_COOLDOWN_S = 10.0  # after a FAILED reopen, per link (protects the P
 LINK_SECRET_MAX = 128  # longer link_secret values are refused without hashing
 LINK_MAX_AGE_S = 86400.0  # hard cap on a link's total life since its first open, whatever the sliding window says
 MAX_LINKS = 10000  # above this no secret is issued (single-use behaviour) + one warning
+ACK_HOLD_BYTES = 8 * 1024 * 1024  # a recorder with more than this queued holds back the screen_ack of its tunnel
+ACK_HOLD_MAX_S = 5.0  # the agent's own timeout is 15 s from sending
+ACK_POLL_S = 0.05
+ACK_HELD_MAX = 64  # more than this: the peer ignores the window, holding is pointless
+THIN_MAX_S = 10.0  # a long recording keeps at least one frame per this many seconds
+# recorder failure code -> end reason; every other code is recorder_failed
+RECORDER_REASONS = {"screen_too_large": "screen_too_large", "relay_busy": "relay_busy",
+                    "recording_limit": "recording_limit", "disk_reserve": "recording_limit"}
 
 
 def link_key(ticket: str) -> str:
@@ -418,6 +427,12 @@ class Session:
         self.viewers: set[Viewer] = set()
         self.recorder: Recorder | None = None
         self.recording_rel: str | None = None
+        self.quick = is_quick(pc)
+        self.max_pixels = QUICK_MONITOR_MAX_PIXELS if self.quick else MONITOR_MAX_PIXELS  # of one monitor or screenshot
+        self.recording_max_bytes = (mgr.settings.quick_recording_max_mb if self.quick else mgr.settings.recording_max_mb) << 20
+        self.recording_thinned = False
+        self.recorder_code: str | None = None  # the recorder's failure that ended the session
+        self.tiles_refused = 0  # tiles that were not a JPEG
         # The monitor stays unset (index 0 as a placeholder) while no monitors list is known: the Windows service hello sends
         # `monitors: []` and the helper's list arrives later. `on_monitors_list` then picks the primary one, once.
         # This session's own monitor list: on RDS every Windows session has its own monitors (a copy of the hello list until the daemon's
@@ -530,6 +545,42 @@ class Session:
         self.touch(who)
         return self.tunnel
 
+    def monitor_refusal(self, monitor: int) -> str | None:
+        """Why an explicit switch to this monitor is refused, or None (also for the current monitor and an unknown size). Advisory:
+        when room runs out meanwhile, the recorder still ends the session."""
+        if monitor == self.monitor:
+            return None
+        m = self.monitor_info(monitor)
+        try:
+            w, h = (int(m["w"]), int(m["h"])) if m else (0, 0)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if w < 1 or h < 1:
+            return None
+        if w * h > self.max_pixels:
+            return "screen_too_large"
+        if self.recorder is not None and not self.recorder.fits(w, h):
+            return "relay_busy"
+        return None
+
+    def plan_recording(self, wall: float) -> None:
+        """After half of the size limit, space the frames so that the bytes left last until the session's latest end. The journal
+        line comes before the first change; a failing journal raises JournalError and the interval stays."""
+        rec = self.recorder
+        if rec is None:
+            return
+        written, limit, base = rec.bytes_written, self.recording_max_bytes, self.mgr.settings.recorder_interval_s
+        if written < limit // 2 or not rec.frame_bytes:
+            return
+        left_b, left_s = max(limit - written, 1), max(self.expires_at - wall, 0.0)
+        want = min(max(base, rec.frame_bytes * left_s / left_b), max(base, THIN_MAX_S))
+        if not self.recording_thinned:
+            if want < base * 1.1:
+                return
+            self.log("RECORDING_THINNED", f"bytes={written} limit={limit} interval_s={want:.1f}")
+            self.recording_thinned = True
+        rec.set_interval(want)
+
     def set_monitor(self, monitor: int) -> None:
         """Explicit choice (viewer or AI tool): final, a later monitors list does not override it."""
         self.monitor_set = True
@@ -598,7 +649,7 @@ class Session:
             "expires_at": _iso(self.expires_at), "idle_s": int(time.monotonic() - self.last_activity),
             "viewers": len(self.viewers), "monitor": self.monitor,
             "end_reason": self.end_reason, "recording_path": self.recording_rel, "target": self.target_public(),
-            "screen": self.screen, "last_error": self.last_error,
+            "screen": self.screen, "last_error": self.last_error, "recorder_code": self.recorder_code,
         }
 
     def target_public(self) -> dict[str, Any] | None:
@@ -610,6 +661,7 @@ class SessionManager:
     def __init__(self, relay: Any) -> None:
         self.relay = relay
         self.settings = relay.settings
+        self.canvas_budget = CanvasBudget(relay.settings.recorder_max_mpixels * MPIXEL)  # shared by every recorder
         self.by_id: dict[str, Session] = {}
         self.by_pc: dict[str, dict[str, Session]] = {}  # pc_id -> its sessions by id, oldest first (one per Windows user with multi_session)
         self.tickets: dict[str, tuple[str, str, float]] = {}  # ticket -> (session_id, participant_id, expires)
@@ -1067,7 +1119,8 @@ class SessionManager:
             return (int(m["w"]), int(m["h"])) if m and m.get("w") and m.get("h") else None
 
         return Recorder(path, ffmpeg=st.ffmpeg, interval=st.recorder_interval_s, keepalive=st.recorder_keepalive_s,
-                        min_free_mb=max(st.min_free_mb // 4, 10), monitor_dims=dims)
+                        min_free_mb=max(st.min_free_mb // 4, 10), monitor_dims=dims, pc=s.pc_id, budget=self.canvas_budget,
+                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=RESERVE_FACTOR * st.min_free_mb)
 
     # -- end
     async def end(self, s: Session, by: str, reason: str, *, notify_daemon: bool = True, who: Participant | None = None) -> None:
@@ -1078,6 +1131,14 @@ class SessionManager:
         if quick_pc is None:
             return
         await self._end_slow(s, reason, notify_daemon, quick_pc)
+
+    async def end_recorder(self, s: Session) -> None:
+        """End a session whose recorder failed; the recorder's code decides the end reason."""
+        if s.state == "ended":
+            return
+        code = getattr(s.recorder, "failed", None) or "recorder_failed"
+        s.recorder_code = code
+        await self.end(s, "relay", RECORDER_REASONS.get(code, "recorder_failed"))  # no await before the synchronous part of end()
 
     async def end_many(self, sessions: list[Session], by: str, reason: str) -> None:
         """End several sessions: the synchronous part of every end first (state, journal, DB, maps, viewers told), then the slow parts (daemon stop,
@@ -1122,13 +1183,21 @@ class SessionManager:
         s.state = "ended"
         s.end_reason = reason
         s.ended_at = time.time()
+        if s.recorder is not None:
+            try:
+                s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer below
+            except Exception as exc:  # noqa: BLE001 — never keep a session from ending
+                self.relay.log.warning("recorder: signal_stop failed for %s: %r", s.id, exc)
+        if s.tiles_refused:
+            self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
         try:
             try:
                 self.relay.jobs.kill_session(s, reason)  # background jobs end with the session: JOB_END lines, push
             except Exception as exc:  # noqa: BLE001 — never keep a session from ending
                 self.relay.log.warning("jobs: kill_session failed for %s: %r", s.id, exc)
             try:
-                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={reason}")
+                code = f" code={s.recorder_code}" if s.recorder_code and s.recorder_code != reason else ""  # our constants, never PC text
+                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={reason}{code}")
             except JournalError:
                 pass
             try:
@@ -1303,28 +1372,63 @@ class SessionManager:
         s = t.streams.get(tile.stream)
         if s is None or s.state != "active":
             if tile.eof and t.multi_session:
-                try:
-                    await t.send_json({"t": "screen_ack", "seq": tile.seq})
-                except TunnelClosed:
-                    pass
+                await self._ack(t, tile.seq)
             return
-        s.tiles += 1
-        if s.first_tile_at is None:
-            s.first_tile_at = time.monotonic()
-        if s.recorder is not None:
-            try:
-                s.recorder.feed(tile)
-            except RecorderError as exc:
-                self.spawn(self.end(s, "relay", "recorder_failed"))
-                self.relay.log.warning("recorder failed for %s: %s", s.id, exc)
-                return
-        for v in list(s.viewers):
-            v.offer_tile(raw, tile.keyframe)
+        if not frames.is_jpeg(tile.jpeg):  # neither recorded nor shown; the session goes on
+            s.tiles_refused += 1
+            if s.tiles_refused == 1:
+                self.relay.log.warning("session %s: a tile that is not a JPEG was refused (counted from now on)", s.id)
+        else:
+            s.tiles += 1
+            if s.first_tile_at is None:
+                s.first_tile_at = time.monotonic()
+            recorded = True
+            if s.recorder is not None:
+                try:
+                    s.recorder.feed(tile)
+                except RecorderError as exc:
+                    recorded = False  # what is not recorded is not shown
+                    self.spawn(self.end_recorder(s))
+                    self.relay.log.warning("recorder failed for %s: %s", s.id, exc)
+            if recorded:
+                for v in list(s.viewers):
+                    v.offer_tile(raw, tile.keyframe)
         if tile.eof:
+            await self._ack(t, tile.seq, s.id)
+
+    # -- screen_ack. The daemon's window is per connection and its acks are cumulative, so holding one session's ack alone would
+    # do nothing: while any recorder of a tunnel is behind, every ack of the tunnel waits.
+    def _recorders_behind(self, t: Tunnel) -> bool:
+        return any(s.state != "ended" and s.recorder is not None and not s.recorder.failed and s.recorder.backlog() > ACK_HOLD_BYTES
+                   for s in t.sessions.values())
+
+    async def _ack(self, t: Tunnel, seq: int, session_id: str | None = None) -> None:
+        msg: dict[str, Any] = {"t": "screen_ack", "seq": seq}
+        if session_id is not None:
+            msg["session_id"] = session_id
+        if t.ack_flusher is None and not t.held_acks and not self._recorders_behind(t):
             try:
-                await t.send_json({"t": "screen_ack", "session_id": s.id, "seq": tile.seq})
+                await t.send_json(msg)
             except TunnelClosed:
                 pass
+            return
+        t.held_acks.append((time.monotonic() + ACK_HOLD_MAX_S, msg))
+        if t.ack_flusher is None:
+            t.ack_flusher = self.spawn(self._flush_acks(t))  # the receive loop never waits
+
+    async def _flush_acks(self, t: Tunnel) -> None:
+        try:
+            while t.held_acks and not t.closed:
+                if self._recorders_behind(t) and len(t.held_acks) <= ACK_HELD_MAX and t.held_acks[0][0] > time.monotonic():
+                    await asyncio.sleep(ACK_POLL_S)
+                    continue
+                await t.send_json(t.held_acks.popleft()[1])
+        except TunnelClosed:
+            pass
+        finally:
+            if t.closed:
+                t.held_acks.clear()
+            t.ack_flusher = None
 
     # -- viewer tickets
     def mint_ticket(self, s: Session, p: Participant | None = None, ttl: float | None = None) -> str:
@@ -1664,7 +1768,7 @@ class SessionManager:
                         idle = [p for p in s.active_participants()
                                 if now - p.last_activity > self.settings.idle_s and not self.relay.jobs.has_running(p.pid)]
                         if s.recorder is not None and getattr(s.recorder, "failed", None):
-                            await self.end(s, "relay", "recorder_failed")
+                            self.spawn(self.end_recorder(s))  # not awaited: a slow finalisation must not hold the other sessions
                         elif idle:  # each participant idles out on its own; the last one leaving ends the session ("idle")
                             for p in idle:
                                 await self.leave(s, p, "relay", "idle")
@@ -1672,5 +1776,10 @@ class SessionManager:
                             await self.end(s, "relay", "max_duration")
                         elif s.first_tile_at is None and s.active_since and now - s.active_since > self.settings.stream_start_s:
                             await self.end(s, "relay", "no_screen_stream")
+                        else:
+                            try:
+                                s.plan_recording(wall)
+                            except JournalError:
+                                continue
                 except Exception as exc:  # noqa: BLE001 — the watchdog must survive
                     self.relay.log.warning("watchdog error: %r", exc)

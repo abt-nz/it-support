@@ -54,13 +54,15 @@ SECTIONS: list[tuple[str, str, list[str]]] = [
     ("Support requests", "Messages that PC users write to support from the tray icon (`PROTOCOL.md`, \"Support requests (PC user <-> support)\").",
      ["request_ring", "request_rate_per_min", "request_reply_rate_per_min", "request_max_open_per_pc", "request_idle_close_s", "request_retention_days", "requests_autosubscribe"]),
     ("Limits, recording and operations", "", ["max_tunnels", "max_preauth", "enroll_per_min", "handshake_per_min", "enroll_bad_key_per_10min",
-                                              "min_free_mb", "recorder_interval_s", "recorder_keepalive_s", "op_timeout_s", "file_max_bytes", "watchdog_s"]),
+                                              "min_free_mb", "recorder_interval_s", "recorder_keepalive_s",
+                                              "recorder_max_mpixels", "recording_max_mb", "quick_recording_max_mb", "op_timeout_s", "file_max_bytes", "watchdog_s"]),
 ]
 
 TYPE_NAMES = {"str": "string", "Path": "path", "float": "number", "int": "integer", "networks": "CIDR list", "bool": "boolean"}
 SPECIAL_DEFAULTS = {
     "viewer_dir": "the copy packaged with the relay",
     "open_wait_s": "`consent_timeout_s` + 30",
+    "quick_recording_max_mb": "`4096`, or `recording_max_mb` when smaller",
     "brand_registry_key": "empty (= `brand_product`)",
     "brand_service_component_guid": "empty (derived from `brand_upgrade_code`)",
     "brand_enroll_component_guid": "empty (derived from `brand_upgrade_code`)",

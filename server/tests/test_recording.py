@@ -102,9 +102,8 @@ def test_recorder_notices_a_dead_ffmpeg(tmp_path):
 
 def test_recorder_overflow_fails_closed(tmp_path, monkeypatch):
     from it_support import recorder as R
-    monkeypatch.setattr(R, "QUEUE_MAX", 5)
+    monkeypatch.setattr(R, "QUEUE_BYTES", 4000)  # a few small tiles
     rec = R.Recorder(tmp_path / "s.mkv", interval=5.0)
-    rec._q = R.queue.Queue(maxsize=5)
     rec.start(0)
     rec._stop.set()  # park the worker so the queue fills
     rec._thread.join(3)

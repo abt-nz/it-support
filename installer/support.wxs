@@ -12,7 +12,8 @@
          -D ProductName=<display name, e.g. "IT Support"> -D Manufacturer=<company> \
          -D ServiceName=<Windows service name> -D ExeName=<exe file name> \
          -D UpgradeCode=<GUID> -D ServiceComponentGuid=<GUID> -D EnrollComponentGuid=<GUID> \
-         -D RegistryProduct=<registry subkey below SOFTWARE\<Manufacturer>, default = ProductName> -o out.msi support.wxs
+         -D RegistryProduct=<registry subkey below SOFTWARE\<Manufacturer>, default = ProductName> \
+         -D UploadsFolder=<folder of the uploaded programs below Program Files, "<product name> Uploads"> -o out.msi support.wxs
   Silent install: msiexec /i <name>.msi /qn
 
   The brand variables must match the daemon's build (daemon/brand, daemon/build.sh): ServiceName and ExeName
@@ -46,7 +47,15 @@
   file version (build.sh stamps yy.m.d.HHMM). wixl does not read it from the PE, an empty File.Version
   makes the package entry unversioned, and an unversioned file never replaces a versioned one.
   An older or equal packaged exe leaves a newer self-updated exe in place (no rollback by reinstall).
-  Uninstall stops and deletes the service.
+  Uninstall stops and deletes the service, then removes the folder of support_file_push without dest_path,
+  <Program Files>\<UploadsFolder>, with everything in it (PROTOCOL.md "Protected upload folder"). The result is ignored: what is
+  in use stays and the uninstall succeeds. The condition of RemoveUploadsFolder must never lose REMOVE="ALL": without it a
+  repair would delete the folder. NOT UPGRADINGPRODUCTCODE keeps it in an upgrade. $SupportService=2 (wixl needs the dollar sign
+  doubled) means that the service component itself is being removed: while another installed product of the brand holds it, the
+  folder stays. The condition is one line of text: with a comment inside the element wixl drops it without an error.
+  UploadsFolder has no default. The relay computes it with the function that the upload uses and refuses a name with characters
+  that cmd or Windows Installer would interpret (server/src/it_support/msi.py). Path and command use only properties that the
+  msiexec command line cannot set: do not use INSTALLDIR or TARGETDIR there.
   The daemon's state directory below %ProgramData% (sealed device key) is created by the exe, not by this package, and is
   left alone on uninstall on purpose: a reinstall keeps the pc_id.
 -->
@@ -65,8 +74,16 @@
              InstallScope="perMachine" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed." />
+    <!-- Uninstall: the folder of the uploaded programs (header, "Uninstall"). wixl knows no action type that takes the exe from a
+         directory, so a private property holds the path of cmd.exe. -->
+    <CustomAction Id="SetUploadsCmd" Property="UploadsCmdExe" Value="[System64Folder]cmd.exe" />
+    <CustomAction Id="RemoveUploadsFolder" Property="UploadsCmdExe"
+                  ExeCommand="/d /c rd /s /q &quot;[ProgramFiles64Folder]$(var.UploadsFolder)&quot;"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- wixl ignores MajorUpgrade/@Schedule (always afterInstallValidate), hence the explicit rows. -->
     <InstallExecuteSequence>
+      <Custom Action="SetUploadsCmd" Sequence="3540" />
+      <Custom Action="RemoveUploadsFolder" Sequence="3550">Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $$SupportService=2</Custom>
       <InstallExecute After="PublishProduct" />
       <RemoveExistingProducts After="InstallExecute" />
     </InstallExecuteSequence>

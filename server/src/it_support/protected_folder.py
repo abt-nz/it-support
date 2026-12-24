@@ -75,7 +75,8 @@ class Ace:
 
 
 def root_name(product: str) -> str:
-    """``<brand product> Uploads``. The settings bound the product to ROOT_RE's characters; a trailing dot or space would not survive in Windows."""
+    """``<brand product> Uploads``. The settings bound the product to ROOT_RE's characters; a trailing dot or space would not survive in Windows.
+    The MSI uses it too (msi.py)."""
     return product.rstrip(" .") + ROOT_SUFFIX
 
 

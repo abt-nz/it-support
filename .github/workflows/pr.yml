@@ -193,6 +193,74 @@ jobs:
             exit 1
           fi
 
+  msi-image:
+    needs: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # unique per run and attempt, so two runs never collide
+      IMAGE: it-support-msi:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the daemon exe that the go job built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: it-support-daemon-windows-amd64
+          path: ${{ runner.temp }}/exe
+      - name: docker build
+        run: docker build -f server/Dockerfile --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE" .
+      - name: Build the MSIs in the relay image with the relay's own builder
+        run: |
+          mkdir -p "$RUNNER_TEMP/msis"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/exe:/in:ro" -v "$RUNNER_TEMP/msis:/out" \
+            -v "$PWD/tools/ci/windows_msis.py:/windows_msis.py:ro" \
+            "$IMAGE" python /windows_msis.py /in /out
+          cat "$RUNNER_TEMP/msis/msis.json"
+      - name: Upload the MSIs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: it-support-ci-msis
+          path: ${{ runner.temp }}/msis/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove the image
+        if: always()
+        run: docker rmi "$IMAGE" || true
+
+  msi-windows:
+    needs: msi-image
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download the MSIs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: it-support-ci-msis
+          path: ${{ runner.temp }}/msis
+      - name: Install, repair, upgrade and uninstall on Windows
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          $python = python -c 'import sys; print(sys.executable)'
+          ./tools/ci/msi-windows.ps1 -MsiDir "$env:RUNNER_TEMP/msis" -LogDir "$env:RUNNER_TEMP/msi-logs" -Python $python
+      - name: Upload the installer logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: it-support-msi-windows-logs
+          path: ${{ runner.temp }}/msi-logs/
+          if-no-files-found: warn
+          retention-days: 7
+
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

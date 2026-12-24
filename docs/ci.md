@@ -1,6 +1,6 @@
 # Continuous integration
 
-Three workflows, on GitHub-hosted runners (`ubuntu-24.04`, and `windows-latest` for the job `windows` of `CI`): `.github/workflows/pr.yml` (named `CI`), described
+Three workflows, on GitHub-hosted runners (`ubuntu-24.04`, and `windows-latest` for the jobs `windows` and `msi-windows` of `CI`): `.github/workflows/pr.yml` (named `CI`), described
 here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
 `.github/workflows/dependency-scan.yml` (named `Dependency scan`, [below](#dependency-scan)). `CI` runs on pull
 requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
@@ -19,11 +19,13 @@ apt in the job that needs them.
 | `windows` | On `windows-latest`: `go test ./core/ops -run '^TestProtectedFolder'` runs the relay's script for the protected upload folder through the agent's own `Exec` in Windows PowerShell 5.1: in full mode, in Constrained Language Mode (machine variable `__PSLockdownPolicy=4`; the test checks the mode) and as SYSTEM through the task scheduler. It checks the folder and its rights, a second run, two runs at once, each refusal, the cleaning, a file uploaded with the agent's upload code, and that an ordinary local user can neither read nor write there. The command and the judgement come from the relay's module (`server/tests/protected_folder_cli.py`). The tests change the machine, so they run only with `IT_SUPPORT_TEST_WINDOWS_FOLDER=1`; a skipped test fails the job |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
+| `msi-image` | Builds the relay image and in it, with the relay's own `MsiBuilder` (`tools/ci/windows_msis.py`), three MSIs around the exe of the job `go`: two with a growing version and a second product with an equal version |
+| `msi-windows` | Installs them on `windows-latest` (`tools/ci/msi-windows.ps1`): install, repair, upgrade, uninstall, a file in use, links, two products side by side, properties on the command line. It checks the service, the exe, the product list and the folder for uploaded programs, which the relay's real script prepares. The installer logs are kept as an artifact when it fails |
 | `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
 | `image` | Builds `server/Dockerfile` (with `GIT_SHA` set to the commit), starts the image on a random loopback port, probes `GET /healthz` through `tools/ci/image-smoke.sh`, then removes the container and the image |
 
-The `msi` job proves the MSI is well formed and carries the contract's rows. It does not install anything on Windows:
-acceptance on a real Windows 10 or 11 machine stays a manual checklist.
+The `msi` job proves the MSI is well formed and carries the contract's rows; `msi-windows` installs it on Windows Server.
+Acceptance on a real Windows 10 or 11 machine stays a manual checklist.
 
 ## Release
 
@@ -133,7 +135,7 @@ Require these status checks on `main` (the job ids of the workflow):
 - `spdx`
 - `license/cla` (CLA Assistant, below)
 
-`image` and `windows` are not in the list; add them if you want them to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
+`image`, `windows`, `msi-image` and `msi-windows` are not in the list; add them if you want them to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
 an unrelated change. Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
@@ -146,7 +148,7 @@ On a new pull request the CLA Assistant bot asks the author to sign once; the ch
 
 ## What CI cannot test: Windows stall detection
 
-Apart from the job `windows`, which runs only the tests of the protected upload folder, CI runs on Linux. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its
+Apart from the jobs `windows` (the protected upload folder) and `msi-windows` (installing the MSI), CI runs on Linux. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its
 `//go:build windows` tests (`daemon/core/winprobe/probe_windows_test.go`, `daemon/core/ops/stats_windows_test.go`) but run
 none of it. So these are NOT executed anywhere in CI: the job-object accounting (`QueryInformationJobObject`), `EnumWindows` /
 `EnumDesktops` in session 0, `WM_GETTEXT`, `PrintWindow`, and the helper-side capture of a real dialog. What is tested on Linux:

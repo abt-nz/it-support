@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from conftest import fake_exe, new_daemon, run
+from it_support import protected_folder as pf
 
 WXS = Path(__file__).resolve().parents[2] / "installer" / "support.wxs"
 pytestmark = pytest.mark.skipif(not (shutil.which("wixl") and WXS.is_file()), reason="wixl or support.wxs not available")
@@ -50,6 +51,14 @@ def test_msi_is_built_per_server_and_served_once(env_factory):
             seq = {c[0]: int(c[2]) for c in (ln.split("\t") for ln in seq_out.splitlines()[3:]) if len(c) == 3 and c[2].isdigit()}
             # the old product goes AFTER the new one is installed (support.wxs header: early removal drops the service)
             assert seq["StartServices"] < seq["InstallExecute"] < seq["RemoveExistingProducts"] < seq["InstallFinalize"], seq
+            # the uninstall removes the folder for uploaded programs (support.wxs header)
+            ca_out = subprocess.run(["msiinfo", "export", str(msi), "CustomAction"], capture_output=True, text=True).stdout
+            ca = {c[0]: c[1:4] for c in (ln.split("\t") for ln in ca_out.splitlines()[3:])}
+            assert ca.get("RemoveUploadsFolder") == [
+                "3186", "UploadsCmdExe", f'/d /c rd /s /q "[ProgramFiles64Folder]{pf.root_name(env.settings.brand.product)}"'], ca_out
+            conds = {c[0]: c[1] for c in (ln.split("\t") for ln in seq_out.splitlines()[3:]) if len(c) == 3}
+            assert conds.get("RemoveUploadsFolder") == (
+                'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $SupportService=2'), seq_out
         # rotation rebuilds under the new key version and drops the old file
         r2 = await env.tool("support_installer_link", {"rotate_key": True})
         assert not r2["isError"]

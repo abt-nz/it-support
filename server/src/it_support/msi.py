@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
+from . import protected_folder
 from .config import Brand
 from .dist import Dist
 from .private_files import DIR_MODE, FILE_MODE, make_private_dirs, tighten
@@ -65,6 +66,16 @@ def msi_pool(name: str) -> str | None:
     return name.split("-", 1)[0] if name.startswith("pl_") else None
 
 
+def uploads_folder(product: str) -> str:
+    """The folder of support_file_push without dest_path below Program Files, which the uninstall removes: the same function and
+    the same rule as the upload. The name stands in a cmd command inside the MSI, so nothing outside the rule gets there."""
+    name = protected_folder.root_name(product)
+    if not protected_folder.ROOT_RE.fullmatch(name):
+        raise MsiError(f"the uninstall cannot name the folder for uploaded programs {name!r}: brand_product may hold only letters, "
+                       "digits, spaces and . _ ( ) -, and must start with a letter or digit")
+    return name
+
+
 class MsiBuilder:
     def __init__(self, data_dir: Path, wxs: Path, wixl: str, dist: Dist, next_version: Callable[[int, int], str] | None = None,
                  brand: Brand | None = None) -> None:
@@ -102,6 +113,7 @@ class MsiBuilder:
         why = self.available()
         if why:
             raise MsiError(why)
+        uploads = uploads_folder(self.brand.product)
         art = self.dist.artifact()
         assert art is not None
         exe = self.dist.file_for(art["file"], art["sha256"])
@@ -115,7 +127,7 @@ class MsiBuilder:
         # the .wxs is part of the key: a fixed support.wxs must not keep serving MSIs cached from the old one
         wxs_sha = hashlib.sha256(self.wxs.read_bytes()).hexdigest()
         b = self.brand
-        brand_key = "|".join((b.product, b.manufacturer, b.service, b.exe, b.upgrade_code, b.registry_subkey, *b.component_guids))
+        brand_key = "|".join((b.product, b.manufacturer, b.service, b.exe, b.upgrade_code, b.registry_subkey, *b.component_guids, uploads))
         # the install key is part of the name: a key that changes without a key_version bump (migrate-legacy hands a pool the global key) must not serve an MSI built with the old one
         key_fp = hashlib.sha256(install_key.encode()).hexdigest()[:8]
         tag = hashlib.sha256(f"{enroll_url}|{release}|{art['sha256']}|{wxs_sha}|{brand_key}|{key_fp}".encode()).hexdigest()[:16]
@@ -137,7 +149,7 @@ class MsiBuilder:
                        "-D", f"ProductVersion={version}", "-D", f"FileVersion={file_version}", "-D", "BinDir=bin",
                        "-D", f"ProductName={b.product}", "-D", f"Manufacturer={b.manufacturer}", "-D", f"ServiceName={b.service}",
                        "-D", f"ExeName={b.exe}", "-D", f"UpgradeCode={b.upgrade_code}",
-                       "-D", f"RegistryProduct={b.registry_subkey}",
+                       "-D", f"RegistryProduct={b.registry_subkey}", "-D", f"UploadsFolder={uploads}",
                        "-D", f"ServiceComponentGuid={b.component_guids[0]}", "-D", f"EnrollComponentGuid={b.component_guids[1]}",
                        "-o", "out.msi", str(self.wxs.resolve())]
                 # wixl 0.101 rejects an absolute File Source, so BinDir is relative to the wixl cwd (the build dir)

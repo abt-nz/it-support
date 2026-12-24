@@ -181,14 +181,16 @@ func (s buttonStrip) WndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) 
 	return s.Composite.WndProc(hwnd, msg, wParam, lParam)
 }
 
-// disposeAfter is how long a hidden window lives on before it is disposed.
-const disposeAfter = time.Second
+// retiredWindows are the helper windows that retire has hidden. UI thread only.
+var retiredWindows = retiredSet[*walk.MainWindow]{}
 
-// retire hides mw now and disposes it a moment later. walk computes a layout in goroutines, and disposing the
-// window while one runs can panic the process ("send on closed channel"). UI thread only.
-func retire(u *uiThread, mw *walk.MainWindow) {
+// retire hides mw for good. A helper window is never disposed: walk computes a layout in goroutines, and
+// disposing the window while one runs can panic the process ("send on closed channel"). Windows frees it when
+// the process exits, and a helper process lives for one support session. A retired window is dead: nothing
+// shows it or lays it out again, and nothing done to it counts as an answer. UI thread only.
+func retire(mw *walk.MainWindow) {
+	retiredWindows.add(mw)
 	mw.SetVisible(false)
-	time.AfterFunc(disposeAfter, func() { u.root.Synchronize(mw.Dispose) })
 }
 
 // guardEvery is how often a guarded window is checked: when something minimized or hid it (Win+D, "show
@@ -211,7 +213,7 @@ func keepVisible(mw *walk.MainWindow, stop <-chan struct{}, active func() bool, 
 					return
 				default:
 				}
-				if mw.IsDisposed() || (active != nil && !active()) {
+				if !retiredWindows.live(mw) || (active != nil && !active()) {
 					return
 				}
 				h := mw.Handle()

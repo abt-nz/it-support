@@ -144,7 +144,7 @@ func (w *winSupport) create() error {
 	win.SetWindowPos(h, 0, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
 
 	w.mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
-		*canceled = true // the window is only ever disposed by Close; [X] hides it
+		*canceled = true // the window is never disposed (see retire); [X] hides it
 		w.userClose()
 	})
 	w.input.KeyDown().Attach(func(key walk.Key) {
@@ -236,7 +236,7 @@ func (w *winSupport) ui(f func()) {
 		return
 	}
 	w.u.root.Synchronize(func() {
-		if w.closed.Load() || w.mw == nil || w.mw.IsDisposed() {
+		if w.closed.Load() || w.mw == nil {
 			return
 		}
 		f()
@@ -264,7 +264,7 @@ func (w *winSupport) toggleFromIcon() {
 		return
 	}
 	w.u.root.Synchronize(func() {
-		if w.closed.Load() || w.mw.IsDisposed() {
+		if w.closed.Load() {
 			return
 		}
 		if w.shown {
@@ -283,7 +283,7 @@ func (w *winSupport) openChat() {
 		return
 	}
 	w.u.root.Synchronize(func() {
-		if w.closed.Load() || w.mw.IsDisposed() {
+		if w.closed.Load() {
 			return
 		}
 		if !w.shown {
@@ -349,7 +349,7 @@ func validChatName(s string) (string, bool) {
 // relayout applies the state to the widgets, sizes the window to what is visible and places it at the corner of
 // the work area next to the notification area. The window is never topmost.
 func (w *winSupport) relayout() {
-	if !w.shown {
+	if !w.shown || w.closed.Load() {
 		w.mw.SetVisible(false)
 		return
 	}
@@ -477,8 +477,8 @@ func (w *winSupport) Close() {
 	mw := w.mw
 	w.u.root.Synchronize(func() {
 		w.icon.dispose() // read on the UI thread: retryIcon may have set it
-		if mw != nil && !mw.IsDisposed() {
-			mw.Dispose()
+		if mw != nil {
+			retire(mw)
 		}
 	})
 }

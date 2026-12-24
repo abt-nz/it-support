@@ -8,24 +8,49 @@ requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
 `CI` uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
 comment next to it). A new push to a pull request cancels the run in progress for that pull request; a run in progress
 on `main` is never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with
-apt in the job that needs them.
+apt in the job that needs them, through `tools/ci/apt-install.sh` ([below](#apt-packages-and-slow-mirrors)).
 
 ## Jobs
 
 | Job | What it checks |
 |---|---|
-| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one |
+| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt (`tools/ci/apt-install.sh`); `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one |
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
 | `windows` | On `windows-latest`: `go test ./core/ops -run '^TestProtectedFolder'` runs the relay's script for the protected upload folder through the agent's own `Exec` in Windows PowerShell 5.1: in full mode, in Constrained Language Mode (machine variable `__PSLockdownPolicy=4`; the test checks the mode) and as SYSTEM through the task scheduler. It checks the folder and its rights, a second run, two runs at once, each refusal, the cleaning, a file uploaded with the agent's upload code, and that an ordinary local user can neither read nor write there. The command and the judgement come from the relay's module (`server/tests/protected_folder_cli.py`). The tests change the machine, so they run only with `IT_SUPPORT_TEST_WINDOWS_FOLDER=1`; a skipped test fails the job |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
-| `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
+| `msi` | wixl and msitools from apt (`tools/ci/apt-install.sh`), `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
 | `msi-image` | Builds the relay image and in it, with the relay's own `MsiBuilder` (`tools/ci/windows_msis.py`), three MSIs around the exe of the job `go`: two with a growing version and a second product with an equal version |
 | `msi-windows` | Installs them on `windows-latest` (`tools/ci/msi-windows.ps1`): install, repair, upgrade, uninstall, a file in use, links, two products side by side, properties on the command line. It checks the service, the exe, the product list and the folder for uploaded programs, which the relay's real script prepares. The installer logs are kept as an artifact when it fails |
-| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
+| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test-apt-install.sh` is the self-test of the [apt install script](#apt-packages-and-slow-mirrors) (stubbed sudo and apt-get, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
 | `image` | Builds `server/Dockerfile` (with `GIT_SHA` set to the commit), starts the image on a random loopback port, probes `GET /healthz` through `tools/ci/image-smoke.sh`, then removes the container and the image |
 
 The `msi` job proves the MSI is well formed and carries the contract's rows; `msi-windows` installs it on Windows Server.
 Acceptance on a real Windows 10 or 11 machine stays a manual checklist.
+
+## Apt packages and slow mirrors
+
+apt changes mirrors on errors, not on slowness, so a slow mirror could use up a whole job before any test.
+`tools/ci/apt-install.sh <package>...` therefore downloads in up to two attempts:
+
+| Attempt | Sources | Limit (seconds) |
+|---|---|---|
+| 1 | the runner's own apt sources, unchanged | `APT_PRIMARY_LIMIT`, default 180 |
+| 2 | only `http://archive.ubuntu.com/ubuntu` (the release, `-updates`, `-security`; `main` and `universe`) | `APT_FALLBACK_LIMIT`, default 480 |
+
+The limit covers `apt-get update` and the download together. Attempt 2 runs when attempt 1 runs out of time or fails;
+an index that `update` cannot fetch counts as a failure, also one of a third-party source. Packages are installed only
+after a complete download, without a limit, so dpkg is never interrupted. Signatures are checked on both mirrors.
+
+Each attempt logs one line:
+
+```
+apt-install: attempt=1 mirror=primary:azure.archive.ubuntu.com seconds=180 outcome=timed-out
+```
+
+`outcome` is `ok`, `timed-out` or `failed`. A red step that says `the package mirrors are slow` means that both
+attempts ran out of time: no fault in the code, re-run the failed jobs. `the packages could not be downloaded` means
+that at least one attempt failed for another reason: read the apt output above it (a wrong package name, a broken index
+or signature, no network).
 
 ## Release
 

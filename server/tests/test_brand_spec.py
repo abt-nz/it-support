@@ -58,7 +58,7 @@ def test_wixl_gets_default_brand(wenv):  # noqa: F811
                      ("ExeName", "it-support.exe"),
                      ("ServiceComponentGuid", "BDBB3E62-89CE-58B1-92EA-106EF96CFF93"),
                      ("EnrollComponentGuid", "82FBFA08-9A6A-5C93-9CBF-03B5CECF374A"),
-                     ("UpgradeCode", DEFAULTS["brand_upgrade_code"])):
+                     ("UpgradeCode", DEFAULTS["brand_upgrade_code"]), ("UploadsFolder", "IT Support Uploads")):
             assert d.get(k) == v, (k, d)
     run(go())
 
@@ -85,6 +85,7 @@ def test_wixl_gets_overridden_brand(env_factory, tmp_path, monkeypatch):
         d = _dvars(env)
         assert d["ServiceName"] == "AcmeSupport" and d["Manufacturer"] == "Acme" and d["ProductName"] == "Acme Support"
         assert d["ExeName"] == "acme-support.exe" and "StateDirName" not in d
+        assert d["UploadsFolder"] == "Acme Support Uploads"
         assert d["UpgradeCode"].upper() == "11111111-2222-3333-4444-AAAAAAAAAAAA"
     run(go())
 

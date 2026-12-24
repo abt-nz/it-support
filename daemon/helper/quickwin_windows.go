@@ -65,6 +65,10 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		if claimed.Load() {
 			return
 		}
+		if retiredWindows.full() {
+			result <- fmt.Errorf("helper: quick window: %w", errRetiredFull)
+			return
+		}
 		var mw *walk.MainWindow
 		var label *walk.Label
 		var btn *walk.PushButton

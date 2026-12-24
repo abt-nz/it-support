@@ -76,3 +76,25 @@ func TestCountsFollowsTheCloseOfDone(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSetIsFullFrom200RetiredWindows(t *testing.T) {
+	s := retiredSet[int]{}
+	for w := 0; w < 199; w++ {
+		s.add(w)
+	}
+	if s.full() {
+		t.Fatal("full at 199")
+	}
+	s.add(0) // one window added again is counted once
+	if s.full() {
+		t.Fatal("a repeated add was counted")
+	}
+	s.add(199)
+	if !s.full() {
+		t.Fatal("not full at 200")
+	}
+	s.add(200)
+	if !s.full() {
+		t.Fatal("not full above 200")
+	}
+}

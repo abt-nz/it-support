@@ -10,6 +10,12 @@ type retiredSet[W comparable] map[W]struct{}
 
 func (s retiredSet[W]) add(w W) { s[w] = struct{}{} }
 
+// retiredLimit is how many retired windows a process keeps before it makes no new window.
+const retiredLimit = 200
+
+// full reports whether retiredLimit windows, of whatever kind, were added: no new window may be made then.
+func (s retiredSet[W]) full() bool { return len(s) >= retiredLimit }
+
 // live reports whether w was never added.
 func (s retiredSet[W]) live(w W) bool {
 	_, retired := s[w]

@@ -6,6 +6,7 @@
 package helper
 
 import (
+	"errors"
 	"syscall"
 	"time"
 	"unsafe"
@@ -184,12 +185,16 @@ func (s buttonStrip) WndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) 
 // retiredWindows are the helper windows that retire has hidden. UI thread only.
 var retiredWindows = retiredSet[*walk.MainWindow]{}
 
+// errRetiredFull is why a window is not made once retiredWindows is full.
+var errRetiredFull = errors.New("helper: too many closed windows in this process, no new window is made")
+
 // retire hides mw for good. A helper window is never disposed: walk computes a layout in goroutines, and
 // disposing the window while one runs can panic the process ("send on closed channel"). Windows frees it when
 // the process exits, and a helper process lives for one support session. A closed window keeps about 17 USER
-// objects, against the 10000 Windows allows per process, so hundreds of closed windows in one session are a
-// real cost. A retired window is dead: nothing shows it or lays it out again, and nothing done to it counts as
-// an answer. UI thread only.
+// and 8 GDI objects, against the 10000 Windows allows per process, so a process that keeps retiredLimit (200)
+// closed windows makes no new one (retiredSet.full); a window that is already up is not touched by that. A
+// retired window is dead: nothing shows it or lays it out again, and nothing done to it counts as an answer.
+// UI thread only.
 func retire(mw *walk.MainWindow) {
 	retiredWindows.add(mw)
 	mw.SetVisible(false)

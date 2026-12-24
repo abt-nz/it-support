@@ -173,6 +173,10 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		if claimed.Load() {
 			return
 		}
+		if retiredWindows.full() {
+			result <- fmt.Errorf("helper: indicator window: %w", errRetiredFull)
+			return
+		}
 		var mw *walk.MainWindow
 		var strip *walk.Composite
 		var abort *walk.PushButton
@@ -361,6 +365,10 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		case <-stop:
 			return // closed before the window was made
 		default:
+		}
+		if retiredWindows.full() {
+			countdown.Deny() // no window is made: fail closed
+			return
 		}
 		var mw *walk.MainWindow
 		var setCountdown func(string)

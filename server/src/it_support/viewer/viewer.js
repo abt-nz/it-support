@@ -435,8 +435,10 @@
       linkIdle: 'The page has been waiting for a long time. Reload it to request a new session.',
       linkCheckFailed: 'The server could not check the link. Try again later.',
       linkEnded: (pc, why) => 'The session on PC ' + pc + ' has ended' + (why ? ': ' + why : '') + '. You can request a new session: the PC user will have to allow the connection.',
+      placeLeft: (why) => 'Your connection has ended' + (why ? ': ' + why : '') + '. The session goes on for the other participants.',
       reopening: 'New session requested. Waiting for the user on the PC to allow it…',
       reopenBtn: 'Request a new session',
+      reopenAgain: 'Connect again',
       reopenRetry: 'Request again',
       reopenFailed: (why) => 'Could not request a new session: ' + why,
       reopenErrors: {
@@ -474,6 +476,9 @@
         relay_busy: 'the server has no room to record this screen now',
         recording_limit: 'the recording reached its size limit',
         recorder_failed: 'the server could not go on recording',
+        access_revoked: 'access was revoked',
+        operator_revoked: "the operator's access was revoked",
+        viewer_gone: 'the viewer page was closed or lost its connection',
       },
       monitorRefused: (why) => 'The screen was not switched: ' + why,
       noConnect: 'Cannot connect to the server.',
@@ -561,8 +566,10 @@
       linkIdle: 'Страница долго ждала. Обновите её, чтобы запросить новый сеанс.',
       linkCheckFailed: 'Сервер не смог проверить ссылку. Попробуйте позже.',
       linkEnded: (pc, why) => 'Сеанс на ПК ' + pc + ' завершён' + (why ? ': ' + why : '') + '. Можно запросить новый сеанс: пользователь ПК должен будет подтвердить подключение.',
+      placeLeft: (why) => 'Ваше подключение завершено' + (why ? ': ' + why : '') + '. Сеанс продолжается для других участников.',
       reopening: 'Запрошен новый сеанс. Ожидание подтверждения пользователя на ПК…',
       reopenBtn: 'Запросить новый сеанс',
+      reopenAgain: 'Подключиться снова',
       reopenRetry: 'Повторить запрос',
       reopenFailed: (why) => 'Не удалось запросить новый сеанс: ' + why,
       reopenErrors: {
@@ -600,6 +607,9 @@
         relay_busy: 'на сервере сейчас не хватает места для записи этого экрана',
         recording_limit: 'запись сеанса достигла предельного размера',
         recorder_failed: 'сервер не смог продолжить запись',
+        access_revoked: 'доступ отозван',
+        operator_revoked: 'доступ оператора отозван',
+        viewer_gone: 'страница просмотра закрыта или потеряла связь',
       },
       monitorRefused: (why) => 'Экран не переключён: ' + why,
       noConnect: 'Не удаётся подключиться к серверу.',
@@ -831,6 +841,7 @@
     function fail(text) {
       fatal = true
       hideReopen()
+      clearLive()
       attached = false
       banner(text, 'error')
       setEnabled(false)
@@ -843,8 +854,17 @@
     // own keys only: a reason such as 'constructor' is not a text
     const own = (texts, key) => (Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : undefined)
     const reasonText = (reason) => own(T.reasons, reason) || String(reason)
+    // Only this place is gone, the session goes on for the others. An ordinary leave needs no reason.
+    const placeLeftText = (reason) => T.placeLeft(reason && reason !== 'operator_close' ? reasonText(reason) : '')
 
-    function applyState(next, reason) {
+    // Once it is over the PC, the operator and the last picture stay; what told about the running session goes.
+    function clearLive() {
+      setParticipants([])
+      setScreen('', '')
+      el.kind.classList.add('hidden')
+    }
+
+    function applyState(next, reason, goesOn) {
       state = next
       if (next === 'pending_consent') {
         banner(() => T.pending, 'warn')
@@ -857,8 +877,10 @@
         store.set('')
         releaseAll()
         setEnabled(false)
-        banner(() => (reason ? T.ended + ': ' + reasonText(reason) : T.ended), 'error')
-        if (linkReuse) showReopen('reopenBtn')
+        clearLive()
+        if (goesOn) banner(() => placeLeftText(reason), 'warn')
+        else banner(() => (reason ? T.ended + ': ' + reasonText(reason) : T.ended), 'error')
+        if (linkReuse) showReopen(goesOn ? 'reopenAgain' : 'reopenBtn')
         if (ws) {
           try { ws.close() } catch (_) {}
         }
@@ -895,10 +917,8 @@
       renderNames()
       myPid = m.participant_id || myPid
       setParticipants(m.participants)
-      if (m.kind === 'ai') {
-        el.kind.textContent = T.kindAi
-        el.kind.classList.remove('hidden')
-      }
+      el.kind.textContent = m.kind === 'ai' ? T.kindAi : ''
+      el.kind.classList.toggle('hidden', m.kind !== 'ai')
       setScreen(m.screen, m.login)
       setSas(m.features)
       fillMonitors(m.monitors || [])
@@ -1088,14 +1108,20 @@
 
     function onLinkEnded(m) {
       awaitingReopen = true
+      clearLive()
       if (wantReopen) {
         wantReopen = false
         awaitingReopen = false
         sendLogin({ t: 'reopen' })
         return
       }
-      banner(() => T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : ''), 'warn')
-      showReopen('reopenBtn')
+      const goesOn = m.session_continues === true
+      if (goesOn && !pcName) {
+        pcName = m.pc_name || ''
+        renderNames()
+      }
+      banner(() => (goesOn ? placeLeftText(m.reason) : T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : '')), 'warn')
+      showReopen(goesOn ? 'reopenAgain' : 'reopenBtn')
     }
 
     function onJson(m) {
@@ -1105,7 +1131,7 @@
           hideReopen()
           return banner(() => T.reopening, 'warn')
         case 'attached': return onAttached(m)
-        case 'state': return applyState(m.state, m.reason)
+        case 'state': return applyState(m.state, m.reason, m.session_continues === true)
         case 'participants': return setParticipants(m.list)
         case 'screen': return setScreen(m.screen, m.login)
         case 'cursor': return moveRemoteCursor(m.x, m.y)

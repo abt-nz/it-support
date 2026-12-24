@@ -290,8 +290,12 @@ async def _await_reopen(relay: Any, ws: WebSocket, link: ViewerLink) -> tuple[Se
     """The place is gone: tell the viewer and wait for its `reopen`. Nothing is asked of the PC user before that."""
     mgr = relay.sessions
     old = mgr.get(link.session_id)
-    if not await _send(ws, {"t": "link_ended", "pc_name": link.pc_name,
-                            "reason": old.end_reason if old is not None and old.state == "ended" else "left"}):
+    message = {"t": "link_ended", "pc_name": link.pc_name, "reason": old.end_reason if old is not None and old.state == "ended" else ""}
+    # Whoever gets here has shown the link's own secret (check_link): the browser of that very place, the only one to be told.
+    place = old.participants.get(link.pid) if old is not None else None
+    if place is not None and place.state == "left" and old.goes_on_without(place):
+        message["session_continues"] = True
+    if not await _send(ws, message):
         return None
     deadline = time.monotonic() + LINK_ENDED_WAIT_S
     while True:
@@ -625,6 +629,8 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
 async def _end_places(relay: Any, s: Session, p: Participant) -> None:
     """``end`` from a viewer. A task of its own, so that it runs to the end whatever becomes of the viewer's connection."""
     ai = next((q for q in s.places_for(p.operator) if q.kind == "ai" and q.state == "active"), None) if p.via_ai_link else None
+    if ai is not None:
+        ai.leaving = True  # it goes right after: the viewer of ``p`` is not told that the session goes on because of it
     await relay.sessions.leave(s, p, "operator", "operator_close")
     if ai is not None and s.state == "active":  # End in the viewer of an AI link also stops that AI (as before the own place)
         await relay.sessions.leave(s, ai, "operator", "operator_close")

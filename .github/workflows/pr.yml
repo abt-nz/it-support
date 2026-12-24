@@ -39,6 +39,8 @@ jobs:
         run: python3 tools/ci/release_meta.py check
       - name: Release scripts self-test (stubbed docker, gh and curl; no network)
         run: tools/ci/test-release.sh
+      - name: apt install script self-test (stubbed sudo and apt-get; no network)
+        run: tools/ci/test-apt-install.sh
       - name: Dependency scan self-test (saved scanner output, stubbed tools; no network)
         run: python3 tools/ci/test_vuln_scan.py
       - name: The exceptions of the dependency scan are well formed
@@ -46,7 +48,8 @@ jobs:
 
   python:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # room for both download attempts of tools/ci/apt-install.sh (3 + 8 min) on top of the tests
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,9 +58,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: ffmpeg, wixl and tesseract (the recorder, MSI and support_find_text tests need them, and the DejaVu font of the real-OCR test; go is on the image)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg wixl msitools tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core
+        # a slow mirror is cut off and archive.ubuntu.com is tried instead (docs/ci.md)
+        run: >-
+          tools/ci/apt-install.sh ffmpeg wixl msitools tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus
+          fonts-dejavu-core
       - name: Lock and export are current (uv.lock matches pyproject.toml, the requirements*.lock.txt exports match uv.lock)
         run: tools/ci/check-lock.sh
       - name: Install the server with its test dependencies (exactly the versions of server/uv.lock)
@@ -174,9 +178,9 @@ jobs:
           go-version-file: daemon/go.mod
           cache: false
       - name: wixl and msitools
+        # a slow mirror is cut off and archive.ubuntu.com is tried instead (docs/ci.md)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends wixl msitools
+          tools/ci/apt-install.sh wixl msitools
           wixl --version
       - name: Test dependencies (cryptography for the signer, pytest; exactly the versions of server/uv.lock)
         run: |

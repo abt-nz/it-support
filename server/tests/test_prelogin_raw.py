@@ -164,7 +164,7 @@ class RawWs:
 def hello_of(d, **extra) -> dict:
     """The hello of a FakeDaemon (fake_daemon.py), for tests that write the frames themselves."""
     return {"t": "hello", "proto": 1, "pc_id": d.pc_id, "daemon_version": d.version, "hostname": d.hostname,
-            "os": {"name": "Windows 11", "build": "22631"}, "user": {"name": "alice"}, "monitors": d.monitors,
+            "os": {"name": "windows", "build": "22631"}, "user": {"name": "alice"}, "monitors": d.monitors,
             "features": d.features, **extra}
 
 

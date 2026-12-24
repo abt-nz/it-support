@@ -146,7 +146,7 @@ def test_the_first_call_only_lists_and_the_confirmed_call_removes_the_listed_set
         sample = first["sample"]
         assert [r["pc_id"] for r in sample] == listed[::-1]  # newest first
         for row, i, age in zip(sample, (2, 1, 0), (100, 200, 300)):
-            assert "<untrusted:support" in row["name"] and f"WIN-LISTED-{i}" in row["name"] and row["name"] != f"WIN-LISTED-{i}", row
+            assert row["name"] == f"WIN-LISTED-{i}", row  # an enrolled name has the shape of a name: shown plain, as in the other tools
             assert row["enrolled_at"] == iso(now - age) and row["key_version"] == 1 and row["online"] is False, row
         assert states(env, [*listed, older]) == {"active"}  # nothing was removed
         assert audits(caplog, "pc_remove_bulk") == []
@@ -185,7 +185,7 @@ def test_the_samples_are_cut_and_the_counts_are_whole(env):
         assert len(first["skipped_sample"]) == 10 and ids(first["skipped_sample"]) <= set(skipped)
         assert {r["reason"] for r in first["skipped_sample"]} == {"had_session"}
         for row in first["skipped_sample"]:
-            assert "<untrusted:support" in row["name"] and {"enrolled_at", "key_version", "online"} <= set(row), row
+            assert row["name"] == "WIN-BULK" and {"enrolled_at", "key_version", "online"} <= set(row), row
         assert len(first["sample"]) + len(first["skipped_sample"]) <= 50
         done = await confirm(env, first, since)
         assert done["removed"] == 60 and done["skipped"]["had_session"] == 15  # the rows beyond the sample go too

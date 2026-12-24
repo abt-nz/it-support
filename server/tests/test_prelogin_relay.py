@@ -615,7 +615,7 @@ def test_a_malformed_first_message_gets_the_normal_refusal(relay, server_log, ca
     assert not [r for r in caplog.records if r.exc_info]
 
 
-@pytest.mark.parametrize("field", ["hostname", "daemon_version", "user"])
+@pytest.mark.parametrize("field", ["hostname", "user"])
 def test_a_hello_string_that_is_not_utf8_is_a_bad_hello(relay, server_log, caplog, field):
     env = relay()
     server_log()

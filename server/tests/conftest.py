@@ -188,7 +188,7 @@ class Env:
         async with httpx.AsyncClient() as c:
             return await c.post(f"{self.base}/enroll", json={
                 "install_key": key if key is not None else self.relay.store.install_key(), "machine_id": machine_id,
-                "hostname": hostname, "os": {"name": "Windows 11", "build": "22631"}, "daemon_pubkey": pubkey, "daemon_version": "261101-test"})
+                "hostname": hostname, "os": {"name": "windows", "build": "22631"}, "daemon_pubkey": pubkey, "daemon_version": "261101-test"})
 
     async def tool(self, name: str, args: dict, user: str = OP_ALICE, timeout: float = 30) -> dict:
         async with httpx.AsyncClient(timeout=timeout) as c:

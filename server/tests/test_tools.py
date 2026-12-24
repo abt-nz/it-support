@@ -92,7 +92,7 @@ def test_list_pcs_filters(env):
         assert [p["name"] for p in r["data"]["pcs"]] == ["ALPHA", "BETA"]
         a = r["data"]["pcs"][0]
         assert set(a) == {"pc_id", "name", "hostname", "online", "last_seen", "os", "daemon_version", "user", "users", "session_user", "sessions", "active_session", "operators", "slots_free"}
-        assert a["online"] and a["user"] == "alice" and a["os"]["name"] == "Windows 11" and a["active_session"] is None and a["sessions"] == []
+        assert a["online"] and a["user"] == "alice" and a["os"] == {"name": "windows", "build": "22631"} and a["active_session"] is None and a["sessions"] == []
         assert a["users"] is None and a["session_user"] is None  # a daemon without target_user reports no Windows users
         assert [p["name"] for p in (await env.tool("support_list_pcs", {"online": True}))["data"]["pcs"]] == ["ALPHA"]
         assert [p["name"] for p in (await env.tool("support_list_pcs", {"query": "bet"}))["data"]["pcs"]] == ["BETA"]

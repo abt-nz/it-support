@@ -29,6 +29,7 @@ from .conversation import conversation_id as make_conversation_id
 from .journal import JournalError, quote_value
 from .notify import EVENT_SUPPORT_REQUEST, Event
 from .state import ANY_POOL, is_quick
+from .pcnames import shown_name
 from .surrogates import has_surrogate
 from .targets import MAX_LOGIN, SID_RE  # defined there: targets.py imports nothing, so tunnel.py can use it too
 from .tunnel import TunnelClosed
@@ -1202,7 +1203,7 @@ class RequestManager:
         t = self.relay.registry.get(req["pc_id"])
         preview = _plain(self.store.last_text(req["request_id"]), PREVIEW_CHARS)
         out = {"request_id": req["request_id"], "uri": request_uri(req["request_id"]), "pc_id": req["pc_id"], "pc_name": req["pc_name"],
-               "pc_online": t is not None, "windows_login": _plain(req["windows_login"], MAX_LOGIN),
+               "pc_online": t is not None, "windows_login": shown_name(req["windows_login"], mid, MAX_LOGIN),
                "full_name": wrap_untrusted(CAPABILITY, req["full_name"], marker_id=mid),
                "company": wrap_untrusted(CAPABILITY, req["company"], marker_id=mid) if req.get("company") else "",
                "conversation_id": req.get("conversation_id"), "state": req["state"],
@@ -1248,7 +1249,7 @@ class RequestManager:
                                "pc_online": t is not None}
         if sess is not None:
             out["active_session"] = sess.id
-        out.update(windows_login=_plain(req["windows_login"], MAX_LOGIN), full_name=wrap_untrusted(CAPABILITY, req["full_name"], marker_id=mid),
+        out.update(windows_login=shown_name(req["windows_login"], mid, MAX_LOGIN), full_name=wrap_untrusted(CAPABILITY, req["full_name"], marker_id=mid),
                    company=wrap_untrusted(CAPABILITY, req["company"], marker_id=mid) if req.get("company") else "",
                    conversation_id=req.get("conversation_id"), state=req["state"], created_at=_iso(req["created_at"]))
         if not self.bot_mode_of_pc(req["pc_id"]) and self._notice_due(req):

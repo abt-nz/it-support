@@ -155,11 +155,12 @@ prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_
   One exception: a session opened for the Windows logon or lock screen of the console (`no_prompt` only) is not ended by a
   logoff; it goes on at the logon screen.
 - **Journal.** Every action the agent takes on a PC in a session is written to a per-PC journal *before* it is performed. If the
-  line cannot be written, the action is not performed and the session ends. A viewer's attach is journaled; what the person then
-  does with the mouse and keyboard is not, only the recording shows it. Management calls (issuing links and the like) go to the
-  relay's audit log. Typed text (`support_type`) is logged by length and a hash prefix, on the logon or lock screen by length
-  only. Key chords (`support_keys`) are logged as they are, so passwords go through `support_type`. Clipboard content is logged
-  by length only.
+  line cannot be written, the action is not performed and the session ends. A viewer's attach is journaled, and so are
+  the periods in which a person controls the PC with the mouse and keyboard in the viewer: one line at the start and one at the
+  end, with counts, never the keys or text. Pointer movement alone is forwarded without a journal line. Management calls
+  (issuing links and the like) go to the relay's audit log. Typed text (`support_type`) is logged by length and a hash prefix,
+  on the logon or lock screen by length only. Key chords (`support_keys`) are logged as they are, so passwords go through
+  `support_type`. Clipboard content is logged by length only.
 - **Manual and AI places.** `kind` (`ai` when the agent drives, `manual` when the operator does) is a label that the caller
   declares; the relay does not verify it. `support_session_open` uses `ai` unless `manual` is passed; `support_quick_link` uses
   `manual`, because its viewer link goes to the human operator. A `manual` place gives the agent no tool that acts on or looks

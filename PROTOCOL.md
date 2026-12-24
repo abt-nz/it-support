@@ -186,7 +186,7 @@ Notices (outbound): the relay POSTs events to the optional `notify_webhook_url`;
 - Uninstall: a deferred action without impersonation runs `rd /s /q` on `ProgramFiles64Folder\<UploadsFolder>` after the service is deleted. Condition: `Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $SupportService=2`, so not at an upgrade or a repair, and not while another installed product holds the service component. Its result is ignored.
 - Registry `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default the product name>`: `EnrollUrl` and `EnrollKey`.
 - UpgradeCode: a fixed GUID per brand, never changed once a fleet is installed. The default brand uses `5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C`.
-- Component GUIDs (`ServiceComponentGuid` for the exe and service, `EnrollComponentGuid` for the registry values): fixed per brand like the UpgradeCode, and not shared between brands. The relay derives them from the UpgradeCode; the default brand keeps `490C5A74-DE48-44E8-850F-CEC81CAF9D68` and `F13927C3-3858-482E-A55F-27AE3B28E163`.
+- Component GUIDs (`ServiceComponentGuid` for the exe and service, `EnrollComponentGuid` for the registry values): fixed per brand like the UpgradeCode, and not shared between brands. The relay derives them from the UpgradeCode for every brand; the default brand's are `BDBB3E62-89CE-58B1-92EA-106EF96CFF93` (service) and `82FBFA08-9A6A-5C93-9CBF-03B5CECF374A` (enrollment). A fleet whose installed MSI used another pair pins that pair (relay settings `brand_service_component_guid`, `brand_enroll_component_guid`).
 
 ### §G Go module
 - `module github.com/abt-nz/it-support/daemon`, `go 1.27.5`.

@@ -67,13 +67,13 @@ def test_reply_to_the_old_conversation_id_after_the_user_changed_the_name_reache
         d2, pc2 = await rdaemon(env, hostname="PC-TWO")
         st = env.relay.requests.store
         a = await cmsg(d1, "first, under the first name")
-        cv_old = cvid(COMPANY, NAME)
+        cv_old = cvid(pc1, COMPANY, NAME)
         await until(lambda: len(ev(env.notes, "support_message")) == 1)
         assert ev(env.notes, "support_message")[0]["conversation_id"] == cv_old
         # the person fixes the name and the company in the same request
         b = await cmsg(d1, "second, under another name", full_name="Ольга Иванова", company="Другая компания")
         assert b["request_id"] == a["request_id"] and b["opened"] is False
-        cv_new = cvid("Другая компания", "Ольга Иванова")
+        cv_new = cvid(pc1, "Другая компания", "Ольга Иванова")
         await until(lambda: len(ev(env.notes, "support_message")) == 2)
         assert ev(env.notes, "support_message")[1]["conversation_id"] == cv_new
         # the bot answers the topic of the FIRST message: it is still that request, on that PC
@@ -87,7 +87,7 @@ def test_reply_to_the_old_conversation_id_after_the_user_changed_the_name_reache
         assert r.json()["request_id"] == a["request_id"] and len(d1.replies) == 2 and d2.replies == []
         assert [m["text"] for m in bot_rows(st, a["request_id"])] == ["answer in the old topic", "answer in the new topic"]
         # an id nobody ever sent with is still unknown
-        r = await breply(env, rbody(cvid("Никто", "Не знаю"), reply_id="nobody-1"))
+        r = await breply(env, rbody(cvid(pc1, "Никто", "Не знаю"), reply_id="nobody-1"))
         assert r.status_code == 404 and r.json()["error"] == "unknown_conversation"
         await d1.close()
         await d2.close()
@@ -102,7 +102,7 @@ def test_reply_to_the_old_conversation_id_never_reopens_an_older_request_on_anot
         d1, pc1 = await rdaemon(env, hostname="PC-ONE")
         d2, pc2 = await rdaemon(env, hostname="PC-TWO")
         st = env.relay.requests.store
-        cv_x = cvid(COMPANY, NAME)
+        cv_one, cv_x = cvid(pc1, COMPANY, NAME), cvid(pc2, COMPANY, NAME, sid=SID2)  # the same name on two PCs: two ids
         a = await cmsg(d1, "from pc one, long ago")
         await ok(env, "support_request_close", {"request_id": a["request_id"], "reason": "settled"})
         await closed_frame_seen(d1, a["request_id"])
@@ -113,13 +113,18 @@ def test_reply_to_the_old_conversation_id_never_reopens_an_older_request_on_anot
         # on PC two the person then types another name: the request's latest conversation id is not cv_x any more
         c = await cmsg(d2, "renamed", sid=SID2, full_name="Ольга Иванова")
         assert c["request_id"] == b["request_id"]
-        assert st.get(b["request_id"])["conversation_id"] == cvid(COMPANY, "Ольга Иванова")
+        assert st.get(b["request_id"])["conversation_id"] == cvid(pc2, COMPANY, "Ольга Иванова", sid=SID2)
         r = await breply(env, rbody(cv_x, "to the topic of cv_x", reply_id="wrong-pc-1"))
         assert r.status_code == 200, r.text
         assert r.json()["request_id"] == b["request_id"], "the reply went to a request the message of this conversation was not in"
         assert len(d2.replies) == 1 and d1.replies == []
         assert st.get(a["request_id"])["state"] == "closed" and bot_rows(st, a["request_id"]) == []
         assert journal_lines(env, "REQUEST_REOPEN") == []
+        # PC one's topic reaches only PC one's request, which is reopened for it
+        r = await breply(env, rbody(cv_one, "to pc one", reply_id="own-pc-1"))
+        assert r.status_code == 200, r.text
+        assert r.json()["request_id"] == a["request_id"] and r.json()["reopened"] is True
+        assert len(d1.replies) == 1 and len(d2.replies) == 1
         await d1.close()
         await d2.close()
     run(go())
@@ -160,7 +165,7 @@ def test_reply_after_a_reopen_records_the_msg_id_it_was_stored_under(benv):
             return await orig(obj)
         t.send_json = hook
         try:
-            r = await breply(env, rbody(cvid(COMPANY, NAME), "the answer", reply_id="race-reply-1"))
+            r = await breply(env, rbody(cvid(pc_id, COMPANY, NAME), "the answer", reply_id="race-reply-1"))
         finally:
             del t.send_json
         assert fired, "the reply path never sent a frame to the PC"
@@ -200,7 +205,7 @@ def test_reply_is_not_stored_on_a_request_that_was_closed_while_it_was_reopened(
             return await orig(obj)
         t.send_json = hook
         try:
-            r = await breply(env, rbody(cvid(COMPANY, NAME), "late answer", reply_id="race-close-1"))
+            r = await breply(env, rbody(cvid(pc_id, COMPANY, NAME), "late answer", reply_id="race-close-1"))
         finally:
             del t.send_json
         assert seen, "no request_state frame was sent"
@@ -341,7 +346,7 @@ def test_journal_failure_in_a_reply_that_would_reopen_leaves_the_request_closed(
         d, pc_id = await rdaemon(env)
         a = await cmsg(d, SECRET)
         rid = a["request_id"]
-        cv = cvid(COMPANY, NAME)
+        cv = cvid(pc_id, COMPANY, NAME)
         await until(lambda: len(ev(env.notes, "support_message")) == 1)
         await ok(env, "support_request_close", {"request_id": rid})
         await closed_frame_seen(d, rid)
@@ -380,7 +385,7 @@ def test_store_failure_in_a_reply_that_would_reopen_leaves_the_request_closed(be
         d, pc_id = await rdaemon(env)
         a = await cmsg(d, SECRET)
         rid = a["request_id"]
-        cv = cvid(COMPANY, NAME)
+        cv = cvid(pc_id, COMPANY, NAME)
         await until(lambda: len(ev(env.notes, "support_message")) == 1)
         await ok(env, "support_request_close", {"request_id": rid})
         await closed_frame_seen(d, rid)
@@ -421,7 +426,7 @@ def test_a_reopen_over_the_open_requests_per_pc_limit_is_409(env_factory):
         await closed_frame_seen(d, a["request_id"])
         b = await cmsg(d, "second person", sid=sid_n(2), full_name="Борис Иванов")  # the PC has one open request again: the limit
         assert b["ok"] is True and b["opened"] is True
-        cv_a = cvid(COMPANY, "Анна Смирнова")
+        cv_a = cvid(pc_id, COMPANY, "Анна Смирнова", sid=sid_n(1))
         r = await breply(env, rbody(cv_a, "hello again", reply_id="cap-1"))
         assert r.status_code == 409 and r.json()["error"] == "conversation_closed", r.text
         assert st.get(a["request_id"])["state"] == "closed" and bot_rows(st, a["request_id"]) == [] and d.replies == []
@@ -451,11 +456,11 @@ def test_reply_to_a_renamed_away_id_still_reaches_the_same_request_when_the_ring
 
     async def go():
         await add_resp(env)
-        d1, _ = await rdaemon(env, hostname="PC-ONE")
+        d1, pc1 = await rdaemon(env, hostname="PC-ONE")
         d2, _ = await rdaemon(env, hostname="PC-TWO")
         st = env.relay.requests.store
-        cv_x = cvid(COMPANY, NAME)
-        old = await cmsg(d2, "pc two, older, under X", sid=SID2)  # another PC, an older request with the same id X
+        cv_x = cvid(pc1, COMPANY, NAME)
+        old = await cmsg(d2, "pc two, older, under X", sid=SID2)  # another PC, an older request with the same name
         await ok(env, "support_request_close", {"request_id": old["request_id"]})
         await closed_frame_seen(d2, old["request_id"])
         await asyncio.sleep(0.05)
@@ -480,12 +485,12 @@ def test_echo_carries_the_topic_the_bot_replied_in_and_the_current_id_for_an_age
 
     async def go():
         await add_resp(env)
-        d, _ = await rdaemon(env)
-        cv_x = cvid(COMPANY, NAME)
+        d, pc_id = await rdaemon(env)
+        cv_x = cvid(pc_id, COMPANY, NAME)
         a = await cmsg(d, "under X")
         rid = a["request_id"]
         await cmsg(d, "under Y", full_name="Ольга Иванова")
-        cv_y = cvid(COMPANY, "Ольга Иванова")
+        cv_y = cvid(pc_id, COMPANY, "Ольга Иванова")
         assert env.relay.requests.store.get(rid)["conversation_id"] == cv_y
         r = await breply(env, rbody(cv_x, "bot, old topic", reply_id="echo-x"))
         assert r.status_code == 200, r.text

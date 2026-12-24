@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .conversation import conversation_id
+from .conversation import conversation_id, old_conversation_id
 from .private_files import prepare_sqlite_file, secure_sqlite_files
 
 _SCHEMA = """
@@ -76,10 +76,14 @@ CREATE TABLE IF NOT EXISTS support_responsibles (
   PRIMARY KEY (pool_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS support_request_convs (
-  request_id TEXT NOT NULL, conversation_id TEXT NOT NULL, last_at REAL NOT NULL,
+  request_id TEXT NOT NULL, conversation_id TEXT NOT NULL, last_at REAL NOT NULL, names_account INTEGER,
   PRIMARY KEY (request_id, conversation_id)
 );
 CREATE INDEX IF NOT EXISTS support_request_convs_conv ON support_request_convs(conversation_id);
+CREATE TABLE IF NOT EXISTS support_conversation_owners (
+  conversation_id TEXT NOT NULL, pc_id TEXT NOT NULL, user_sid TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, pc_id, user_sid)
+);
 CREATE TABLE IF NOT EXISTS principal_ends (
   user_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '', ended_at REAL NOT NULL,
   PRIMARY KEY (user_id, agent_id)
@@ -92,6 +96,23 @@ CREATE TABLE IF NOT EXISTS support_bot_replies (
 # Columns added after the first schema. They record the credential (static token / OAuth grant) that issued a quick link; rows from
 # before stay all NULL = no credential recorded = only the issuer's own enabled state is checked (such tickets are short-lived).
 _QUICK_MIGRATIONS = ("issuer_token_id", "issuer_grant_id", "issuer_source_token_id")
+
+# meta key of the one-time step to conversation ids that name the PC and the Windows account (`_migrate_conversations`). The table it fills,
+# `support_conversation_owners` (one row per earlier id and Windows account of a PC that had it), is never purged; later starts only add owners to ids
+# that are already in it.
+_CONVERSATIONS_KEY = "conversation_owners"
+_RECORD_OWNERS = (
+    "INSERT OR IGNORE INTO support_conversation_owners(conversation_id,pc_id,user_sid) "
+    "SELECT x.conversation_id, r.pc_id, r.user_sid FROM ("
+    "SELECT request_id, conversation_id FROM support_requests "
+    "UNION SELECT request_id, conversation_id FROM support_request_messages WHERE sender='user' "
+    "UNION SELECT request_id, conversation_id FROM support_request_convs) x "
+    "JOIN support_requests r ON r.request_id=x.request_id WHERE x.conversation_id IS NOT NULL")
+# user messages the bot has never been sent: `hold` or `queued` without a delivery id (one is made at the first attempt and then kept)
+_NEVER_ATTEMPTED = (
+    "SELECT m.request_id, m.id, m.at, m.company, m.full_name, r.pc_id, r.user_sid, r.company AS rcompany, r.full_name AS rname "
+    "FROM support_request_messages m JOIN support_requests r ON r.request_id=m.request_id "
+    "WHERE m.sender='user' AND m.bot_state IN ('hold','queued') AND m.bot_delivery_id IS NULL ORDER BY m.request_id, m.id")
 
 # Columns of the support-request tables added by the support-bot feature: (table, column, declaration). Added by `ALTER TABLE` to a
 # database made by an earlier version; the indexes over them (_BOT_INDEXES) are created after that step.
@@ -116,6 +137,8 @@ _SUPPORT_MIGRATIONS = (
     # whatever mode the row was written in). Such a message is always sent, also after its request closed, and parked ones come back with bot
     # mode; NULL = written in agents mode and never flushed (`hold`; only open requests are flushed). Old rows: see `_BACKFILL_BOT_ACCEPTED`.
     ("support_request_messages", "bot_accepted", "INTEGER"),
+    # 1: the id names the request's PC and Windows account. An earlier release leaves NULL, also when it runs again after a downgrade.
+    ("support_request_convs", "names_account", "INTEGER"),
 )
 # Run once, when `bot_accepted` is added to a database from before it: a user message that was in the bot queue is accepted in bot mode, whether
 # it was stored `queued` or flushed there (`bot_backlog`, set by the flush only): it has a delivery state past `hold`, or a delivery id, or the
@@ -250,14 +273,7 @@ class Store:
             self._db.execute("CREATE INDEX IF NOT EXISTS pcs_enrolled ON pcs(pool_id, key_version, created_at)")
             for ddl in _BOT_INDEXES:
                 self._db.execute(ddl)
-            for r in self._db.execute("SELECT request_id, company, full_name FROM support_requests WHERE conversation_id IS NULL").fetchall():
-                self._db.execute("UPDATE support_requests SET conversation_id=? WHERE request_id=?",
-                                 (conversation_id(r["company"] or "", r["full_name"]), r["request_id"]))
-            for r in self._db.execute("SELECT m.request_id, m.id, m.company, m.full_name, q.full_name AS rname, q.company AS rcompany FROM support_request_messages m "
-                                      "JOIN support_requests q ON q.request_id=m.request_id WHERE m.sender='user' AND m.conversation_id IS NULL").fetchall():
-                company = r["company"] if r["company"] is not None else (r["rcompany"] or "")
-                self._db.execute("UPDATE support_request_messages SET conversation_id=? WHERE request_id=? AND id=?",
-                                 (conversation_id(company, r["full_name"] or r["rname"]), r["request_id"], r["id"]))
+            self._migrate_conversations()
             if self._meta("install_key") is None:
                 self._set_meta("install_key", secrets.token_hex(32))
                 self._set_meta("key_version", "1")
@@ -324,6 +340,48 @@ class Store:
                                  "AND EXISTS (SELECT 1 FROM pools WHERE pools.pool_id=quick_tickets.pool_id)")
             for ddl in _POOL_INDEXES:
                 self._db.execute(ddl)
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def _migrate_conversations(self) -> None:
+        """Once, in ONE transaction guarded by meta `conversation_owners`: conversation ids of earlier releases named a company and a full name
+        only. Record who has each of them, THEN give the messages that were never sent to the bot, and their requests, the id that also names the PC
+        and the Windows account. A failure leaves the database as it was and raises; the next start tries again.
+        On every start: add owners to the recorded ids, for an earlier release that ran again after a downgrade and stored them for another user."""
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            if self._meta(_CONVERSATIONS_KEY) is None:
+                # 1. rows from before ids were stored: the id they went out with
+                for r in self._db.execute("SELECT request_id, company, full_name FROM support_requests WHERE conversation_id IS NULL").fetchall():
+                    self._db.execute("UPDATE support_requests SET conversation_id=? WHERE request_id=?",
+                                     (old_conversation_id(r["company"] or "", r["full_name"]), r["request_id"]))
+                for r in self._db.execute("SELECT m.request_id, m.id, m.company, m.full_name, q.full_name AS rname, q.company AS rcompany FROM support_request_messages m "
+                                          "JOIN support_requests q ON q.request_id=m.request_id WHERE m.sender='user' AND m.conversation_id IS NULL").fetchall():
+                    company = r["company"] if r["company"] is not None else (r["rcompany"] or "")
+                    self._db.execute("UPDATE support_request_messages SET conversation_id=? WHERE request_id=? AND id=?",
+                                     (old_conversation_id(company, r["full_name"] or r["rname"]), r["request_id"], r["id"]))
+                # 2. the owners of every id there is, before any id changes
+                self._db.execute(_RECORD_OWNERS)
+                # 3. never attempted: the new id, for the message and then for its request (the id of its latest typing)
+                requests: dict[str, sqlite3.Row] = {}
+                for r in self._db.execute(_NEVER_ATTEMPTED).fetchall():
+                    company = r["company"] if r["company"] is not None else (r["rcompany"] or "")
+                    conv = conversation_id(r["pc_id"], r["user_sid"], company, r["full_name"] or r["rname"])
+                    self._db.execute("UPDATE support_request_messages SET conversation_id=? WHERE request_id=? AND id=?", (conv, r["request_id"], r["id"]))
+                    self._db.execute("INSERT INTO support_request_convs(request_id,conversation_id,last_at,names_account) VALUES(?,?,?,1) "
+                                     "ON CONFLICT(request_id,conversation_id) DO UPDATE SET last_at=excluded.last_at", (r["request_id"], conv, r["at"]))
+                    requests[r["request_id"]] = r
+                for request_id, r in requests.items():
+                    conv = conversation_id(r["pc_id"], r["user_sid"], r["rcompany"] or "", r["rname"])
+                    self._db.execute("UPDATE support_requests SET conversation_id=? WHERE request_id=?", (conv, request_id))
+                    # not always the id of a message above: the latest typing may belong to an attempted one
+                    self._db.execute("INSERT OR IGNORE INTO support_request_convs(request_id,conversation_id,last_at,names_account) VALUES(?,?,?,1)",
+                                     (request_id, conv, r["at"]))
+                self._set_meta(_CONVERSATIONS_KEY, "1")
+            # never a new id: an unrecorded one stays refused
+            self._db.execute(_RECORD_OWNERS + " AND x.conversation_id IN (SELECT conversation_id FROM support_conversation_owners)")
             self._db.execute("COMMIT")
         except BaseException:
             self._db.execute("ROLLBACK")

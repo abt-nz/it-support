@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A support conversation belongs to one Windows account of one PC.** `conversation_id` now also covers the PC and the
+  Windows user, so a reply through `POST /bot/reply` goes to the user who wrote in that conversation. A bot opens new
+  topics after the upgrade, and a person who writes from two PCs has two. The first start records whose the earlier ids
+  were: a reply to one goes to that user, or gets the new `409 conversation_ambiguous` when several users had it.
+- **Text of support notices.** `text` of `support_message` names the Windows account and is now
+  `PC <pc>, Windows account <login>: message from <name> (<company>)`. Markup characters of names,
+  accounts and quoted messages are shown as `·` in `text`; the fields are unchanged.
 - **A session always ends completely.** A step of the end that fails (a journal line, a database row, the recorder) gets a
   warning in the relay log and the other steps still run; an interrupted request does not stop the end half-way. A
   quick-support PC whose revocation cannot be stored gets no new connection or session, and the relay retries it.

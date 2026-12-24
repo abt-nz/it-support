@@ -92,10 +92,9 @@ class RelayHttpProtocol(HttpToolsProtocol):
                     self._framing = 0
                 self._framing += len(piece) - self._body_seen
                 if self._framing > MAX_HEADERS:
-                    self._refuse(may_answer=not self.pipeline and (self.cycle is None or not self.cycle.response_started))
+                    self._refuse(may_answer=not self.pipeline and not self.cycle.response_started)
                     return
-            # an upgrade the relay does not take: what follows the complete request in this read is ignored, as uvicorn does
-            if self._upgrading and not self._reading_body:
+            if self._upgrading:  # an upgrade the relay does not take: what follows it in this read is ignored, as uvicorn does
                 self._upgrading = False
                 break
         self._watch()
@@ -116,12 +115,9 @@ class RelayHttpProtocol(HttpToolsProtocol):
 
     def _watch(self) -> None:
         """After a read: when no request is being served, something must be counting down."""
-        if self.cycle is not None and not self.cycle.response_complete:
+        if self._reading_body or (self.cycle is not None and not self.cycle.response_complete):
             return
-        if self._reading_body:  # of an answered request, or of a WebSocket upgrade, which has no cycle to serve it
-            if self._timer is None:  # after an early answer it runs already, and is not extended
-                self._arm(REST_DEADLINE_S)
-        elif self._begun or self._head_size:
+        if self._begun or self._head_size:
             if self._timer is None:  # later bytes do not extend it
                 self._arm(HEADERS_DEADLINE_S)
         elif self.timeout_keep_alive_task is None:  # the rest of an answered request came, and nothing after it

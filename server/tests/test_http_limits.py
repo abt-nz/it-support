@@ -1215,36 +1215,17 @@ H2C = "Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AA
                                                   (CHUNKED, b""), (CHUNKED, chunk(b"abc"))],
                          ids=["declared", "declared_begun", "chunked", "chunked_begun"])
 @pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
-def test_a_websocket_upgrade_with_an_unfinished_body_has_30_seconds(reused, extra, start_of_body):
+def test_a_websocket_upgrade_that_announces_a_body_is_closed_at_once(reused, extra, start_of_body):
     async def scenario(conn):
         if reused:
             conn.feed(request("/a"))
             await conn.answered()
         written = bytes(conn.wire.written)
         conn.feed(request("/tunnel", extra=WEBSOCKET + extra, body=start_of_body))
-        await conn.clock.advance(20)
-        conn.feed(b"1")  # no extension
-        await conn.cut_after(10)
-        assert conn.wire.written == written
+        assert conn.wire.aborts == 1 and conn.wire.written == written
+        await conn.clock.advance(60)  # no timer is left behind
+        assert conn.wire.aborts == 1
         assert conn.calls == (["/a"] if reused else [])
-
-    drive(scenario)
-
-
-@pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
-def test_trailer_fields_over_the_limit_behind_a_websocket_upgrade_end_the_connection(reused):
-    async def scenario(conn):
-        if reused:
-            conn.feed(request("/a"))
-            await conn.answered()
-        written = bytes(conn.wire.written)
-        conn.feed(request("/tunnel", extra=WEBSOCKET + CHUNKED, body=b"0\r\n"))
-        conn.feed(b"X-Trailer: " + b"a" * LIMIT)
-        if reused:  # the connection has had an answer: no other is written
-            assert conn.wire.aborts == 1 and conn.wire.written == written
-        else:
-            assert conn.wire.written.startswith(b"HTTP/1.1 431 ") and conn.wire.eof
-            await conn.cut_after(2)
 
     drive(scenario)
 
@@ -1252,11 +1233,11 @@ def test_trailer_fields_over_the_limit_behind_a_websocket_upgrade_end_the_connec
 @pytest.mark.parametrize("extra, body", [("Content-Length: 6\r\n", b"abcdef"),
                                          (CHUNKED, chunk(b"abc") + chunk(b"def") + b"0\r\n\r\n")],
                          ids=["declared", "chunked"])
-def test_an_upgrade_that_is_not_taken_keeps_the_body_of_the_same_read(extra, body):
+def test_an_upgrade_that_is_not_taken_is_served_without_its_body(extra, body):
     async def scenario(conn):
         conn.feed(request("/read", "POST", H2C + extra, body + request("/a")))
         await conn.answered()
-        assert bytes(conn.body) == b"abcdef"
-        assert conn.calls == ["/read"]  # what follows the request in that read is ignored
+        assert bytes(conn.body) == b""
+        assert conn.calls == ["/read"]  # what follows the headers in that read is ignored
 
     drive(scenario)

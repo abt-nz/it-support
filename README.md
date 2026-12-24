@@ -53,7 +53,8 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 - Click, type, press keys and scroll.
 - List, send and fetch files; read and set the clipboard.
 - Read and export the session journal, and list recordings.
-- Make an installer link or a one-off quick-help link, and remove a PC.
+- Make an installer link or a one-off quick-help link, and remove a PC, or many recently enrolled ones at once
+  after a confirmation.
 - Read, answer and close requests that PC users send from the tray, and manage the responsible operators.
 
 ## Quickstart
@@ -71,7 +72,8 @@ docker compose up -d --build
 ```
 
 Put a TLS reverse proxy in front: `deploy/Caddyfile.example` is a complete Caddy configuration (https://abt.nz/it-support/en/docs/deploy/ covers the
-paths that must be reachable, other proxies and backups). Check `https://support.example.com/healthz`.
+paths that must be reachable, other proxies and backups). Check the relay from the relay host itself, not through the proxy:
+`curl http://127.0.0.1:8130/healthz`.
 
 **2. Create an operator and a token.**
 
@@ -92,12 +94,7 @@ tools/publish.sh --key ~/support-release-key/release-signing.key --dist-dir depl
 
 Keep the private key off the relay and out of the repository. Details, key rotation and where the key lives: https://abt.nz/it-support/en/docs/releases/.
 
-**4. Install on a PC.** In a chat with the agent, ask for an installer link (`support_installer_link`), or download the MSI
-that the relay assembles from your release: `https://support.example.com/dist/installer?k=<download ticket>`. Run it on the PC;
-the PC enrolls itself and appears in `support_list_pcs`. For a one-off session without installing anything there is
-`support_quick_link`.
-
-**5. Connect your agent.**
+**4. Connect your agent.**
 
 Claude Code:
 
@@ -107,6 +104,11 @@ claude mcp add --transport http it-support https://support.example.com/mcp --hea
 
 claude.ai and Claude Desktop: add a custom connector with the URL `https://support.example.com/mcp` and sign in through the
 OAuth page the connector opens (you paste an operator token once and approve). https://abt.nz/it-support/en/docs/mcp-clients/ explains both.
+
+**5. Install on a PC.** In a chat with the agent, ask for an installer link (`support_installer_link`): it downloads the MSI
+that the relay assembles from your release (`https://support.example.com/dist/installer?k=<download ticket>`), and the
+download ticket comes only from that tool. Run the MSI on the PC; the PC enrolls itself and appears in `support_list_pcs`.
+For a one-off session without installing anything there is `support_quick_link`.
 
 Then ask: "List my PCs", "Open a session on RECEPTION-PC to check why Outlook will not start". The PC user gets the consent
 dialog; you get a viewer link to watch along.
@@ -118,8 +120,8 @@ The project page is <https://abt.nz/it-support/en/>. The user documentation live
 
 - [Getting started](https://abt.nz/it-support/en/docs/getting-started/): what the relay does and how to try it.
 - [Deploy](https://abt.nz/it-support/en/docs/deploy/): run the relay behind a TLS reverse proxy; public paths, restricting `/mcp`, backups, recordings disk.
-- [Install the agent](https://abt.nz/it-support/en/docs/install-agent/): put the Windows service on a PC.
 - [MCP clients](https://abt.nz/it-support/en/docs/mcp-clients/): connect Claude Code, claude.ai or Claude Desktop, also with OAuth.
+- [Install the agent](https://abt.nz/it-support/en/docs/install-agent/): put the Windows service on a PC.
 - [Security](https://abt.nz/it-support/en/docs/security/): consent, recording and what the agent cannot skip.
 - [Operators and tokens](https://abt.nz/it-support/en/docs/operators-and-tokens/): operators, tokens, revocation.
 - [Configuration](https://abt.nz/it-support/en/docs/configuration/): every setting: environment variable, default, meaning.
@@ -133,7 +135,13 @@ The project page is <https://abt.nz/it-support/en/>. The user documentation live
 
 ## Security model
 
-These are rules of the product, enforced by the relay and the daemon, not options the agent can skip.
+These are rules of the product, enforced by the relay and the daemon, not options the agent can skip. The one exception is the
+consent prompt: an operator may ask for the `no_prompt` mode, unless the relay (`require_consent`, off by default) or the PC
+(`RequireConsent`) forbids it. The agent is instructed to ask for it only when the operator says so; the relay does not check that.
+
+[`deploy/.env.example`](deploy/.env.example) switches `require_consent` on, so a relay whose `.env` is copied from it refuses
+`no_prompt`: no session at the Windows logon or lock screen, and the viewer link of an AI session gives no own place without a
+prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_CONSENT=false` in `.env`.
 
 - **Consent.** In the default `ask` mode the PC user sees a dialog and only an explicit "Allow" starts the session. No answer,
   "Deny", a crashed dialog or any unexpected answer refuses it (the relay also treats anything but an explicit grant as a denial).
@@ -141,20 +149,36 @@ These are rules of the product, enforced by the relay and the daemon, not option
   every session, whatever mode the relay sends (the `RequireConsent` policy).
 - **A visible indicator.** Every session, in every mode, shows an always-on-top indicator naming who is connected (an AI
   session says so), with an Abort button. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
-  command is served.
+  command is served. One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
+  screens; it stays on the user's desktop.
 - **Abort.** The PC user ends the session at any moment with one click; nothing leaves the PC afterwards. Logging off ends it too.
-- **Journal.** Every action is written to a per-PC journal *before* it is performed. If the line cannot be written, the action
-  is not performed and the session ends. Typed text is logged by length and a hash prefix, clipboard content by length only.
+  One exception: a session opened for the Windows logon or lock screen of the console (`no_prompt` only) is not ended by a
+  logoff; it goes on at the logon screen.
+- **Journal.** Every action the agent takes on a PC in a session is written to a per-PC journal *before* it is performed. If the
+  line cannot be written, the action is not performed and the session ends. A viewer's attach is journaled; what the person then
+  does with the mouse and keyboard is not, only the recording shows it. Management calls (issuing links and the like) go to the
+  relay's audit log. Typed text (`support_type`) is logged by length and a hash prefix, on the logon or lock screen by length
+  only. Key chords (`support_keys`) are logged as they are, so passwords go through `support_type`. Clipboard content is logged
+  by length only.
+- **Manual and AI places.** `kind` (`ai` when the agent drives, `manual` when the operator does) is a label that the caller
+  declares; the relay does not verify it. `support_session_open` uses `ai` unless `manual` is passed; `support_quick_link` uses
+  `manual`, because its viewer link goes to the human operator. A `manual` place gives the agent no tool that acts on or looks
+  at the PC: no commands, clicks, typing, keys, scrolling, screenshots, finding text or controls, acting on controls,
+  clipboard, files or stopping jobs. The agent needs an `ai` place for these.
 - **Recording.** Every session is recorded as video on the relay, with or without a viewer. No ffmpeg, low disk or a failing
   recorder refuses or ends the session.
 - **Signed updates.** The daemon installs a new build only if its manifest carries a valid ed25519 signature from a key
-  compiled into the running daemon, and never an older version. The relay signs nothing, so a compromised relay cannot push
-  code to your fleet. See https://abt.nz/it-support/en/docs/releases/.
+  compiled into the running daemon, and never an older version. The relay signs nothing. A compromised relay cannot replace the
+  agent program, because self-update is signed, but it can run commands as SYSTEM on a PC that does not require consent; to
+  require the PC user's Allow, set `RequireConsent` on the PC. See https://abt.nz/it-support/en/docs/releases/.
 - **Operator access.** Only operators you create can use `/mcp`: bearer tokens, or OAuth for claude.ai and Claude Desktop.
   Revoking a token or disabling an operator takes effect on the next call and ends their sessions. See https://abt.nz/it-support/en/docs/operators-and-tokens/.
 - **Removal works normally.** Uninstalling the MSI removes the service. The daemon uses no other persistence and no hiding.
 
-Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data.
+Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data. So do a
+host name, user name or login that does not have the shape of a name (in PC lists, session targets, support requests and
+refusal texts). The host name, user, logins and the enrolled PC name are reported by the PC also when shown plain: the
+relay does not vouch for them. Error texts and some result fields of session tools are not covered.
 
 ## Development
 

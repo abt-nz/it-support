@@ -13,7 +13,9 @@ import collections
 import datetime as dt
 import hashlib
 import hmac
+import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -28,13 +30,16 @@ from . import quick
 from . import targets
 from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
-from .journal import JournalError
+from .journal import MAX_DETAIL, JournalError, quote_value
 from .auth import Operator
+from .pcnames import shown_name
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available, reserve_mb)
 from .state import is_quick, pcid8, safe_name
+from .surrogates import replace_surrogates
 from .targets import Target, TargetError
-from .tunnel import Tunnel, TunnelClosed
+from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed, drop_revoked
+from ._vendor.untrusted import new_marker_id
 
 ERROR_TEXTS = {"denied": "the user on the PC denied access", "timeout": "the user on the PC did not answer in time",
                "no_user": "nobody is logged on to the PC", "busy": "the PC reports a session already running",
@@ -63,25 +68,24 @@ def daemon_error_text(code: str, detail: str, brand: Brand) -> str:
     return error_text(code, brand)
 
 
-def sessions_info(sessions: "list[Session]") -> str:
+def sessions_info(sessions: "list[Session]", mark: Callable[[Any], Any] | None = None) -> str:
     """` sessions=[...]` for a refusal text: the PC's running sessions (id, state, user, Windows session, operators)."""
     return " sessions=" + targets.sessions_json([
-        {"session_id": s.id, "state": s.state, "login": (s.target or {}).get("login"), "sid": (s.target or {}).get("sid"),
-         "win_session": (s.target or {}).get("win_session"), "operators": [p.operator.name for p in s.live_participants()]}
-        for s in sessions])
+        {**(s.target or {}), "session_id": s.id, "state": s.state, "operators": [p.operator.name for p in s.live_participants()]}
+        for s in sessions], mark)
 
 
 def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users: list[dict[str, Any]] | None, *,
                  session: "Session | None" = None, version: str = "", sessions: "list[Session] | None" = None, same_win: bool = False,
-                 consent_only: bool = False, pc_consent: bool = False) -> str:
-    """The agent-facing message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
-    so the agent can pick (the agent renders `code: message`)."""
-    ul = " users=" + targets.users_json(users)
+                 consent_only: bool = False, pc_consent: bool = False, mark: Callable[[Any], Any] | None = None) -> str:
+    """The message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
+    so the agent can pick (the agent renders `code: message`). `mark` is for the agents' text: it marks the logins (the caller marks `label`)."""
+    ul = " users=" + targets.users_json(users, mark)
     if sessions and code == "target_required":
         return (f"PC {pc_name} has {len(sessions)} support sessions running; pass user (DOMAIN\\name or SID) or request_id to join that user's "
-                f"session or to open one for another user." + sessions_info(sessions) + ul)
+                f"session or to open one for another user." + sessions_info(sessions, mark) + ul)
     if sessions and code == "target_ambiguous":
-        return f"{label} matches several running sessions on PC {pc_name}; pass win_session." + sessions_info(sessions) + ul
+        return f"{label} matches several running sessions on PC {pc_name}; pass win_session." + sessions_info(sessions, mark) + ul
     if code == "target_required":
         return (f"PC {pc_name} has several users logged on; pass user (DOMAIN\\name or SID) or request_id "
                 f"(win_session only to break a tie)." + ul)
@@ -107,6 +111,8 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     if code == "busy_other_user":
         t = session.target if session is not None else None
         who = (t or {}).get("login") or "nobody"
+        if mark is not None and (t or {}).get("login"):
+            who = mark(t.get("raw_login", t["login"]))
         win = (t or {}).get("win_session")
         ops = ", ".join(f"{p.operator.name} ({p.kind})" for p in session.live_participants()) if session is not None else ""
         head = f"PC {pc_name}: a session for {who} (Windows session {win if win is not None else 'unknown'}) is running, operators: {ops or 'none'}; "
@@ -121,6 +127,21 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     return code
 
 
+def refusal(code: str, reason: str | None, who: str, pc_name: str, users: list[dict[str, Any]] | None, *, note: str = "",
+            **kw: Any) -> "SessionError":
+    """The SessionError of a target refusal, with both texts: for people and for agents. `who` is the login or SID the refusal names, as
+    received; `note` the relay's own words after it."""
+    mid = new_marker_id()
+
+    def mark(login: Any) -> Any:
+        return shown_name(login, mid, targets.MAX_LOGIN)
+
+    def text(head: str, **extra: Any) -> str:
+        return refusal_text(code, reason, (head + note) or "the user", pc_name, users, **kw, **extra)
+
+    return SessionError(code, text(targets.clean_login(who)), text(mark(who) or "", mark=mark))
+
+
 def consent_required_text(pc_name: str) -> str:
     """The refusal of a session or place that would not ask the user of an installed PC (setting require_consent)."""
     return (f"this relay opens a session on PC {pc_name} only with the consent of the user at the PC: mode=no_prompt is switched off by the relay's "
@@ -132,8 +153,13 @@ def _target_from_res(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not targets.valid_win_session(raw.get("win_session")):
         return None
     login = raw.get("login")
-    return {"win_session": raw["win_session"], "sid": targets.norm_sid(raw.get("sid")),
-            "login": targets.clean_login(login) if isinstance(login, str) and len(login) <= targets.MAX_LOGIN else None}
+    if not isinstance(login, str) or len(login) > targets.MAX_LOGIN:
+        login = None
+    out = {"win_session": raw["win_session"], "sid": targets.norm_sid(raw.get("sid")),
+           "login": None if login is None else targets.clean_login(login)}
+    if out["login"] != login:
+        out["raw_login"] = login  # for agents: a name is judged as received (pcnames)
+    return out
 
 
 DAEMON_ERRORS = {"denied", "timeout", "no_user", "busy", "helper_failed", "helper_blocked", "user_not_active", "target_ambiguous", "busy_other_user",
@@ -141,10 +167,13 @@ DAEMON_ERRORS = {"denied", "timeout", "no_user", "busy", "helper_failed", "helpe
 TARGET_ERRORS = ("target_required", "user_not_active", "target_ambiguous", "someone_present")  # a session_start refusal that names the Windows user
 REASONS = ("not_logged_on", "disconnected")
 # Per-viewer backlog is bounded in BYTES (a tile's size varies by two orders of magnitude: a 64x64 delta vs a keyframe strip).
-# Past the soft limit delta tiles are dropped (never keyframe tiles); a viewer whose backlog passes the hard limit (a stalled
-# link piling up requested keyframes) is disconnected with 1013 and resumes.
+# Past the soft limit, which counts tiles only, delta tiles are dropped (never keyframe tiles). The hard limit is for tiles and control
+# messages together: a viewer whose backlog passes it (a stalled link piling up requested keyframes) is disconnected with 1013 and resumes.
 VIEWER_BACKLOG_BYTES = 8 * 1024 * 1024
 VIEWER_BACKLOG_HARD_BYTES = 64 * 1024 * 1024
+VIEWER_MESSAGE_OVERHEAD = 512  # a queued control message counts as its bytes plus this
+CURSOR_MAX = 1_000_000
+END_REASON_MAX = 64  # of an end reason that came from the PC
 _LOG = logging.getLogger("support")
 KEYFRAME_MIN_INTERVAL = 1.0
 KEYFRAME_WAIT_S = 3.0
@@ -209,10 +238,11 @@ class ViewerLink:
 class SessionError(Exception):
     """code: busy | pc_offline | denied | timeout | no_user | helper_failed | helper_blocked | journal_unavailable | recorder_unavailable ..."""
 
-    def __init__(self, code: str, message: str | None = None) -> None:
+    def __init__(self, code: str, message: str | None = None, agent_message: str | None = None) -> None:
         super().__init__(message or code)
         self.code = code
-        self.message = message or code
+        self.message = message or code  # for people (the viewer)
+        self.agent_message = agent_message or self.message  # for agents: what the PC supplied is marked (pcnames)
 
 
 def _plain_value(v: Any) -> str:
@@ -270,14 +300,46 @@ class Participant:
                 "joined_at": _iso(self.joined_at), "viewers": len(self.viewers), "idle_s": int(time.monotonic() - self.last_activity)}
 
 
+def _plain(v: Any, depth: int = 0) -> Any:
+    """``v`` in values JSON has a form for: NaN, infinity and anything nested deeper than 16 become null."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (dict, list, tuple)):
+        if depth >= 16:
+            return None
+        return {str(k): _plain(x, depth + 1) for k, x in v.items()} if isinstance(v, dict) else [_plain(x, depth + 1) for x in v]
+    return v
+
+
+def encode_message(obj: dict[str, Any]) -> bytes:
+    """A message to a viewer as UTF-8 JSON. Characters UTF-8 cannot carry become U+FFFD; NaN and infinity become null (a browser
+    refuses a message that holds them)."""
+    try:
+        text = json.dumps(obj, ensure_ascii=False, allow_nan=False)
+    except (ValueError, RecursionError):
+        text = json.dumps(_plain(obj), ensure_ascii=False, allow_nan=False)
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:  # only surrogates have no UTF-8 form
+        return replace_surrogates(text).encode("utf-8")
+
+
 class Viewer:
-    def __init__(self, session: "Session", ip: str, participant: Participant | None = None) -> None:
+    """The outgoing side of one viewer connection: a bounded queue and the latest cursor position, drained by one sender. Queueing
+    and closing never raise: a viewer that cannot be served is closed, and only that one."""
+
+    def __init__(self, session: "Session", ip: str, participant: Participant | None = None,
+                 on_close: Callable[[], None] | None = None) -> None:
         self.session, self.ip = session, ip
         self.participant = participant if participant is not None else getattr(session, "opener", None)
-        # items: ("j", obj) control message, ("b", raw) delta tile, ("k", raw) keyframe tile (never dropped)
+        self.on_close = on_close  # called once, by the close that decides
+        # items: ("j", bytes) encoded control message, ("b", raw) delta tile, ("k", raw) keyframe tile (never dropped)
         self.out: collections.deque = collections.deque()
         self.ntiles = 0
-        self.qbytes = 0  # bytes of queued tiles (the backlog bound)
+        self.qbytes = 0  # bytes of queued tiles (the soft backlog bound)
+        self.ctlbytes = 0  # of queued control messages, VIEWER_MESSAGE_OVERHEAD each included
+        self.cursor: bytes | None = None  # the latest cursor position not sent yet, outside the queue
+        self._cursor_turn = False
         self.wake = asyncio.Event()
         # A new viewer starts at a keyframe: until one arrives, delta tiles are skipped (the daemon is asked for one).
         self.need_key = True
@@ -297,10 +359,45 @@ class Viewer:
         self.key_requests = 0
 
     def send_json(self, obj: dict[str, Any]) -> None:
+        """Queue a control message. Never raises: a message that cannot be queued closes this viewer."""
         if self.closed:
             return
-        self.out.append(("j", obj))
+        try:
+            self.send_encoded(encode_message(obj))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    def send_encoded(self, data: bytes) -> None:
+        if not self.closed:
+            self._put("j", data)
+
+    def set_cursor(self, data: bytes) -> None:
+        """The latest cursor position; it replaces one that was not sent yet and is not part of the queue."""
+        if not self.closed:
+            self.cursor = data
+            self.wake.set()
+
+    def _put(self, kind: str, data: bytes) -> None:
+        cost = len(data) + (VIEWER_MESSAGE_OVERHEAD if kind == "j" else 0)
+        queued = self.qbytes + self.ctlbytes + cost
+        if queued > VIEWER_BACKLOG_HARD_BYTES:
+            _LOG.warning("viewer backlog over hard limit, disconnecting: session=%s queued_bytes=%d", getattr(self.session, "id", "?"), queued)
+            self.close(1013, {"t": "error", "reason": "viewer_too_slow"})
+            return
+        if kind == "j":
+            self.ctlbytes += cost
+        else:
+            self.ntiles += 1
+            self.qbytes += cost
+        self.out.append((kind, data))
         self.wake.set()
+
+    def _log_error(self, exc: Exception) -> None:
+        _LOG.warning("viewer closed after an error: session=%s error=%s", getattr(self.session, "id", "?"), type(exc).__name__)
+
+    def _fail(self, exc: Exception) -> None:
+        self._log_error(exc)
+        self.close(1011)
 
     def _request_key(self) -> None:
         now = time.monotonic()
@@ -312,8 +409,15 @@ class Viewer:
         self.session.request_keyframe()
 
     def offer_tile(self, raw: bytes, keyframe: bool) -> None:
+        """Queue a screen tile. Never raises, like ``send_json``."""
         if self.closed:
             return
+        try:
+            self._offer_tile(raw, keyframe)
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    def _offer_tile(self, raw: bytes, keyframe: bool) -> None:
         if self.need_key and not keyframe:
             # a daemon that never flags a keyframe must not leave the viewer blank forever
             if time.monotonic() - self.need_key_since < KEYFRAME_WAIT_S:
@@ -344,20 +448,21 @@ class Viewer:
         if keyframe:
             self.need_key = False
             self.key_pending = False
-        self.out.append(("k" if keyframe else "b", raw))
-        self.ntiles += 1
-        self.qbytes += len(raw)
-        if self.qbytes > VIEWER_BACKLOG_HARD_BYTES:
-            _LOG.warning("viewer backlog over hard limit, disconnecting: session=%s queued_bytes=%d", getattr(self.session, "id", "?"), self.qbytes)
-            self.send_json({"t": "error", "reason": "viewer_too_slow"})
-            self.close(1013)
-            return
-        self.wake.set()
+        self._put("k" if keyframe else "b", raw)
 
-    def take(self) -> tuple[str, Any]:
-        """Writer side: pop the next queued item and do the byte accounting and the attach->first-tile trace."""
+    def take(self) -> tuple[str, Any] | None:
+        """Writer side: pop the next item to send and do the byte accounting and the attach->first-tile trace; None when there is
+        nothing. A queued item goes before a new cursor position, and a long queue does not hold the cursor back."""
+        if self.cursor is not None and (self._cursor_turn or not self.out):
+            data, self.cursor, self._cursor_turn = self.cursor, None, False
+            return "j", data
+        if not self.out:
+            return None
         kind, data = self.out.popleft()
-        if kind != "j":
+        self._cursor_turn = True
+        if kind == "j":
+            self.ctlbytes = max(0, self.ctlbytes - len(data) - VIEWER_MESSAGE_OVERHEAD)  # the final message of a close was never counted
+        else:
             self.ntiles = max(0, self.ntiles - 1)
             self.qbytes = max(0, self.qbytes - len(data))
             self._traced(kind == "k", data)
@@ -389,10 +494,26 @@ class Viewer:
             "keyframe_requests": self.key_requests,
         }
 
-    def close(self, code: int = 1000) -> None:
-        self.closed = True
-        self.close_code = code
+    def close(self, code: int = 1000, final: dict[str, Any] | None = None) -> None:
+        """Close this viewer: the queue is dropped, ``final`` is the one message still sent. The first call decides; later ones do
+        nothing. Never raises."""
+        if self.closed:
+            return
+        self.closed, self.close_code = True, code
+        self.out.clear()
+        self.cursor = None
+        self.ntiles = self.qbytes = self.ctlbytes = 0
+        if final is not None:
+            try:
+                self.out.append(("j", encode_message(final)))
+            except Exception as exc:  # noqa: BLE001 — the close goes on without the message
+                self._log_error(exc)
         self.wake.set()
+        if self.on_close is not None:
+            try:
+                self.on_close()
+            except Exception as exc:  # noqa: BLE001
+                self._log_error(exc)
 
 
 class Session:
@@ -433,6 +554,7 @@ class Session:
         self.recording_thinned = False
         self.recorder_code: str | None = None  # the recorder's failure that ended the session
         self.tiles_refused = 0  # tiles that were not a JPEG
+        self.cursors_refused = 0  # cursor positions that were not two whole numbers within CURSOR_MAX
         # The monitor stays unset (index 0 as a placeholder) while no monitors list is known: the Windows service hello sends
         # `monitors: []` and the helper's list arrives later. `on_monitors_list` then picks the primary one, once.
         # This session's own monitor list: on RDS every Windows session has its own monitors (a copy of the hello list until the daemon's
@@ -448,6 +570,7 @@ class Session:
         self.grids: dict[int, dict[str, Any]] = {}
         self.desktop_dir: str | None = None
         self.uploads: dict[str, dict[str, Any]] = {}
+        self.picture_lock = asyncio.Lock()  # the pictures of stall reports are fetched one at a time (jobs.py)
         self._last_keyframe_req = 0.0
         self.ended = asyncio.Event()
 
@@ -525,11 +648,12 @@ class Session:
         live = self.live_participants()
         return min(live, key=lambda p: p.joined_at) if live else self.opener
 
-    def log(self, event: str, detail: str = "", who: Participant | None = None) -> None:
+    def log(self, event: str, detail: str = "", who: Participant | None = None, *, detail_limit: int = MAX_DETAIL) -> None:
         """Journal line (the acting participant's name; the lead participant's when none is given). A failing journal ends the
         session (fail closed) and raises JournalError to the caller."""
         try:
-            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, (who or self.lead()).operator.name, event, detail)
+            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, (who or self.lead()).operator.name, event, detail,
+                                          detail_limit=detail_limit)
         except JournalError:
             if self.state != "ended":
                 self.mgr.spawn(self.mgr.end(self, "relay", "journal_failed"))
@@ -631,8 +755,16 @@ class Session:
         self.mgr.spawn(self.push_screen_config(keyframe=True))
 
     def broadcast(self, obj: dict[str, Any]) -> None:
+        """Queue one control message for every viewer, encoded once. Never raises."""
+        if not self.viewers:
+            return
+        try:
+            data = encode_message(obj)
+        except Exception as exc:  # noqa: BLE001 — no viewer is at fault: the message is dropped, nobody is closed
+            _LOG.warning("a message to the viewers could not be encoded: session=%s error=%s", self.id, type(exc).__name__)
+            return
         for v in list(self.viewers):
-            v.send_json(obj)
+            v.send_encoded(data)
 
     def stats(self) -> dict[str, Any]:
         """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters."""
@@ -652,9 +784,12 @@ class Session:
             "screen": self.screen, "last_error": self.last_error, "recorder_code": self.recorder_code,
         }
 
-    def target_public(self) -> dict[str, Any] | None:
+    def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
         t = self.target
-        return {"win_session": t["win_session"], "sid": t["sid"], "login": t["login"]} if t else None
+        if not t:
+            return None
+        login = t["login"] if mark is None else mark(t.get("raw_login", t["login"]))
+        return {"win_session": t["win_session"], "sid": t["sid"], "login": login}
 
 
 class SessionManager:
@@ -753,15 +888,15 @@ class SessionManager:
             if tunnel is None:
                 raise SessionError("pc_offline", f"PC {pc['name']} is offline")
             if targets.FEATURE not in tunnel.features:
-                raise SessionError("daemon_outdated", refusal_text("daemon_outdated", None, "", pc["name"], None, version=tunnel.daemon_version))
+                raise refusal("daemon_outdated", None, "", pc["name"], None, version=tunnel.daemon_version)
         live = self.live_for_pc(pc["pc_id"])
-        label = target.label if target is not None else ""
+        who, note = (target.label, target.note) if target is not None else ("", "")
         multi = tunnel is not None and tunnel.multi_session
         try:
             idx = targets.place(target, [x.target for x in live], multi)
         except TargetError as exc:
-            raise SessionError(exc.code, refusal_text(exc.code, exc.reason, label or "the user", pc["name"], tunnel.win_users if tunnel else None,
-                                                      session=live[0] if live else None, sessions=live)) from None
+            raise refusal(exc.code, exc.reason, who, pc["name"], tunnel.win_users if tunnel else None, note=note,
+                          session=live[0] if live else None, sessions=live) from None
         if idx is not None:
             return await self._join(live[idx], op, pc, purpose, mode, kind)
         chosen: dict[str, Any] | None = None
@@ -777,16 +912,15 @@ class SessionManager:
                 chosen = targets.resolve(target, users, mode) if target is not None else targets.implicit(users)
             except TargetError as exc:
                 if not (nobody and exc.code == "user_not_active"):
-                    raise SessionError(exc.code, refusal_text(exc.code, exc.reason, label or "the user", pc["name"], users)) from None
+                    raise refusal(exc.code, exc.reason, who, pc["name"], users, note=note) from None
             if nobody:
                 # Nobody is at the PC (nobody signed in, only disconnected users, or the only user behind the lock screen): nobody can
                 # answer a consent prompt and a disconnected Windows session has no screen. Refused before anything is sent to the PC.
                 if mode != "no_prompt" or tunnel.consent_required:
-                    raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, label, pc["name"], users,
-                                                                        consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
+                    raise refusal("nobody_logged_in", None, who, pc["name"], users, note=note,
+                                  consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
                 if not tunnel.logon_screen:
-                    raise SessionError("daemon_outdated", refusal_text("daemon_outdated", "logon_screen", label, pc["name"], users,
-                                                                       version=tunnel.daemon_version))
+                    raise refusal("daemon_outdated", "logon_screen", who, pc["name"], users, note=note, version=tunnel.daemon_version)
                 # The daemon shows the console's logon or lock screen and follows the user who signs in. An ACTIVE but locked user (e.g. RDP
                 # session 3 locked on an RDS server) stays the target: logon:true together with that target. A disconnected or missing user
                 # has no screen of its own: the target is dropped and the console logon screen is shown.
@@ -796,8 +930,8 @@ class SessionManager:
         if chosen is not None:
             clash = next((x for x in live if x.target is not None and x.target.get("win_session") == chosen["win_session"]), None)
             if clash is not None:  # the helper of that Windows session is already serving a session: nothing is sent to the PC
-                raise SessionError("busy_other_user", refusal_text("busy_other_user", None, label, pc["name"], tunnel.win_users, session=clash, same_win=True))
-        s = await self._open_new(op, pc, purpose, mode, kind, chosen, label, logon=logon)
+                raise refusal("busy_other_user", None, who, pc["name"], tunnel.win_users, note=note, session=clash, same_win=True)
+        s = await self._open_new(op, pc, purpose, mode, kind, chosen, who, note, logon=logon)
         return s, s.opener, False
 
     def _forced_mode(self, op: Operator, pc: dict[str, Any], mode: str) -> str:
@@ -840,8 +974,8 @@ class SessionManager:
             raise self._busy(s, pc, f"all {MAX_OPERATORS} places are taken")
         if mode == "ask" and s.screen != "desktop":
             # The session shows the logon or lock screen: nobody there could answer the consent prompt.
-            raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
-                                                                consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
+            raise refusal("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
+                          consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
         if mode == "ask" and s.target and targets.FEATURE in tunnel.features:
             # The pinned user's Windows session is disconnected (the relay's current list): nobody there could answer the consent
             # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session).
@@ -850,7 +984,7 @@ class SessionManager:
             pinned = next((u for u in users if u["win_session"] == t["win_session"]
                            and (t["sid"] is None or u["sid"].casefold() == t["sid"].casefold())), None)
             if pinned is not None and pinned["state"] == "disconnected":
-                raise SessionError("user_not_active", refusal_text("user_not_active", "disconnected", t["login"] or "the user", pc["name"], users))
+                raise refusal("user_not_active", "disconnected", t.get("raw_login", t["login"]) or "", pc["name"], users)
         st = self.settings
         p = Participant(op, kind, mode, purpose)
         s.participants[p.pid] = p  # reserve the place before any await: concurrent joins never exceed MAX_OPERATORS
@@ -858,7 +992,7 @@ class SessionManager:
         try:
             try:
                 self.relay.journal.check_writable(s.pc_name, s.pc_id)
-                s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={purpose}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
+                s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={quote_value(purpose)}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: join refused (fail closed)") from None
             self.relay.store.participant_insert(s.id, {"pid": p.pid, "operator_id": op.user_id, "operator_name": op.name, "kind": kind,
@@ -879,16 +1013,17 @@ class SessionManager:
             if s.state == "ended" or p.state == "left":
                 raise SessionError("pc_offline", f"the session on PC {pc['name']} ended while you were joining")
             if not res.get("ok"):
-                need_leave = False  # the daemon refused: it never added this operator
+                # a refusal: the daemon never added this operator. An answer the relay could not read is not one: tell it to leave.
+                need_leave = res.get("error") == BAD_ANSWER
                 err = str(res.get("error") or "helper_failed")
                 err = err if err in DAEMON_ERRORS else "helper_failed"
                 detail = _clean_detail(res.get("detail"))
                 try:
-                    s.log("CONSENT", f"result={err} pid={p.pid}" + (f" detail={detail}" if detail else ""), who=p)
+                    s.log("CONSENT", f"result={err} pid={p.pid}" + (f" detail={quote_value(detail)}" if detail else ""), who=p)
                 except JournalError:
                     pass
                 if err == "busy_other_user":
-                    raise SessionError(err, refusal_text(err, None, "", pc["name"], tunnel.win_users, session=s))
+                    raise refusal(err, None, "", pc["name"], tunnel.win_users, session=s)
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             consent = res.get("consent")
             ok_values = ("granted",) if mode == "ask" else ("granted", "not_required")
@@ -936,8 +1071,7 @@ class SessionManager:
                 pass
         p.downloads.clear()
         for v in list(p.viewers):
-            v.send_json({"t": "state", "state": "ended", "reason": reason})
-            v.close(1000)
+            v.close(1000, {"t": "state", "state": "ended", "reason": reason})
             s.viewers.discard(v)
         p.viewers.clear()
 
@@ -970,7 +1104,7 @@ class SessionManager:
             await s.push_screen_config()
 
     async def _open_new(self, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str,
-                        chosen: dict[str, Any] | None = None, label: str = "", logon: bool = False) -> Session:
+                        chosen: dict[str, Any] | None = None, who: str = "", note: str = "", logon: bool = False) -> Session:
         st = self.settings
         tunnel = self.relay.registry.get(pc["pc_id"])
         if tunnel is None:
@@ -978,7 +1112,7 @@ class SessionManager:
         if "screen" not in tunnel.features:
             raise SessionError("no_screen_feature", "the program on the PC cannot stream the screen; update it")
         s = Session(self, pc, tunnel, op, mode, kind, purpose,
-                    {"win_session": chosen["win_session"], "sid": chosen["sid"], "login": chosen["login"]} if chosen else None)
+                    {k: chosen[k] for k in ("win_session", "sid", "login", "raw_login") if k in chosen} if chosen else None)
         # Reserve before any await: the PC's session set (one per Windows user), the id, the tunnel binding and the stream number.
         self.by_pc.setdefault(pc["pc_id"], {})[s.id] = s
         self.by_id[s.id] = s
@@ -992,7 +1126,7 @@ class SessionManager:
                 raise SessionError("journal_unavailable", f"{exc}: session refused (fail closed)") from None
             self._preflight_recorder()
             try:
-                s.log("SESSION_OPEN", f"mode={mode} kind={kind} purpose={purpose}" + self._target_detail(s.target)
+                s.log("SESSION_OPEN", f"mode={mode} kind={kind} purpose={quote_value(purpose)}" + self._target_detail(s.target)
                       + (" logon_screen=1" if logon else ""))
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: session refused (fail closed)") from None
@@ -1025,12 +1159,13 @@ class SessionManager:
                 reason = res.get("reason") if res.get("reason") in REASONS else None
                 try:
                     s.log("CONSENT", f"result={err}" + (f" reason={reason}" if err in TARGET_ERRORS and reason else "")
-                          + (f" detail={detail}" if detail else ""))
+                          + (f" detail={quote_value(detail)}" if detail else ""))
                 except JournalError:
                     pass
-                await self._abort_open(s, err, notify_daemon=False)
+                # an answer the relay could not read is not a refusal: the PC may have started the session
+                await self._abort_open(s, err, notify_daemon=res.get("error") == BAD_ANSWER)
                 if err in TARGET_ERRORS:
-                    raise SessionError(err, refusal_text(err, reason, label or "the user", s.pc_name, tunnel.win_users))
+                    raise refusal(err, reason, who, s.pc_name, tunnel.win_users, note=note)
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             placed = _target_from_res(res.get("target"))  # where the helper really runs (the daemon re-picks live by SID)
             if placed is not None:
@@ -1190,6 +1325,8 @@ class SessionManager:
                 self.relay.log.warning("recorder: signal_stop failed for %s: %r", s.id, exc)
         if s.tiles_refused:
             self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
+        if s.cursors_refused:
+            self.relay.log.warning("session %s: %d cursor positions that were not valid were dropped", s.id, s.cursors_refused)
         try:
             try:
                 self.relay.jobs.kill_session(s, reason)  # background jobs end with the session: JOB_END lines, push
@@ -1197,7 +1334,7 @@ class SessionManager:
                 self.relay.log.warning("jobs: kill_session failed for %s: %r", s.id, exc)
             try:
                 code = f" code={s.recorder_code}" if s.recorder_code and s.recorder_code != reason else ""  # our constants, never PC text
-                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={reason}{code}")
+                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={quote_value(reason)}{code}")
             except JournalError:
                 pass
             try:
@@ -1215,8 +1352,7 @@ class SessionManager:
                 if not mine:
                     del self.by_pc[s.pc_id]
             for v in list(s.viewers):
-                v.send_json({"t": "state", "state": "ended", "reason": reason})
-                v.close(1000)
+                v.close(1000, {"t": "state", "state": "ended", "reason": reason})
             s.viewers.clear()
             for p in list(s.participants.values()):
                 p.viewers.clear()
@@ -1289,7 +1425,7 @@ class SessionManager:
     async def on_daemon_session_ended(self, t: Tunnel, m: dict[str, Any]) -> None:
         s = self._tunnel_session(t, m.get("session_id"))
         if s is not None:
-            by = str(m.get("by") or "client_abort")
+            by = _clean_detail(m.get("by"))[:END_REASON_MAX] or "client_abort"  # it goes to the journal, the DB and the viewers
             if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
                 by = "consent_required"  # the PC's consent requirement ended the session, not its user
             await self.end(s, "daemon", by, notify_daemon=False)
@@ -1303,7 +1439,7 @@ class SessionManager:
             return
         detail = _clean_detail(m.get("detail"))
         try:
-            s.log("SAS_FAILED", f"detail={detail}" if detail else "")
+            s.log("SAS_FAILED", f"detail={quote_value(detail)}" if detail else "")
         except JournalError:
             return  # s.log already ended the session (fail closed)
         s.last_error = {"error": "sas_failed", "detail": detail, "at": _iso(time.time())}
@@ -1343,14 +1479,23 @@ class SessionManager:
 
     async def on_cursor(self, t: Tunnel, m: dict[str, Any]) -> None:
         s = self._tunnel_session(t, m.get("session_id"))
-        if s is not None and s.state == "active" and s.viewers:
-            s.broadcast({"t": "cursor", "x": m.get("x"), "y": m.get("y")})
+        if s is None or s.state != "active" or not s.viewers:
+            return
+        x, y = m.get("x"), m.get("y")
+        if not all(type(v) is int and abs(v) <= CURSOR_MAX for v in (x, y)):  # type(): a bool is not a position
+            s.cursors_refused += 1
+            if s.cursors_refused == 1:
+                self.relay.log.warning("session %s: a cursor position that is not valid was dropped (counted from now on)", s.id)
+            return
+        data = encode_message({"t": "cursor", "x": x, "y": y})
+        for v in list(s.viewers):
+            v.set_cursor(data)
 
     def on_monitors(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `monitors {session_id?, list}` (PROTOCOL.md section A). With a session_id only that session's list changes (a session of
         another Windows user never sees it); an unknown session_id is dropped. Without one (a daemon that predates it) the tunnel's list
         and the list of every session of the tunnel change. A legacy tunnel's single session also updates the tunnel's list."""
-        lst = [x for x in m["list"] if isinstance(x, dict)]
+        lst = targets.clean_monitors(m["list"])
         sid = m.get("session_id")
         if sid is None:
             t.monitors = lst
@@ -1748,9 +1893,20 @@ class SessionManager:
             if n % 5 == 0:
                 try:
                     quick.sweep(self.relay, wall)
-                    await quick.sweep_revoked(self.relay)
                 except Exception as exc:  # noqa: BLE001
                     self.relay.log.warning("quick sweep error: %r", exc)
+                try:
+                    drop_revoked(self.relay)
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("revoked PC sweep error: %r", exc)
+                try:
+                    self.relay.capacity.check()
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("capacity check error: %r", exc)
+            try:
+                self.relay.jobs.check_deadlines()
+            except Exception as exc:  # noqa: BLE001 — the watchdog must survive
+                self.relay.log.warning("job deadline check error: %r", exc)
             try:
                 self.relay.mcp_push.expire()
                 self.relay.jobs.prune()

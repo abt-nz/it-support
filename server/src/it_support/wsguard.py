@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 import threading
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from uvicorn import __version__ as uvicorn_version
 from uvicorn.config import Config
@@ -46,7 +46,8 @@ class LimitCheckError(RuntimeError):
 
 
 class WsGuard:
-    """The limits of one WebSocket connection until it is logged in."""
+    """The limits of one WebSocket connection until it is logged in. It also ends a close that hangs (``abort_in``), logged in or
+    not."""
 
     label: str | None = None  # "tunnel ip=..." / "viewer ip=...", for log lines; None = nothing is logged
 
@@ -58,6 +59,7 @@ class WsGuard:
         self._slot: Slot | None = None
         self._timer: asyncio.TimerHandle | None = None
         self._due = 0.0
+        self._close_timer: asyncio.TimerHandle | None = None  # of abort_in: apart from the deadline before login
         self.bytes_in = 0  # counted until login only
         self.frames_in = 0
 
@@ -103,14 +105,39 @@ class WsGuard:
             return
         self._dropped = True
         self._disarm()
+        self._disarm_close()
         self._release()
         if self.label is not None and why != "close":  # a refused login has its own line already
             _LOG.info("websocket dropped before login: %s %s", why, self.label)
         self._proto.transport.abort()  # also when a close is under way: unlike close(), it does not wait for the write buffer
 
+    def abort_in(self, delay: float) -> None:
+        """The connection is being closed: abort it in ``delay`` seconds unless it is gone by then. The first call counts. A close
+        waits for the peer to take what was written before it, so ``alive`` is already False while it hangs."""
+        if self._dropped or self._lost or self._close_timer is not None:
+            return
+        self._close_timer = self._proto.loop.call_later(delay, self._close_overdue)
+
+    def _close_overdue(self) -> None:
+        self._close_timer = None
+        if self._dropped or self._lost:
+            return
+        self._dropped = True
+        self._disarm()
+        self._release()
+        if self.label is not None:
+            _LOG.info("websocket aborted, its close did not finish in time: %s", self.label)
+        self._proto.transport.abort()
+
+    def _disarm_close(self) -> None:
+        if self._close_timer is not None:
+            self._close_timer.cancel()
+            self._close_timer = None
+
     def _lose(self) -> None:
         self._lost = True
         self._disarm()
+        self._disarm_close()
         self._release()
 
     def _release(self) -> None:
@@ -234,9 +261,10 @@ async def require(ws: Any) -> bool:
     return False
 
 
-async def recv_json(ws: Any, timeout: float, limit: int | None = None) -> dict[str, Any] | None:
+async def recv_json(ws: Any, timeout: float, limit: int | None = None,
+                    parse: Callable[[str], Any] = json.loads) -> dict[str, Any] | None:
     """The next message as a JSON object; None for a timeout, a disconnect, a binary message, a text longer than ``limit``
-    or anything that is not a JSON object."""
+    or anything that is not a JSON object. ``parse`` reads the text and raises ValueError for what it refuses."""
     try:
         message = await asyncio.wait_for(ws.receive(), timeout)
     except (asyncio.TimeoutError, RuntimeError):
@@ -245,7 +273,7 @@ async def recv_json(ws: Any, timeout: float, limit: int | None = None) -> dict[s
     if text is None or (limit is not None and len(text) > limit):
         return None
     try:
-        obj = json.loads(text)
+        obj = parse(text)
     except (ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) else None

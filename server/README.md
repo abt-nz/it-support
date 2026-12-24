@@ -12,14 +12,14 @@ The relay: Python FastAPI/uvicorn, one container (`server/Dockerfile`), port 813
 | Health | `GET /healthz` (for the container health check; keep it off the public proxy) |
 
 Modules (package `it_support`, `src/it_support/`): `app.py` (app, MCP envelope), `tunnel.py`, `sessions.py` (state machine, fan-out, watchdog), `viewer_ws.py`,
-`wsguard.py` (WebSocket size limits until login), `loginslots.py` (caps on connections logging in), `bodies.py` (request bodies under a size limit),
+`wsguard.py` (WebSocket size limits until login), `loginslots.py` (caps on connections logging in and on unverified bodies being read), `bodies.py` (request bodies under a size and a time limit),
 `ops.py` (exec/files/clipboard/screenshot on a live session), `mcp_tools.py`, `mcp_push.py` (MCP sessions, the SSE stream of `GET /mcp`, resource providers, subscriptions), `requests.py` (support requests of PC users: store, limits, daemon frames, `it-support://requests`), `conversation.py` (the conversation id: one person = company + full name), `support_bot.py` (the operator bot: the ordered webhook queue of `support_message` / `support_reply` and `POST /bot/reply`), `journal.py`, `recorder.py` (ffmpeg),
 `state.py` (sqlite), `quick.py` (quick support: gate, trailer, auto-open, end hook), `dist.py`, `msi.py` (wixl), `auth/` (`store.py` sqlite: operators, bearer tokens, OAuth clients/codes/tokens; `bearer.py` /mcp check; `oauth.py` built-in OAuth 2.1 server), `notify.py` (event notices through the generic webhook, https://abt.nz/it-support/en/docs/notifications/), `storage.py`, `grid.py`, `keys.py`,
 `frames.py`, `pop.py`, `config.py`, `cli.py` (`it-support serve`, `it-support operators ...`, `it-support keys ...`), `_vendor/` (vendored helpers: no-follow file access, user-scoped paths, untrusted-text wrapping), `viewer/` (static web viewer, package data).
 
 ## What the platform enforces (skills only steer)
 
-- Forced journal `storage/support/journal/<PCNAME>_<pcid8>.log`: the line is written before the action; no line, no action.
+- Forced journal `storage/support/journal/<PCNAME>_<pcid8>.log`: for every action the agent takes on a PC in a session the line is written before the action; no line, no action (one exception, removing a PC: `PROTOCOL.md`). A viewer's attach is journaled; the person's mouse and keyboard input is not, only the recording shows it. Management calls (issuing links and the like) go to the relay's audit log. `support_type` is journaled by length and a hash prefix (length only on the logon or lock screen), `support_keys` chords as they are.
 - Forced recording `storage/support/recordings/<PCNAME>_<pcid8>/<date>/<session_id>.mkv` (MJPEG in Matroska, composited
   canvas, 2 fps without a viewer). No ffmpeg, low disk, a failing journal or a dying recorder refuses or ends the session; screen size, memory and recording size have limits.
 - One session per PC, up to 3 operators (participants) at once with a daemon that has `multi_operator`; idle 30 min (per participant) and 8 h caps; consent in `ask` mode is decided on the PC (asked again for every joiner).

@@ -48,7 +48,7 @@ def test_ask_session_full_cycle(env):
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
-        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "fix printer"})
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "fix printer", "kind": "manual"})
         assert not r["isError"], r["text"]
         data = r["data"]
         assert data["state"] == "active" and data["consent"] == "granted"
@@ -78,9 +78,9 @@ def test_ask_session_full_cycle(env):
         assert events(env) == ["SESSION_OPEN", "CONSENT", "SESSION_END"]
         first = journal_lines(env)[0]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", first[0]) and first[1] == data["session_id"]
-        assert first[2] == "Алиса Админова" and "purpose=fix printer" in first[4] and "mode=ask" in first[4]
+        assert first[2] == "Алиса Админова" and 'purpose="fix printer"' in first[4] and "mode=ask" in first[4]
         # the PC can be used again right away
-        r2 = await env.tool("support_session_open", {"pc": "WIN-TEST", "purpose": "again please"})
+        r2 = await env.tool("support_session_open", {"pc": "WIN-TEST", "purpose": "again please", "kind": "manual"})
         assert not r2["isError"]
         await d.close()
     run(go())
@@ -320,10 +320,10 @@ def test_journal_failure_mid_session_ends_it(env, monkeypatch):
         from it_support.journal import JournalError
         real = env.relay.journal.append
 
-        def flaky(pc_name, pc, sess, op, event, detail=""):
+        def flaky(pc_name, pc, sess, op, event, detail="", **kw):
             if event.startswith("AI_"):
                 raise JournalError("journal not writable (OSError)")
-            return real(pc_name, pc, sess, op, event, detail)
+            return real(pc_name, pc, sess, op, event, detail, **kw)
         monkeypatch.setattr(env.relay.journal, "append", flaky)
         r = await env.tool("support_exec", {"session_id": sid, "command": "whoami"})
         assert r["isError"] and "journal_failed" in r["text"]
@@ -531,8 +531,9 @@ def test_helper_blocked_is_reported_with_the_exe_name(env):
         assert "result=helper_blocked" in env.journal()
         # the daemon's detail is journaled (sanitised, capped), never shown to the agent
         line = next(l for l in env.journal().splitlines() if "| CONSENT |" in l)
-        assert "detail=svchost: start helper: helper_blocked: Access is denied. forged | line" in line
-        assert len(line.split("detail=", 1)[1]) <= 300 and "\x07" not in line
+        assert 'detail="svchost: start helper: helper_blocked: Access is denied. forged | line' in line
+        value = line.split("detail=", 1)[1]
+        assert value.startswith('"') and value.endswith('"') and len(value) <= 300 + 2 and "\x07" not in line  # 300 and the two quotes
         assert "Access is denied" not in r["text"]
         assert env.relay.sessions.for_pc(pc_id) is None
         await d.close()
@@ -770,10 +771,10 @@ def test_thinning_that_cannot_be_journaled_ends_the_session(env_factory, monkeyp
         from it_support.journal import JournalError
         real = env.relay.journal.append
 
-        def flaky(pc_name, pc, sess, op, event, detail=""):
+        def flaky(pc_name, pc, sess, op, event, detail="", **kw):
             if event == "RECORDING_THINNED":
                 raise JournalError("journal not writable (OSError)")
-            return real(pc_name, pc, sess, op, event, detail)
+            return real(pc_name, pc, sess, op, event, detail, **kw)
         monkeypatch.setattr(env.relay.journal, "append", flaky)
         rec.frame_bytes = 1_000_000
         rec.bytes_written = LIMIT * 3 // 4

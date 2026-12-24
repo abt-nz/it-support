@@ -323,7 +323,7 @@ def test_company_is_trimmed_stored_per_message_and_journaled(env):
         assert st.get(rid)["company"] == COMPANY and st.get(rid)["conversation_id"] == cvid(COMPANY, NAME)
         assert st.messages(rid)[0]["company"] == COMPANY
         line = journal_lines(env, "REQUEST_OPEN")[0].split(" | ", 4)[4]
-        assert line == f"request_id={rid} sid={SID} login={LOGIN} full_name={NAME} company={COMPANY}"
+        assert line == f'request_id={rid} sid={SID} login={LOGIN} full_name="{NAME}" company="{COMPANY}"'
         # the person types the company differently in the next message: the request follows the latest values
         b = await cmsg(d, "second", company="Другая компания")
         assert b["ok"] is True and b["request_id"] == rid

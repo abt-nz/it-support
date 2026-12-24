@@ -15,7 +15,13 @@ records every job_* request, ``jobs`` holds the table (at most ``MAX_JOBS`` runn
 Stalls (feature ``job_stall``, NOT in the default features: pass ``features=DEFAULT_FEATURES + ["job_stall"]``): ``await stall_job(job_id, ...)``
 makes the running job stall: it stores a report and PNG pictures under the next ``stall_seq`` and emits the ``job_event stalled``;
 ``resume_job`` emits ``resumed``. ``job_report`` and ``job_shot`` are served from what is stored (a replaced stall is ``not_found``);
-``job_report_fail`` / ``job_shot_fail`` make them answer an error.
+``job_report_fail`` / ``job_shot_fail`` make them answer an error. ``job_report_gate`` / ``job_shot_gate`` (an asyncio.Event) hold the answer back
+until it is set (``job_shot_gate_index``: only for that picture); ``stall_job(..., seq=N)`` picks the stall number; ``png_head`` builds a picture that
+is a PNG header only.
+
+Output: ``stdout`` / ``stderr`` of the script are str or bytes. ``job_output`` pages them like the real agent: the first and the last ``HEAD_TAIL``
+bytes, pages cut at rune boundaries, one U+FFFD per byte that is not UTF-8 (``to_text``). ``job_output_hook(request, fields)`` returns the answer
+fields to send instead (None: no answer; may be async). ``mute_kill``: ``job_kill`` is only recorded.
 
 Support requests (feature ``support_requests``, NOT in the default features: pass ``features=DEFAULT_FEATURES + ["support_requests"]``): the fake plays
 the service side of the tray chat. ``await request_msg(sid, text, ...)`` sends a ``request_msg`` and returns the ``request_ack``; ``await request_sync(sid)``
@@ -43,8 +49,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import io
 import json
+import struct
 import uuid
 from typing import Any
 
@@ -75,6 +83,55 @@ def png(w: int, h: int) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (w, h), (30, 90, 160)).save(buf, "PNG")
     return buf.getvalue()
+
+
+def png_head(w: int, h: int, pad: int = 0) -> bytes:
+    """A PNG signature and IHDR with these sizes, then ``pad`` bytes: 33 + pad bytes, no picture data."""
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", w, h) + b"\x08\x02\x00\x00\x00" + bytes(4 + pad)
+
+
+HEAD_TAIL = 1 << 20  # the agent keeps this much of the start and of the end of each output stream
+_UNDECODABLE = {c: 0xFFFD for c in range(0xDC80, 0xDD00)}
+
+
+def to_text(raw: bytes) -> str:
+    """Raw output as the agent sends it: one U+FFFD for every byte that is not part of valid UTF-8 (Python's "replace" merges some)."""
+    return raw.decode("utf-8", "surrogateescape").translate(_UNDECODABLE)
+
+
+def _cut_rune(b: bytes) -> int:
+    """Length of ``b`` without an incomplete rune at its end."""
+    for i in range(len(b) - 1, max(-1, len(b) - 4), -1):
+        lead = b[i]
+        if lead & 0xC0 == 0x80:
+            continue
+        need = 2 if 0xC2 <= lead <= 0xDF else 3 if 0xE0 <= lead <= 0xEF else 4 if 0xF0 <= lead <= 0xF4 else 1
+        rest = b[i + 1:]
+        return i if len(rest) + 1 < need and all(c & 0xC0 == 0x80 for c in rest) else len(b)
+    return len(b)
+
+
+def output_page(raw: bytes, offset: int, max_bytes: int) -> dict:
+    """One job_output page of a stream, as the agent reads its head and tail buffers."""
+    total, off, gap = len(raw), max(0, offset), False
+    if off >= total:
+        return {"data": "", "offset": total, "next_offset": total, "total": total, "gap": False}
+    head = min(total, HEAD_TAIL)
+    if off < head:
+        data = raw[off:min(off + max_bytes, head)]
+    else:
+        tail = max(HEAD_TAIL, total - HEAD_TAIL)
+        if off < tail:
+            off, gap = tail, True
+        data = raw[off:off + max_bytes]
+    start = 0
+    if off > 0:
+        while start < min(len(data), 3) and data[start] & 0xC0 == 0x80:
+            start += 1
+    data, off = data[start:], off + start
+    if off + len(data) < total:
+        data = data[:_cut_rune(data) or len(data)]
+    return {"data": to_text(data), "offset": off, "next_offset": off + len(data), "total": total, "gap": gap}
 
 
 class Rejected(Exception):
@@ -134,6 +191,12 @@ class FakeDaemon:
         self.job_script: Any = {}
         self.job_report_fail: str | None = None
         self.job_shot_fail: str | None = None
+        self.job_report_gate: asyncio.Event | None = None
+        self.job_shot_gate: asyncio.Event | None = None
+        self.job_shot_gate_index: int | None = None
+        self.job_output_hook: Any = None
+        self.mute_kill = False
+        self._later_tasks: set[asyncio.Task] = set()
         self.exec_result: dict = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
         self.desktop = "C:\\Users\\alice\\Desktop"
         self.desktop_result: dict | None = None
@@ -183,7 +246,7 @@ class FakeDaemon:
     async def connect(self, *, bad_sig: bool = False, hello_extra: dict | None = None) -> dict:
         self.ws = await websockets.connect(self.ws_url, max_size=None)
         hello = {"t": "hello", "proto": 1, "pc_id": self.pc_id, "daemon_version": self.version, "hostname": self.hostname,
-                 "os": {"name": "Windows 11", "build": "22631"}, "user": {"name": self.user} if self.user else {"name": None},
+                 "os": {"name": "windows", "build": "22631"}, "user": {"name": self.user} if self.user else {"name": None},
                  "monitors": self.monitors, "features": self.features,
                  **({"win_users": self.win_users} if self.win_users is not None and "target_user" in self.features else {}), **(hello_extra or {})}
         await self.ws.send(json.dumps(hello))
@@ -216,7 +279,25 @@ class FakeDaemon:
         self.close_code = self.ws.close_code
         return self.close_code
 
+    def _later(self, coro: Any) -> None:
+        """An answer that waits runs in its own task: the receive loop goes on."""
+        task = asyncio.create_task(coro)
+        self._later_tasks.add(task)
+        task.add_done_callback(self._later_tasks.discard)
+
+    async def _gated(self, gate: asyncio.Event | None, answer: Any) -> None:
+        if gate is None:
+            await answer()
+            return
+
+        async def wait() -> None:
+            await gate.wait()
+            await answer()
+        self._later(wait())
+
     async def close(self) -> None:
+        for task in list(self._later_tasks):
+            task.cancel()
         if self._stream:
             self._stream.cancel()
         for s in self.sessions.values():
@@ -400,8 +481,10 @@ class FakeDaemon:
             return
         script = self.job_script(m) if callable(self.job_script) else dict(self.job_script)
         job = {"id": m["job_id"], "req": m, "script": script, "state": "running", "exit_code": None, "reason": None, "end": asyncio.Event(),
-               "stdout": str(script.get("stdout", "")).encode(), "stderr": str(script.get("stderr", "")).encode(),
                "started": asyncio.get_running_loop().time(), "pid": 4200 + len(self.jobs)}
+        for stream in ("stdout", "stderr"):
+            out = script.get(stream, "")
+            job[stream] = out if isinstance(out, bytes) else str(out).encode()
         self.jobs[m["job_id"]] = job
         await self._res(m, pid=job["pid"], started_at=1700000000)
         job["task"] = asyncio.create_task(self._job_run(job))
@@ -431,10 +514,10 @@ class FakeDaemon:
 
     # -- stalls
     async def stall_job(self, job_id: str, *, windows: list[dict] | None = None, shots: list[bytes] | None = None, report_extra: dict | None = None,
-                        event_extra: dict | None = None) -> int:
+                        event_extra: dict | None = None, seq: int | None = None) -> int:
         """The job stalls: store the report and pictures, emit the stalled event; returns the stall_seq."""
         job = self.jobs[job_id]
-        seq = job.get("stall_seq", 0) + 1
+        seq = job.get("stall_seq", 0) + 1 if seq is None else seq
         job["stall_seq"] = seq
         windows = windows if windows is not None else [
             {"pid": 4242, "station": "WinSta0", "desktop": "Default", "title": "Setup - Contoso", "class": "#32770", "rect": [10, 20, 400, 300], "visible": True,
@@ -462,23 +545,34 @@ class FakeDaemon:
     async def _job_report(self, m: dict) -> None:
         job = self._job_of(m)
         if self.job_report_fail:
-            await self._res(m, ok=False, error=self.job_report_fail)
+            fields = {"ok": False, "error": self.job_report_fail}
         elif job is None or not job.get("stall") or job["stall"]["seq"] != m.get("stall_seq"):
-            await self._res(m, ok=False, error="not_found: no such stall report (it was replaced or there was none)")
+            fields = {"ok": False, "error": "not_found: no such stall report (it was replaced or there was none)"}
         else:
-            await self._res(m, report=job["stall"]["report"])
+            fields = {"report": job["stall"]["report"]}
+
+        async def answer() -> None:
+            await self._res(m, **fields)
+        await self._gated(self.job_report_gate, answer)
 
     async def _job_shot(self, m: dict) -> None:
         job = self._job_of(m)
         st = job.get("stall") if job else None
-        if self.job_shot_fail:
-            await self._res(m, ok=False, error=self.job_shot_fail)
-        elif not st or st["seq"] != m.get("stall_seq") or not isinstance(m.get("index"), int) or not 0 <= m["index"] < len(st["pngs"]):
-            await self._res(m, ok=False, error="not_found: no such stall picture (it was replaced or there was none)")
-        else:
-            data = st["pngs"][m["index"]]
+        data, error = None, self.job_shot_fail
+        if not error:
+            if not st or st["seq"] != m.get("stall_seq") or not isinstance(m.get("index"), int) or not 0 <= m["index"] < len(st["pngs"]):
+                error = "not_found: no such stall picture (it was replaced or there was none)"
+            else:
+                data = st["pngs"][m["index"]]
+
+        async def answer() -> None:
+            if data is None:
+                await self._res(m, ok=False, error=error)
+                return
             await self._res(m, w=40, h=30, size=len(data), sha256=hashlib.sha256(data).hexdigest())
             await self._send_chunks(m["transfer_id"], data)
+        gated = self.job_shot_gate_index is None or m.get("index") == self.job_shot_gate_index
+        await self._gated(self.job_shot_gate if gated else None, answer)
 
     def _job_of(self, m: dict) -> dict | None:
         if self.multi:
@@ -503,14 +597,24 @@ class FakeDaemon:
         if m.get("stream") not in ("stdout", "stderr"):
             await self._res(m, ok=False, error="bad_request: stream must be stdout or stderr")
             return
-        raw = job[m["stream"]]
-        off = int(m.get("offset") or 0)
-        chunk = raw[off:off + int(m.get("max_bytes") or 65536)]
-        nxt = min(len(raw), off + len(chunk))
-        await self._res(m, data=chunk.decode("utf-8", "replace"), offset=off, next_offset=nxt, total=len(raw), gap=False,
-                        eof=job["state"] != "running" and nxt >= len(raw))
+        fields = output_page(job[m["stream"]], int(m.get("offset") or 0), int(m.get("max_bytes") or 65536))
+        fields["eof"] = job["state"] != "running" and fields["next_offset"] >= fields["total"]
+        hook = self.job_output_hook
+        if hook is None:
+            await self._res(m, **fields)
+            return
+
+        async def hooked() -> None:
+            out = hook(m, fields)
+            if inspect.isawaitable(out):
+                out = await out
+            if out is not None:
+                await self._res(m, **out)
+        self._later(hooked())
 
     async def _job_kill(self, m: dict) -> None:
+        if self.mute_kill:
+            return
         job = self._job_of(m)
         if job is not None and job["state"] == "running":
             await self._res(m)

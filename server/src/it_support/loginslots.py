@@ -4,7 +4,7 @@
 
 A connection takes a slot when it arrives and its guard (``wsguard``) gives it back at the login or when the connection ends.
 When there is no room, the oldest unfinished connection that is older than a login takes is dropped for the newcomer; when
-none is that old, the newcomer is refused."""
+none is that old, the newcomer is refused. The same class caps the gateway bodies being read (``auth/gate.read_body``)."""
 from __future__ import annotations
 
 import time

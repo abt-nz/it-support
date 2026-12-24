@@ -73,7 +73,7 @@ async def pc_entry(env, pc_id):
 
 
 async def open_for(env, pc_id, op=OP_ALICE, **extra):
-    return await env.tool("support_session_open", {"pc": pc_id, "purpose": "rds target test", **extra}, user=op)
+    return await env.tool("support_session_open", {"pc": pc_id, "purpose": "rds target test", "kind": "manual", **extra}, user=op)
 
 
 async def open_ok(env, pc_id, op=OP_ALICE, **extra):
@@ -157,7 +157,8 @@ def test_hello_win_users_are_validated(env):
         d, pc_id = await tdaemon(env, junk + [U9])
         users = (await pc_entry(env, pc_id))["users"]
         assert [u["win_session"] for u in users] == [9, 18]
-        assert "\x1b" not in users[1]["login"] and users[1]["login"].startswith("EXAMPLE\\a")
+        assert "\x1b" not in users[1]["login"] and "\nEXAMPLE\\a" in users[1]["login"]
+        assert users[1]["login"].startswith("<untrusted:support id=")  # not the shape of a name
         await d.close()
     run(go())
 
@@ -877,7 +878,9 @@ def test_a_malformed_target_in_the_daemons_answer_is_cleaned_or_ignored(env):
         d.start_target = {"win_session": 18, "sid": "garbage", "login": "EXAMPLE\\a\x1b[31mm\nx"}
         data = await open_ok(env, pc_id, user="EXAMPLE\\alice")
         assert data["target"]["win_session"] == 18 and data["target"]["sid"] is None
-        assert "\x1b" not in data["target"]["login"] and "\n" not in data["target"]["login"]
+        login = data["target"]["login"]  # not the shape of a name: wrapped, the control characters inside it cleaned
+        assert login.startswith("<untrusted:support id=") and "\x1b" not in login
+        assert len(login.splitlines()) == 3 and login.splitlines()[1].startswith("EXAMPLE\\a")
         await d.close()
         d2, pc2 = await tdaemon(env, [U18])
         d2.start_target = {"win_session": 0, "sid": sid(1002), "login": "x"}  # no valid win_session: the relay's own pick stays

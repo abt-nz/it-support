@@ -4,6 +4,82 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
+  change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
+  Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs
+  are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_CONSENT=false` in `.env`.
+- **Tool hints.** `destructiveHint` is now true also for `support_keys`, `support_type`, `support_click`, `support_ui_act`,
+  `support_session_open`, `support_session_close`, `support_clipboard_set`, `support_installer_link` and
+  `support_responsible_remove`. A client may ask for confirmation before these.
+- **`support_session_link` is a write tool.** `readOnlyHint` is false and its `_meta` tag changes from `read` to `write`: a
+  gateway that reads the tag changes its behaviour.
+- **A log line when consent is optional.** At start a relay with `require_consent` off logs that sessions without the PC
+  user's Allow are possible.
+- **Names a PC reports, as agents see them.** A host name, user name or login stays plain only when it has the shape of a
+  name (up to 64 of `A-Z a-z 0-9 . _ $ @ -` and the backslash); any other value is wrapped as untrusted data, also in
+  `windows_login` and in refusal texts. A wrapped login may be passed back as `user` of `support_session_open`. `os` holds
+  only `name` and `build`; a value of these or of `daemon_version` outside a short fixed character set is empty, so a
+  script that reads them must allow for that. `support_pc_remove_bulk` shows PC names by the same rule. The viewer, the
+  journal, the webhook and the tray are unchanged.
+- **Values in journal lines.** A free-text value (a purpose, a path, a name, an error) that holds a space, `=`, `"` or `'` is
+  written in double quotes, with a `"` inside it doubled: `purpose="fix the printer"`. A value longer than 2048 characters is
+  cut. A failed file transfer of the viewer reads `result=error error=...`, and `region=` holds four integers (`x,y,w,h`).
+  An `exit_code` or `duration_ms` that is not an integer is null in the answer of `support_exec` and `None` in the journal.
+  Lines already on disk are not rewritten. A program that parses these lines must read the quotes.
+- **Journal lines.** Non-printable characters are written as visible codes (such as `\u2028`), also when older lines are read
+  or exported. The start line of an `AI_EXEC` holds the whole command, with `command_length` and `command_sha256` before it.
+- **Limits on background jobs.** The relay fetches a stall report of a job at most every 30 seconds and keeps the pictures of
+  the latest one only. Their files go when the relay forgets the job (1 hour after its end), and the pictures of a PC's
+  finished jobs are kept up to 64 MiB. A picture must have a PNG header of at most 40 megapixels (24 on a quick-support PC);
+  below the disk reserve it is not saved to a file and `not_saved` says so. The final output is fetched for at most 120
+  seconds; an incomplete one is named in `output_error`. A job whose end the PC does not report is ended by the relay
+  2 minutes after its timeout. Output that is not UTF-8 is no longer cut short.
+- **Removing many PCs at once.** The new tool `support_pc_remove_bulk` removes the PCs enrolled since a given time, optionally
+  only those of one install key version. The first call only lists them; the same call with its `confirm_token` removes exactly
+  the listed set. PCs that ever had a session are skipped unless asked for; PCs with a running session and quick-help PCs are
+  never removed.
+- **A limit on new PCs: at most 200 per install key in 24 hours** (`enroll_new_per_day`, 0 = no limit). A rollout of more PCs a
+  day waits and goes on by itself, so raise the setting first. The database gains the column `pcs.key_version`, added at the
+  first start and empty for PCs enrolled before.
+- **Who keeps a place when the relay is full.** A PC enrolled earlier takes the place of the one enrolled last that has no
+  session; PCs of a suspended or closed pool give up theirs first. A quick-support PC gets in too.
+- **Notices about the limits.** The audit log and the notify webhook get `enroll_limit_reached`, `tunnels_high` and
+  `tunnels_full`, and `support_list_pcs` also returns `total`, `truncated`, `new_pcs_24h`, `new_pcs_7d` and a `notice`. A
+  removed PC is disconnected also when it was just logging in, and its support messages are refused.
+- **Limits on what a PC sends.** A message from a PC is at most 256 KiB of text; a longer one is taken only as an answer the
+  relay is waiting for (up to 16 MiB). Nesting is at most 32 levels, and `NaN`, infinity and integers outside 64 bit are read
+  as null. A monitor list keeps at most 64 valid entries. A job's start time comes from the relay's clock when the PC's is off.
+- **The viewer reconnects when its picture stops.** When the relay cannot go on sending to a viewer it closes that connection
+  and the page reconnects, with growing pauses; after five short connections that end this way it stops and asks to reload the
+  page or open the link again. A page that was connected and is refused on a reconnect says that the session has ended. A viewer
+  that does not take what it is sent is disconnected. A PC clipboard text over 1 MiB is refused with an error.
+- **Text that cannot be encoded is refused.** A support message or reply whose text holds a lone surrogate code point gets
+  `text_invalid`, and `bad_request` when the sender's name, company or login does; in other messages from a PC such code points
+  become U+FFFD, as they do in the viewer's messages; MCP tool arguments and a bot reply's
+  operator name that hold one are refused. A support message now counts toward the rate limit also when journaling or storing it fails, and a failed
+  store adds a `REQUEST_MSG ... result=store_failed` journal line. The relay logs at most one failure traceback a minute per
+  PC, and the Docker Compose file limits the container log to 5 files of 10 MB.
+- **Behaviour change: a manual place no longer lets an agent look at the PC or move data.** `support_screenshot`,
+  `support_find_text`, `support_ui_find`, `support_clipboard_get`, `support_clipboard_set`, `support_file_list`,
+  `support_file_push` and `support_file_pull` now need an AI place, like `support_exec`, and answer `manual_session` otherwise.
+  From a manual place, call `support_session_open` with `kind=ai`: it adds an AI place beside the manual one (in `ask` mode the
+  PC user is asked again). The viewer's file and clipboard functions are unchanged. `support_ui_find` is journaled as `AI_UI`;
+  `UI_FIND` is no longer written.
+- **A time limit for request bodies.** The body of `/enroll`, `/admin`, `/bot/reply`, an OAuth request or a gateway request has
+  30 s to arrive, otherwise the answer is `408`. At most 64 gateway request bodies that are not verified yet are read at once;
+  beyond that a request may get `503` with `Retry-After`. An oversized OAuth request body now gets `413` instead of `400`.
+  Bearer `POST /mcp` is unchanged.
+- **`support_session_open` opens an AI place by default.** Without `kind` it used to open a manual place; pass `kind=manual` when
+  the operator will drive through the viewer link. What follows from the new default: an operator who opens the viewer link takes
+  a second place (their own manual one, out of the 3); the AI place still leaves when it is idle; with `require_consent` on, the
+  viewer gets no place of its own on an installed PC and is tied to the AI place, so its view ends with it; opening again
+  without `kind` next to a manual place adds an AI place, and in `ask` mode the PC user is asked again. `support_quick_link`
+  still defaults to `manual`, because its viewer link goes to the human operator.
+- **Closing without `kind` names the right call.** When your only live place is the one the viewer link of your AI place made,
+  `support_session_close` or `support_session_link` without `kind` now says to pass `kind=manual`.
+- **Removing a PC is journaled before anything happens.** `support_pc_remove` writes `PC_REMOVE` before sessions end, requests
+  close and the PC is revoked. If the journal cannot be written the PC is removed all the same: the result has
+  `journal: "missing"` and a note that says so, and the relay's audit log records `pc_remove_journal_failed`.
 - **Recording has limits.** The relay records a monitor of up to 40 megapixels (24 on a quick-support PC; screenshots have the
   same limits) and at most `recorder_max_mpixels` (512) megapixels of screens at once. A recording holds up to `recording_max_mb`
   (16384; on a quick-support PC `quick_recording_max_mb`, 4096) and keeps fewer frames after half of it. A session over a limit
@@ -40,7 +116,8 @@ First release.
   types and moves files. It has a web viewer and builds the MSI installer for your PCs.
 - **Consent and visibility.** By default the PC user must click "Allow" before a session starts. Every session shows an
   indicator with an Abort button.
-- **Journal and recording.** Every action is journaled before it is performed, and every session is recorded as video.
+- **Journal and recording.** Every action the agent takes on a PC in a session is journaled before it is performed; what a person
+  does with the mouse and keyboard in the viewer is not journaled, only the recording shows it. Every session is recorded as video.
 - **Operators.** Bearer tokens, or OAuth for claude.ai and Claude Desktop.
 - **Signed updates.** The daemon installs a new build only when it is signed with your release key.
 - **Relay image.** `ghcr.io/abt-nz/it-support:0.1.0` (Linux amd64).

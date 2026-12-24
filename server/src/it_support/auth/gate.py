@@ -12,13 +12,14 @@ What a verified gateway identity may do (app.py, support_bot.py): a signed ``too
 an operator identity token opens the bot's push session and signs POST /bot/reply for that agent's pool."""
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from ..bodies import CLOSE, BadContentLength, BodyTooLarge, read_limited
+from ..bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, declared_length, read_limited
 from .bearer import log_text
 from .gateway_identity import (
     OPERATOR_TOKEN_HEADER, SIGNATURE_HEADER, DELEGATED_TOKEN_HEADER, USE_PUSH, IdentityError, SignedRequest, VerifiedToken,
@@ -32,6 +33,10 @@ _STATUS = {"pool_closed": 403, "pool_suspended": 403, "mode_disabled": 403, "mix
 # path, never in the body); GET and DELETE carry none.
 GATEWAY_BODY_MAX = 1 << 20
 GATEWAY_BODY_MAX_BODYLESS = 4096
+# Such bodies read at once, over all addresses (relay.gateway_bodies, a loginslots.LoginSlots). When full, the oldest one that has been
+# read for longer than the second value is dropped for the newcomer; when none is that old, the newcomer is refused.
+GATEWAY_BODIES_MAX = 64
+GATEWAY_BODY_DROP_AFTER_S = 5.0
 ROUTE_BEARER = "bearer"
 ROUTE_GATEWAY = "gateway"
 
@@ -118,15 +123,40 @@ def preflight(request: Request, *, rpc: bool = False) -> JSONResponse | None:
     return None
 
 
+def _unread(status: int, error: str, *, rpc: bool, detail: str = "", headers: dict[str, str] | None = None) -> JSONResponse:
+    """The answer to a request whose body was not read to the end."""
+    return JSONResponse(_body(error, detail or error, rpc=rpc, code=-32600), status_code=status, headers={**_NOSTORE, **CLOSE, **(headers or {})})
+
+
 async def read_body(request: Request, limit: int = GATEWAY_BODY_MAX, *, rpc: bool = False) -> bytes | JSONResponse:
-    """The body of a gateway request, or a 413 when it is over ``limit`` (bodies.read_limited)."""
+    """The body of a gateway request (bodies.read_limited), or a 413 when it is over ``limit``, a 408 when it is too slow, a 503 when
+    there is no place to read it in or its place went to a later request (GATEWAY_BODIES_MAX). A request that announces no body, or a
+    length over ``limit``, takes no place."""
+    loop = asyncio.get_running_loop()
+    dropped = asyncio.timeout(None)  # a drop makes it due at once, which interrupts the read
+    slot = None
+    busy = {"Retry-After": "5"}
     try:
-        return await read_limited(request, limit)
+        if declared_length(request, limit) > 0 or "transfer-encoding" in request.headers:
+            # ``dropped`` is entered below before any await, so a drop cannot come sooner
+            slot = request.app.state.relay.gateway_bodies.admit("", lambda _why: dropped.reschedule(loop.time()))
+            if slot is None:
+                return _unread(503, "busy", rpc=rpc, headers=busy)
+        async with dropped:
+            return await read_limited(request, limit)
+    except TimeoutError:
+        if not dropped.expired():
+            raise
+        return _unread(503, "busy", rpc=rpc, headers=busy)
+    except BodyTimeout:
+        return _unread(408, "request_timeout", rpc=rpc)
     except BodyTooLarge:
-        return JSONResponse(_body("payload_too_large", f"the body is limited to {limit} bytes", rpc=rpc, code=-32600) if rpc else
-                            {"error": "payload_too_large"}, status_code=413, headers={**_NOSTORE, **CLOSE})
+        return _unread(413, "payload_too_large", rpc=rpc, detail=f"the body is limited to {limit} bytes" if rpc else "")
     except BadContentLength:
         return JSONResponse({"error": "invalid_request", "error_description": "bad Content-Length"}, status_code=400, headers=_NOSTORE)
+    finally:
+        if slot is not None:
+            slot.release()
 
 
 def verify(request: Request, body: bytes, *, rpc: bool = False, use: str = USE_PUSH) -> GatewayAuth | JSONResponse:

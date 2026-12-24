@@ -12,21 +12,25 @@ from typing import Any, Callable, Iterable
 
 from . import frames, uia
 from .sessions import Session
-from .tunnel import TunnelClosed
+from .tunnel import BAD_ANSWER, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
 TRANSFER_TIMEOUT_S = 300.0
+CLIP_MAX_BYTES = 1 << 20  # the agent's own limit
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class OpError(Exception):
-    """A failed PC operation. ``maybe_sent``: the request left the relay but no answer came (timeout, tunnel lost), so the PC may have acted."""
+    """A failed PC operation. ``maybe_sent``: the request left the relay but no usable answer came (timeout, tunnel lost, an answer the
+    relay refused), so the PC may have acted."""
 
     maybe_sent = False
 
 
 def _fail(res: dict[str, Any], default: str) -> OpError:
-    return OpError(str(res.get("error") or default))
+    e = OpError(str(res.get("error") or default))
+    e.maybe_sent = res.get("error") == BAD_ANSWER
+    return e
 
 
 def _unanswered(msg: str) -> OpError:
@@ -49,6 +53,9 @@ async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s:
     res = await _req(s, "exec", timeout_s + 15, shell=shell, command=command, run_as=run_as, timeout_s=timeout_s, max_output=1048576)
     if not res.get("ok"):
         raise _fail(res, "exec failed")
+    for key in ("exit_code", "duration_ms"):
+        if not isinstance(res.get(key), int) or isinstance(res.get(key), bool):
+            res[key] = None
     return res
 
 
@@ -166,9 +173,9 @@ async def job_report(s: Session, job_id: str, stall_seq: int) -> dict[str, Any]:
     return rep
 
 
-async def job_shot(s: Session, job_id: str, stall_seq: int, index: int) -> tuple[bytes, int, int]:
-    """One picture of a stall report: the PNG (≤16 MiB), its width and height."""
-    return await _fetch_png(s, "job_shot", STALL_SHOT_MAX_BYTES, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
+async def job_shot(s: Session, job_id: str, stall_seq: int, index: int, max_bytes: int = STALL_SHOT_MAX_BYTES) -> tuple[bytes, int, int]:
+    """One picture of a stall report: the PNG, its width and height. ``max_bytes`` is the transfer limit."""
+    return await _fetch_png(s, "job_shot", max_bytes, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
 
 
 async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int) -> tuple[int, str]:
@@ -292,7 +299,10 @@ async def clip_get(s: Session) -> str:
     res = await _req(s, "clip_get", OP_TIMEOUT_S)
     if not res.get("ok"):
         raise _fail(res, "clip_get failed")
-    return str(res.get("text") or "")
+    text = str(res.get("text") or "")
+    if len(text.encode("utf-8", "replace")) > CLIP_MAX_BYTES:
+        raise OpError("too_large: clipboard text is over the 1 MiB limit")
+    return text
 
 
 async def clip_set(s: Session, text: str) -> None:

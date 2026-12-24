@@ -86,7 +86,7 @@ async def issue(env, user=OP_ALICE, **args) -> dict:
 async def enroll_quick(env, ticket: str, *, hostname: str = "WIN-CLIENT", pubkey: str | None = None, **extra) -> httpx.Response:
     async with httpx.AsyncClient() as c:
         return await c.post(f"{env.base}/enroll", json={
-            "quick_ticket": ticket, "hostname": hostname, "os": {"name": "Windows 11", "build": "22631"},
+            "quick_ticket": ticket, "hostname": hostname, "os": {"name": "windows", "build": "22631"},
             "daemon_pubkey": pubkey or pub_b64(new_key()), "daemon_version": "261101-test", **extra})
 
 
@@ -1075,7 +1075,7 @@ def test_require_consent_leaves_the_quick_auto_open_and_the_forced_ask_alone(qen
         start = [m for m in d.received if m["t"] == "session_start"]
         assert len(start) == 1 and start[0]["mode"] == "no_prompt" and s.state == "active"
         # the issuer asking for no_prompt again is not refused
-        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt"})
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "again", "mode": "no_prompt", "kind": "manual"})
         assert not r["isError"], r["text"]
         # anybody else is forced to ask, not refused
         r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "bob joins", "mode": "no_prompt"}, user=OP_BOB)

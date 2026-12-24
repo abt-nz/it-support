@@ -157,18 +157,23 @@ func mustRun(t *testing.T, name string, args ...string) {
 
 func icacls(t *testing.T, args ...string) { t.Helper(); mustRun(t, "icacls.exe", args...) }
 
-func sddlOf(t *testing.T, path string) string {
+func securityOf(t *testing.T, path string, what windows.SECURITY_INFORMATION) *windows.SECURITY_DESCRIPTOR {
 	t.Helper()
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, what)
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
-	return sd.String()
+	return sd
+}
+
+func sddlOf(t *testing.T, path string) string {
+	t.Helper()
+	return securityOf(t, path, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION).String()
 }
 
 var (
 	closedFolder = regexp.MustCompile(`^O:(SY|BA)D:P(AI)?(\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)|\(A;OICI;FA;;;BA\)\(A;OICI;FA;;;SY\))$`)
-	closedFile   = regexp.MustCompile(`^O:(SY|BA)D:(AI)?(\(A;ID;FA;;;SY\)\(A;ID;FA;;;BA\)|\(A;ID;FA;;;BA\)\(A;ID;FA;;;SY\))$`)
+	closedFile   = regexp.MustCompile(`^D:(AI)?(\(A;ID;FA;;;SY\)\(A;ID;FA;;;BA\)|\(A;ID;FA;;;BA\)\(A;ID;FA;;;SY\))$`)
 )
 
 func wantPrepared(t *testing.T, v folderVerdict, c folderCommand, mode string) {
@@ -191,6 +196,26 @@ func wantRefused(t *testing.T, v folderVerdict, reason string) {
 	t.Helper()
 	if v.OK || v.Code != "protected_folder_refused" || v.Reason != reason {
 		t.Fatalf("verdict %+v, want refused: %s", v, reason)
+	}
+}
+
+// wantClosedFile: the rights a file gets from the closed folder, and as its owner
+// SYSTEM, Administrators or the user of this process (the agent's service is SYSTEM).
+func wantClosedFile(t *testing.T, path string) {
+	t.Helper()
+	if s := securityOf(t, path, windows.DACL_SECURITY_INFORMATION).String(); !closedFile.MatchString(s) {
+		t.Fatalf("%s: %s", path, s)
+	}
+	owner, _, err := securityOf(t, path, windows.OWNER_SECURITY_INFORMATION).Owner()
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	me, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) && !owner.Equals(me.User.Sid) {
+		t.Fatalf("%s: owner %s", path, owner)
 	}
 }
 
@@ -239,9 +264,7 @@ func prepareAndUpload(t *testing.T, product, mode string) (folder, file string) 
 	if file != filepath.Join(v.Path, "tool.exe") {
 		t.Fatalf("the agent named %q", file)
 	}
-	if s := sddlOf(t, file); !closedFile.MatchString(s) {
-		t.Fatalf("%s: %s", file, s)
-	}
+	wantClosedFile(t, file)
 	return v.Path, file
 }
 
@@ -520,6 +543,7 @@ func TestProtectedFolderProgramFiles(t *testing.T) {
 		})
 	}
 	stock := func(t *testing.T) {
+		icacls(t, dir, "/remove:g", "*S-1-5-32-545") // what an earlier case granted
 		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "*S-1-3-0:(OI)(CI)(IO)F")
 		icacls(t, dir, "/setowner", "*S-1-5-32-544")
 	}
@@ -542,7 +566,7 @@ func TestProtectedFolderProgramFiles(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			stock(t)
 			point(t, c.spoil(t))
-			cmd := folderCmd(t, "it-support CI")
+			cmd := folderCmd(t, "it-support CI "+randHex(4)) // a root of an earlier case does not count
 			v := runFolder(t, cmd)
 			if c.reason == "" {
 				wantPrepared(t, v, cmd, "FullLanguage")

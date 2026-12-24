@@ -79,6 +79,9 @@ def test_any_other_folder_is_refused(attributes, sddl, fault):
     STOCK_PROGRAMS_SDDL + "(A;;FRFX;;;S-1-1-0)",
     f"O:SYG:SYD:PAI{ENTRIES}",
     f"O:BAG:SYD:PAI{ENTRIES}",
+    # Program Files of a windows-latest runner
+    (f"O:{TI}G:{TI}D:PAI(A;OICIIO;GA;;;CO)(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;SY)(A;OICIIO;GA;;;BA)(A;;0x1301bf;;;BA)(A;OICIIO;GXGR;;;BU)(A;;0x1200a9;;;BU)"
+     f"(A;CIIO;GA;;;{TI})(A;;FA;;;{TI})(A;;0x1200a9;;;AC)(A;OICIIO;GXGR;;;AC)(A;;0x1200a9;;;S-1-15-2-2)(A;OICIIO;GXGR;;;S-1-15-2-2)"),
 ])
 def test_a_stock_program_files_passes(sddl):
     assert pf.programs_fault(16, sddl) is None
@@ -221,7 +224,7 @@ def test_removed_takes_only_folder_names_and_at_most_20():
 def test_the_first_line_of_the_command():
     command = pf.build_command(NAMES, ["u_00000000000000bb", NAMES.folder, "u_00000000000000bb"])
     assert command.split("\n", 1)[0] == (f"$rn='IT Support Uploads';$tn='{NAMES.temp}';$sn='{NAMES.folder}';"
-                                         f"$live=@('{NAMES.folder}','u_00000000000000bb')")
+                                         f"$live=@('u_00000000000000bb','{NAMES.folder}')")
     assert command.split("\n", 1)[1] == pf.script()
 
 

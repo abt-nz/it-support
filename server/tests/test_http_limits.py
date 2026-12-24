@@ -13,6 +13,7 @@ import json
 import logging
 from types import SimpleNamespace
 
+import httptools
 import pytest
 import uvicorn
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
@@ -496,6 +497,7 @@ class Wire(Transport):
     def __init__(self, half_close: bool) -> None:
         super().__init__()
         self.half_close, self.eof = half_close, False
+        self.paused = False
 
     def can_write_eof(self) -> bool:
         return self.half_close
@@ -506,6 +508,12 @@ class Wire(Transport):
 
     def set_protocol(self, protocol) -> None:
         self.protocol = protocol
+
+    def pause_reading(self) -> None:
+        self.paused = True
+
+    def resume_reading(self) -> None:
+        self.paused = False
 
 
 class Conn:
@@ -1080,22 +1088,21 @@ def test_an_upgrade_request_over_the_limit_is_answered_431():
     drive(scenario)
 
 
-def test_after_another_upgrade_more_bytes_do_not_leave_the_connection_without_a_time_limit():
+def test_after_another_upgrade_the_connection_is_closed_with_the_answer():
     async def scenario(conn):
         conn.feed(request("/a", extra="Connection: Upgrade\r\nUpgrade: h2c\r\n"))
         await conn.answered()
-        await conn.clock.advance(1)
+        assert conn.wire.closing
         conn.feed(b"\r\n")
         await conn.clock.advance(40)
-        assert conn.wire.closing
+        assert conn.wire.aborts == 0 and conn.calls == ["/a"]
 
     drive(scenario)
 
 
 # ------------------------------------------------------------------ as before
 
-@pytest.mark.parametrize("first", [request("/a", extra="Connection: Upgrade\r\nUpgrade: h2c\r\n"), request("/a", "HEAD"),
-                                   request("/204")], ids=["another_upgrade", "head", "no_content"])
+@pytest.mark.parametrize("first", [request("/a", "HEAD"), request("/204")], ids=["head", "no_content"])
 def test_the_connection_then_idles_by_the_keep_alive_time(first):
     async def scenario(conn):
         conn.feed(first)
@@ -1164,7 +1171,10 @@ def test_nothing_fires_after_a_connection_is_lost_while_the_rest_is_due():
 
 # ------------------------------------------------------------------ the check at start
 
-def test_the_check_passes_and_logs_nothing(logged):
+def test_the_check_passes_and_logs_nothing(logged, monkeypatch):
+    # as at start, where the check comes before uvicorn.Config: that configures logging, which enables the check's quiet
+    # logger again, and another test of this process may have done so
+    monkeypatch.setattr(wsguard._QUIET, "disabled", True)
     httpguard.self_check()
     # websockets writes one DEBUG line from its constructor, before the check can swap the logger
     assert said([r for r in logged if r.levelno >= logging.INFO]) == []
@@ -1202,13 +1212,27 @@ def _no_keep_alive(monkeypatch):
     monkeypatch.setattr(HttpToolsProtocol, "on_response_complete", on_response_complete)
 
 
-BROKEN = [_no_deadline, _no_counting, _limit_too_small, _limit_too_large, _no_keep_alive]
+def _no_upgrade_rule(monkeypatch):
+    """The relay hears of no upgrade but the one that is taken, and so reads on after any other one, as uvicorn does."""
+    class OnlyTaken(httptools.HttpRequestParser):
+        def __init__(self, protocol):
+            super().__init__(protocol)
+            self.protocol = protocol
+
+        def should_upgrade(self):
+            return super().should_upgrade() and self.protocol._should_upgrade()
+
+    monkeypatch.setattr(httptools, "HttpRequestParser", OnlyTaken)
+
+
+BROKEN = [_no_deadline, _no_counting, _limit_too_small, _limit_too_large, _no_keep_alive, _no_upgrade_rule]
 
 
 @pytest.mark.parametrize("breaking", BROKEN, ids=[f.__name__.strip("_") for f in BROKEN])
 def test_the_check_fails_when_a_limit_is_not_honoured(breaking, monkeypatch):
     breaking(monkeypatch)
-    with pytest.raises(wsguard.LimitCheckError):
+    why = "upgrade that is not taken" if breaking is _no_upgrade_rule else None
+    with pytest.raises(wsguard.LimitCheckError, match=why):
         httpguard.self_check()
 
 
@@ -1261,14 +1285,283 @@ def test_a_websocket_upgrade_that_announces_a_body_is_closed_at_once(reused, ext
     drive(scenario)
 
 
-@pytest.mark.parametrize("extra, body", [("Content-Length: 6\r\n", b"abcdef"),
-                                         (CHUNKED, chunk(b"abc") + chunk(b"def") + b"0\r\n\r\n")],
-                         ids=["declared", "chunked"])
-def test_an_upgrade_that_is_not_taken_is_served_without_its_body(extra, body):
+def test_a_websocket_upgrade_that_also_says_keep_alive_is_handed_over():
+    extra = WEBSOCKET.replace("Connection: Upgrade", "Connection: keep-alive, Upgrade")
+
     async def scenario(conn):
-        conn.feed(request("/read", "POST", H2C + extra, body + request("/a")))
-        await conn.answered()
-        assert bytes(conn.body) == b""
-        assert conn.calls == ["/read"]  # what follows the headers in that read is ignored
+        conn.feed(request("/tunnel", extra=extra))
+        await conn.has_written(b"HTTP/1.1 101")
+        conn.feed(frame(PING, b"still"))  # what follows still reaches the WebSocket side
+        await conn.has_written(b"still")
+        assert conn.open and conn.wire.written.count(b"HTTP/1.1 ") == 1
 
     drive(scenario)
+
+
+@pytest.mark.parametrize("extra", ["", "Connection: keep-alive\r\n", "Upgrade: h2c\r\n", "Connection: Upgrade\r\n"],
+                         ids=["plain", "keep_alive", "upgrade_header_alone", "connection_upgrade_alone"])
+def test_a_request_that_asks_for_no_upgrade_keeps_the_connection_and_its_body(extra):
+    async def scenario(conn):
+        conn.feed(request("/read", "POST", extra + "Content-Length: 3\r\n"))
+        conn.feed(b"abc")
+        conn.feed(request("/a"))  # pipelined
+        await conn.answered(2)
+        assert bytes(conn.body) == b"abc" and conn.open
+        conn.feed(request("/b"))
+        await conn.answered(3)
+        assert conn.open and conn.calls == ["/read", "/a", "/b"]
+
+    drive(scenario)
+
+
+# ------------------------------------------------------------------ upgrade requests the relay does not take
+
+INNER = request("/inner")
+TWICE = "Upgrade: websocket\r\nConnection: Upgrade\r\nConnection: keep-alive\r\n"  # the last header says no upgrade
+MORE_THAN_WEBSOCKET = "Connection: Upgrade\r\nUpgrade: websocket, x\r\n"
+LATER = {"request": [INNER], "json_body": [b'{"jsonrpc":"2.0","id":1,"method":"ping"}'],
+         "not_http": [b"\x00\x01 not a request\r\n\r\n"], "small_pieces": [bytes([byte]) for byte in INNER * 3],
+         "over_the_header_limit": [b"a" * (LIMIT + 16 * KIB)]}
+AHEAD = [("/gate", b"\r\n\r\nok"), ("/stream", b"\r\n0\r\n\r\n")]  # a path and how its answer ends
+AHEAD_IDS = ["unfinished_answer", "streaming_answer"]
+
+
+def declared_body(framing: str) -> tuple[str, bytes]:
+    """The header that announces a body, and the body: a whole request."""
+    if framing == "declared":
+        return f"Content-Length: {len(INNER)}\r\n", INNER
+    return CHUNKED, chunk(INNER) + LAST_CHUNK
+
+
+def assert_closing_400(raw: bytes, *, head: bool = False) -> None:
+    """`raw` is the relay's own 400 answer, which says the connection closes, and nothing else. `head`: the request was HEAD."""
+    assert raw.startswith(b"HTTP/1.1 400 "), raw[:300]
+    assert raw.count(b"HTTP/1.1 ") == 1, raw[:600]
+    top, _, body = raw.partition(b"\r\n\r\n")
+    lines = top.lower().split(b"\r\n")
+    assert b"connection: close" in lines and b"content-type: application/json" in lines, lines
+    assert body == (b"" if head else b'{"error":"upgrade_with_body"}'), raw[:600]
+
+
+async def under_way(conn: Conn, path: str) -> None:
+    """The application has the request; a `/stream...` answer has begun."""
+    if path.startswith("/stream"):
+        await conn.has_written(b"\r\nx\r\n")
+    else:
+        await settle()
+
+
+@pytest.mark.parametrize("when", ["same_read", "later_read"])
+@pytest.mark.parametrize("framing", ["declared", "chunked"])
+@pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
+def test_an_upgrade_that_is_not_taken_with_a_declared_body_is_answered_400(reused, framing, when):
+    extra, body = declared_body(framing)
+    head = request("/read", "POST", H2C + extra)
+
+    async def scenario(conn):
+        if reused:
+            conn.feed(request("/a"))
+            await conn.answered()
+        before = len(conn.wire.written)
+        for data in [head + body] if when == "same_read" else [head, body]:
+            conn.feed(data)  # nothing is awaited in between: the answer is still pending
+        await conn.has_written(b"HTTP/1.1 ", 2 if reused else 1)
+        assert_closing_400(bytes(conn.wire.written[before:]))
+        assert conn.wire.closing and conn.wire.aborts == 0
+        assert conn.calls == (["/a"] if reused else [])
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("when", ["same_read", "later_read"])
+@pytest.mark.parametrize("framing", ["declared", "chunked"])
+@pytest.mark.parametrize("first, end", AHEAD, ids=AHEAD_IDS)
+def test_the_400_comes_after_the_whole_answer_ahead_of_it(first, end, framing, when):
+    extra, body = declared_body(framing)
+    head = request("/read", "POST", H2C + extra)
+
+    async def scenario(conn):
+        conn.feed(request(first))
+        await under_way(conn, first)
+        for data in [head + body] if when == "same_read" else [head, body]:
+            conn.feed(data)
+        conn.feed(INNER)
+        await settle()
+        assert conn.open and b"HTTP/1.1 400" not in conn.wire.written
+        assert len(conn.protocol.pipeline) == 1
+        conn.go[first].set()
+        await conn.has_written(b"HTTP/1.1 ", 2)
+        written = bytes(conn.wire.written)
+        at = written.index(b"HTTP/1.1 ", 1)
+        assert written.startswith(b"HTTP/1.1 200") and written[:at].endswith(end), written
+        assert_closing_400(written[at:])
+        assert conn.wire.closing and conn.calls == [first]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("method, extra, framing", [
+    ("CONNECT", "", "declared"), ("CONNECT", "", "chunked"), ("POST", TWICE, "declared"), ("POST", TWICE, "chunked"),
+    ("POST", MORE_THAN_WEBSOCKET, "declared"), ("POST", MORE_THAN_WEBSOCKET, "chunked"), ("POST", H2C, "gzip")],
+    ids=["connect_declared", "connect_chunked", "connection_twice_declared", "connection_twice_chunked",
+         "websocket_and_more_declared", "websocket_and_more_chunked", "transfer_encoding_not_chunked"])
+def test_other_forms_with_a_declared_body_are_answered_400(method, extra, framing):
+    length, body = ("Transfer-Encoding: gzip\r\n", INNER) if framing == "gzip" else declared_body(framing)
+
+    async def scenario(conn):
+        conn.feed(request("/read", method, extra + length))
+        conn.feed(body)
+        await conn.has_written(b"HTTP/1.1 ")
+        assert_closing_400(bytes(conn.wire.written))
+        assert conn.wire.closing and conn.calls == []
+
+    drive(scenario)
+
+
+def test_no_100_continue_comes_ahead_of_the_400():
+    async def scenario(conn):
+        conn.feed(request("/read", "POST", H2C + "Content-Length: 3\r\nExpect: 100-continue\r\n"))
+        await conn.has_written(b"HTTP/1.1 ")
+        assert_closing_400(bytes(conn.wire.written))
+        assert conn.wire.closing and conn.calls == []
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("later", LATER)
+@pytest.mark.parametrize("path, end", AHEAD, ids=["not_answered_yet", "answer_under_way"])
+@pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
+def test_after_an_upgrade_that_is_not_taken_nothing_more_is_read(reused, path, end, later):
+    async def scenario(conn):
+        if reused:
+            conn.feed(request("/a"))
+            await conn.answered()
+        before = len(conn.wire.written)
+        conn.feed(request(path, extra=H2C))
+        await under_way(conn, path)
+        for piece in LATER[later]:
+            conn.feed(piece)
+        await conn.clock.advance(3600)  # a long answer runs to its end
+        assert conn.open and not conn.protocol.pipeline
+        conn.go[path].set()
+        await settle()
+        answer = bytes(conn.wire.written[before:])
+        assert answer.startswith(b"HTTP/1.1 200") and answer.count(b"HTTP/1.1 ") == 1 and answer.endswith(end), answer
+        assert conn.wire.closing and conn.wire.aborts == 0
+        assert conn.calls == (["/a"] if reused else []) + [path]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("later", LATER)
+@pytest.mark.parametrize("first, end", AHEAD, ids=AHEAD_IDS)
+def test_behind_another_answer_nothing_after_that_request_is_read(first, end, later):
+    async def scenario(conn):
+        conn.feed(request(first))
+        await under_way(conn, first)
+        conn.feed(request("/a", extra=H2C))
+        for piece in LATER[later]:
+            conn.feed(piece)
+        await settle()
+        assert conn.open and len(conn.protocol.pipeline) == 1
+        assert not conn.wire.paused, "what comes in would not be read while the answer ahead is unfinished"
+        conn.go[first].set()
+        await conn.has_written(b"HTTP/1.1 ", 2)
+        written = bytes(conn.wire.written)
+        at = written.index(b"HTTP/1.1 ", 1)
+        assert written[:at].endswith(end) and written.count(b"HTTP/1.1 200") == written.count(b"HTTP/1.1 ") == 2, written
+        assert written.endswith(b"\r\n\r\nok")
+        assert conn.wire.closing and conn.calls == [first, "/a"]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("method, extra", [
+    ("GET", TWICE), ("GET", MORE_THAN_WEBSOCKET), ("POST", H2C + "Content-Length: 0\r\n"), ("CONNECT", "")],
+    ids=["connection_twice", "websocket_and_more", "content_length_0", "connect"])
+def test_other_forms_without_a_body_get_one_answer_and_the_connection_closes(method, extra):
+    async def scenario(conn):
+        conn.feed(request("/gate", method, extra))
+        await settle()
+        conn.feed(INNER)
+        await settle()
+        assert not conn.protocol.pipeline
+        conn.go["/gate"].set()
+        await conn.has_written(b"HTTP/1.1 ")
+        assert conn.wire.written.count(b"HTTP/1.1 ") == 1 and conn.wire.closing
+        assert conn.wire.written.startswith(b"HTTP/1.1 200") and conn.calls == ["/gate"]
+
+    drive(scenario)
+
+
+def test_an_ordinary_pipelined_request_pauses_reading_behind_an_unfinished_answer():
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(request("/a"))
+        assert conn.wire.paused
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["no_body", "declared_body"])
+@pytest.mark.parametrize("method, version", [("POST", "1.0"), ("HEAD", "1.1")], ids=["http_1_0", "head"])
+def test_an_upgrade_that_is_not_taken_in_http_1_0_and_with_head(method, version, declared):
+    extra = H2C + (f"Content-Length: {len(INNER)}\r\n" if declared else "")
+    data = request("/a", method, extra).replace(b"HTTP/1.1\r\n", f"HTTP/{version}\r\n".encode(), 1)
+
+    async def scenario(conn):
+        conn.feed(data + (INNER if declared else b""))
+        conn.feed(INNER)
+        await conn.has_written(b"HTTP/1.1 ")
+        written = bytes(conn.wire.written)
+        if declared:
+            assert_closing_400(written, head=method == "HEAD")
+        else:
+            top, _, body = written.partition(b"\r\n\r\n")
+            assert top.startswith(b"HTTP/1.1 200") and b"connection: close" in top.lower().split(b"\r\n"), top
+            assert body == (b"" if method == "HEAD" else b"ok"), written
+        assert conn.wire.closing and conn.calls == ([] if declared else ["/a"])
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("pad", ["", f"X-Pad: {'a' * 5000}\r\n"], ids=["within_the_slice", "past_the_slice"])
+@pytest.mark.parametrize("declared", [False, True], ids=["no_body", "declared_body"])
+def test_an_upgrade_that_is_not_taken_and_begins_where_a_chunked_body_ends(declared, pad):
+    sent = b"x" * 5000  # more than one slice: the body ends in a later one, and the next request begins there
+    extra = H2C + pad + (f"Content-Length: {len(INNER)}\r\n" if declared else "")
+    data = (request("/read", "POST", CHUNKED) + chunk(sent) + LAST_CHUNK + request("/a", extra=extra)
+            + (INNER if declared else b"") + INNER)
+
+    async def scenario(conn):
+        conn.feed(data)
+        await conn.has_written(b"HTTP/1.1 ", 2)
+        written = bytes(conn.wire.written)
+        at = written.index(b"HTTP/1.1 ", 1)
+        assert written.startswith(b"HTTP/1.1 200") and bytes(conn.body) == sent
+        if declared:
+            assert_closing_400(written[at:])
+        else:
+            assert written[at:].startswith(b"HTTP/1.1 200") and written.count(b"HTTP/1.1 ") == 2, written
+        assert conn.wire.closing and conn.wire.aborts == 0
+        assert conn.calls == (["/read"] if declared else ["/read", "/a"])
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("extra, status", [(H2C, 200), (H2C + f"Content-Length: {len(HEALTH)}\r\n", 400)],
+                         ids=["no_body", "declared_body"])
+def test_over_tcp_nothing_is_read_after_an_upgrade_that_is_not_taken(env, extra, status):
+    async def go():
+        async with tcp(env) as (reader, writer):
+            await send_bytes(writer, request("/healthz", extra=extra))
+            top = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)).lower()
+            assert top.startswith(b"http/1.1 %d " % status), top
+            if status == 400:
+                assert b"\r\nconnection: close\r\n" in top, top
+            await send_bytes(writer, HEALTH)  # in a read of its own
+            start = now()
+            assert b"HTTP/1.1 " not in await to_the_end(reader)
+            assert now() - start < 4, "closed by the idle time, not with the answer"
+    run(go())

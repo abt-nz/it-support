@@ -906,6 +906,103 @@ def test_trailers_over_the_limit_after_the_answer_end_the_connection_without_a_s
     drive(scenario)
 
 
+# ------------------------------------------------------------------ requests behind a chunked body
+
+LAST_CHUNK = b"0\r\n\r\n"
+SLICE = 4096  # of a chunked body, what the parser is fed at once
+
+
+def open_chunked() -> bytes:
+    return request("/read", "POST", CHUNKED, chunk(b"abc"))
+
+
+def cut_in_blank_line(short: int) -> bytes:
+    """The end of a chunked body and a request behind it, of which the first slice lacks the last `short` bytes."""
+    return LAST_CHUNK + sized(SLICE - len(LAST_CHUNK) + short, "GET /a HTTP/1.1")
+
+
+@pytest.mark.parametrize("reads", [1, 2], ids=["one_read", "two_reads"])
+@pytest.mark.parametrize("short", [1, 2, 3])
+def test_a_blank_line_cut_behind_a_chunked_body_is_found(short, reads):
+    data = cut_in_blank_line(short) + sized(LIMIT, "GET /b HTTP/1.1")  # passes only if it is counted from its first byte
+
+    async def scenario(conn):
+        conn.feed(open_chunked())
+        for piece in [data] if reads == 1 else [data[:SLICE], data[SLICE:]]:
+            conn.feed(piece)
+        await conn.answered(3)
+        assert conn.calls == ["/read", "/a", "/b"] and conn.open
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("short", [1, 2, 3])
+def test_headers_over_the_limit_after_a_cut_blank_line_end_the_connection(short):
+    data = cut_in_blank_line(short) + UNFINISHED + b"a" * (LIMIT + 16 * KIB)
+
+    async def scenario(conn):
+        conn.feed(open_chunked())
+        conn.feed(data[:SLICE])
+        await conn.answered()
+        conn.feed(data[SLICE:])
+        await settle()
+        assert conn.wire.aborts == 1 and b"HTTP/1.1 431" not in conn.wire.written
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("size", [LIMIT + 1, LIMIT + 16 * KIB], ids=["one_byte_over", "well_over"])
+@pytest.mark.parametrize("first", [100, SLICE - len(LAST_CHUNK)], ids=["a_little_with_the_body", "a_slice_with_the_body"])
+def test_headers_over_the_limit_behind_a_chunked_body_are_answered_431(first, size):
+    over = sized(size, "GET /b HTTP/1.1")
+
+    async def scenario(conn):
+        conn.feed(open_chunked())
+        conn.feed(LAST_CHUNK + over[:first])
+        await conn.answered()
+        conn.feed(over[first:])
+        await settle()
+        written = bytes(conn.wire.written)
+        assert_refused(written[written.index(b"HTTP/1.1 431"):])
+        assert conn.calls == ["/read"]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("piece", [SLICE, 10 ** 6], ids=["pieces", "one_piece"])
+def test_headers_4_kib_under_the_limit_pass_behind_a_chunked_body(piece):
+    data = b"0\r\nX-T: " + b"a" * 4000 + b"\r\n\r\n" + sized(LIMIT - 4 * KIB, "GET /a HTTP/1.1")
+
+    async def scenario(conn):
+        conn.feed(open_chunked())
+        for i in range(0, len(data), piece):
+            conn.feed(data[i:i + piece])
+        await conn.answered(2)
+        assert conn.calls == ["/read", "/a"] and conn.open
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("size, passes", [(LIMIT, True), (LIMIT + 1, False)], ids=["of_the_limit", "over_the_limit"])
+def test_a_declared_body_that_began_behind_a_chunked_one_ends_where_it_says(size, passes):
+    second = request("/early", "POST", "Content-Length: 4000\r\n", b"x" * 3000)
+
+    async def scenario(conn):
+        conn.feed(open_chunked())
+        conn.feed(LAST_CHUNK + second)
+        await conn.answered(2)
+        conn.feed(b"x" * 1000 + sized(size, "GET /b HTTP/1.1"))
+        if passes:
+            await conn.answered(3)
+            assert conn.open
+        else:
+            await settle()
+            written = bytes(conn.wire.written)
+            assert_refused(written[written.index(b"HTTP/1.1 431"):])
+
+    drive(scenario)
+
+
 # ------------------------------------------------------------------ upgrades
 
 @pytest.mark.parametrize("reused", [False, True], ids=["new_connection", "reused_connection"])
@@ -1038,7 +1135,8 @@ def test_nothing_fires_after_a_connection_is_lost_while_the_rest_is_due():
 
 def test_the_check_passes_and_logs_nothing(logged):
     httpguard.self_check()
-    assert said(logged) == []
+    # websockets writes one DEBUG line from its constructor, before the check can swap the logger
+    assert said([r for r in logged if r.levelno >= logging.INFO]) == []
 
 
 def test_the_check_passes_inside_a_running_loop():
@@ -1104,3 +1202,61 @@ def test_no_configuration_and_no_start_when_the_check_fails(monkeypatch, capsys)
         cli.main(["serve"])
     assert ex.value.code == 1 and not started
     assert "error:" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ upgrade requests with a body
+
+WEBSOCKET = ("Upgrade: websocket\r\nConnection: Upgrade\r\n"
+             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n")
+H2C = "Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABk\r\n"
+
+
+@pytest.mark.parametrize("extra, start_of_body", [("Content-Length: 100\r\n", b""), ("Content-Length: 100\r\n", b"abc"),
+                                                  (CHUNKED, b""), (CHUNKED, chunk(b"abc"))],
+                         ids=["declared", "declared_begun", "chunked", "chunked_begun"])
+@pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
+def test_a_websocket_upgrade_with_an_unfinished_body_has_30_seconds(reused, extra, start_of_body):
+    async def scenario(conn):
+        if reused:
+            conn.feed(request("/a"))
+            await conn.answered()
+        written = bytes(conn.wire.written)
+        conn.feed(request("/tunnel", extra=WEBSOCKET + extra, body=start_of_body))
+        await conn.clock.advance(20)
+        conn.feed(b"1")  # no extension
+        await conn.cut_after(10)
+        assert conn.wire.written == written
+        assert conn.calls == (["/a"] if reused else [])
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("reused", [False, True], ids=["new", "reused"])
+def test_trailer_fields_over_the_limit_behind_a_websocket_upgrade_end_the_connection(reused):
+    async def scenario(conn):
+        if reused:
+            conn.feed(request("/a"))
+            await conn.answered()
+        written = bytes(conn.wire.written)
+        conn.feed(request("/tunnel", extra=WEBSOCKET + CHUNKED, body=b"0\r\n"))
+        conn.feed(b"X-Trailer: " + b"a" * LIMIT)
+        if reused:  # the connection has had an answer: no other is written
+            assert conn.wire.aborts == 1 and conn.wire.written == written
+        else:
+            assert conn.wire.written.startswith(b"HTTP/1.1 431 ") and conn.wire.eof
+            await conn.cut_after(2)
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("extra, body", [("Content-Length: 6\r\n", b"abcdef"),
+                                         (CHUNKED, chunk(b"abc") + chunk(b"def") + b"0\r\n\r\n")],
+                         ids=["declared", "chunked"])
+def test_an_upgrade_that_is_not_taken_keeps_the_body_of_the_same_read(extra, body):
+    async def scenario(conn):
+        conn.feed(request("/read", "POST", H2C + extra, body + request("/a")))
+        await conn.answered()
+        assert bytes(conn.body) == b"abcdef"
+        assert conn.calls == ["/read"]  # what follows the request in that read is ignored
+
+    drive(scenario)

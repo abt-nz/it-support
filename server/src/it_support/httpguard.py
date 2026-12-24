@@ -31,14 +31,16 @@ _TOO_LARGE = b'{"error":"headers_too_large"}'
 
 class RelayHttpProtocol(HttpToolsProtocol):
     """uvicorn's httptools protocol with the limits. The parser does not say how far into the data it has got, so it is fed in
-    slices that end where headers or a body of a declared length end, and the raw bytes are counted."""
+    slices that end where headers or a body of a declared length end, and the raw bytes are counted. Where a chunked body ends is
+    not known ahead: a request that begins in such a slice has all of the slice but the body counted as its headers, so behind a
+    chunked body up to ``_SLICE`` bytes more than its own may count."""
 
     def __init__(self, config: Config, server_state: ServerState, app_state: dict[str, Any], _loop: asyncio.AbstractEventLoop | None = None) -> None:
         super().__init__(config, server_state, app_state, _loop)
         self._timer: asyncio.TimerHandle | None = None  # a deadline, or the linger after a refusal
         self._begun = False  # a request has begun and is not complete
         self._reading_body = False  # its headers are complete
-        self._body_left: int | None = None  # of a declared length; None: chunked
+        self._body_left: int | None = None  # of a declared length, what the parser has not passed on yet; None: chunked
         self._head_size = 0  # raw bytes of headers that are not complete yet
         self._tail = b""  # the last three of them: the blank line may be cut between two reads
         self._framing = 0  # raw bytes of a chunked body since its last data: the trailer fields are among them
@@ -72,7 +74,6 @@ class RelayHttpProtocol(HttpToolsProtocol):
                 end = min(self._blank_line_end(data, start), start + room)
             elif self._body_left:
                 end = min(start + self._body_left, len(data))
-                self._body_left -= end - start
             else:
                 end = min(start + _SLICE, len(data))
             piece, start = data[start:end], end
@@ -83,16 +84,18 @@ class RelayHttpProtocol(HttpToolsProtocol):
             if not in_body and not self._head_done:
                 self._head_size += len(piece)
                 self._tail = (self._tail + piece[-3:])[-3:]
-            elif chunked:
-                if self._begun and not self._reading_body:  # the next request's headers began in this slice, and
-                    self._tail = piece[-3:]  # their blank line may be cut at its end
+            elif self._begun and not self._reading_body:  # the next request's headers began in this slice: count them,
+                self._head_size = len(piece) - self._body_seen  # and their blank line may be cut at its end
+                self._tail = piece[-3:]
+            if chunked:
                 if self._body_seen:
                     self._framing = 0
                 self._framing += len(piece) - self._body_seen
                 if self._framing > MAX_HEADERS:
-                    self._refuse(may_answer=not self.pipeline and not self.cycle.response_started)
+                    self._refuse(may_answer=not self.pipeline and (self.cycle is None or not self.cycle.response_started))
                     return
-            if self._upgrading:  # an upgrade the relay does not take: what follows it in this read is ignored, as uvicorn does
+            # an upgrade the relay does not take: what follows the complete request in this read is ignored, as uvicorn does
+            if self._upgrading and not self._reading_body:
                 self._upgrading = False
                 break
         self._watch()
@@ -113,9 +116,12 @@ class RelayHttpProtocol(HttpToolsProtocol):
 
     def _watch(self) -> None:
         """After a read: when no request is being served, something must be counting down."""
-        if self._reading_body or (self.cycle is not None and not self.cycle.response_complete):
+        if self.cycle is not None and not self.cycle.response_complete:
             return
-        if self._begun or self._head_size:
+        if self._reading_body:  # of an answered request, or of a WebSocket upgrade, which has no cycle to serve it
+            if self._timer is None:  # after an early answer it runs already, and is not extended
+                self._arm(REST_DEADLINE_S)
+        elif self._begun or self._head_size:
             if self._timer is None:  # later bytes do not extend it
                 self._arm(HEADERS_DEADLINE_S)
         elif self.timeout_keep_alive_task is None:  # the rest of an answered request came, and nothing after it
@@ -136,6 +142,8 @@ class RelayHttpProtocol(HttpToolsProtocol):
 
     def on_body(self, body: bytes) -> None:
         self._body_seen += len(body)
+        if self._body_left is not None:
+            self._body_left -= len(body)
         super().on_body(body)
 
     def on_message_complete(self) -> None:

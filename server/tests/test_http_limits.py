@@ -1,21 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""Request headers have a time limit and a size limit, and so has the rest of a body after an early answer (httpguard.py).
+"""Request headers have a time limit and a size limit, and so has the rest of a body after an early answer; an answer has a
+time for data its client has not acknowledged, and a request sent ahead waits unread (httpguard.py).
 
-Two kinds of test: raw sockets against the real relay with short limits, and one connection driven without a socket on a
-clock the test moves, for the documented numbers themselves."""
+Kinds of test: raw sockets against the real relay with short limits, one connection driven without a socket on a clock the test
+moves, for the documented numbers themselves, and the protocol class on a server of its own on both event loops, for what only a
+real socket shows."""
 from __future__ import annotations
 
 import asyncio
 import collections
 import contextlib
+import ipaddress
 import json
 import logging
+import socket
+import struct
 from types import SimpleNamespace
 
 import httptools
 import pytest
 import uvicorn
+import uvloop
+from uvicorn.protocols.http.flow_control import FlowControl
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 from uvicorn.server import ServerState
 
@@ -97,6 +104,8 @@ def no_abort_logged_yet(monkeypatch):
     """The once-a-minute state is the process's: each test starts without a line written."""
     monkeypatch.setattr(httpguard, "_abort_logged_at", None)
     monkeypatch.setattr(httpguard, "_aborts_omitted", 0)
+    monkeypatch.setattr(httpguard, "_cut_logged_at", None)
+    monkeypatch.setattr(httpguard, "_cuts_omitted", 0)
 
 
 def abort_line(omitted: int) -> str:
@@ -172,6 +181,7 @@ def rest_deadline(monkeypatch, seconds: float) -> None:
 def test_limit_values():
     assert httpguard.HEADERS_DEADLINE_S == 30.0 and httpguard.REST_DEADLINE_S == 30.0
     assert httpguard.MAX_HEADERS == LIMIT and httpguard.REFUSAL_LINGER_S == 2.0
+    assert httpguard.ANSWER_CREDIT_S == 600.0 and httpguard.ANSWER_RATE == 2 * KIB and httpguard.ANSWER_LOOK_S == 5.0
     assert httpguard.http_options() == {"http": httpguard.RelayHttpProtocol}
     assert issubclass(httpguard.RelayHttpProtocol, HttpToolsProtocol)
 
@@ -498,6 +508,10 @@ class Wire(Transport):
         super().__init__()
         self.half_close, self.eof = half_close, False
         self.paused = False
+        self.sock = None  # a `FakeSock` when the relay is to ask the kernel
+
+    def get_extra_info(self, name, default=None):
+        return self.sock if name == "socket" else super().get_extra_info(name, default)
 
     def can_write_eof(self) -> bool:
         return self.half_close
@@ -516,28 +530,56 @@ class Wire(Transport):
         self.paused = False
 
 
+class FakeSock:
+    """The socket of a `Wire`, where the test stands in for the kernel. `getsockopt` here is what a failing or a short answer
+    of the real one looks like."""
+
+    def __init__(self) -> None:
+        self.answer: bytes | Exception = OSError("no such option")
+
+    def getpeername(self):
+        return ("127.0.0.1", 50000)
+
+    def getsockname(self):
+        return ("127.0.0.1", 8130)
+
+    def fileno(self) -> int:
+        return -1
+
+    def getsockopt(self, level, option, size=0):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
 class Conn:
     """The relay's HTTP class on a recording transport. The application answers by path: `/read` after the whole body,
-    `/gate...` when `go[path]` is set, `/stream...` starts at once and ends when `go[path]` is set, `/close` with
+    `/gate...` when `go[path]` is set, `/stream...` starts at once and ends when `go[path]` is set, `/listen...` starts at
+    once and, when `go[path]` is set, waits to be told of the disconnect (`told`), `/fail` starts and raises, `/close` with
     Connection: close, `/204` with 204, anything else at once without reading."""
 
-    def __init__(self, *, half_close: bool = True, stuck: bool = False) -> None:
+    def __init__(self, *, half_close: bool = True, stuck: bool = False, app_state: dict | None = None,
+                 sock: FakeSock | None = None) -> None:
         self.clock = Clock()
         self.calls: list[str] = []
+        self.told: list[str] = []
+        self.queued: list[int] = []  # how many requests waited, at each call of the application
         self.body = bytearray()
         self.go: collections.defaultdict[str, asyncio.Event] = collections.defaultdict(asyncio.Event)
         self.wire = Wire(half_close)
         self.wire.stuck = stuck
+        self.wire.sock = sock
         config = uvicorn.Config(self._app, interface="asgi3", lifespan="off", log_config=None, proxy_headers=False,
                                 **httpguard.http_options(), **wsguard.ws_options())
         config.load()
-        self.protocol = config.http_protocol_class(config=config, server_state=ServerState(), app_state={})
+        self.protocol = config.http_protocol_class(config=config, server_state=ServerState(), app_state=dict(app_state or {}))
         self.wire.protocol = self.protocol
         self.protocol.connection_made(self.wire)
 
     async def _app(self, scope, receive, send) -> None:
         path = scope["path"]
         self.calls.append(path)
+        self.queued.append(len(self.protocol.pipeline))
         if scope["type"] == "websocket":
             await receive()
             await send({"type": "websocket.accept"})
@@ -554,6 +596,16 @@ class Conn:
                     break
         if path.startswith("/gate"):
             await self.go[path].wait()
+        if path.startswith(("/listen", "/fail")):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"x", "more_body": True})
+            if path.startswith("/fail"):
+                raise RuntimeError("an application that fails in mid-answer")
+            await self.go[path].wait()
+            while (await receive())["type"] != "http.disconnect":
+                pass
+            self.told.append(path)
+            return
         if path.startswith("/stream"):
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": b"x", "more_body": True})
@@ -1225,14 +1277,33 @@ def _no_upgrade_rule(monkeypatch):
     monkeypatch.setattr(httptools, "HttpRequestParser", OnlyTaken)
 
 
-BROKEN = [_no_deadline, _no_counting, _limit_too_small, _limit_too_large, _no_keep_alive, _no_upgrade_rule]
+def _no_look(monkeypatch):
+    monkeypatch.setattr(httpguard.RelayHttpProtocol, "_look", lambda self: None)
+
+
+def _wrong_credit(monkeypatch):
+    monkeypatch.setattr(httpguard, "ANSWER_CREDIT_S", 6000.0)
+
+
+def _no_pause(monkeypatch):
+    monkeypatch.setattr(httpguard._Flow, "resume_reading", FlowControl.resume_reading)
+
+
+def _takes_any_upgrade(monkeypatch):
+    monkeypatch.setattr(httpguard.RelayHttpProtocol, "_should_upgrade", HttpToolsProtocol._should_upgrade)
+
+
+BROKEN = [_no_deadline, _no_counting, _limit_too_small, _limit_too_large, _no_keep_alive, _no_upgrade_rule,
+          _no_look, _wrong_credit, _no_pause, _takes_any_upgrade]
+WHY = {_no_upgrade_rule: "upgrade that is not taken", _no_look: "a peer that does not read uses up no time",
+       _wrong_credit: "a peer that does not read uses up no time", _no_pause: "requests sent ahead are read on",
+       _takes_any_upgrade: "an upgrade behind an unfinished answer is handed over"}
 
 
 @pytest.mark.parametrize("breaking", BROKEN, ids=[f.__name__.strip("_") for f in BROKEN])
 def test_the_check_fails_when_a_limit_is_not_honoured(breaking, monkeypatch):
     breaking(monkeypatch)
-    why = "upgrade that is not taken" if breaking is _no_upgrade_rule else None
-    with pytest.raises(wsguard.LimitCheckError, match=why):
+    with pytest.raises(wsguard.LimitCheckError, match=WHY.get(breaking)):
         httpguard.self_check()
 
 
@@ -1564,4 +1635,1000 @@ def test_over_tcp_nothing_is_read_after_an_upgrade_that_is_not_taken(env, extra,
             start = now()
             assert b"HTTP/1.1 " not in await to_the_end(reader)
             assert now() - start < 4, "closed by the idle time, not with the answer"
+    run(go())
+
+
+# ------------------------------------------------------------------ the check at start: the kernel's numbers
+
+def test_the_check_finds_the_kernel_numbers(monkeypatch):
+    monkeypatch.setattr(httpguard, "_kernel_ok", False)
+    httpguard.self_check()
+    assert httpguard._kernel_ok is True
+
+
+def _no_tcp_info(monkeypatch):
+    monkeypatch.setattr(httpguard, "_TCP_INFO", None)
+
+
+def _short_tcp_info(monkeypatch):
+    monkeypatch.setattr(httpguard, "_TCP_INFO", socket.TCP_NODELAY)  # an option whose answer has 4 bytes
+
+
+def _zero_tcp_info(monkeypatch):
+    monkeypatch.setattr(httpguard, "_kernel_count", lambda sock: (0, 0))
+
+
+@pytest.mark.parametrize("without", [_no_tcp_info, _short_tcp_info, _zero_tcp_info], ids=["none", "short", "zero_filled"])
+def test_the_check_passes_without_tcp_info(without, monkeypatch):
+    monkeypatch.setattr(httpguard, "_kernel_ok", True)  # and puts it back after the test
+    without(monkeypatch)
+    httpguard.self_check()
+    assert httpguard._kernel_ok is False
+
+
+# ------------------------------------------------------------------ the time for data not acknowledged, on the moved clock
+
+MIB = 1024 * KIB
+SOURCES = ["kernel", "write_buffer"]
+
+
+class Peer:
+    """The client's side as the test says it: how much of what was written it has acknowledged and how much waits for it. The
+    relay hears it from the kernel (`_kernel_count`, replaced here) or from the transport's write buffer."""
+
+    def __init__(self, monkeypatch, source: str = "write_buffer") -> None:
+        self.kernel = source == "kernel"
+        self.acked = self.unacked = self.looks = 0
+        self.fault = None  # in place of the numbers
+        self.sock = FakeSock() if self.kernel else None
+        self.wire: Wire | None = None
+        if self.kernel:
+            monkeypatch.setattr(httpguard, "_kernel_ok", True)
+            monkeypatch.setattr(httpguard, "_kernel_count", self._count)
+
+    def _count(self, sock):
+        self.looks += 1
+        return (self.acked, self.unacked) if self.fault is None else self.fault(sock)
+
+    def hold(self, size: int) -> None:
+        """`size` bytes wait for the client."""
+        if self.kernel:
+            self.unacked = size
+        else:
+            self.wire.unsent = size
+
+    def send(self, size: int) -> None:
+        self.hold((self.unacked if self.kernel else self.wire.unsent) + size)
+
+    def take(self, size: int) -> None:
+        """The client acknowledges `size` of the bytes that wait."""
+        if self.kernel:
+            self.acked += size
+            self.unacked -= size
+        else:
+            self.wire.unsent -= size
+
+    def drive(self, scenario, **kw) -> None:
+        async def wired(conn):
+            self.wire = conn.wire
+            await scenario(conn)
+        drive(wired, sock=self.sock, **kw)
+
+
+def credit(conn: Conn) -> float:
+    return conn.protocol._credit
+
+
+def about(seconds: float):
+    """The moved clock also runs on by itself: what a slow runner adds."""
+    return pytest.approx(seconds, abs=8)
+
+
+async def streaming(conn: Conn, peer: Peer, waiting: int) -> None:
+    """A long answer is under way with `waiting` bytes not acknowledged, and the relay has looked once."""
+    peer.hold(waiting)
+    conn.feed(request("/stream"))
+    await conn.has_written(b"\r\nx\r\n")
+    await conn.clock.advance(5)
+
+
+async def runs_out_in(conn: Conn, seconds: float) -> None:
+    await conn.clock.advance(seconds - 8)
+    assert conn.wire.aborts == 0, "ended too early"
+    await conn.clock.advance(10)
+    assert conn.wire.aborts == 1, "not aborted in time"
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_an_answer_nobody_reads_is_aborted_after_600_seconds(source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        await streaming(conn, peer, MIB)
+        await conn.clock.advance(590)
+        assert conn.wire.aborts == 0, "ended too early"
+        await conn.clock.advance(11)
+        assert conn.wire.aborts == 1, "not aborted in time"
+
+    peer.drive(scenario)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_reading_buys_time_at_2_kib_a_second(source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        await streaming(conn, peer, 10 * MIB)
+        await conn.clock.advance(400)
+        assert credit(conn) == about(200)
+        peer.take(200 * KIB)
+        await conn.clock.advance(5)
+        assert credit(conn) == about(295)  # 100 s bought and 5 s gone: more still waits
+        await runs_out_in(conn, 295)
+
+    peer.drive(scenario)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_the_time_never_exceeds_600_seconds(source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        await streaming(conn, peer, 200 * MIB)
+        peer.take(100 * MIB)
+        await conn.clock.advance(5)
+        assert credit(conn) == 600
+        await runs_out_in(conn, 600)
+
+    peer.drive(scenario)
+
+
+def test_an_idle_stream_keeps_its_time(monkeypatch):
+    peer = Peer(monkeypatch, "kernel")
+
+    async def scenario(conn):
+        await streaming(conn, peer, 20)
+        for _ in range(24 * 3600 // 5):  # at every look a ping is on its way, and the one before it has arrived
+            peer.take(20)
+            peer.send(20)
+            await conn.clock.advance(5)
+        assert conn.open and credit(conn) == 600
+        assert peer.looks > 24 * 3600 // 10, "the stream was not looked at"
+
+    peer.drive(scenario)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_time_lost_in_a_stall_comes_back_while_nothing_waits(source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        await streaming(conn, peer, 20 * KIB)
+        await conn.clock.advance(400)
+        assert credit(conn) == about(200)
+        peer.take(20 * KIB)  # the stall is over: the client has all that was sent
+        await conn.clock.advance(5)
+        assert credit(conn) == about(215)  # 10 s bought, and these 5 s back
+        await conn.clock.advance(100)
+        assert credit(conn) == about(315)
+
+    peer.drive(scenario)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_idle_time_between_requests_gives_time_back(source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        conn.protocol.timeout_keep_alive = 100_000  # the idle connection stays
+        peer.hold(20 * KIB)
+        conn.feed(request("/gate"))
+        await settle()
+        assert conn.protocol._look_timer is not None, "an answer is not watched"
+        await conn.clock.advance(5)
+        await conn.clock.advance(400)
+        assert credit(conn) == about(200)
+        peer.take(20 * KIB)
+        conn.go["/gate"].set()
+        await conn.answered()
+        await conn.clock.advance(5)
+        assert credit(conn) == about(215)
+        assert conn.protocol._look_timer is None and conn.open, "an idle connection is still looked at"
+        await conn.clock.advance(100)
+        conn.feed(request("/gate2"))
+        await settle()
+        await conn.clock.advance(5)
+        assert credit(conn) == about(320)
+
+    peer.drive(scenario)
+
+
+async def _closed_by_the_answer(conn: Conn) -> None:
+    conn.feed(request("/close"))
+    await conn.answered()
+
+
+async def _closed_by_the_keep_alive_time(conn: Conn) -> None:
+    conn.feed(request("/a"))
+    await conn.answered()
+    await conn.clock.advance(6)
+
+
+async def _closed_by_a_400(conn: Conn) -> None:
+    conn.feed(request("/a"))
+    await conn.answered()
+    conn.feed(b"\x00\x01 not a request\r\n\r\n")
+    assert b"HTTP/1.1 400" in conn.wire.written
+
+
+async def _closed_by_an_error_of_the_application(conn: Conn) -> None:
+    conn.feed(request("/fail"))
+    await conn.has_written(b"\r\nx\r\n")
+
+
+async def _closed_by_shutdown(conn: Conn) -> None:
+    conn.feed(request("/a"))
+    await conn.answered()
+    conn.protocol.shutdown()
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("close", [_closed_by_the_answer, _closed_by_the_keep_alive_time, _closed_by_a_400,
+                                   _closed_by_an_error_of_the_application, _closed_by_shutdown],
+                         ids=["connection_close", "keep_alive_time", "400", "application_error", "shutdown"])
+def test_the_rule_goes_on_while_the_connection_closes(close, source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        peer.hold(MIB)
+        await close(conn)
+        await settle()
+        assert conn.wire.closing and not conn.wire.lost and conn.wire.aborts == 0
+        await conn.clock.advance(6)  # the first look at the latest
+        await conn.clock.advance(580)
+        assert conn.wire.aborts == 0, "ended too early"
+        await conn.clock.advance(30)
+        assert conn.wire.aborts == 1 and conn.wire.lost, "not aborted in time"
+
+    peer.drive(scenario, stuck=True)
+
+
+def test_a_400_written_after_the_looks_stopped_is_timed_too(monkeypatch):
+    """Without the kernel's numbers: the answer has left the write buffer and the looks have stopped; the 400 stays in it."""
+    peer = Peer(monkeypatch)
+
+    async def scenario(conn):
+        conn.protocol.timeout_keep_alive = 100_000  # the idle connection stays
+        conn.feed(request("/a"))
+        await conn.answered()
+        await conn.clock.advance(5)
+        assert conn.protocol._look_timer is None, "an idle connection is still looked at"
+        peer.hold(100)  # what stays of the 400
+        conn.feed(b"\x00\x01 not a request\r\n\r\n")
+        assert b"HTTP/1.1 400" in conn.wire.written
+        assert conn.wire.closing and not conn.wire.lost and conn.wire.aborts == 0
+        await conn.clock.advance(5)  # the first look
+        await runs_out_in(conn, 600)
+
+    peer.drive(scenario, stuck=True)
+
+
+async def _lost_in_mid_answer(conn: Conn) -> None:
+    conn.feed(request("/stream"))
+    await conn.has_written(b"\r\nx\r\n")
+    assert conn.protocol._look_timer is not None
+    conn.wire.close()
+    await settle()
+
+
+async def _handed_to_websocket(conn: Conn) -> None:
+    conn.feed(request("/a"))
+    await conn.answered()
+    assert conn.protocol._look_timer is not None
+    conn.feed(upgrade_request())
+    await conn.has_written(b"HTTP/1.1 101")
+
+
+async def _refused_for_its_headers(conn: Conn) -> None:
+    conn.feed(request("/a"))
+    await conn.answered()
+    assert conn.protocol._look_timer is not None
+    conn.feed(sized(LIMIT + 3))
+    await settle()
+    assert b"HTTP/1.1 431" in conn.wire.written
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("end", [_lost_in_mid_answer, _handed_to_websocket, _refused_for_its_headers],
+                         ids=["lost", "websocket", "431"])
+def test_no_look_after_the_end(end, source, monkeypatch):
+    monkeypatch.setattr(wsguard, "PRELOGIN_DEADLINE_S", 100_000.0)
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        peer.hold(MIB)
+        await end(conn)
+        assert conn.protocol._look_timer is None
+        if end is _refused_for_its_headers:  # its 2 s stay
+            await conn.clock.advance(1)
+            assert conn.wire.aborts == 0
+            await conn.clock.advance(2)
+            assert conn.wire.aborts == 1
+        aborts = conn.wire.aborts
+        await conn.clock.advance(3600)
+        assert conn.wire.aborts == aborts
+
+    peer.drive(scenario)
+
+
+def _raising(error: Exception):
+    def fault(sock):
+        raise error
+    return fault
+
+
+@pytest.mark.parametrize("failure", ["os_error", "struct_error", "short_answer"])
+def test_a_failing_kernel_count_switches_to_the_write_buffer(failure, logged, monkeypatch):
+    real = httpguard._kernel_count
+    peer = Peer(monkeypatch, "kernel")
+
+    async def scenario(conn):
+        peer.acked = 5_000_000  # a connection long in use: the counter is far from zero
+        conn.wire.unsent = 64 * KIB
+        await streaming(conn, peer, MIB)
+        await conn.clock.advance(300)
+        assert credit(conn) == about(300)
+        if failure == "short_answer":
+            peer.sock.answer = bytes(64)  # the real function on a kernel that knows less
+            peer.fault = real
+        else:
+            peer.fault = _raising(OSError("gone") if failure == "os_error" else struct.error("short"))
+        await conn.clock.advance(5)
+        assert conn.protocol._sock is None
+        assert conn.wire.aborts == 0 and credit(conn) == about(295), "the time jumped"
+        await runs_out_in(conn, 295)
+
+    peer.drive(scenario)
+    assert said([r for r in logged if r.levelno >= logging.ERROR]) == []
+
+
+def test_without_the_kernel_a_buffer_that_empties_and_fills_counts_as_progress(monkeypatch):
+    peer = Peer(monkeypatch)
+
+    async def scenario(conn):
+        await streaming(conn, peer, 16 * KIB)
+        for _ in range(10):  # the buffer has the same size at every look, and has been filled and emptied in between
+            conn.wire.unsent = MIB
+            conn.protocol.pause_writing()
+            conn.wire.unsent = 16 * KIB
+            conn.protocol.resume_writing()
+            await conn.clock.advance(100)
+        assert conn.wire.aborts == 0 and credit(conn) == 600
+
+    peer.drive(scenario)
+
+
+# ------------------------------------------------------------------ the same over real sockets, on both event loops
+
+LOOPS = ["asyncio", "uvloop"]
+SERVED = [("asyncio", True), ("uvloop", True), ("uvloop", False)]
+SERVED_IDS = ["asyncio", "uvloop", "uvloop_write_buffer"]
+DOWNLOAD = b"GET /download HTTP/1.1\r\nHost: relay\r\n\r\n"
+
+
+def on_loop(kind: str, coro):
+    with asyncio.Runner(loop_factory=uvloop.new_event_loop if kind == "uvloop" else None) as runner:
+        return runner.run(coro)
+
+
+@contextlib.asynccontextmanager
+async def listening(factory):
+    """A server of the running loop on a port of its own, its connections with a send buffer of a fixed size."""
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * KIB)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    server = await asyncio.get_running_loop().create_server(factory, sock=sock)
+    try:
+        yield port
+    finally:
+        server.close()
+
+
+@contextlib.asynccontextmanager
+async def served(app):
+    """`app` behind the relay's HTTP class: the port and uvicorn's state (connections and tasks)."""
+    config = uvicorn.Config(app, interface="asgi3", lifespan="off", log_config=None, proxy_headers=False,
+                            **httpguard.http_options(), **wsguard.ws_options())
+    config.load()
+    state = ServerState()
+    async with listening(lambda: config.http_protocol_class(config=config, server_state=state, app_state={})) as port:
+        try:
+            yield port, state
+        finally:
+            for connection in list(state.connections):
+                connection.transport.abort()
+            if state.tasks:
+                await asyncio.wait(list(state.tasks), timeout=5)
+
+
+@contextlib.asynccontextmanager
+async def client(port: int, rcvbuf: int):
+    """A socket that takes nothing from the kernel until the test reads."""
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", port))
+        yield sock
+
+
+async def read_head(sock: socket.socket) -> tuple[bytes, int]:
+    """The head of an answer, and how much of its body came with it."""
+    got = b""
+    while b"\r\n\r\n" not in got:
+        part = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, 4096), 10)
+        assert part, got
+        got += part
+    top, _, rest = got.partition(b"\r\n\r\n")
+    return top, len(rest)
+
+
+async def read_bytes(sock: socket.socket, size: int) -> int:
+    """Read up to `size` bytes; how many there were before the connection ended."""
+    got = 0
+    with contextlib.suppress(ConnectionError):
+        while got < size:
+            part = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, min(size - got, 64 * KIB)), 30)
+            if not part:
+                break
+            got += len(part)
+    return got
+
+
+def downloading(size: int, ended: list[str]):
+    """An application that answers with `size` bytes and then notes what it is told."""
+    async def app(scope, receive, send):
+        piece = bytes(64 * KIB)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"%d" % size)]})
+        for left in range(size, 0, -len(piece)):
+            await send({"type": "http.response.body", "body": piece[:left], "more_body": True})
+        await send({"type": "http.response.body", "body": b""})
+        ended.append((await receive())["type"])
+    return app
+
+
+def watched(monkeypatch, kernel: bool) -> list[tuple[float, bool]]:
+    """What each look leaves behind: the time, and whether the kernel was asked."""
+    monkeypatch.setattr(httpguard, "_kernel_ok", kernel)
+    looks: list[tuple[float, bool]] = []
+    look = httpguard.RelayHttpProtocol._look
+
+    def noting(self):
+        look(self)
+        looks.append((self._credit, self._sock is not None))
+
+    monkeypatch.setattr(httpguard.RelayHttpProtocol, "_look", noting)
+    return looks
+
+
+@pytest.mark.parametrize("kind, kernel", SERVED, ids=SERVED_IDS)
+def test_a_client_that_reads_nothing_is_ended(kind, kernel, monkeypatch):
+    monkeypatch.setattr(httpguard, "ANSWER_CREDIT_S", 1.0)
+    monkeypatch.setattr(httpguard, "ANSWER_LOOK_S", 0.1)
+    looks = watched(monkeypatch, kernel)
+    size, ended = 16 * MIB, []
+
+    async def go():
+        async with served(downloading(size, ended)) as (port, state), client(port, 4096) as sock:
+            start = now()
+            await asyncio.get_running_loop().sock_sendall(sock, DOWNLOAD)
+            await until(lambda: ended and not state.connections, 30)
+            lasted(start, 0.9)
+            assert ended == ["http.disconnect"]
+            assert await read_bytes(sock, size) < size
+
+    on_loop(kind, go())
+    assert looks and looks[-1][0] <= 0, looks[-5:]
+    assert all(asked is kernel for _, asked in looks), "not the source of the numbers this test is about"
+
+
+@pytest.mark.parametrize("kind, kernel", SERVED, ids=SERVED_IDS)
+def test_a_slow_client_gets_the_whole_answer(kind, kernel, monkeypatch):
+    """Bursts of 2 MiB, half a second apart: the whole download takes three times the time a connection has."""
+    monkeypatch.setattr(httpguard, "ANSWER_CREDIT_S", 2.0)
+    monkeypatch.setattr(httpguard, "ANSWER_RATE", MIB)
+    monkeypatch.setattr(httpguard, "ANSWER_LOOK_S", 0.05)
+    looks = watched(monkeypatch, kernel)
+    size = 24 * MIB
+
+    async def go():
+        async with served(downloading(size, [])) as (port, _state), client(port, 64 * KIB) as sock:
+            await asyncio.get_running_loop().sock_sendall(sock, DOWNLOAD)
+            top, got = await read_head(sock)
+            assert top.startswith(b"HTTP/1.1 200"), top
+            while got < size:
+                burst = min(2 * MIB, size - got)
+                read = await read_bytes(sock, burst)
+                got += read
+                assert read == burst, f"cut after {got} of {size} bytes; lowest time {min(looks, default=None)}"
+                await asyncio.sleep(0.5)
+
+    on_loop(kind, go())
+    assert min(left for left, _ in looks) < 1.8, "no data waited: the run shows nothing"
+    assert all(asked is kernel for _, asked in looks), "not the source of the numbers this test is about"
+
+
+@pytest.mark.parametrize("kind", LOOPS)
+def test_the_kernel_count_is_right(kind):
+    first, more = 10_000, 8 * MIB
+
+    async def go():
+        made: asyncio.Queue = asyncio.Queue()
+
+        class Side(asyncio.Protocol):
+            def connection_made(self, transport):
+                made.put_nowait(transport)
+
+        async with listening(Side) as port, client(port, 4096) as peer:
+            transport = await asyncio.wait_for(made.get(), 10)
+            sock = transport.get_extra_info("socket")
+            before, unacked = httpguard._kernel_count(sock)
+            assert unacked == 0
+            transport.write(b"x" * first)
+            assert await read_bytes(peer, first) == first
+            await until(lambda: httpguard._kernel_count(sock) == (before + first, 0))
+            transport.write(bytes(more))  # not taken
+
+            def all_accounted_for() -> bool:
+                acked, unacked = httpguard._kernel_count(sock)
+                return unacked > 0 and acked + unacked + transport.get_write_buffer_size() == before + first + more
+
+            await until(all_accounted_for)
+            transport.abort()
+
+    on_loop(kind, go())
+
+
+# ------------------------------------------------------------------ a request sent ahead waits unread
+
+INVALID = b"Invalid HTTP request received."
+
+
+def small(n: int) -> bytes:
+    """About the smallest request there is."""
+    return b"GET /%d HTTP/1.1\r\n\r\n" % n
+
+
+def test_only_one_request_is_queued():
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(b"".join(map(small, range(1000))))
+        assert len(conn.protocol.pipeline) == 1 and conn.wire.paused and conn.protocol._held
+        await settle()
+        assert conn.calls == ["/gate"]
+        conn.go["/gate"].set()
+        await conn.answered(1001)
+        assert conn.calls == ["/gate", *(f"/{n}" for n in range(1000))]
+        assert max(conn.queued) <= 1 and conn.open and not conn.wire.paused and not conn.protocol._held
+
+    drive(scenario)
+
+
+def test_requests_behind_a_chunked_body_queue_at_most_one_slice():
+    async def scenario(conn):
+        conn.feed(open_chunked())
+        await settle()
+        conn.feed(LAST_CHUNK + b"".join(map(small, range(1000))))
+        assert 1 <= len(conn.protocol.pipeline) <= SLICE // 18 and conn.wire.paused and conn.protocol._held
+        await conn.answered(1001)
+        assert conn.calls == ["/read", *(f"/{n}" for n in range(1000))]
+        assert max(conn.queued) <= SLICE // 18 and conn.open and not conn.wire.paused
+
+    drive(scenario)
+
+
+def test_an_application_that_waits_does_not_resume_reading():
+    async def scenario(conn):
+        conn.feed(request("/listen"))
+        await conn.has_written(b"\r\nx\r\n")
+        conn.feed(request("/a"))
+        assert conn.wire.paused
+        conn.go["/listen"].set()  # now it asks for what the client sends, up to the disconnect
+        await settle()
+        assert conn.wire.paused, "the application's wait resumed reading"
+        conn.protocol.flow.resume_reading()
+        assert conn.wire.paused and conn.told == []
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("expect", [False, True], ids=["plain", "expect_continue"])
+@pytest.mark.parametrize("when", ["same_read", "after_its_turn"])
+@pytest.mark.parametrize("framing", ["declared", "chunked"])
+def test_a_queued_request_reads_its_body_in_its_turn(framing, when, expect):
+    length, body = (("Content-Length: 3\r\n", b"abc") if framing == "declared" else
+                    (CHUNKED, chunk(b"abc") + LAST_CHUNK))
+    second = request("/read", "POST", length + ("Expect: 100-continue\r\n" if expect else ""))
+
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(second + (body if when == "same_read" else b""))
+        await settle()
+        queued = conn.protocol.pipeline[0][0]
+        assert conn.wire.paused and not queued.body and queued.more_body, "its body was read ahead of its turn"
+        assert b" 100 " not in conn.wire.written
+        conn.go["/gate"].set()
+        await conn.answered()
+        if when == "after_its_turn":
+            if expect:
+                await conn.has_written(b"HTTP/1.1 100 Continue")
+            await settle()
+            assert not conn.wire.paused, "the body would not be read"
+            conn.feed(body)
+        await conn.answered(2)
+        assert bytes(conn.body) == b"abc" and conn.calls == ["/gate", "/read"] and conn.open
+        written = bytes(conn.wire.written)
+        assert written.count(b"HTTP/1.1 100 Continue") == int(expect)
+        if expect:
+            assert written.index(b"HTTP/1.1 100") > written.index(b"\r\n\r\nok")
+
+    drive(scenario)
+
+
+def test_a_read_that_arrives_after_the_pause_is_kept():
+    second, third = request("/b"), request("/c")
+
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(request("/a"))
+        assert conn.wire.paused
+        for piece in (second[:10], second[10:] + third[:3], third[3:]):
+            conn.feed(piece)  # already on its way when reading was paused
+        assert len(conn.protocol.pipeline) == 1 and conn.protocol._held == second + third
+        conn.go["/gate"].set()
+        await conn.answered(4)
+        assert conn.calls == ["/gate", "/a", "/b", "/c"] and conn.open and not conn.wire.paused
+
+    drive(scenario)
+
+
+def test_half_a_held_request_has_30_seconds_after_the_answer():
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(request("/a") + b"GET /b HT")
+        assert conn.protocol._held == b"GET /b HT"
+        await conn.clock.advance(3600)
+        assert conn.open
+        conn.go["/gate"].set()
+        await conn.answered(2)
+        await conn.cut_after(30)
+
+    drive(scenario)
+
+
+def test_held_requests_have_no_deadline_while_answers_are_due():
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(request("/stream") + request("/a") + b"GET /b HT")
+        assert conn.protocol._held
+        await conn.clock.advance(3600)
+        assert conn.open
+        conn.go["/gate"].set()
+        await conn.has_written(b"\r\nx\r\n")
+        assert conn.protocol._held
+        await conn.clock.advance(3600)
+        assert conn.open
+        conn.go["/stream"].set()
+        await conn.answered(3)
+        await conn.cut_after(30)
+
+    drive(scenario)
+
+
+NOT_PARSED = {"not_http": b"\x00\x01 not a request\r\n\r\n",
+              "bad_target": b"GET http://[ HTTP/1.1\r\nHost: relay\r\n\r\n"}  # fails only when its headers are complete
+
+
+@pytest.mark.parametrize("kind", NOT_PARSED)
+@pytest.mark.parametrize("held", [False, True], ids=["direct", "held"])
+@pytest.mark.parametrize("first, end", AHEAD, ids=AHEAD_IDS)
+def test_a_broken_request_behind_an_answer_lets_it_end(first, end, held, kind):
+    async def scenario(conn):
+        conn.feed(request(first))
+        await under_way(conn, first)
+        conn.feed((request("/a") if held else b"") + NOT_PARSED[kind])
+        await settle()
+        assert conn.open and b" 400 " not in conn.wire.written
+        conn.go[first].set()
+        await until(lambda: conn.wire.closing)
+        await settle()
+        written = bytes(conn.wire.written)
+        answers = 2 if held else 1
+        assert written.count(b"HTTP/1.1 ") == written.count(b"HTTP/1.1 200") == answers, written
+        assert end in written and written.endswith(b"\r\n\r\nok" if held else end), written
+        assert conn.wire.aborts == 0 and conn.calls == [first] + (["/a"] if held else [])
+
+    drive(scenario)
+
+
+def test_a_broken_body_of_a_queued_request_is_answered_400_in_its_turn():
+    async def scenario(conn):
+        conn.feed(request("/gate", "POST", CHUNKED, chunk(b"abc")))
+        await settle()
+        conn.feed(LAST_CHUNK + request("/queued", "POST", CHUNKED, b"zz\r\n"))  # all in one slice of a chunked body
+        await settle()
+        assert conn.open and b" 400 " not in conn.wire.written and len(conn.protocol.pipeline) == 1
+        conn.go["/gate"].set()
+        await until(lambda: conn.wire.closing)
+        await settle()
+        written = bytes(conn.wire.written)
+        at = written.index(b"HTTP/1.1 ", 1)
+        assert written.startswith(b"HTTP/1.1 200") and written[:at].endswith(b"\r\n\r\nok"), written
+        top, _, body = written[at:].partition(b"\r\n\r\n")
+        lines = top.lower().split(b"\r\n")
+        assert lines[0].startswith(b"http/1.1 400 ") and b"connection: close" in lines, lines
+        assert b"content-type: text/plain; charset=utf-8" in lines and body == INVALID, written
+        assert conn.calls == ["/gate"] and conn.wire.aborts == 0
+
+    drive(scenario)
+
+
+def test_a_broken_body_after_the_answer_began_closes_without_400():
+    async def scenario(conn):
+        conn.feed(request("/stream", "POST", CHUNKED, chunk(b"abc")))
+        await conn.has_written(b"\r\nx\r\n")
+        conn.feed(b"zz\r\n")
+        await settle()
+        assert conn.wire.closing and conn.wire.aborts == 0
+        assert conn.wire.written.count(b"HTTP/1.1 ") == 1 and b" 400 " not in conn.wire.written
+        conn.go["/stream"].set()
+        await until(lambda: not conn.protocol.tasks)
+
+    drive(scenario, stuck=True)
+
+
+def test_a_broken_body_before_the_answer_is_answered_400_and_the_application_is_told():
+    async def scenario(conn):
+        conn.feed(request("/read", "POST", CHUNKED, chunk(b"abc")))
+        await settle()
+        conn.feed(b"zz\r\n")
+        await until(lambda: not conn.protocol.tasks)  # at once, not when the connection is gone
+        written = bytes(conn.wire.written)
+        assert written.startswith(b"HTTP/1.1 400 ") and written.count(b"HTTP/1.1 ") == 1, written
+        assert written.endswith(INVALID) and conn.wire.closing and not conn.wire.lost
+
+    drive(scenario, stuck=True)
+
+
+@pytest.mark.parametrize("reads", [1, 2], ids=["one_read", "two_reads"])
+@pytest.mark.parametrize("first, end", AHEAD, ids=AHEAD_IDS)
+def test_held_headers_over_the_limit_let_the_answer_end(first, end, reads, logged):
+    pieces = [request("/a"), sized(LIMIT + 3)]
+
+    async def scenario(conn):
+        conn.feed(request(first))
+        await under_way(conn, first)
+        for piece in [b"".join(pieces)] if reads == 1 else pieces:
+            conn.feed(piece)
+        await settle()
+        assert conn.open and b" 431 " not in conn.wire.written
+        conn.go[first].set()
+        await until(lambda: conn.wire.closing)
+        await settle()
+        written = bytes(conn.wire.written)
+        at = written.index(b"HTTP/1.1 ", 1)
+        assert written[:at].endswith(end) and written.count(b"HTTP/1.1 200") == written.count(b"HTTP/1.1 ") == 2, written
+        assert b"connection: close" in written[at:].lower() and written.endswith(b"\r\n\r\nok")
+        assert conn.wire.aborts == 0 and conn.calls == [first, "/a"]
+
+    drive(scenario)
+    records = [r for r in logged if r.name == "support"]
+    assert said(records) == [abort_line(0)] and records[0].levelno == logging.WARNING
+
+
+def test_headers_begun_in_held_bytes_and_over_the_limit_in_a_later_read_end_at_once(logged):
+    async def scenario(conn):
+        conn.feed(request("/stream1"))
+        await conn.has_written(b"\r\nx\r\n")
+        conn.feed(request("/stream2") + UNFINISHED)
+        assert conn.protocol._held == UNFINISHED
+        conn.go["/stream1"].set()
+        await conn.has_written(b"\r\nx\r\n", 2)
+        assert conn.open
+        conn.feed(b"a" * LIMIT)
+        await settle()
+        assert conn.wire.aborts == 1 and b" 431 " not in conn.wire.written
+
+    drive(scenario)
+    assert said([r for r in logged if r.name == "support"]) == [abort_line(0)]
+
+
+def test_shutdown_answers_the_queued_request_and_closes():
+    async def scenario(conn):
+        conn.feed(request("/gate"))
+        await settle()
+        conn.feed(request("/a") + request("/b"))
+        conn.protocol.shutdown()
+        assert conn.open
+        conn.go["/gate"].set()
+        await until(lambda: conn.wire.closing)
+        await settle()
+        written = bytes(conn.wire.written)
+        assert written.count(b"HTTP/1.1 200") == written.count(b"HTTP/1.1 ") == 2, written
+        assert b"connection: close" in written[written.index(b"HTTP/1.1 ", 1):].lower()
+        assert conn.calls == ["/gate", "/a"] and conn.wire.aborts == 0
+
+    drive(scenario)
+
+
+# ------------------------------------------------------------------ an upgrade behind an unfinished answer
+
+@pytest.mark.parametrize("declared", [False, True], ids=["no_body", "declared_body"])
+@pytest.mark.parametrize("queued", [False, True], ids=["behind_the_answer", "behind_a_queued_request"])
+@pytest.mark.parametrize("first, end", AHEAD, ids=AHEAD_IDS)
+def test_an_upgrade_behind_an_unfinished_answer_is_not_taken(first, end, queued, declared):
+    upgrade = (request("/tunnel", extra=WEBSOCKET + f"Content-Length: {len(INNER)}\r\n", body=INNER) if declared else
+               upgrade_request("/tunnel"))
+
+    async def scenario(conn):
+        conn.feed(request(first))
+        await under_way(conn, first)
+        if queued:
+            conn.feed(request("/q"))
+        conn.feed(upgrade)
+        conn.feed(INNER)
+        await settle()
+        assert conn.open and b"HTTP/1.1 101" not in conn.wire.written
+        conn.go[first].set()
+        await until(lambda: conn.wire.closing)
+        await settle()
+        answers = [b"HTTP/1.1 " + part for part in bytes(conn.wire.written).split(b"HTTP/1.1 ")[1:]]
+        assert len(answers) == 2 + queued, answers
+        assert answers[0].startswith(b"HTTP/1.1 200") and answers[0].endswith(end), answers
+        if queued:
+            assert answers[1].startswith(b"HTTP/1.1 200") and b"connection: close" not in answers[1].lower(), answers
+        if declared:
+            assert_closing_400(answers[-1])
+        else:
+            assert answers[-1].startswith(b"HTTP/1.1 200") and answers[-1].endswith(b"\r\n\r\nok"), answers
+            assert b"connection: close" in answers[-1].lower().split(b"\r\n"), answers
+        assert conn.calls == [first] + (["/q"] if queued else []) + ([] if declared else ["/tunnel"])
+        assert conn.wire.aborts == 0
+
+    drive(scenario)
+
+
+# ------------------------------------------------------------------ the end of a connection
+
+async def _peer_closes(conn: Conn) -> None:
+    conn.wire.close()
+
+
+async def _peer_resets(conn: Conn) -> None:
+    conn.wire.closing = conn.wire.lost = True
+    conn.protocol.connection_lost(ConnectionResetError())
+
+
+async def _over_the_header_limit(conn: Conn) -> None:
+    conn.feed(sized(LIMIT + 3))
+
+
+async def _out_of_time(conn: Conn) -> None:
+    await conn.clock.advance(5)
+    await conn.clock.advance(700)
+
+
+async def _aborted_at_shutdown(conn: Conn) -> None:
+    conn.protocol.shutdown()
+    conn.wire.abort()
+
+
+@pytest.mark.parametrize("end", [_peer_closes, _peer_resets, _over_the_header_limit, _out_of_time, _aborted_at_shutdown],
+                         ids=["closed", "reset", "header_limit", "out_of_time", "shutdown"])
+def test_the_answer_under_way_is_told_when_the_connection_ends(end, logged, monkeypatch):
+    peer = Peer(monkeypatch)
+    queued = end is not _over_the_header_limit  # behind a queued request no further headers are read
+
+    async def scenario(conn):
+        peer.hold(MIB)
+        conn.feed(request("/listen"))
+        await conn.has_written(b"\r\nx\r\n")
+        if queued:
+            conn.feed(request("/a"))
+            assert len(conn.protocol.pipeline) == 1
+        conn.go["/listen"].set()
+        await settle()
+        assert conn.told == []
+        await end(conn)
+        await until(lambda: conn.told and not conn.protocol.tasks)
+        await settle()
+        assert conn.calls == ["/listen"] and not conn.protocol.pipeline and not conn.protocol._held
+
+    peer.drive(scenario)
+    assert said([r for r in logged if r.levelno >= logging.ERROR]) == []
+
+
+# ------------------------------------------------------------------ the line about an answer that was not read
+
+def cut_line(omitted: int, client: str = "127.0.0.1", path: str = "/stream") -> str:
+    """The line about a connection from a `Wire` whose time ran out."""
+    return (f"support: http: an answer was not read in time, connection ended: peer=127.0.0.1, client={client!r}, "
+            f"path={path!r}, {omitted} more not logged since the last line")
+
+
+async def never_read(conn: Conn, peer: Peer, data: bytes) -> None:
+    peer.hold(MIB)
+    conn.feed(data)
+    await conn.has_written(b"\r\nx\r\n")
+    await conn.clock.advance(5)
+    await conn.clock.advance(700)
+    assert conn.wire.aborts == 1
+
+
+def test_a_cut_is_logged_once_a_minute_with_its_own_counter(logged, monkeypatch):
+    at = [0.0]
+    monkeypatch.setattr(httpguard, "time", SimpleNamespace(monotonic=lambda: at[0]))
+    peer = Peer(monkeypatch)
+
+    async def cut(conn):
+        await never_read(conn, peer, request("/stream"))
+
+    async def too_large(conn):
+        conn.feed(request("/stream"))
+        await settle()
+        conn.feed(sized(LIMIT + 3))
+        assert conn.wire.aborts == 1
+
+    for moment, scenario in [(1000.0, cut), (1001.0, too_large), (1001.0, cut), (1030.0, cut), (1059.0, cut),
+                             (1060.0, cut), (1120.0, cut)]:
+        at[0] = moment
+        peer.drive(scenario)
+    records = [r for r in logged if r.name == "support"]
+    assert said(records) == [cut_line(0), abort_line(0), cut_line(3), cut_line(0)]
+    assert all(r.levelno == logging.WARNING for r in records)
+
+
+TRUSTED = {"trusted_proxies": (ipaddress.ip_network("127.0.0.0/8"),)}
+FORWARDED = "X-Forwarded-For: 198.51.100.7\r\n"
+ODD_HOP = "a'\"\\\tb " + "c" * 300
+
+
+@pytest.mark.parametrize("app_state, data, client_address, path", [
+    (TRUSTED, request("/stream", extra=FORWARDED), "198.51.100.7", "/stream"),
+    ({}, request("/stream", extra=FORWARDED), "127.0.0.1", "/stream"),
+    (TRUSTED, request("/stream?k=not-for-the-log", extra=FORWARDED), "198.51.100.7", "/stream"),
+    (TRUSTED, request("/stream" + "a" * 300, extra=FORWARDED), "198.51.100.7", ("/stream" + "a" * 300)[:100]),
+    (TRUSTED, request("/stream'%0A", extra=f"X-Forwarded-For: {ODD_HOP}\r\n"), ODD_HOP[:64], "/stream'%0A"),
+    (TRUSTED, request("/stream", extra=FORWARDED) + request("/other"), "198.51.100.7", "/stream"),
+], ids=["behind_a_trusted_proxy", "no_trusted_proxy", "no_query", "long_path", "escaped", "the_request_being_answered"])
+def test_the_line_names_the_client_behind_a_trusted_proxy(app_state, data, client_address, path, logged, monkeypatch):
+    peer = Peer(monkeypatch)
+
+    async def scenario(conn):
+        await never_read(conn, peer, data)
+
+    peer.drive(scenario, app_state=app_state)
+    lines = [line for line in said(logged) if line.startswith("support: http: an answer")]
+    assert lines == [cut_line(0, client_address, path)]
+    assert "\n" not in lines[0] and "\t" not in lines[0] and "not-for-the-log" not in lines[0]
+
+
+def test_the_relay_hands_its_trusted_proxies_to_the_connection(env_factory):
+    env = env_factory(settings={"trusted_proxies": TRUSTED["trusted_proxies"]})
+    assert env.settings.trusted_proxies
+
+    async def go():
+        async with tcp(env) as (reader, writer):
+            await send_bytes(writer, HEALTH)
+            await answered(reader)
+
+            async def handed():
+                return [c.app_state.get("trusted_proxies") for c in env.server.server_state.connections]
+
+            assert await env.on_relay_loop(handed) == [env.settings.trusted_proxies]
     run(go())

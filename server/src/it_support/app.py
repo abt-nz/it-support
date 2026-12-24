@@ -539,7 +539,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         app.state.relay = r
         await r.startup()
         try:
-            yield
+            # uvicorn hands this to every connection's protocol (httpguard.py names a client behind a proxy in its log)
+            yield {"trusted_proxies": r.settings.trusted_proxies}
         finally:
             await r.shutdown()
 
@@ -702,8 +703,10 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
                 f.close()
 
         r.audit("quick_download", quick_id=quick_id(row["ticket_hash"]), ip=ip)
+        # the background task closes the file also when the client leaves before the end
         return StreamingResponse(_body(), media_type="application/octet-stream", headers={
-            **nostore, "Content-Length": str(size + len(trailer)), "Content-Disposition": f'attachment; filename="{st.brand.exe_stem}-quick-{st.instance_id}.exe"'})
+            **nostore, "Content-Length": str(size + len(trailer)), "Content-Disposition": f'attachment; filename="{st.brand.exe_stem}-quick-{st.instance_id}.exe"'},
+            background=BackgroundTask(f.close))
 
     # -- viewer
     @app.get("/view/", include_in_schema=False)

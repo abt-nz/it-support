@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Limits on HTTP answers.** A connection whose client does not take its answer is closed: a client that takes nothing after
+  about 10 minutes, while one that takes 2 KiB/s on average gets the whole answer however long it lasts. The relay log gets a
+  line, at most one a minute. While a request waits for the answer to the one before it, the relay reads no further from that
+  connection. A WebSocket upgrade request sent before the previous answer is complete is not taken, and the connection is closed
+  after its answer. See "Answers and requests sent ahead" in `PROTOCOL.md`.
 - **Limits of a connection after its login.** Holds for PCs and viewers: a message has at most 16384 fragments, input is read
   no further than the relay processes it, and a close that is not done in 5 s ends the connection. A viewer's message is at
   most 8 MiB (was 16). A link and a place take at most 8 viewer connections each, waiting ones included. A page that

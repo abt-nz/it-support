@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
 from fake_daemon import FakeDaemon, new_key, pub_b64
 from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv, until  # noqa: F401  (qenv is a fixture)
 from test_quick import ticket_of as quick_ticket_of
@@ -279,16 +279,22 @@ def test_idle_timeout_and_max_duration(env_factory):
 
 
 def test_activity_keeps_session_alive(env_factory):
-    env = env_factory(settings={"idle_s": 1.0})
+    env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
         sid = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "busy one", "kind": "ai"}))["data"]["session_id"]
-        for _ in range(6):
-            await asyncio.sleep(0.4)
+        s = env.relay.sessions.get(sid)
+        for _ in range(3):  # one 400 s step is under idle_s, two with no command between them are over it
+            await env.rewind_activity(400, s.opener)
+            await asyncio.sleep(0.4)  # a few watchdog ticks
+            assert s.state == "active"
             assert not (await env.tool("support_exec", {"session_id": sid, "command": "ping"}))["isError"]
-        assert env.relay.sessions.get(sid).state == "active"
+        assert s.state == "active"
+        await env.rewind_activity(700, s.opener)  # the control: past idle_s with no command
+        await until(lambda: s.ended.is_set(), 30)
+        assert s.end_reason == "idle"
         await d.close()
     run(go())
 

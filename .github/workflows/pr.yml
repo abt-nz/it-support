@@ -146,6 +146,12 @@ jobs:
           for t in FullLanguage ConstrainedLanguage AsSystem Cleaning ConcurrentAndInterrupted Refusals ProgramFiles; do
             grep -q -- "--- PASS: TestProtectedFolder$t" "$log" || { echo "::error::TestProtectedFolder$t did not run"; exit 1; }
           done
+      - name: The job-object accounting of a running command (a skipped test fails the job)
+        run: |
+          log="$(cygpath -u "$RUNNER_TEMP")/job-stats.log"
+          go test ./core/ops -run '^TestJobStatsOfARunningCommand$' -count=1 -v -timeout 5m 2>&1 | tee "$log"
+          if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
+          grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
 
   viewer:
     runs-on: ubuntu-24.04

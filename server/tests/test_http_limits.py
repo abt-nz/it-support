@@ -11,6 +11,7 @@ import collections
 import contextlib
 import json
 import logging
+from types import SimpleNamespace
 
 import pytest
 import uvicorn
@@ -88,6 +89,19 @@ def logged():
 
 def said(records: list[logging.LogRecord]) -> list[str]:
     return [f"{r.name}: {r.getMessage()}" for r in records]
+
+
+@pytest.fixture(autouse=True)
+def no_abort_logged_yet(monkeypatch):
+    """The once-a-minute state is the process's: each test starts without a line written."""
+    monkeypatch.setattr(httpguard, "_abort_logged_at", None)
+    monkeypatch.setattr(httpguard, "_aborts_omitted", 0)
+
+
+def abort_line(omitted: int) -> str:
+    """The line about a connection ended without the 431, from a client on `Wire`."""
+    return (f"support: http: headers or trailers over the limit of {LIMIT} bytes, connection ended without a 431: "
+            f"peer=127.0.0.1, {omitted} more not logged since the last line")
 
 
 # ------------------------------------------------------------------ a client over TCP
@@ -780,7 +794,24 @@ def test_headers_over_the_limit_behind_another_answer_end_the_connection_without
         assert conn.calls == [path]
 
     drive(scenario)
-    assert said([r for r in logged if r.name != "uvicorn.access"]) == []
+    records = [r for r in logged if r.name != "uvicorn.access"]
+    assert said(records) == [abort_line(0)] and records[0].levelno == logging.WARNING
+
+
+def test_many_connections_ended_without_431_give_one_line_a_minute_and_the_next_counts_the_others(logged, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(httpguard, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def scenario(conn):
+        conn.feed(request("/stream"))
+        await settle()
+        conn.feed(sized(LIMIT + 3))
+        assert conn.wire.aborts == 1
+
+    for at in (1000.0, 1001.0, 1030.0, 1059.0, 1060.0, 1120.0):
+        now[0] = at
+        drive(scenario)
+    assert said([r for r in logged if r.name == "support"]) == [abort_line(0), abort_line(3), abort_line(0)]
 
 
 # ------------------------------------------------------------------ the 431 and what follows it

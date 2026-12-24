@@ -4,11 +4,15 @@
 "Request headers").
 
 uvicorn's httptools protocol has neither: whenever no request is being served, one of the timers here (or uvicorn's keep-alive
-timer) must be running. ``self_check()`` runs the installed uvicorn and httptools through the same code before the relay starts."""
+timer) must be running. A refusal for size that cannot be answered with the 431 ends the connection, which would leave no trace:
+it is logged, at most one line in ``ABORT_LOG_EVERY_S`` for the whole process. ``self_check()`` runs the installed uvicorn and
+httptools through the same code before the relay starts."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
+import time
 from typing import Any
 
 from uvicorn import __version__ as uvicorn_version
@@ -23,10 +27,26 @@ HEADERS_DEADLINE_S = 30.0  # for all headers of a request: from the connection, 
 REST_DEADLINE_S = 30.0  # from an answer to the end of a request that was not all there
 MAX_HEADERS = 64 * 1024  # request line and header lines as sent; also the trailer fields of a chunked body
 REFUSAL_LINGER_S = 2.0  # a refused client has this long to read the answer and close
+ABORT_LOG_EVERY_S = 60.0  # between two lines about connections ended without the 431
 _SLICE = 4096  # of a chunked body, the parser is fed at most this much, then the bytes that are no body are counted
 
 _TEXT = re.compile(rb"[^\r\n]")
 _TOO_LARGE = b'{"error":"headers_too_large"}'
+_LOG = logging.getLogger("support")
+_abort_logged_at: float | None = None  # of the last such line
+_aborts_omitted = 0  # since that line
+
+
+def _log_abort(peer: tuple[str, int] | None) -> None:
+    """Warn that a connection was ended without the 431, or only count it for the next line. Nothing the client sent is logged."""
+    global _abort_logged_at, _aborts_omitted
+    now = time.monotonic()
+    if _abort_logged_at is not None and now - _abort_logged_at < ABORT_LOG_EVERY_S:
+        _aborts_omitted += 1
+        return
+    _LOG.warning("http: headers or trailers over the limit of %d bytes, connection ended without a 431: peer=%s, "
+                 "%d more not logged since the last line", MAX_HEADERS, peer[0] if peer else "unknown", _aborts_omitted)
+    _abort_logged_at, _aborts_omitted = now, 0
 
 
 class RelayHttpProtocol(HttpToolsProtocol):
@@ -174,6 +194,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._refused = True
         self._unset_keepalive_if_required()
         if not may_answer:  # an answer is under way or given: nothing may be written into or after it
+            _log_abort(self.client)
             self.transport.abort()
             return
         if self.cycle is not None:  # an application that waits for a body gets a disconnect and writes nothing

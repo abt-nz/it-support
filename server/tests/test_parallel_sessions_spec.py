@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 import conftest
-from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, new_daemon, run
 from fake_daemon import DEFAULT_FEATURES
 from it_support import frames
 from test_quick import launch as quick_launch, live_session, qenv  # noqa: F401  (qenv is a fixture)
@@ -520,15 +520,20 @@ def test_closing_one_session_sends_session_stop_for_that_one_only(env):
 
 
 def test_idle_expiry_of_one_session_does_not_touch_the_other(env_factory):
-    env = env_factory(settings={"idle_s": 0.6, "max_session_s": 3600})
+    env = env_factory(settings={**IDLE_CLOCK, "max_session_s": 3600})
 
     async def go():
         d, pc_id, a, b = await two(env, kind="ai")
-        for _ in range(12):  # B is used all the time, A is not
+        sa, sb = env.relay.sessions.get(a["session_id"]), env.relay.sessions.get(b["session_id"])
+        for _ in range(3):  # B is used all the time, A is not; one 400 s step is under idle_s, two are over it
+            await env.rewind_activity(400, sa.opener, sb.opener)
+            await asyncio.sleep(0.4)  # a few watchdog ticks
+            assert sb.state == "active"
             x = await env.tool("support_exec", {"session_id": b["session_id"], "command": "whoami"})
             assert not x["isError"], x["text"]
-            await asyncio.sleep(0.2)
-        assert env.relay.sessions.get(a["session_id"]).end_reason == "idle"
+        await until(lambda: sa.ended.is_set(), 30)
+        await d.wait_for(lambda: d.stopped_by_relay, 30)
+        assert sa.end_reason == "idle"
         assert (await status(env, b["session_id"]))["state"] == "active"
         assert [m["session_id"] for m in d.stopped_by_relay] == [a["session_id"]]
         await d.close()

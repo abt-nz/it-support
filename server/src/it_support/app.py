@@ -55,8 +55,10 @@ from .pcnames import clean_os, clean_version
 from .pools import PoolManager
 from .pop import b64d
 from .requests import LIST_URI as REQUESTS_URI, RequestManager
+from .rpc_response import RpcResponse, can_echo_id
 from .sessions import SessionError, SessionManager
 from .state import ENROLL_LIMIT, QUICK_MACHINE_PREFIX, PoolError, Store, quick_id
+from .surrogates import replace_surrogates
 from .tunnel import Registry, TunnelClosed, serve_tunnel
 from .viewer_ws import serve_viewer
 
@@ -295,7 +297,8 @@ class Relay:
         return self.settings.web_base or self.settings.public_url
 
     def audit(self, event: str, **fields: Any) -> None:
-        _AUDIT.info(json.dumps({"ts": time.time(), "event": event, **fields}, ensure_ascii=False, default=str))
+        line = json.dumps({"ts": time.time(), "event": event, **fields}, ensure_ascii=False, default=str)
+        _AUDIT.info(replace_surrogates(line))  # on the finished line: also the text that default=str made
 
     async def startup(self) -> None:
         st = self.settings
@@ -405,6 +408,8 @@ def _tools_list(require_consent: bool = False) -> dict[str, Any]:
 async def _tools_call(relay: Relay, request: Request, params: dict[str, Any], op: Operator, mcp: McpSession | None = None) -> dict[str, Any]:
     name = params.get("name")
     args = params.get("arguments") or {}
+    if not isinstance(name, str):
+        return _mcp_error("the tool name must be a string")
     if name not in mcp_tools.TOOL_NAMES:
         return _mcp_error(f"unknown tool: {name}")
     if not isinstance(args, dict):
@@ -445,9 +450,18 @@ async def _tools_call(relay: Relay, request: Request, params: dict[str, Any], op
                     pc=args.get("pc"), outcome=outcome, ms=int((time.time() - started) * 1000), **({"agent_id": op.agent_id} if op.agent_id else {}))
 
 
+async def _tools_call_answer(relay: Relay, request: Request, raw: dict[str, Any], op: Operator, mcp: McpSession | None) -> dict[str, Any]:
+    params = raw.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _jsonrpc_error(raw, -32602, "invalid params: params must be an object")
+    return _jsonrpc_result(raw, await _tools_call(relay, request, params, op, mcp))
+
+
 def _rpc_failure(raw: Any, code: int, message: str, status: int = 400) -> JSONResponse:
     """A JSON-RPC error that is also an HTTP error (a malformed body, a missing session): the body has no request to answer."""
-    return JSONResponse(_jsonrpc_error(raw if isinstance(raw, dict) else {}, code, message), status_code=status, headers={"Cache-Control": "no-store"})
+    return RpcResponse(_jsonrpc_error(raw if isinstance(raw, dict) else {}, code, message), status_code=status, headers={"Cache-Control": "no-store"})
 
 
 def _session_refusal(r: Relay, request: Request, op: Operator) -> McpSession | Response:
@@ -501,7 +515,7 @@ def _initialize_response(raw: dict[str, Any], instructions: str | None, mcp: Mcp
     }
     if instructions and instructions.strip():
         result["instructions"] = instructions.strip()
-    response = JSONResponse(_jsonrpc_result(raw, result))
+    response = RpcResponse(_jsonrpc_result(raw, result))
     if mcp is not None:  # a signed gateway request is served statelessly: no session to name
         response.headers["Mcp-Session-Id"] = mcp.id
     return response
@@ -759,7 +773,11 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
 
     @app.post("/mcp")
     @app.post("/")
-    async def mcp(request: Request) -> Any:
+    async def mcp(request: Request) -> Response:
+        answer = await mcp_post(request)
+        return answer if isinstance(answer, Response) else RpcResponse(answer)
+
+    async def mcp_post(request: Request) -> Any:
         r = R(request)
         op = mcp_gate(request)
         if isinstance(op, Response):
@@ -779,7 +797,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             body = await request.body()
         try:
             raw = json.loads(body)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: nested too deep for the parser
             return _rpc_failure(None, -32700, "parse error")
         if isinstance(raw, list):
             return _rpc_failure(None, -32600, "batch not supported")
@@ -788,6 +806,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         method = raw.get("method")
         if method is None and ("result" in raw or "error" in raw):  # a client's answer to a server request: nothing to do
             return Response(status_code=202)
+        if not can_echo_id(_request_id(raw)):  # before the method: nothing runs that could not be answered under its id
+            return _rpc_failure(None, -32600, "invalid request: id cannot be written as JSON in UTF-8")
         if not isinstance(method, str):
             return _rpc_failure(raw, -32600, "invalid request: method must be a string")
         if auth is not None and auth.token is None:  # a signed request: tools/call (with its delegated token) and the stateless methods
@@ -815,7 +835,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         if method == "tools/list":
             return _jsonrpc_result(raw, _tools_list(r.settings.require_consent))
         if method == "tools/call":
-            return _jsonrpc_result(raw, await _tools_call(r, request, raw.get("params") or {}, op, mcp_session))
+            return await _tools_call_answer(r, request, raw, op, mcp_session)
         if method.startswith("resources/"):
             return await _resources(r, raw, method, op, mcp_session)
         return _jsonrpc_error(raw, -32601, f"method not found: {method}")
@@ -857,7 +877,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             if created:
                 r.audit("pool_created", agent_id=token.agent_id, pool=pool["pool_id"])
             op = Operator(token.user, r.auth.display_name(token.user), None, token.agent_id)  # no credential: `principals/end` revokes it
-            return _jsonrpc_result(raw, await _tools_call(r, request, raw.get("params") or {}, op, None))
+            return await _tools_call_answer(r, request, raw, op, None)
         if method.startswith("resources/"):
             return gate.refusal("operator_token_required", rpc=True, rpc_id=rid, error="identity_required")
         return _jsonrpc_error(raw, -32601, f"method not found: {method}")

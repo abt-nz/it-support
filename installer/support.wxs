@@ -52,7 +52,8 @@
   in use stays and the uninstall succeeds. The condition of RemoveUploadsFolder must never lose REMOVE="ALL": without it a
   repair would delete the folder. NOT UPGRADINGPRODUCTCODE keeps it in an upgrade. $SupportService=2 (wixl needs the dollar sign
   doubled) means that the service component itself is being removed: while another installed product of the brand holds it, the
-  folder stays. The condition is one line of text: with a comment inside the element wixl drops it without an error.
+  folder stays. Keep the condition one line of plain text: wixl does not check it, and a lost condition is no build error
+  (the tests compare it exactly).
   UploadsFolder has no default. The relay computes it with the function that the upload uses and refuses a name with characters
   that cmd or Windows Installer would interpret (server/src/it_support/msi.py). Path and command use only properties that the
   msiexec command line cannot set: do not use INSTALLDIR or TARGETDIR there.

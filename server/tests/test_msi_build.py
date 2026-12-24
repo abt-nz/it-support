@@ -269,7 +269,7 @@ def test_another_folder_name_is_not_served_from_the_cache(wenv, monkeypatch):
 
 
 def test_support_wxs_removes_the_folder_only_at_an_uninstall():
-    """Static, without wixl: the source of the two actions. wixl drops a condition that is not one plain text without an error."""
+    """Static, without wixl: the source of the two actions. wixl does not check the condition: a lost one is no build error."""
     ns = "{http://schemas.microsoft.com/wix/2006/wi}"
     raw = SUPPORT_WXS.read_text(encoding="utf-8")
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))  # a comment inside an element must be seen

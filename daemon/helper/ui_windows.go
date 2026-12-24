@@ -220,6 +220,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		}
 		noFocusOnShow(mw, abort)
 		_ = walk.InitWrapperWindow(buttonStrip{strip})
+		abort.SetBackground(walk.NullBrush()) // a button has no background of its own: walk then takes the window's
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 			*canceled = true // only Abort ends the session; the window itself cannot be closed
 		})

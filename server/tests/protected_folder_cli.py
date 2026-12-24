@@ -17,7 +17,7 @@ if req["op"] == "command":
 else:
     try:
         f = pf.judge(req["stdout"], req["stderr"], req["timed_out"], pf.Names(req["root"], req["temp"], req["folder"]))
-        out = {"ok": True, "path": f.path, "mode": f.mode, "removed": list(f.removed)}
+        out = {"ok": True, "path": f.path, "mode": f.mode, "removed": list(f.removed), "removed_field": f.removed_field}
     except pf.FolderError as exc:
-        out = {"ok": False, "code": exc.code, "reason": exc.reason, "message": str(exc)}
+        out = {"ok": False, "code": exc.code, "reason": exc.reason, "message": str(exc), "removed_field": exc.removed_field}
 print(json.dumps(out))

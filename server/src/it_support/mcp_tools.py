@@ -1250,12 +1250,12 @@ async def _protected_folder(c: Ctx, s: Session) -> str:
                 raise
             except protected_folder.FolderError as exc:
                 what = f" path={quote_value(exc.path)} rights={quote_value(exc.sddl)}" if exc.path else ""
-                _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end error={quote_value(exc.code)} reason={quote_value(exc.reason)}{what}")
+                _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end error={quote_value(exc.code)} reason={quote_value(exc.reason)}{what} removed={exc.removed_field}")
                 raise ToolError(str(exc)) from None
             except asyncio.CancelledError:  # the script may still run on the PC and make the folder
                 _quiet_log(c, s, "FOLDER_PREPARE", "phase=end error=cancelled")
                 raise
-            _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end result=ok path={quote_value(folder.path)} mode={folder.mode} removed={','.join(folder.removed) or 'none'}")
+            _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end result=ok path={quote_value(folder.path)} mode={folder.mode} removed={folder.removed_field}")
             s.protected_dir = folder.path
             return folder.path
         finally:

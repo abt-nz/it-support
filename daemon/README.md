@@ -86,7 +86,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 | started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
 | `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
 | `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role. Never used by the quick-support exe |
-| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights) |
+| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights); the program files and the folder for uploaded programs stay |
 | `--version` | prints the build stamp |
 
 Off Windows, the default mode runs the service logic in the foreground. That is the headless
@@ -307,6 +307,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   events only: no keys and no command output.
 - The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
   the install key is sealed into the state directory and removed from the registry.
+- `Program Files\<product name> Uploads\` is made by the relay when a file is uploaded without a destination (SYSTEM and
+  Administrators only). The uninstall of the MSI removes it, an upgrade keeps it.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,
   default DisplayName>`, value `RequireConsent` (REG_DWORD, 64-bit view), set by the PC's administrator or by Group
   Policy; the MSI and the relay never write it. No value or 0 is off; anything else, or a read error, is on.

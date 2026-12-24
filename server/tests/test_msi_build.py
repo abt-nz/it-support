@@ -8,14 +8,20 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import stat
 import textwrap
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import httpx
 import pytest
 
 from conftest import fake_exe, run
+from it_support import protected_folder as pf
 from it_support.msi import pe_file_version
+
+SUPPORT_WXS = Path(__file__).resolve().parents[2] / "installer" / "support.wxs"
 
 FAKE_WIXL = textwrap.dedent(r"""
     #!/bin/sh
@@ -202,6 +208,93 @@ def test_changed_brand_is_not_served_from_the_cache(wenv):
         assert not (await wenv.tool("support_installer_link", {}))["isError"]
         assert wenv.log.exists() and _dvars(wenv)["ServiceName"] == "OtherService"
     run(go())
+
+
+@pytest.mark.parametrize("product,folder", [
+    ("IT Support", "IT Support Uploads"),
+    ("Brand.", "Brand Uploads"),
+    ("Acme (EU) Help", "Acme (EU) Help Uploads"),
+    ("B" * 64, "B" * 64 + " Uploads"),
+])
+def test_the_msi_names_the_folder_of_the_upload(wenv, product, folder):
+    """The uninstall removes the folder that support_file_push without dest_path fills: one name for both."""
+    _publish(wenv, "261101-20261110-abc1234")
+
+    async def go():
+        wenv.relay.msi.brand = dataclasses.replace(wenv.relay.msi.brand, product=product)
+        r = await wenv.tool("support_installer_link", {})
+        assert not r["isError"], r["text"]
+        assert _dvars(wenv)["UploadsFolder"] == pf.new_names(product).root == folder
+    run(go())
+
+
+@pytest.mark.parametrize("product", [
+    *(f"Ac{c}me" for c in "[]{}%\"&|<>^!$';,=~\\/"),
+    "Ac\nme", "Ac\r\nme", " Acme", "Acm\u00e9", "B" * 65,
+])
+def test_a_product_name_that_the_uninstall_cannot_name_is_refused(wenv, product):
+    """The name stands in a cmd command inside the MSI: what cmd or Windows Installer would interpret never gets there."""
+    from it_support.msi import MsiError, uploads_folder
+
+    with pytest.raises(MsiError) as refused:
+        uploads_folder(product)
+    assert "brand_product" in str(refused.value) and repr(pf.root_name(product)) in str(refused.value)
+    _publish(wenv, "261101-20261110-abc1234")
+
+    async def go():
+        wenv.relay.msi.brand = dataclasses.replace(wenv.relay.msi.brand, product=product)
+        r = await wenv.tool("support_installer_link", {})
+        assert r["isError"] and "installer_unavailable" in r["text"] and "brand_product" in r["text"], r["text"]
+        assert not wenv.log.exists()  # wixl never ran
+    run(go())
+
+
+def test_another_folder_name_is_not_served_from_the_cache(wenv, monkeypatch):
+    _publish(wenv, "261101-20261110-abc1234")
+
+    async def go():
+        assert not (await wenv.tool("support_installer_link", {}))["isError"]
+        first = _dvars(wenv)
+        wenv.log.unlink()
+        assert not (await wenv.tool("support_installer_link", {}))["isError"]
+        assert not wenv.log.exists()  # same inputs: the cached MSI
+        monkeypatch.setattr(pf, "root_name", lambda product: "Other Uploads")
+        assert not (await wenv.tool("support_installer_link", {}))["isError"]
+        assert wenv.log.exists()
+        second = _dvars(wenv)
+        assert second["UploadsFolder"] == "Other Uploads" != first["UploadsFolder"]
+        changed = {"UploadsFolder", "ProductVersion"}  # every build has a new version; nothing else differs
+        assert {k: v for k, v in second.items() if k not in changed} == {k: v for k, v in first.items() if k not in changed}
+    run(go())
+
+
+def test_support_wxs_removes_the_folder_only_at_an_uninstall():
+    """Static, without wixl: the source of the two actions. wixl does not check the condition: a lost one is no build error."""
+    ns = "{http://schemas.microsoft.com/wix/2006/wi}"
+    raw = SUPPORT_WXS.read_text(encoding="utf-8")
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))  # a comment inside an element must be seen
+    root = ET.fromstring(raw.encode("utf-8"), parser=parser)
+    actions = {e.get("Id"): e.attrib for e in root.iter(ns + "CustomAction")}
+    assert actions == {
+        "SetUploadsCmd": {"Id": "SetUploadsCmd", "Property": "UploadsCmdExe", "Value": "[System64Folder]cmd.exe"},
+        "RemoveUploadsFolder": {"Id": "RemoveUploadsFolder", "Property": "UploadsCmdExe",
+                                "ExeCommand": '/d /c rd /s /q "[ProgramFiles64Folder]$(var.UploadsFolder)"',
+                                "Execute": "deferred", "Impersonate": "no", "Return": "ignore"},
+    }
+    command = actions["RemoveUploadsFolder"]["ExeCommand"]
+    assert "INSTALLDIR" not in command and "TARGETDIR" not in command  # public: the msiexec command line can set them
+    scheduled = list(root.iter(ns + "Custom"))
+    assert [e.attrib for e in scheduled] == [{"Action": "SetUploadsCmd", "Sequence": "3540"},
+                                             {"Action": "RemoveUploadsFolder", "Sequence": "3550"}]  # no Before, no After
+    assert all(len(e) == 0 for e in scheduled)
+    setter, removal = scheduled
+    assert not (setter.text or "").strip()
+    condition = (removal.text or "").strip()
+    assert condition == 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $$SupportService=2'
+    execute = [e for s in root.iter(ns + "InstallExecuteSequence") for e in s.iter(ns + "Custom")]
+    assert execute == scheduled  # in no other sequence
+    assert not re.search(r"<\?\s*(define|ifdef|ifndef)\b[^?]*UploadsFolder", raw)  # no default: the relay passes it
+    assert not [e for e in root.iter(ns + "Property") if e.get("Id") == "UploadsCmdExe"]
 
 
 def test_built_msi_is_private_and_an_existing_cache_is_tightened(wenv):

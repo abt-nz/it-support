@@ -13,6 +13,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   journal gets `FOLDER_PREPARE` lines. Folders of ended sessions are removed after 7 days, at a later upload of this kind. It works
   with the agents already installed, but not on a quick-support PC. See
   https://abt.nz/it-support/en/docs/uploading-programs/.
+- **The uninstall removes the folder for uploaded programs.** Removing the agent in Apps & features or with `msiexec /x`
+  deletes `Program Files\<product name> Uploads` with everything in it; an upgrade keeps it. This needs an MSI built by this
+  version: a PC installed from an older one keeps the folder until a new MSI is installed. A file in use stays and the
+  uninstall succeeds. An update done as uninstall and install removes the folder. If you call wixl with
+  `installer/support.wxs` yourself, pass the new variable `UploadsFolder`.
 - **A support conversation belongs to one Windows account of one PC.** `conversation_id` now also covers the PC and the
   Windows user, so a reply through `POST /bot/reply` goes to the user who wrote in that conversation. A bot opens new
   topics after the upgrade, and a person who writes from two PCs has two. The first start records whose the earlier ids

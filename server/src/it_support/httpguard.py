@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""Time and size limits of an HTTP request's headers, and of what is left of a request that is answered already (PROTOCOL.md
-"Request headers").
+"""Time and size limits of an HTTP request's headers, and of what is left of a request that is answered already; and the end of
+a connection after an upgrade the relay does not take (PROTOCOL.md "Request headers").
 
 uvicorn's httptools protocol has neither: whenever no request is being served, one of the timers here (or uvicorn's keep-alive
 timer) must be running. A refusal for size that cannot be answered with the 431 ends the connection, which would leave no trace:
@@ -32,6 +32,7 @@ _SLICE = 4096  # of a chunked body, the parser is fed at most this much, then th
 
 _TEXT = re.compile(rb"[^\r\n]")
 _TOO_LARGE = b'{"error":"headers_too_large"}'
+_BODY_REFUSED = b'{"error":"upgrade_with_body"}'
 _LOG = logging.getLogger("support")
 _abort_logged_at: float | None = None  # of the last such line
 _aborts_omitted = 0  # since that line
@@ -47,6 +48,13 @@ def _log_abort(peer: tuple[str, int] | None) -> None:
     _LOG.warning("http: headers or trailers over the limit of %d bytes, connection ended without a 431: peer=%s, "
                  "%d more not logged since the last line", MAX_HEADERS, peer[0] if peer else "unknown", _aborts_omitted)
     _abort_logged_at, _aborts_omitted = now, 0
+
+
+async def _refuse_body(scope: Any, receive: Any, send: Any) -> None:
+    """In place of the relay's application for an upgrade that is not taken and announces a body. The body is not asked for."""
+    await send({"type": "http.response.start", "status": 400,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", b"%d" % len(_BODY_REFUSED))]})
+    await send({"type": "http.response.body", "body": _BODY_REFUSED})
 
 
 class RelayHttpProtocol(HttpToolsProtocol):
@@ -66,7 +74,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._framing = 0  # raw bytes of a chunked body since its last data: the trailer fields are among them
         self._head_done = False  # these two are about the slice being parsed
         self._body_seen = 0
-        self._upgrading = False
+        self._ignoring = False  # after an upgrade that is not taken: what still comes in is thrown away
         self._handed_over = False
         self._refused = False
 
@@ -80,7 +88,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._unset_keepalive_if_required()  # uvicorn leaves it when the connection ends with an error
 
     def data_received(self, data: bytes) -> None:
-        if self._refused:
+        if self._refused or self._ignoring:
             return
         start = 0
         while start < len(data):
@@ -114,8 +122,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
                 if self._framing > MAX_HEADERS:
                     self._refuse(may_answer=not self.pipeline and not self.cycle.response_started)
                     return
-            if self._upgrading:  # an upgrade the relay does not take: what follows it in this read is ignored, as uvicorn does
-                self._upgrading = False
+            if self._ignoring:  # what follows the headers in this read is not for the parser either
                 break
         self._watch()
 
@@ -152,9 +159,21 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._disarm()
         self._reading_body = self._head_done = True
         self._framing = 0
-        self._upgrading = self.parser.should_upgrade()
+        self._ignoring = self.parser.should_upgrade() and not self._should_upgrade()
         self._body_left = next((int(value) for name, value in self.headers if name == b"content-length"), None)
-        super().on_headers_complete()
+        if not self._ignoring:
+            super().on_headers_complete()
+            return
+        # The parser ends such a request at its headers and cannot take a body: no further request is read from this connection.
+        app = self.app
+        if any(name == b"transfer-encoding" or (name == b"content-length" and int(value) != 0) for name, value in self.headers):
+            self.app = _refuse_body
+        try:
+            super().on_headers_complete()  # uvicorn's own 503 still comes before either application
+        finally:
+            self.app = app
+        self.cycle.keep_alive = False
+        self.flow.resume_reading()  # uvicorn pauses it behind an unfinished answer: what comes in is to be read and dropped
 
     def on_body(self, body: bytes) -> None:
         self._body_seen += len(body)
@@ -338,6 +357,19 @@ async def _probe() -> None:
     expect(transport.written.startswith(b"HTTP/1.1 431 ") and transport.eof and due(proto, 2), "headers over 64 KiB are not refused with 431")
     proto._expired()
     expect(transport.aborted, "a refused connection is not ended")
+
+    other = start + b"Connection: Upgrade\r\nUpgrade: h2c\r\n"
+    proto, transport, answered = connect()
+    proto.data_received(other + b"\r\n")
+    proto.data_received(start + b"\r\n")
+    expect(not proto.pipeline, "bytes after an upgrade that is not taken start a request")
+    expect(await answered_200(transport, answered) and transport.closing, "an upgrade that is not taken does not end its connection")
+
+    proto, transport, answered = connect()
+    proto.data_received(other + b"Content-Length: 4\r\n\r\n")
+    await asyncio.wait(server_state.tasks, timeout=2)
+    expect(transport.written.startswith(b"HTTP/1.1 400 ") and transport.written.endswith(b'{"error":"upgrade_with_body"}')
+           and transport.closing and answered.empty(), "an upgrade with a body is not refused with 400")
 
     proto, transport, answered = connect()
     proto.data_received(wsguard._UPGRADE)

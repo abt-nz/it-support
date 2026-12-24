@@ -11,6 +11,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   and 256 unconfirmed uploads, per connection at most 8 uploads being sent. The folder of pulled files is private and is
   emptied when the relay starts (a folder that is a symbolic link is left as it is). An unexpected error of a viewer action closes that viewer with 1011. See "Limits after
   login" and "Viewer WS additions" in `PROTOCOL.md`.
+- **An upgrade the relay does not take ends its connection.** A request that asks for an upgrade other than WebSocket is
+  answered and the connection is closed; anything sent after its headers is ignored. If it announces a body, the
+  answer is `400 upgrade_with_body`. See "Request headers" in `PROTOCOL.md`.
 - **Limits on request headers.** The headers of an HTTP request have 30 s to arrive and are at most 64 KiB; over the size
   the answer is `431 headers_too_large`. When the relay answers before the body is complete, the rest has 30 s. A connection
   that runs out of time is closed without an answer. See "Request headers" in `PROTOCOL.md`.

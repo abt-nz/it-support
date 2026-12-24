@@ -20,6 +20,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
 from ..bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, declared_length, read_limited
+from ..rpc_response import RpcResponse
 from .bearer import log_text
 from .gateway_identity import (
     OPERATOR_TOKEN_HEADER, SIGNATURE_HEADER, DELEGATED_TOKEN_HEADER, USE_PUSH, IdentityError, SignedRequest, VerifiedToken,
@@ -68,7 +69,7 @@ def refusal(reason: str, *, rpc: bool = False, rpc_id: Any = None, error: str | 
     headers = {**_NOSTORE, **({"Retry-After": "5"} if status == 503 else {})}
     if error is None:
         error = "gateway_identity_refused"
-    return JSONResponse(_body(error, reason, rpc=rpc, rpc_id=rpc_id), status_code=status, headers=headers)
+    return RpcResponse(_body(error, reason, rpc=rpc, rpc_id=rpc_id), status_code=status, headers=headers)
 
 
 def has_bearer_header(request: Request) -> bool:
@@ -125,7 +126,7 @@ def preflight(request: Request, *, rpc: bool = False) -> JSONResponse | None:
 
 def _unread(status: int, error: str, *, rpc: bool, detail: str = "", headers: dict[str, str] | None = None) -> JSONResponse:
     """The answer to a request whose body was not read to the end."""
-    return JSONResponse(_body(error, detail or error, rpc=rpc, code=-32600), status_code=status, headers={**_NOSTORE, **CLOSE, **(headers or {})})
+    return RpcResponse(_body(error, detail or error, rpc=rpc, code=-32600), status_code=status, headers={**_NOSTORE, **CLOSE, **(headers or {})})
 
 
 async def read_body(request: Request, limit: int = GATEWAY_BODY_MAX, *, rpc: bool = False) -> bytes | JSONResponse:

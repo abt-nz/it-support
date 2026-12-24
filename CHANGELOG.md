@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Clearer answers of the MCP endpoint.** A malformed request gets an error answer, and text without a UTF-8 form is shown
+  as U+FFFD in answers and audit lines. A request `id` that cannot be written back as JSON is refused.
 - **A protected folder for uploaded programs.** `dest_path` of `support_file_push` is optional. Without it the relay prepares a
   folder for the session under `Program Files\<product name> Uploads`, which only SYSTEM and Administrators can open, checks its
   owner and rights and puts the file there. If the folder is not as expected, the file is not uploaded. The answer has two new

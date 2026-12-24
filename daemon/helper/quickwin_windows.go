@@ -22,7 +22,8 @@ import (
 //
 // States: plain (connecting text or a final text, button "Закрыть": closing it is the client ending the quick
 // run) and session (operator names, button "Прервать": the button and [X] are an Abort, delivered through
-// AbortChan; the window itself cannot be closed while the session runs, like the service's indicator).
+// AbortChan; the window itself cannot be closed while the session runs, and cannot stay minimized, like the
+// service's indicator).
 type walkQuickWindow struct {
 	u       *uiThread
 	mu      sync.Mutex
@@ -77,6 +78,7 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 			result <- fmt.Errorf("helper: quick window: %w", err)
 			return
 		}
+		noFocusOnShow(mw, btn)
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 			// The user closed it ([X], Alt+F4). The close itself is always cancelled: the window is disposed
 			// by Close (the one path the indicator and consent windows already use), which the quick run
@@ -96,6 +98,9 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Only while a session runs: before one the user may minimize the window.
+		mw, _, _ := w.parts()
+		go keepVisible(mw, w.closed, w.session.Load, func(bool) {})
 		return w, nil
 	case <-time.After(quickWindowTimeout):
 		return nil, fmt.Errorf("helper: quick window creation timed out")
@@ -168,14 +173,11 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 			return
 		}
 		// The window may be minimized (the user waited in the connecting state): a minimized window still
-		// reports Visible, so restore it first and require that it is really on screen. Nothing is written
-		// into it before every check passed, a failed show leaves the plain window as it was.
+		// reports Visible, so restore it first, without taking the focus, and require that it is really on
+		// screen. Nothing is written into it before those checks passed, a failed show leaves the plain window
+		// as it was.
 		if win.IsIconic(mw.Handle()) {
-			win.ShowWindow(mw.Handle(), win.SW_RESTORE)
-			if win.IsIconic(mw.Handle()) {
-				result <- fmt.Errorf("helper: indicator window minimized")
-				return
-			}
+			win.ShowWindow(mw.Handle(), win.SW_SHOWNOACTIVATE)
 		}
 		if !win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0,
 			win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE) {
@@ -183,10 +185,11 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 			return
 		}
 		mw.SetVisible(true)
-		if !mw.Visible() {
-			result <- fmt.Errorf("helper: indicator window not visible")
+		if err := shownOnScreen(mw.Handle()); err != nil {
+			result <- err
 			return
 		}
+		before := label.Text()
 		if err := label.SetText(text); err != nil {
 			result <- fmt.Errorf("helper: quick window text: %w", err)
 			return
@@ -194,6 +197,12 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 		_ = btn.SetText(Current().IndicatorAbortBtn)
 		w.grown = true
 		_ = mw.SetSize(walk.Size{Width: IndicatorWidth, Height: height}) // one more name, one more line
+		if err := shownOnScreen(mw.Handle()); err != nil {
+			_ = label.SetText(before)
+			w.restorePlain(mw, btn)
+			result <- err
+			return
+		}
 		w.session.Store(true)
 		result <- nil
 	})
@@ -204,6 +213,22 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 		abandoned.Store(true)
 		return fmt.Errorf("helper: indicator update timed out")
 	}
+}
+
+// shownOnScreen reports why the window is not really visible: hidden, minimized, not topmost or on no monitor.
+// A window that the user dragged partly off the screen still counts.
+func shownOnScreen(h win.HWND) error {
+	switch {
+	case !win.IsWindowVisible(h):
+		return fmt.Errorf("helper: indicator window not visible")
+	case win.IsIconic(h):
+		return fmt.Errorf("helper: indicator window minimized")
+	case uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST == 0:
+		return fmt.Errorf("helper: indicator window not topmost")
+	case win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONULL) == 0:
+		return fmt.Errorf("helper: indicator window off screen")
+	}
+	return nil
 }
 
 // HideIndicator ends the session state: the window shows the end text with "Закрыть". The window itself
@@ -235,6 +260,6 @@ func (w *walkQuickWindow) Close() {
 	w.mw, w.label, w.btn = nil, nil, nil
 	w.mu.Unlock()
 	if mw != nil {
-		w.u.root.Synchronize(func() { mw.Dispose() })
+		w.u.root.Synchronize(func() { retire(w.u, mw) })
 	}
 }

@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The windows on the PC are easier to read and to notice.** The consent prompt of the installed agent shows who asks in
+  large bold text, has a check mark on Allow and a cross on Deny, has no Minimize and Maximize buttons and comes back if
+  something minimizes or hides it. The session indicator is dark blue, has no [X] and says that the operator "is connected to
+  this computer". A quick-support window cannot stay minimized during a session. None of these windows takes the keyboard
+  focus when it appears and no button is preselected: Tab moves to the buttons.
 - **Limits on HTTP answers.** A connection whose client does not take its answer is closed: a client that takes nothing after
   about 10 minutes, while one that takes 2 KiB/s on average gets the whole answer however long it lasts. The relay log gets a
   line, at most one a minute. While a request waits for the answer to the one before it, the relay reads no further from that

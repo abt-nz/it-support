@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Limits of a connection after its login.** Holds for PCs and viewers: a message has at most 16384 fragments, input is read
+  no further than the relay processes it, and a close that is not done in 5 s ends the connection. A viewer's message is at
+  most 8 MiB (was 16). A link and a place take at most 8 viewer connections each, waiting ones included. A page that
+  reconnects by itself is stopped after 5 short connections in a row that the relay had to end. Per place at most 8 downloads
+  and 256 unconfirmed uploads, per connection at most 8 uploads being sent. The folder of pulled files is private and is
+  emptied when the relay starts (a folder that is a symbolic link is left as it is). An unexpected error of a viewer action closes that viewer with 1011. See "Limits after
+  login" and "Viewer WS additions" in `PROTOCOL.md`.
 - **Limits on request headers.** The headers of an HTTP request have 30 s to arrive and are at most 64 KiB; over the size
   the answer is `431 headers_too_large`. When the relay answers before the body is complete, the rest has 30 s. A connection
   that runs out of time is closed without an answer. See "Request headers" in `PROTOCOL.md`.

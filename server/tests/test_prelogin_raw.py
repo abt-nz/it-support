@@ -157,6 +157,10 @@ class RawWs:
                 return seen
             seen.append(got)
 
+    def half_close(self) -> None:
+        """End the sending half of the connection; the other one stays open."""
+        self.writer.write_eof()
+
     def close(self) -> None:
         self.writer.close()
 
@@ -188,6 +192,7 @@ class Transport(asyncio.Transport):
         self.protocol = None
         self.written = bytearray()
         self.closing = self.lost = self.stuck = False
+        self.reading = True
         self.aborts = 0
         self.aborted = asyncio.Event()
         self._losing = False
@@ -203,10 +208,10 @@ class Transport(asyncio.Transport):
         return self.closing
 
     def pause_reading(self) -> None:
-        pass
+        self.reading = False
 
     def resume_reading(self) -> None:
-        pass
+        self.reading = True
 
     def close(self) -> None:
         self.closing = True
@@ -231,10 +236,15 @@ class Transport(asyncio.Transport):
 
 class Link:
     """The relay's protocol class on a recording transport, with an application that accepts and collects messages.
-    `sends`: the application sends one message (after `send_now`) before it reads."""
+    `sends`: the application sends one message (after `send_now`) before it reads. `reads=False`: the application takes
+    nothing until the test sets `reads`."""
 
-    def __init__(self, *, sends: bool = False) -> None:
+    def __init__(self, *, sends: bool = False, reads: bool = True) -> None:
         self.sends = sends
+        self.reads = asyncio.Event()
+        if reads:
+            self.reads.set()
+        self.failure: Exception | None = None  # what the application's receive or send raised
         self.transport = Transport()
         self.messages: asyncio.Queue = asyncio.Queue()
         self.accepted, self.send_now, self.ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -250,10 +260,14 @@ class Link:
                 await self.send_now.wait()
                 await send({"type": "websocket.send", "text": "x"})
             while True:
+                await self.reads.wait()
                 msg = await receive()
                 if msg["type"] == "websocket.disconnect":
                     return
                 self.messages.put_nowait(msg)
+        except Exception as exc:
+            self.failure = exc
+            raise
         finally:
             self.ended.set()
 
@@ -294,6 +308,7 @@ class Link:
         return next((struct.unpack("!H", p[:2])[0] for op, p in self.frames() if op == CLOSE), None)
 
     async def finish(self) -> None:
+        self.reads.set()
         if not self.transport.lost:
             self.transport.abort()
         if self.scope is not None:

@@ -30,7 +30,7 @@ CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 
 FEATURES = {"exec", "screen", "input", "files", "clipboard"}
 HELLO_LIMIT = 256 * 1024  # a hello may carry up to 200 win_users (a 256-rune login each)
 PROOF_LIMIT = 64 * 1024
-PUSH_OFF_ABORT_S = 5.0  # a tunnel the relay ends on its own side (pushed off, revoked) is aborted when its close takes longer
+PUSH_OFF_ABORT_S = 5.0  # a tunnel the relay ends on its own side (pushed off, revoked, replaced) is aborted when its close takes longer
 BAD_ANSWER = "bad_answer"  # the `error` of a request whose `res` the input step refused (the PC may have acted)
 SUPPORT_REQUESTS = "support_requests"  # hello feature (installed service) and welcome feature (PROTOCOL.md "Support requests")
 
@@ -287,10 +287,8 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
     ip = relay.client_ip(ws)
     key = rate_key(ip)
     guard.label = f"tunnel ip={ip!r}"
-    slot = relay.tunnel_slots.admit(key, guard.drop)  # the cap first: what it refuses does not count toward handshake_per_min
-    if slot is not None and not relay.handshake_limiter.allow(key):
-        slot.release()
-        slot = None
+    # the cap first: what it refuses does not count toward handshake_per_min; the limiter is asked before an older login is dropped
+    slot = relay.tunnel_slots.admit(key, guard.drop, lambda: relay.handshake_limiter.allow(key))
     if slot is None:
         await ws.accept()
         await _reject(ws, "busy", 1013)
@@ -464,6 +462,7 @@ async def _retire_replaced(relay: Any, old: Tunnel) -> None:
         await relay.sessions.on_tunnel_closed(old, "tunnel_replaced")
     except Exception:  # noqa: BLE001
         relay.log.exception("tunnel %s: ending the replaced tunnel's session failed", old.pc_id)
+    wsguard.of(old.ws).abort_in(PUSH_OFF_ABORT_S)  # not earlier: ending the session above may take long, and the old PC is told after it
     try:
         await old.ws.send_text(json.dumps({"t": "reject", "reason": "replaced"}))
     except Exception:  # noqa: BLE001

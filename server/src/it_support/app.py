@@ -60,7 +60,7 @@ from .sessions import SessionError, SessionManager
 from .state import ENROLL_LIMIT, QUICK_MACHINE_PREFIX, PoolError, Store, quick_id
 from .surrogates import replace_surrogates
 from .tunnel import Registry, TunnelClosed, serve_tunnel
-from .viewer_ws import serve_viewer
+from .viewer_ws import prepare_transfers, serve_viewer
 
 APP_NAME = "support-mcp"
 APP_VERSION = "0.1.0"
@@ -320,6 +320,7 @@ class Relay:
             else:
                 self.log.error("auth_modes includes gateway but identity_pubkeys (IT_SUPPORT_IDENTITY_PUBKEYS) is empty: every gateway request is refused")
         self.sessions.recover()
+        prepare_transfers(st.data_dir)
         self.pools.recover()  # a pool close that was cut short is finished
         self.sessions.start()
         self.requests.bot.recover()  # sending -> retrying (resent, same delivery id), retrying keeps its schedule, queued -> queued again; also starts the worker

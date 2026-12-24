@@ -109,7 +109,8 @@ for (const link of [false, true]) {
     tdom('the tab reconnects, slows down and stops after 5 short attachments: ' + codes.join(' ') + (link ? ', by the link' : ', by the resume token'), () => {
       const env = boot({ link })
       assert.deepEqual(attachments(env, codes.slice(0, 4)), [1000, 2000, 4000, 8000])
-      assert.deepEqual(env.ws().first(), link ? { t: 'attach', ticket: 'TICKET1', link_secret: 'S1' } : { t: 'resume', resume_token: 'RT1' })
+      const again = link ? { t: 'attach', ticket: 'TICKET1', link_secret: 'S1' } : { t: 'resume', resume_token: 'RT1' }
+      assert.deepEqual(env.ws().first(), { ...again, reconnect: true })
       assert.equal(attachment(env, codes[4]), null)
       assertStopped(env)
       assert.equal(env.sockets.length, 5)
@@ -292,4 +293,93 @@ tdom('after "request a new session" a refusal has its own text again', () => {
   env.ws().open()
   env.ws().push({ t: 'error', reason: 'bad_ticket' })
   assert.equal(env.banner(), EN.linkGone)
+})
+
+// ---------------------------------------------------------------- the mark of an automatic reconnect
+
+const BY_LINK = { t: 'attach', ticket: 'TICKET1', link_secret: 'S1' }
+const BY_RESUME = { t: 'resume', resume_token: 'RT1' }
+const marked = (frame) => ({ ...frame, reconnect: true })
+
+test('firstFrame adds the mark only when the page connects again by itself', () => {
+  assert.deepEqual(core.firstFrame('T', 'S', 'R', true), { t: 'attach', ticket: 'T', link_secret: 'S', reconnect: true })
+  assert.deepEqual(core.firstFrame('T', '', 'R', true), { t: 'resume', resume_token: 'R', reconnect: true })
+  assert.deepEqual(core.firstFrame('T', '', '', true), { t: 'attach', ticket: 'T', reconnect: true })
+  assert.deepEqual(core.firstFrame('T', 'S', 'R', false), { t: 'attach', ticket: 'T', link_secret: 'S' })
+  assert.deepEqual(core.firstFrame('T', '', 'R', false), { t: 'resume', resume_token: 'R' })
+})
+
+for (const link of [false, true]) {
+  const by = link ? 'by the link' : 'by the resume token'
+  tdom('a reconnect after an attachment is marked, the first load is not, ' + by, () => {
+    const env = boot({ link })
+    assert.deepEqual(env.ws().first(), link ? BY_LINK : { t: 'attach', ticket: 'TICKET1' })
+    attachment(env, 1006)
+    assert.deepEqual(env.ws().first(), marked(link ? BY_LINK : BY_RESUME))
+    // also a retry that follows one that did not attach
+    lose(env, 1006)
+    retry(env)
+    assert.deepEqual(env.ws().first(), marked(link ? BY_LINK : BY_RESUME))
+  })
+}
+
+tdom('a retry before the first attachment is not marked', () => {
+  const env = boot({ link: true })
+  for (const code of [1006, 1013, 1011]) {
+    lose(env, code)
+    retry(env)
+    assert.deepEqual(env.ws().first(), BY_LINK)
+  }
+})
+
+tdom('the resume after link_ip_mismatch is marked as the connection it follows', () => {
+  const env = boot({ link: true })
+  attachment(env, 1006)
+  const n = env.sockets.length
+  env.ws().push({ t: 'error', reason: 'link_ip_mismatch' })
+  env.ws().lose(4401)
+  assert.equal(env.sockets.length, n + 1)
+  env.ws().open()
+  assert.deepEqual(env.ws().first(), marked(BY_RESUME))
+})
+
+tdom('the socket of "request a new session" is not marked; a reconnect after its attachment is', () => {
+  const env = boot({ link: true })
+  attachment(env, 1006)
+  attach(env, { link_reuse_s: 3600 })
+  env.ws().push({ t: 'state', state: 'ended', reason: 'client_abort' })
+  const n = env.sockets.length
+  env.d.getElementById('reopenBtn').click()
+  assert.equal(env.sockets.length, n + 1)
+  env.ws().open()
+  assert.deepEqual(env.ws().first(), BY_LINK)
+  env.ws().push({ t: 'link_ended', pc_name: 'PC', reason: 'client_abort' })
+  env.ws().push({ t: 'reopening', pc_name: 'PC' })
+  attachment(env, 1006, core.SHORT_ATTACH_MS)
+  assert.deepEqual(env.ws().first(), marked(BY_LINK))
+})
+
+for (const lang of ['en', 'ru']) {
+  for (const link of [false, true]) {
+    tdom(`the refusal "unstable" stops the page with its text (${lang}, ${link ? 'link' : 'resume token'})`, () => {
+      const env = boot({ lang, link })
+      attachment(env, 1006)
+      env.ws().push({ t: 'error', reason: 'unstable' })
+      assert.equal(env.banner(), core.TEXTS[lang].unstable)
+      const n = env.sockets.length
+      assert.equal(lose(env, 1013), null)
+      assertStopped(env, core.TEXTS[lang].unstable)
+      assert.equal(env.sockets.length, n, 'no further socket')
+      assert.equal(!!env.w.localStorage.getItem(LINK_KEY), link)
+    })
+  }
+}
+
+tdom('the refusal "rate_limited" with 1013 is still retried', () => {
+  const env = boot()
+  attachment(env, 1006)
+  env.ws().push({ t: 'error', reason: 'rate_limited' })
+  assert.notEqual(lose(env, 1013), null)
+  retry(env)
+  assert.deepEqual(env.ws().first(), marked(BY_RESUME))
 })

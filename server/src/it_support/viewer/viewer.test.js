@@ -481,7 +481,7 @@ tdom('a dropped connection reconnects with resume and keeps the screen', async (
   await tick(1100)
   assert.equal(FakeWS.all.length, 2)
   await tick()
-  assert.deepEqual(FakeWS.all[1].json(), [{ t: 'resume', resume_token: 'RT1' }])
+  assert.deepEqual(FakeWS.all[1].json(), [{ t: 'resume', resume_token: 'RT1', reconnect: true }])
   FakeWS.all[1].push({ t: 'attached', session_id: 's1', pc_name: 'BUH-PC', operator: 'Иван', state: 'active', monitors: [{ i: 0, primary: true }], resume_token: 'RT2' })
   assert.equal(env.w.sessionStorage.getItem('it-support-resume:TICKET1'), 'RT2')
   assert.equal(env.d.getElementById('endBtn').disabled, false)
@@ -774,7 +774,7 @@ tdom('boot with a stored secret sends attach + secret even with a resume token; 
   const ws = await attach(env, { state: 'active', link_reuse_s: 3600 })
   ws.close(1006)
   await tick(1200)
-  assert.deepEqual(FakeWS.all[1].json(), [{ t: 'attach', ticket: 'TICKET1', link_secret: 'S1' }])
+  assert.deepEqual(FakeWS.all[1].json(), [{ t: 'attach', ticket: 'TICKET1', link_secret: 'S1', reconnect: true }])
   assert.equal(env.d.getElementById('reopenBtn').classList.contains('hidden'), true)
 })
 

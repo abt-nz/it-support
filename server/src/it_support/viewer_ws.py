@@ -18,26 +18,34 @@ import os
 import re
 import time
 import uuid
-from typing import Any
+from pathlib import Path
+from typing import Any, Coroutine
 
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from . import frames
 from . import ops
+from . import private_files
 from . import wsguard
 from .clientip import rate_key
 from .journal import JournalError, quote_value
-from .sessions import LINK_REOPEN_COOLDOWN_S, Participant, Session, SessionError, Viewer, ViewerLink, encode_message, link_key
+from .sessions import LINK_REOPEN_COOLDOWN_S, Participant, Session, SessionError, Viewer, ViewerLink, ViewerSeat, encode_message, link_key
 from .storage import clean_leaf
 from .surrogates import may_hold_surrogate, replace_surrogates
+from .tunnel import TunnelClosed
 
 _LOG = logging.getLogger("support")
 CLOSE_BAD_TICKET, CLOSE_NO_SESSION = 4401, 4404
 FIRST_MESSAGE_WAIT_S = 10
 LINK_ENDED_WAIT_S = 900.0
 MAX_TEXT = 2 * 1024 * 1024
-MAX_DOWNLOADS_PER_SESSION = 8
+MAX_MESSAGE = 8 * 1024 * 1024  # of a viewer's message once it is attached
+CUT_OFF_ATTACH_S = 90.0  # an attachment shorter than this that the relay had to end counts toward MAX_CUT_OFFS
+MAX_CUT_OFFS = 5  # such attachments of a place in a row, after which an automatic reconnect is refused
+MAX_DOWNLOADS_PER_SESSION = 8  # of one place: under way and ready together
+MAX_OPEN_UPLOADS = 8  # of one connection: uploads whose data has not all arrived
+MAX_WAITING_UPLOADS = 256  # of one place: uploads not confirmed by the PC yet, the open ones included
 VIEWER_ABORT_S = 5.0  # from a viewer's close to the abort of its connection
 READER_LAST_RESORT_S = 35.0  # longer than the timeouts of one action
 ERROR_TEXT_MAX = 300  # of an error text sent to a viewer; the journal keeps the whole text
@@ -71,10 +79,7 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
     ip = relay.client_ip(ws)
     key = rate_key(ip)
     guard.label = f"viewer ip={ip!r}"
-    slot = relay.viewer_slots.admit(key, guard.drop)
-    if slot is not None and not relay.viewer_limiter.allow(key):
-        slot.release()
-        slot = None
+    slot = relay.viewer_slots.admit(key, guard.drop, lambda: relay.viewer_limiter.allow(key))
     if slot is None:
         await ws.accept()
         await _close(ws, {"t": "error", "reason": "rate_limited"}, 1013)
@@ -89,6 +94,8 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
         return
     mgr = relay.sessions
     t = first.get("t")
+    again = first.get("reconnect") is True  # the page reconnects by itself
+    seat = ViewerSeat()  # what this connection counts toward
     # guard.logged_in() the moment a credential is accepted: a viewer that waits (consent, a parked link) is logged in, with the
     # small message limit until it is attached
     if t == "attach":
@@ -102,14 +109,29 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
                 extra = {"window_s": int(window)} if why == "link_expired" else {}
                 await _close(ws, {"t": "error", "reason": why, **extra}, CLOSE_BAD_TICKET)
                 return
+            if not seat.take_link(link):
+                await _refuse(ws, "rate_limited")
+                return
+            guard.on_lost(seat.release)
             guard.logged_in()
-            await _serve_link(relay, ws, ip, link)
+            await _serve_link(relay, ws, ip, link, seat, again)
             return
+        found = mgr.ticket_place(ticket)
+        if found is not None:  # judged before the ticket is spent; no await until it is claimed
+            why = _refusal(mgr.viewer_place(*found), again)
+            if why:
+                await _refuse(ws, why)
+                return
         claimed = mgr.claim_ticket(ticket, ip)  # FIRST OPEN (the ticket ttl is unchanged)
         if claimed is None:
             await _close(ws, {"t": "error", "reason": "bad_ticket"}, CLOSE_BAD_TICKET)
             return
         s, p, link, secret = claimed
+        asked = p
+        seat.take_place(mgr.viewer_place(s, p))
+        if link is not None:
+            seat.take_link(link)
+        guard.on_lost(seat.release)
         guard.logged_in()
         p = await _own_place(relay, ws, s, p, link)
         if p is None or p.state != "active" or s.state != "active":  # the browser left, or the place was closed meanwhile
@@ -117,6 +139,10 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
                 mgr.links.pop(link.key, None)
             if p is not None:
                 await _close(ws, {"t": "error", "reason": "bad_ticket"}, CLOSE_BAD_TICKET)
+            return
+        if not await _seated(relay, ws, s, asked, p, seat, again):
+            if link is not None:
+                mgr.links.pop(link.key, None)
             return
         if link is None:
             await _serve_attached(relay, ws, ip, s, p)
@@ -132,10 +158,49 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
     if t == "resume":
         found = mgr.by_resume(_text(first.get("resume_token")))
         if found is not None:
+            s, p = found
+            why = _refusal(p, again)
+            if why:
+                await _refuse(ws, why)
+                return
+            seat.take_place(p)
+            guard.on_lost(seat.release)
             guard.logged_in()
-            await _serve_attached(relay, ws, ip, found[0], found[1])
+            if await _seated(relay, ws, s, p, p, seat, again):
+                await _serve_attached(relay, ws, ip, s, p)
             return
     await _close(ws, {"t": "error", "reason": "bad_ticket"}, CLOSE_BAD_TICKET)
+
+
+async def _refuse(ws: WebSocket, why: str) -> None:
+    """``why``: "rate_limited" (VIEWERS_PER_PLACE) or "unstable" (MAX_CUT_OFFS)."""
+    _LOG.info("viewer refused, %s: %s", why, wsguard.of(ws).label)
+    await _close(ws, {"t": "error", "reason": why}, 1013)
+
+
+def _refusal(p: Participant, again: bool) -> str:
+    """Why one more viewer of ``p`` is refused, "" when it is not. Asked before anything is spent or asked for."""
+    if p.full:
+        return "rate_limited"
+    if again and p.cut_offs >= MAX_CUT_OFFS:
+        return "unstable"
+    return ""
+
+
+async def _seated(relay: Any, ws: WebSocket, s: Session, asked: Participant, place: Participant, seat: ViewerSeat, again: bool) -> bool:
+    """Just before the attach: count the connection at the place really attached to (``asked`` is the one it came for). False: it
+    was refused and closed. A first message without `reconnect` starts the count of cut-off attachments anew."""
+    why = "" if seat.take_place(place) else "rate_limited"
+    if not why and again and place.cut_offs >= MAX_CUT_OFFS:
+        why = "unstable"
+    if not why:
+        if not again:
+            place.cut_offs = 0
+        return True
+    if place is not asked and not place.watched:  # an own place made for viewers that none has reached
+        relay.sessions.spawn(relay.sessions._release_unwatched(s, place, (s.id, *asked.operator.principal_key)))
+    await _refuse(ws, why)
+    return False
 
 
 async def _own_place(relay: Any, ws: WebSocket, s: Session, p: Participant, link: ViewerLink | None) -> Participant | None:
@@ -181,24 +246,33 @@ def _link_released(link: ViewerLink) -> None:
         link.idle_since = time.monotonic()  # the window slides from the LAST disconnect
 
 
-async def _serve_link(relay: Any, ws: WebSocket, ip: str, link: ViewerLink) -> None:
+async def _serve_link(relay: Any, ws: WebSocket, ip: str, link: ViewerLink, seat: ViewerSeat, again: bool) -> None:
     mgr = relay.sessions
     link.viewers += 1  # no await since check_link: the window never runs while a socket of the link is connected
     try:
         found = mgr.link_place(link)
         if found is not None:  # the place is still active: same pid, same rights
-            place = await _own_place(relay, ws, found[0], found[1], link)
+            s, asked = found
+            waits_at = mgr.viewer_place(s, asked)
+            why = _refusal(waits_at, again)
+            if why:
+                await _refuse(ws, why)
+                return
+            seat.take_place(waits_at)
+            place = await _own_place(relay, ws, s, asked, link)
             if place is None:
                 return
-            if place.state == "active" and found[0].state == "active":
-                await _serve_attached(relay, ws, ip, found[0], place, link=link, via="link")
+            if place.state == "active" and s.state == "active":
+                if await _seated(relay, ws, s, asked, place, seat, again):
+                    await _serve_attached(relay, ws, ip, s, place, link=link, via="link")
                 return
+        seat.leave_place()  # a parked connection counts toward its link only
         err = mgr.reopen_precheck(link)
         if err is not None:
             await _close(ws, {"t": "error", "reason": err.code, "ref": "reopen", "message": err.message}, CLOSE_BAD_TICKET)
             return
         found = await _await_reopen(relay, ws, link)
-        if found is not None:
+        if found is not None and await _seated(relay, ws, found[0], found[1], found[1], seat, again):
             await _serve_attached(relay, ws, ip, found[0], found[1], link=link, via="link")
     finally:
         _link_released(link)
@@ -310,11 +384,18 @@ async def _serve_attached(relay: Any, ws: WebSocket, ip: str, s: Session, p: Par
         await _close(ws, {"t": "error", "reason": "journal_failed"}, 1011)
         return
     guard = wsguard.of(ws)
-    guard.raise_limit(wsguard.LOGGED_IN_MAX_MESSAGE)  # before `attached`: only then does the viewer send more
+    guard.raise_limit(MAX_MESSAGE)  # before `attached`: only then does the viewer send more
     viewer = Viewer(s, ip, p, on_close=lambda: guard.abort_in(VIEWER_ABORT_S))  # every close has a bounded end
     first_viewer = not s.viewers
     s.viewers.add(viewer)
     p.viewers.add(viewer)
+    p.watched = True
+
+    def ended() -> None:  # the connection is gone
+        lasted = (guard.closing_at or time.monotonic()) - viewer.attached_at
+        p.cut_offs = p.cut_offs + 1 if guard.cut_off and lasted < CUT_OFF_ATTACH_S else 0
+
+    guard.on_lost(ended)
     writer = asyncio.create_task(_writer(ws, viewer))  # it runs from the first await below: `attached` is queued by then
     reader: asyncio.Task | None = None
     code = 1011  # stays when anything below fails
@@ -362,8 +443,6 @@ async def _serve_attached(relay: Any, ws: WebSocket, ip: str, s: Session, p: Par
         if reader is not None:
             await _finish(reader, READER_LAST_RESORT_S)
         await _finish(writer, VIEWER_ABORT_S + 1)
-    if reader.done() and not reader.cancelled():
-        reader.result()  # an unexpected error goes to the server's log
 
 
 async def _finish(task: asyncio.Task, timeout: float) -> None:
@@ -375,6 +454,7 @@ async def _finish(task: asyncio.Task, timeout: float) -> None:
 
 
 async def _close(ws: WebSocket, msg: dict[str, Any], code: int) -> None:
+    wsguard.of(ws).closing()  # first: the send below waits for a peer that does not read
     try:
         await ws.send_text(encode_message(msg).decode())
         await ws.close(code=code)
@@ -427,31 +507,62 @@ async def _reader(relay: Any, ws: WebSocket, s: Session, v: Viewer) -> None:
     try:
         # Not cancelled while an action runs (see `_serve_attached`): after a close it ends here by itself.
         while not v.closed:
-            msg = await ws.receive()
+            try:
+                msg = await ws.receive()
+            except (WebSocketDisconnect, RuntimeError):  # of the socket alone: a RuntimeError of an action is its failure
+                return
             if msg.get("type") == "websocket.disconnect":
                 return
             if v.closed or not v.participant.live:  # dropped (revoked, left, session over): nothing it sends is forwarded
                 return
-            data = msg.get("bytes")
-            if data is not None:
-                await _on_binary(relay, s, v, uploads, data)
-                continue
-            text = msg.get("text")
-            if text is None or len(text) > MAX_TEXT:
-                continue
             try:
-                m = json.loads(text)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(m, dict):
-                if may_hold_surrogate(text):  # it could not be sent on to the PC
-                    m = replace_surrogates(m)
-                await _on_message(relay, s, v, uploads, m)
-    except (WebSocketDisconnect, RuntimeError):
-        return
+                await _on_incoming(relay, s, v, uploads, msg)
+            except TunnelClosed:  # the PC went offline: an ordinary end (a RuntimeError)
+                return
+            except Exception as exc:  # noqa: BLE001
+                _action_failed(s, v, exc)
+                return
     finally:
         for up in uploads.values():
             up.abort()
+            v.participant.uploads -= 1
+
+
+async def _on_incoming(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.Upload], msg: Any) -> None:
+    data = msg.get("bytes")
+    if data is not None:
+        await _on_binary(relay, s, v, uploads, data)
+        return
+    text = msg.get("text")
+    if text is None or len(text) > MAX_TEXT:
+        return
+    try:
+        m = json.loads(text)
+    except (ValueError, RecursionError):
+        return
+    if isinstance(m, dict):
+        if may_hold_surrogate(text):  # it could not be sent on to the PC
+            m = replace_surrogates(m)
+        await _on_message(relay, s, v, uploads, m)
+
+
+def _action_failed(s: Session, v: Viewer, exc: Exception) -> None:
+    """An unexpected error of a viewer's action closes that viewer. The type only: the text could hold a value from the PC."""
+    _LOG.warning("viewer action failed: session=%s error=%s", s.id, type(exc).__name__)
+    v.close(1011)
+
+
+def _spawn_action(relay: Any, s: Session, v: Viewer, action: Coroutine[Any, Any, None]) -> None:
+    """An action that runs beside the reader, with the same two ends."""
+    async def run() -> None:
+        try:
+            await action
+        except TunnelClosed:  # the PC went offline
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _action_failed(s, v, exc)
+
+    relay.sessions.spawn(run())
 
 
 async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.Upload], m: dict[str, Any]) -> None:
@@ -489,12 +600,13 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
         elif t == "file_put":
             await _file_put(relay, s, v, uploads, m)
         elif t == "file_get":
-            if len(p.downloads) >= MAX_DOWNLOADS_PER_SESSION:
-                raise ops.OpError("too many pending downloads: fetch the ready files first")
             path = m.get("path")
             if not isinstance(path, str) or not path.strip() or len(path) > 2048 or "\x00" in path:
                 raise ops.OpError("path is required")
-            relay.sessions.spawn(_file_get(relay, s, v, path.strip()))
+            if len(p.downloads) + p.pulling >= MAX_DOWNLOADS_PER_SESSION:
+                raise ops.OpError("too many pending downloads: fetch the ready files first")
+            p.pulling += 1  # the slot is taken here, with no await since the check; _file_get gives it back
+            _spawn_action(relay, s, v, _file_get(relay, s, v, path.strip()))
         elif t == "end":  # this participant leaves; the session ends when it was the last one
             ending = relay.sessions.spawn(_end_places(relay, s, p))
             try:
@@ -536,14 +648,42 @@ async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.
     dest = m.get("dest_dir")
     if dest is not None and (not isinstance(dest, str) or not dest.strip() or len(dest) > 1024 or "\x00" in dest):
         raise ops.OpError("dest_dir is invalid")
-    directory = dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s)
-    path = ops.join_win(directory, name)
-    s.log("FILE_PUT", f"path={quote_value(path)} size={size} sha256={sha} via=viewer", who=v.participant)
-    up = await ops.Upload.start(s, tid, path, size, sha, overwrite=False)
-    uploads[uuid.UUID(tid).bytes] = up
-    if size == 0:
-        await up.forward(frames.encode_chunk(tid, 0, b"", True), frames.Chunk(frames.FLAG_LAST, uuid.UUID(tid).bytes, 0, b""))
-        relay.sessions.spawn(_upload_done(s, v, up))
+    for done in [key for key, up in uploads.items() if up.fut.done()]:  # the PC answered before the data was complete
+        _spawn_action(relay, s, v, _confirm(s, v, uploads.pop(done)))
+    key = uuid.UUID(tid).bytes
+    if key in uploads:
+        raise ops.OpError("transfer_id is in use")
+    if len(uploads) >= MAX_OPEN_UPLOADS:
+        raise ops.OpError("too many uploads at once: wait until a file has been sent")
+    p = v.participant
+    if p.uploads >= MAX_WAITING_UPLOADS:
+        raise ops.OpError("too many files wait for the PC's confirmation: try again later")
+    p.uploads += 1  # no await since the check. Given back once: by _confirm, by whoever aborts the upload, or here
+    try:
+        directory = dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s)
+        path = ops.join_win(directory, name)
+        s.log("FILE_PUT", f"path={quote_value(path)} size={size} sha256={sha} via=viewer", who=p)
+        up = await ops.Upload.start(s, tid, path, size, sha, overwrite=False)
+        if size:
+            uploads[key] = up
+            return
+        try:  # an empty file is complete at once and is never open: the tab's own empty chunk finds nothing
+            await up.forward(frames.encode_chunk(tid, 0, b"", True), frames.Chunk(frames.FLAG_LAST, key, 0, b""))
+        except BaseException:
+            up.abort()
+            raise
+        _spawn_action(relay, s, v, _confirm(s, v, up))
+    except BaseException:
+        p.uploads -= 1
+        raise
+
+
+async def _confirm(s: Session, v: Viewer, up: ops.Upload) -> None:
+    """Wait for the PC's word on an upload, then give its place in the count back."""
+    try:
+        await _upload_done(s, v, up)
+    finally:
+        v.participant.uploads -= 1
 
 
 async def _upload_done(s: Session, v: Viewer, up: ops.Upload) -> None:
@@ -577,10 +717,11 @@ async def _on_binary(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops
     try:
         if await up.forward(raw, chunk):
             uploads.pop(chunk.transfer_id, None)
-            relay.sessions.spawn(_upload_done(s, v, up))
+            _spawn_action(relay, s, v, _confirm(s, v, up))
     except ops.OpError as exc:
         uploads.pop(chunk.transfer_id, None)
         up.abort()
+        v.participant.uploads -= 1
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)[:ERROR_TEXT_MAX]})
 
 
@@ -589,10 +730,10 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
     dest = None
     try:
         s.log("FILE_GET", f"path={quote_value(path)} via=viewer", who=v.participant)
-        tdir.mkdir(parents=True, exist_ok=True)
+        private_files.make_private_dirs(tdir)
         tid = str(uuid.uuid4())
         dest = tdir / f"{tid}.part"
-        fh = open(dest, "wb")
+        fh = os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, private_files.FILE_MODE), "wb")
         try:
             size, sha = await ops.pull(s, path, fh.write, relay.settings.file_max_bytes)
         finally:
@@ -622,6 +763,34 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
         _err(v, f"relay storage error ({exc.__class__.__name__})", ref="file_get")
     finally:
         _drop_partial(dest)
+        v.participant.pulling -= 1  # a file that is ready is in `downloads` by now, with no await in between
+
+
+def prepare_transfers(data_dir: Path) -> None:
+    """At relay start: the folder of pulled files is its owner's alone and empty. What a client may fetch is known in memory only,
+    so nothing from before a restart can be fetched. A folder that is a symbolic link is left as it is."""
+    tdir = data_dir / "transfers"
+    if tdir.is_symlink():  # what it points to may hold more than the relay's own files
+        _LOG.warning("cannot prepare %s (a symbolic link)", tdir)
+        return
+    failed: OSError | None = None  # the first failure; what can still be done is done
+    try:
+        private_files.make_private_dirs(tdir)
+        try:
+            os.chmod(tdir, private_files.DIR_MODE)  # also one that was there before
+        except OSError as exc:
+            failed = exc
+        with os.scandir(tdir) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_dir(follow_symlinks=False):  # the relay makes files only; a link is removed, not followed
+                        os.unlink(entry.path)
+                except OSError as exc:
+                    failed = failed or exc
+    except OSError as exc:
+        failed = failed or exc
+    if failed is not None:
+        _LOG.warning("cannot prepare %s (%s)", tdir, failed.__class__.__name__)
 
 
 def _drop_partial(dest: Any) -> None:

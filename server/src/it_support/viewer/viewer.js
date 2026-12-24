@@ -362,11 +362,14 @@
     } catch (_) {}
   }
 
-  /** The first frame of a socket: the link secret wins (it names the link's own place), then the resume token. */
-  function firstFrame(ticket, secret, resumeToken) {
-    if (ticket && secret) return { t: 'attach', ticket, link_secret: secret }
-    if (resumeToken) return { t: 'resume', resume_token: resumeToken }
-    return { t: 'attach', ticket }
+  /** The first frame of a socket: the link secret wins (it names the link's own place), then the resume token. `again` marks a
+   * connection the page makes by itself. */
+  function firstFrame(ticket, secret, resumeToken, again) {
+    const frame = ticket && secret ? { t: 'attach', ticket, link_secret: secret }
+      : resumeToken ? { t: 'resume', resume_token: resumeToken }
+        : { t: 'attach', ticket }
+    if (again) frame.reconnect = true
+    return frame
   }
 
   // ---- reconnect
@@ -731,6 +734,7 @@
     let attempts = 0
     let attachedAt = 0 // when the current connection got `attached`
     let shortRuns = 0 // short connections in a row
+    let again = false // the page connects by itself: after the first attach, until the person asks for a new session
     let everAttached = false // a refusal then means that the session has ended, not that the link is invalid
     let retryTimer = null
     let sentSecret = false // the current socket's first frame carried a link secret
@@ -866,6 +870,7 @@
       attached = true
       attachedAt = Date.now()
       everAttached = true
+      again = true
       attempts = 0
       resumeOnly = false
       if (m.link_secret) linkStore.set(m.link_secret)
@@ -997,7 +1002,8 @@
       sock.onopen = () => {
         const secret = linkStore.get()
         sentSecret = !!(ticket && secret) && !resumeOnly
-        sock.send(JSON.stringify(resumeOnly ? firstFrame(ticket, '', resumeToken) : firstFrame(ticket, secret, resumeToken)))
+        const key = resumeOnly ? '' : secret
+        sock.send(JSON.stringify(firstFrame(ticket, key, resumeToken, again)))
       }
       sock.onmessage = (ev) => {
         if (sock !== ws) return
@@ -1063,6 +1069,7 @@
       // a person asked for something new: the count starts again and a refusal has its own text
       shortRuns = 0
       everAttached = false
+      again = false
       if (awaitingReopen && sendLogin({ t: 'reopen' })) {
         awaitingReopen = false
         return
@@ -1150,6 +1157,7 @@
         if (reason === 'link_check_failed') return fail(() => T.linkCheckFailed)
         // The relay closes right after this frame; only a bad ticket is the 'invalid link' case.
         if (reason === 'rate_limited') return banner(() => T.rateLimited, 'warn') // the close handler retries with backoff
+        if (reason === 'unstable') return fail(() => T.unstable)
         if (reason.startsWith('journal_failed')) return fail(() => T.journalFailed)
         if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => (gone ? T.ended : T.badTicket))
         return fail(() => T.rejected(reason))

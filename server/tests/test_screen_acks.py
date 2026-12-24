@@ -97,19 +97,60 @@ def test_a_held_ack_is_released_after_the_maximum_hold(senv, monkeypatch):
     run(go())
 
 
+def held_sizes(env, monkeypatch) -> list[int]:
+    """How many acks wait, noted after each tile's ack is taken in."""
+    real = env.relay.sessions._ack
+    sizes: list[int] = []
+
+    async def noted(t, seq, session_id=None):
+        await real(t, seq, session_id)
+        sizes.append(len(t.held_acks))
+    monkeypatch.setattr(env.relay.sessions, "_ack", noted)
+    return sizes
+
+
 def test_a_peer_that_ignores_the_window_is_not_queued_without_end(senv, monkeypatch):
+    """Acks are cumulative: over the cap the oldest is dropped, and the next one is due at its time."""
     monkeypatch.setattr(sessions, "ACK_HELD_MAX", 3)
+    monkeypatch.setattr(sessions, "ACK_HOLD_MAX_S", 1.0)
+    sizes = held_sizes(senv, monkeypatch)
 
     async def go():
-        d, _pc, data, rec = await open_quiet(senv)
-        sid = data["session_id"]
+        d, _pc, _data, rec = await open_quiet(senv)
         rec.backlog_bytes = BEHIND
         for seq in range(1, 6):
             await d.send_tile(seq=seq)
         await recorded(d, rec, 1, 2, 3, 4, 5)
-        await d.wait_for(lambda: len(d.acks_seen) >= 2, 20)
-        await command(senv, sid)
-        assert acked(d) == [1, 2]
+        await d.wait_for(lambda: acked(d)[-1:] == [5], 20)
+        assert acked(d) == [3, 4, 5]
+        assert len(sizes) == 5 and max(sizes) == 3, sizes
+        await d.close()
+    run(go())
+
+
+def test_a_pc_that_takes_nothing_holds_at_most_64_acks(env_factory, monkeypatch):
+    monkeypatch.setattr(sessions, "ACK_HOLD_MAX_S", 60.0)
+    env = env_factory(settings={"stream_start_s": 60.0, "dead_after_s": 60.0})
+    sizes = held_sizes(env, monkeypatch)
+
+    async def go():
+        d, _pc, data, rec = await open_quiet(env)
+        tunnel = env.relay.sessions.get(data["session_id"]).tunnel
+        rec.backlog_bytes = BEHIND
+        await env.on_relay_loop(tunnel._send_lock.acquire)  # nothing goes out to the PC
+        try:
+            for seq in range(1, 101):
+                await d.send_tile(seq=seq)
+            await d.wait_for(lambda: len(sizes) == 100, 20)
+            rec.backlog_bytes = 0  # the recorder has caught up: the sender now waits for the PC
+            for seq in range(101, 201):
+                await d.send_tile(seq=seq)
+            await d.wait_for(lambda: len(sizes) == 200, 20)
+            assert max(sizes) == 64, max(sizes)
+        finally:
+            env.loop.call_soon_threadsafe(tunnel._send_lock.release)
+        await d.wait_for(lambda: acked(d)[-1:] == [200], 20)
+        assert len(acked(d)) <= 65 and acked(d) == sorted(acked(d))
         await d.close()
     run(go())
 

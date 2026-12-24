@@ -186,8 +186,10 @@ var retiredWindows = retiredSet[*walk.MainWindow]{}
 
 // retire hides mw for good. A helper window is never disposed: walk computes a layout in goroutines, and
 // disposing the window while one runs can panic the process ("send on closed channel"). Windows frees it when
-// the process exits, and a helper process lives for one support session. A retired window is dead: nothing
-// shows it or lays it out again, and nothing done to it counts as an answer. UI thread only.
+// the process exits, and a helper process lives for one support session. A closed window keeps about 17 USER
+// objects, against the 10000 Windows allows per process, so hundreds of closed windows in one session are a
+// real cost. A retired window is dead: nothing shows it or lays it out again, and nothing done to it counts as
+// an answer. UI thread only.
 func retire(mw *walk.MainWindow) {
 	retiredWindows.add(mw)
 	mw.SetVisible(false)

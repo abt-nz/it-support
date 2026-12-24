@@ -23,6 +23,7 @@ import secrets
 import shutil
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -571,6 +572,10 @@ class Session:
         self.tiles = 0
         self.grids: dict[int, dict[str, Any]] = {}
         self.desktop_dir: str | None = None
+        # The protected folder of support_file_push without dest_path: its path once the relay prepared and checked it in this session, and its name
+        # from the moment its preparation starts (another session's cleaning on the same PC leaves it alone).
+        self.protected_dir: str | None = None
+        self.protected_name: str | None = None
         self.uploads: dict[str, dict[str, Any]] = {}
         self.picture_lock = asyncio.Lock()  # the pictures of stall reports are fetched one at a time (jobs.py)
         self._last_keyframe_req = 0.0
@@ -806,6 +811,7 @@ class SessionManager:
         self._own_waiters: dict[tuple[str, str, str], int] = {}  # (session, user, agent) -> viewers waiting for that place
         self.links: dict[str, ViewerLink] = {}  # link_key(ticket) -> a viewer link opened at least once (in memory: lost on restart)
         self.resume: dict[str, tuple[str, str]] = {}  # resume token -> (session_id, participant_id)
+        self._folder_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # pc_id -> lock, while somebody holds or awaits it
         self._tasks: set[asyncio.Task] = set()
         self._end_tasks: set[asyncio.Task] = set()  # the slow parts of ends under way: stop() waits for them, never cancels them
         self.quick_unrevoked: dict[str, dict[str, Any]] = {}  # pc_id -> a quick run that is over but not yet revoked (quick.end_pc)
@@ -855,6 +861,17 @@ class SessionManager:
     def live_for_pc(self, pc_id: str) -> list[Session]:
         """The PC's live sessions, oldest first."""
         return [s for s in self.by_pc.get(pc_id, {}).values() if s.state != "ended"]
+
+    def folder_lock(self, pc_id: str) -> asyncio.Lock:
+        """The lock of the PC's one preparation of a protected folder at a time. The caller's own reference keeps it; without callers it goes."""
+        lock = self._folder_locks.get(pc_id)
+        if lock is None:
+            lock = self._folder_locks[pc_id] = asyncio.Lock()
+        return lock
+
+    def protected_names(self, pc_id: str) -> list[str]:
+        """The protected folders of the PC's live sessions, also one being prepared."""
+        return [s.protected_name for s in self.live_for_pc(pc_id) if s.protected_name]
 
     def for_pc(self, pc_id: str) -> Session | None:
         """The PC's only live session, or the oldest one when several run (the single-session view of older callers)."""

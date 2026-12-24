@@ -25,6 +25,7 @@ from . import grid as gridmod
 from . import keys as keysmod
 from . import ops
 from . import pcjson
+from . import protected_folder
 from . import quick
 from . import storage
 from . import targets
@@ -108,7 +109,9 @@ TOOLS: list[dict[str, Any]] = [
           {"session_id": _SID, "kind": _KIND_PLACE,
            "kill_jobs": _s("boolean", "true = close even though background jobs are running: they are killed (default false: refused with jobs_running)")},
           ["session_id"], rw="write", tier="medium"),
-    _tool("support_exec", "Run a command on the PC (default as SYSTEM; on a quick-help PC (quick:true) only as the user). Prefer it over clicking. Output is capped. Its powershell.exe is DPI-unaware: screen size, DPI and scale it reads are virtualised, not what the user sees. kind=ai sessions only. "
+    _tool("support_exec", "Run a command on the PC (default as SYSTEM; on a quick-help PC (quick:true) only as the user). Prefer it over clicking. Output is capped. "
+          "A program to run as SYSTEM: upload it with support_file_push without dest_path and start it from the path returned; never start a file from the Desktop or a user's profile as SYSTEM. "
+          "Its powershell.exe is DPI-unaware: screen size, DPI and scale it reads are virtualised, not what the user sees. kind=ai sessions only. "
           "shell=powershell (default): `command` is PowerShell SOURCE, run inside powershell.exe like a .ps1 body. Never wrap it in `powershell -Command \"...\"` / `pwsh`: "
           "the outer shell expands `$var` inside double quotes, the inner one gets garbage. Write the script itself: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`. "
           "Commands that may take over a minute (installers, updates, scans): background=true. It returns {job_id, resource_uri} at once; the job runs up to timeout_s (max 2 h) "
@@ -235,9 +238,10 @@ TOOLS: list[dict[str, Any]] = [
           "ctrl+alt+del (the Windows secure attention sequence, for the lock screen) is sent as one event where the PC's program supports it, else unsupported. A failed Ctrl+Alt+Del (policy, not the console session) is reported in support_session_status last_error. Never type a password with keys: use support_type. kind=ai sessions only.", {"session_id": _SID, "keys": _s(["string", "array"], "Chords: one string, or a list of chord strings", items={"type": "string"})}, ["session_id", "keys"], rw="write", tier="medium"),
     _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). kind=ai sessions only.", {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "dy": _s("integer")}, ["session_id", "x", "y", "dy"], rw="write", tier="medium"),
     _tool("support_file_list", "List a folder on the PC. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
-    _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). kind=ai sessions only.",
-          {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC"), "overwrite": _s("boolean")},
-          ["session_id", "file_path", "dest_path"], rw="write", tier="medium"),
+    _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). Without dest_path it goes into this session's protected folder under Program Files, "
+          "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. kind=ai sessions only.",
+          {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC; omit it for a program to run as SYSTEM"), "overwrite": _s("boolean")},
+          ["session_id", "file_path"], rw="write", tier="medium"),
     _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
     _tool("support_clipboard_get", "Read the PC clipboard text. kind=ai sessions only.", {"session_id": _SID}, ["session_id"], rw="read", tier="medium"),
     _tool("support_clipboard_set", "Set the PC clipboard text (<=1 MiB). kind=ai sessions only.", {"session_id": _SID, "text": _s()}, ["session_id", "text"], rw="write", tier="medium"),
@@ -1217,10 +1221,58 @@ async def t_support_file_list(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return {"path": path, "count": len(entries), "listing_columns": "type(d|f)\tsize\tmtime\tname", "listing": _wrap("\n".join(lines), c.mid)}
 
 
+_NOT_CHECKED = "The relay did not check this folder and cannot tell whether the PC user can write to it."
+_NOT_CHECKED_ADVICE = " If so, do not start this file as SYSTEM: upload it again without dest_path."
+_PROTECTED = "Start the program from this path; do not install anything into this folder, it is temporary."
+
+
+async def _protected_folder(c: Ctx, s: Session) -> str:
+    """The session's protected folder on the PC, prepared and checked on the first call (PROTOCOL.md "Protected upload folder"). One preparation
+    at a time per PC: a second upload of the same session waits and finds the folder ready."""
+    sessions = c.relay.sessions
+    lock = sessions.folder_lock(s.pc_id)
+    async with lock:
+        s.require_active(c.who)
+        if s.protected_dir:
+            return s.protected_dir
+        names = protected_folder.new_names(c.relay.settings.brand.product)
+        live = sessions.protected_names(s.pc_id)
+        command = protected_folder.build_command(names, [names.folder, *live])
+        s.protected_name = names.folder  # from here on no other preparation removes it
+        try:
+            c.log(s, "FOLDER_PREPARE", f"phase=start via=agent folder={quote_value(names.root + chr(92) + names.folder)} run_as=system keep={len(live)} "
+                                       f"script_sha256={protected_folder.script_sha256()}")
+            try:
+                res = await ops.run_exec(s, command, "powershell", "system", protected_folder.EXEC_TIMEOUT_S)
+                folder = protected_folder.judge(res.get("stdout"), res.get("stderr"), bool(res.get("timed_out")), names)
+            except ops.OpError as exc:
+                _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end error={quote_value(exc)}")
+                raise
+            except protected_folder.FolderError as exc:
+                what = f" path={quote_value(exc.path)} rights={quote_value(exc.sddl)}" if exc.path else ""
+                _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end error={quote_value(exc.code)} reason={quote_value(exc.reason)}{what}")
+                raise ToolError(str(exc)) from None
+            except asyncio.CancelledError:  # the script may still run on the PC and make the folder
+                _quiet_log(c, s, "FOLDER_PREPARE", "phase=end error=cancelled")
+                raise
+            _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end result=ok path={quote_value(folder.path)} mode={folder.mode} removed={','.join(folder.removed) or 'none'}")
+            s.protected_dir = folder.path
+            return folder.path
+        finally:
+            if s.protected_dir is None:
+                s.protected_name = None
+
+
 async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_file_push")
-    dest = _str(a, "dest_path", max_len=2048)
+    prepared = a.get("dest_path") is None
+    if a.get("dest_path") == "":
+        raise ToolError("dest_path is empty: omit it for the protected folder, or give a full path")
+    dest = "" if prepared else _str(a, "dest_path", max_len=2048)
+    on_quick = is_quick(c.relay.store.pc(s.pc_id))
+    if prepared and on_quick:
+        raise ToolError("quick_pc: a quick-support PC has no protected folder (no service; programs run with the user's rights); pass dest_path")
     overwrite = _bool(a, "overwrite")
     st = c.relay.settings
     try:
@@ -1233,13 +1285,28 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(str(exc)) from None
     s.require_active(c.who)
     digest = sha.hexdigest()
+    if prepared:
+        folder = await _protected_folder(c, s)
+        s.require_active(c.who)  # the preparation takes seconds: the session or this place may have ended
+        if not c.who.live:
+            raise ToolError("not_a_participant: your place in this session has ended; the file was not uploaded")
+        dest = ops.join_win(folder, protected_folder.file_name(src.name))
     c.log(s, "FILE_PUT", f"path={quote_value(dest)} size={size} sha256={digest} via=agent source={quote_value(src.name)}")
     try:
-        final = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite)
+        answered = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite)
     except storage.StorageError as exc:
         raise ToolError(str(exc)) from None
-    _quiet_log(c, s, "FILE_PUT", f"path={quote_value(final)} result=ok")
-    return {"path": final, "size": size, "sha256": digest}
+    except ops.OpError as exc:
+        if prepared and str(exc).startswith("not_found"):
+            if s.protected_dir == folder:  # not when another upload of the session has already dropped it or prepared a new one
+                s.protected_dir = s.protected_name = None
+            raise ToolError(f"protected_folder_gone: {folder} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
+        raise
+    final = answered or dest
+    protected = protected_folder.is_inside(s.protected_dir, answered)
+    _quiet_log(c, s, "FILE_PUT", f"path={quote_value(final)} result=ok" + (" folder=protected" if protected else ""))
+    return {"path": final, "size": size, "sha256": digest, "folder": "protected" if protected else "not_checked",
+            "note": _PROTECTED if protected else _NOT_CHECKED + ("" if on_quick else _NOT_CHECKED_ADVICE)}
 
 
 async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:

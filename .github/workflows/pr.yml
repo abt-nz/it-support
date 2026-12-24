@@ -112,6 +112,37 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - name: The protected upload folder in Windows PowerShell 5.1 (a skipped test fails the job)
+        env:
+          IT_SUPPORT_TEST_WINDOWS_FOLDER: "1"
+        run: |
+          IT_SUPPORT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          export IT_SUPPORT_TEST_PYTHON
+          log="$(cygpath -u "$RUNNER_TEMP")/protected-folder.log"
+          go test ./core/ops -run '^TestProtectedFolder' -count=1 -v -timeout 15m 2>&1 | tee "$log"
+          if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
+          for t in FullLanguage ConstrainedLanguage AsSystem Cleaning ConcurrentAndInterrupted Refusals ProgramFiles; do
+            grep -q -- "--- PASS: TestProtectedFolder$t" "$log" || { echo "::error::TestProtectedFolder$t did not run"; exit 1; }
+          done
+
   viewer:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

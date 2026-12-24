@@ -45,7 +45,10 @@ _LINE2_RE = re.compile(r"@@PF2@@([0-9a-fu_,\r\n]*?)@@")
 
 
 class FolderError(Exception):
-    """``code``: protected_folder_refused | protected_folder_failed | protected_folder_timeout. ``path`` and ``sddl``: what was refused (journal)."""
+    """``code``: protected_folder_refused | protected_folder_failed | protected_folder_timeout. ``path`` and ``sddl``: what was refused (journal).
+    ``removed_field``: the journal's ``removed=`` value (``removed_field``)."""
+
+    removed_field = "unknown"  # judge sets it from the script's output
 
     def __init__(self, code: str, message: str, *, reason: str, path: str = "", sddl: str = "") -> None:
         super().__init__(f"{code}: {message}")
@@ -64,6 +67,7 @@ class Folder:
     path: str
     mode: str  # the language mode PowerShell ran in
     removed: tuple[str, ...]  # old folders the cleaning deleted
+    removed_field: str  # the same for the journal, with what the relay does not know
 
 
 @dataclass(frozen=True)
@@ -198,6 +202,14 @@ def _refused(path: str, fault: str, sddl: str) -> FolderError:
 def judge(stdout: str, stderr: str, timed_out: bool, names: Names) -> Folder:
     """The prepared folder, or FolderError. Only the shape checked here is taken from the PC. A result line that came before a timeout counts:
     the cleaning runs after it."""
+    try:
+        return _judge(stdout, stderr, timed_out, names)
+    except FolderError as exc:
+        exc.removed_field = removed_field(stdout)
+        raise
+
+
+def _judge(stdout: str, stderr: str, timed_out: bool, names: Names) -> Folder:
     m = _LINE1_RE.search(str(stdout or ""))
     if m is None:
         if timed_out:
@@ -221,13 +233,29 @@ def judge(stdout: str, stderr: str, timed_out: bool, names: Names) -> Folder:
             raise bad
         if fault := check(int(attributes), sddl):
             raise _refused(path, fault, sddl)
-    return Folder(folder, parts[1], removed(stdout))
+    return Folder(folder, parts[1], removed(stdout), removed_field(stdout))
+
+
+def _report(stdout: str) -> list[str] | None:
+    """The entries of the script's removal report, unfiltered; None when there is no readable report."""
+    m = _LINE2_RE.search(str(stdout or ""))
+    if m is None:
+        return None
+    text = m.group(1).replace("\r", "").replace("\n", "")
+    return text.split(",") if text else []
 
 
 def removed(stdout: str) -> tuple[str, ...]:
-    m = _LINE2_RE.search(str(stdout or ""))
-    names = m.group(1).replace("\r", "").replace("\n", "").split(",") if m else []
-    return tuple(n for n in names if NAME_RE.fullmatch(n))[:20]
+    return tuple(n for n in _report(stdout) or () if NAME_RE.fullmatch(n))[:20]
+
+
+def removed_field(stdout: str) -> str:
+    """``none``, the names, the names and ``unknown`` when the relay left an entry out, or ``unknown`` alone."""
+    report = _report(stdout)
+    if report is None:
+        return "unknown"
+    names = removed(stdout)
+    return ",".join(names if len(names) == len(report) else (*names, "unknown")) or "none"
 
 
 # -- the file in the folder

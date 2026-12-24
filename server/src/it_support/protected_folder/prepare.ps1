@@ -3,6 +3,8 @@
 # $rn root name, $tn temporary folder name, $sn folder of the session, $live folders in use (all made by the relay).
 # Out, ASCII: @@PF1@@ok|mode|Program Files|attributes|SDDL|root attributes|SDDL|folder attributes|SDDL@@
 # or @@PF1@@fail|step|error id@@, then @@PF2@@removed folders@@. The relay judges the values; the script only stops early.
+# The second line is empty only when nothing was removed. It is missing when the cleaning stopped, or lost the outcome of a
+# folder, and has no removed folder to name.
 $x="$env:SystemRoot\System32"; $lm=[string]$ExecutionContext.SessionState.LanguageMode
 $want='^\d+\|O:(SY|BA)G:[^()|]+D:P[AIR]*\(A;OICI;FA;;;(SY|BA)\)\(A;OICI;FA;;;(SY|BA)\)$'
 # attributes|SDDL; no SDDL for a link or a file
@@ -45,19 +47,22 @@ try{
   "@@PF1@@fail|$step|$e@@"
 }
 # cleaning, best effort: old folders of ended sessions; a folder in use cannot be renamed and stays; rd does not enter links
+$gone=@(); $lost=$false
 if($ds -cmatch $want){
-  $gone=@(); $old=(Get-Date).AddDays(-7); $stop=(Get-Date).AddSeconds(20)
+  $old=(Get-Date).AddDays(-7); $stop=(Get-Date).AddSeconds(20)
   try{
     foreach($i in @(Get-ChildItem -LiteralPath $r -Directory -Force)){
       if(($gone.Count -ge 20) -or ((Get-Date) -gt $stop)){ break }
       $n=$i.Name; $b=$n -creplace '\.old$',''
       if(($b -cnotmatch '^u_[0-9a-f]{16}$') -or ($live -ccontains $b) -or ($i.CreationTime -gt $old) -or (([int]$i.Attributes -band 1024) -ne 0)){ continue }
+      $del=$false
       try{
-        if($n -ceq $b){ Rename-Item -LiteralPath "$r\$n" -NewName "$b.old" }
+        if($n -ceq $b){ Rename-Item -LiteralPath "$r\$n" -NewName "$b.old" -ErrorAction Stop }
+        $del=$true
         & "$x\cmd.exe" /d /c rd /s /q "$r\$b.old" *>$null
-        if(-not (Test-Path -LiteralPath "$r\$b.old")){ $gone+=$b }
-      }catch{}
+        if(-not (Test-Path -LiteralPath "$r\$b.old" -ErrorAction Stop)){ $gone+=$b }
+      }catch{ if($del){ $lost=$true } }
     }
-  }catch{}
-  "@@PF2@@$($gone -join ',')@@"
+  }catch{ $lost=$true }
 }
+if((-not $lost) -or ($gone.Count -gt 0)){ "@@PF2@@$($gone -join ',')@@" }

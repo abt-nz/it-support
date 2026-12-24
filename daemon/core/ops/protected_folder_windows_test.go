@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,9 +55,11 @@ type folderVerdict struct {
 	Path    string   `json:"path"`
 	Mode    string   `json:"mode"`
 	Removed []string `json:"removed"`
-	Code    string   `json:"code"`
-	Reason  string   `json:"reason"`
-	Message string   `json:"message"`
+	// The journal's removed= value: "none" is an empty report, "unknown" alone is no readable report.
+	RemovedField string `json:"removed_field"`
+	Code         string `json:"code"`
+	Reason       string `json:"reason"`
+	Message      string `json:"message"`
 }
 
 func randHex(n int) string {
@@ -182,6 +185,9 @@ func wantPrepared(t *testing.T, v folderVerdict, c folderCommand, mode string) {
 	if !v.OK || v.Path != want || v.Mode != mode {
 		t.Fatalf("verdict %+v, want %s in %s", v, want, mode)
 	}
+	if len(v.Removed) != 0 || v.RemovedField != "none" { // nothing old to clean: the report is there and empty
+		t.Fatalf("verdict %+v, want an empty removal report", v)
+	}
 	for _, p := range []string{want, filepath.Dir(want)} { // looked at without the script
 		if s := sddlOf(t, p); !closedFolder.MatchString(s) {
 			t.Fatalf("%s: %s", p, s)
@@ -196,6 +202,9 @@ func wantRefused(t *testing.T, v folderVerdict, reason string) {
 	t.Helper()
 	if v.OK || v.Code != "protected_folder_refused" || v.Reason != reason {
 		t.Fatalf("verdict %+v, want refused: %s", v, reason)
+	}
+	if v.RemovedField != "none" { // the script stopped before the cleaning and still reports
+		t.Fatalf("verdict %+v, want an empty removal report", v)
 	}
 }
 
@@ -421,6 +430,12 @@ func checkCleaning(t *testing.T) {
 	if !v.OK || !slices.Equal(v.Removed, want) {
 		t.Fatalf("verdict %+v, want removed %v", v, want)
 	}
+	// a folder in use is skipped, not a stop in the middle: nothing is unknown
+	named := strings.Split(v.RemovedField, ",")
+	slices.Sort(named)
+	if !slices.Equal(named, want) {
+		t.Fatalf("removed_field %q, want %v", v.RemovedField, want)
+	}
 	for _, d := range []string{gone, gone + ".old", half} {
 		if _, err := os.Lstat(d); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is still there: %v", d, err)
@@ -433,6 +448,83 @@ func checkCleaning(t *testing.T) {
 	}
 	if b, err := os.ReadFile(keep); err != nil || string(b) != "keep" {
 		t.Errorf("the folder behind the link was touched: %q, %v", b, err)
+	}
+}
+
+// oldFolders makes a root with n folders old enough to be cleaned.
+func oldFolders(t *testing.T, n int) (product, root string, names []string) {
+	t.Helper()
+	product, root = newProduct(t)
+	if v := runFolder(t, folderCmd(t, product)); !v.OK {
+		t.Fatalf("%+v", v)
+	}
+	for range n {
+		name := "u_" + randHex(8)
+		d := filepath.Join(root, name)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		makeOld(t, d)
+		names = append(names, name)
+	}
+	return product, root, names
+}
+
+// The limit of 20 folders is not a stop in the middle: the report names all 20 and nothing is unknown.
+func TestProtectedFolderTwentyAtMost(t *testing.T) {
+	needFolderRunner(t)
+	product, _, names := oldFolders(t, 21)
+	v := runFolder(t, folderCmd(t, product))
+	if !v.OK || len(v.Removed) != 20 || v.RemovedField != strings.Join(v.Removed, ",") {
+		t.Fatalf("%+v", v)
+	}
+	for _, n := range v.Removed {
+		if !slices.Contains(names, n) {
+			t.Fatalf("%s was not one of the old folders", n)
+		}
+	}
+}
+
+// A cleaning that stops in the middle. A function goes before a cmdlet of the
+// same name, so a line in front of the relay's command makes the real script fail there.
+func TestProtectedFolderStoppedCleaning(t *testing.T) {
+	needFolderRunner(t)
+	// Test-Path of a deleted folder fails on the given call: that folder's outcome is not known.
+	lost := func(call int) string {
+		return "function Test-Path{ param([string]$LiteralPath) if($LiteralPath -like '*.old'){ $global:injected++; if($global:injected -eq " +
+			strconv.Itoa(call) + "){ throw 'injected' } }; Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath }\n"
+	}
+	for _, c := range []struct {
+		name, shim    string
+		folders, want int // old folders, and names the report must have; 0: no report
+	}{
+		{"the listing fails", "function Get-ChildItem{ throw 'injected' }\n", 1, 0},
+		{"the only outcome is lost", lost(1), 1, 0},
+		{"one outcome is lost after a removal", lost(2), 2, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			product, root, names := oldFolders(t, c.folders)
+			cmd := folderCmd(t, product)
+			cmd.Command = c.shim + cmd.Command
+			v := runFolder(t, cmd)
+			if !v.OK {
+				t.Fatalf("%+v", v)
+			}
+			if c.want == 0 {
+				if len(v.Removed) != 0 || v.RemovedField != "unknown" { // never an empty report
+					t.Fatalf("verdict %+v, want no report", v)
+				}
+				return
+			}
+			if len(v.Removed) != c.want || v.RemovedField != strings.Join(v.Removed, ",") {
+				t.Fatalf("verdict %+v, want %d removed", v, c.want)
+			}
+			for _, n := range v.Removed {
+				if _, err := os.Lstat(filepath.Join(root, n)); !slices.Contains(names, n) || !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("%s is named and was not removed: %v", n, err)
+				}
+			}
+		})
 	}
 }
 
@@ -575,6 +667,9 @@ func TestProtectedFolderProgramFiles(t *testing.T) {
 			if strings.HasPrefix(c.reason, "program_files:") { // the script stops before it makes anything
 				if v.OK || v.Code != "protected_folder_failed" || v.Reason != c.reason {
 					t.Fatalf("verdict %+v, want failed: %s", v, c.reason)
+				}
+				if v.RemovedField != "none" {
+					t.Fatalf("verdict %+v, want an empty removal report", v)
 				}
 				if _, err := os.Lstat(filepath.Join(dir, cmd.Root)); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("a root was made: %v", err)

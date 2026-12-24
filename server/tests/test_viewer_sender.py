@@ -562,16 +562,18 @@ def test_attached_is_the_first_frame():
     assert v.take() == ("j", b"C")
 
 
-@pytest.mark.parametrize("by, expected", [("z" * 500, "z" * 64), ("a\ud800\nb", "a\ufffd b")], ids=["long", "unprintable"])
-def test_an_end_reason_from_the_pc_is_short(env, by, expected):
+@pytest.mark.parametrize("by", ["z" * 500, "a\ud800\nb"], ids=["long", "unprintable"])
+def test_an_end_reason_from_the_pc_is_short(env, by):
     async def go():
         d, pc_id, data = await open_session(env)
         s = session_of(env, data)
         v, _ = await watch(env, data, ticket_of(data))
         await d.end_session(by)
         await closed_with(v, 1000)
-        assert [m["reason"] for m in v.of("state") if m["state"] == "ended"] == [expected]
-        assert s.end_reason == expected
+        assert [m["reason"] for m in v.of("state") if m["state"] == "ended"] == ["pc_other"]
+        assert s.end_reason == "pc_other"
+        ends = [ln for ln in env.journal().split("\n") if " | SESSION_END | " in ln]
+        assert len(ends) == 1 and "by=daemon reason=pc_other pc_reason=" in ends[0]
         await d.close()
     run(go())
 

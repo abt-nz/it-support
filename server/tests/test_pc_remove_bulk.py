@@ -99,7 +99,7 @@ async def refused(env, code: str, args: dict, user: str = OP_ALICE) -> str:
 
 async def settled(env) -> None:
     """Every background task of the relay has ended."""
-    await until(lambda: not env.relay.sessions._tasks)
+    await until(lambda: not env.relay.sessions._tasks and not env.relay.sessions._end_tasks)
 
 
 def journal_path(env, pc_id: str):

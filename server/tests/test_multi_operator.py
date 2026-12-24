@@ -361,7 +361,7 @@ def test_max_duration_ends_everybody(env_factory):
         await until(lambda: sess(env, sid).state == "ended", 8)
         s = sess(env, sid)
         assert s.end_reason == "max_duration" and not s.live_participants()
-        assert "by=relay reason=max_duration" in env.journal()
+        await until(lambda: "by=relay reason=max_duration" in env.journal(), 8)  # the line follows the state
         await d.wait_for(lambda: d.stopped_by_relay, 3)
         assert d.stopped_by_relay[0]["reason"] == "max_duration"
         await d.close()

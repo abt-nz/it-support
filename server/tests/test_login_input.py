@@ -6,6 +6,7 @@ sockets and no server."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import random
@@ -17,7 +18,7 @@ from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIO
 from conftest import run
 from it_support import wsguard
 from test_prelogin_guard import LABEL, lines
-from test_prelogin_raw import BINARY, CLOSE, CONT, PING, Link, fragments, frame, linked, until
+from test_prelogin_raw import BINARY, CLOSE, CONT, PING, TEXT, Link, fragments, frame, linked, until
 
 KIB, MIB = 1024, 1024 * 1024
 NORMAL_CLOSE = frame(CLOSE, (1000).to_bytes(2, "big"))
@@ -461,4 +462,179 @@ def test_what_a_callback_learns_of_the_end(how, cut_off, decided, monkeypatch):
                 assert before <= closing_at <= after  # the time of the decision, not of the abort
             else:
                 assert closing_at is None
+    run(go())
+
+
+# ------------------------------------------------------------------ text that is not UTF-8
+
+PEER_TEXT = b"peer-text-marker "
+BAD_TEXT = PEER_TEXT + b"\xff\xfe"
+BAD = {"one_frame": [frame(TEXT, BAD_TEXT)], "fragments": fragments(BAD_TEXT, 4),
+       "cut_character": [frame(TEXT, PEER_TEXT + b"\xc3")], "two_messages": [frame(TEXT, BAD_TEXT)] * 2}
+PEERS_CLOSE = frame(CLOSE, (4001).to_bytes(2, "big"))
+
+
+class Ending(Link):
+    """Keeps the disconnect the application was given."""
+
+    disconnect: dict | None = None
+
+    async def _app(self, scope, receive, send) -> None:
+        async def seen():
+            msg = await receive()
+            if msg["type"] == "websocket.disconnect":
+                self.disconnect = msg
+            return msg
+
+        await super()._app(scope, seen, send)
+
+
+@contextlib.asynccontextmanager
+async def ending(**kw):
+    """An accepted connection whose disconnect is kept."""
+    link = await Ending(**kw).connect().upgrade()
+    try:
+        yield link
+    finally:
+        await link.finish()
+
+
+@pytest.fixture
+def logs(caplog):
+    """The lines of "support" and what uvicorn writes on "uvicorn.error"."""
+    caplog.set_level(logging.INFO, logger="support")
+    logging.getLogger("uvicorn.error").addHandler(caplog.handler)
+    yield caplog
+    logging.getLogger("uvicorn.error").removeHandler(caplog.handler)
+
+
+def no_traceback_and_no_peer_text(caplog) -> None:
+    assert not [r for r in caplog.records if r.exc_info]
+    assert PEER_TEXT.decode().strip() not in caplog.text
+    assert "Invalid UTF-8 sequence" not in caplog.text
+
+
+def one_line_with_the_label(caplog) -> None:
+    got = [r for r in caplog.records if r.name == "support"]
+    assert len(got) == 1 and got[0].levelno == logging.INFO and LABEL in got[0].getMessage(), [r.getMessage() for r in got]
+
+
+async def ended_with(link: Ending, code: int) -> None:
+    """One close frame of `code`, the same code for the application, and no abort."""
+    await asyncio.wait_for(link.ended.wait(), 10)
+    await until(lambda: link.transport.lost)
+    assert link.disconnect is not None and link.disconnect["code"] == code, link.disconnect
+    assert [op for op, _ in link.frames()].count(CLOSE) == 1 and link.close_code() == code
+    assert link.transport.aborts == 0 and not link.guard.cut_off and link.failure is None
+
+
+@pytest.mark.parametrize("shape", BAD)
+def test_text_that_is_not_utf8_closes_with_1007(shape, logs):
+    async def go():
+        async with ending() as link:
+            logged_in(link)
+            link.feed(b"".join(BAD[shape]))
+            assert link.protocol.frames == [] and link.protocol._undelivered == 0
+            await ended_with(link, 1007)
+            assert link.messages.empty()
+    run(go())
+    one_line_with_the_label(logs)
+    no_traceback_and_no_peer_text(logs)
+
+
+def test_text_that_is_not_utf8_in_fragments_of_separate_reads_closes_with_1007(logs):
+    async def go():
+        async with ending() as link:
+            logged_in(link)
+            for part in BAD["fragments"]:
+                assert link.close_code() is None
+                link.feed(part)
+            await ended_with(link, 1007)
+            assert link.messages.empty()
+    run(go())
+    one_line_with_the_label(logs)
+    no_traceback_and_no_peer_text(logs)
+
+
+@pytest.mark.parametrize("shape", BAD)
+def test_text_that_is_not_utf8_and_the_peers_close_in_one_read(shape, logs):
+    async def go():
+        async with ending() as link:
+            logged_in(link)
+            link.feed(b"".join(BAD[shape]) + PEERS_CLOSE)  # raises nothing
+            assert link.protocol.frames == [] and link.protocol._undelivered == 0
+            await ended_with(link, 4001)
+            assert link.messages.empty()
+    run(go())
+    one_line_with_the_label(logs)
+    no_traceback_and_no_peer_text(logs)
+
+
+@pytest.mark.parametrize("close, code", [(b"", 1007), (PEERS_CLOSE, 4001)], ids=["alone", "with_the_peers_close"])
+@pytest.mark.parametrize("shape", BAD)
+def test_text_that_is_not_utf8_in_held_input(shape, close, code, logs):
+    first = message(0, wsguard._SLICE - 8)  # its frame is one slice: what follows it is held
+
+    async def go():
+        async with ending(reads=False) as link:
+            logged_in(link)
+            link.feed(frame(BINARY, first) + b"".join(BAD[shape]) + close)
+            assert link.protocol._held and link.protocol._undelivered == 1 and link.close_code() is None
+            assert not [r for r in logs.records if r.name == "support"]
+            link.reads.set()  # the rest is now parsed from the application's receive
+            await ended_with(link, code)
+            assert taken(link) == [first]
+            assert link.protocol.frames == [] and link.protocol._undelivered == 0 and not link.protocol._held
+    run(go())
+    one_line_with_the_label(logs)
+    no_traceback_and_no_peer_text(logs)
+
+
+@pytest.mark.parametrize("close", [b"", PEERS_CLOSE], ids=["alone", "with_the_peers_close"])
+def test_text_that_is_not_utf8_on_a_connection_without_a_label_logs_nothing(close, logs):
+    async def go():
+        async with ending() as link:
+            assert link.guard.logged_in()
+            link.feed(frame(TEXT, BAD_TEXT) + close)
+            await ended_with(link, 4001 if close else 1007)
+            assert link.messages.empty()
+    run(go())
+    assert not [r for r in logs.records if r.name == "support"]
+    no_traceback_and_no_peer_text(logs)
+
+
+@pytest.mark.parametrize("where", ["parser", "events"])
+def test_input_that_cannot_be_read_as_it_arrives_ends_the_connection(where, monkeypatch, logs):
+    def fails(*_args):
+        raise RuntimeError("text-of-the-input-error")
+
+    async def go():
+        async with linked() as link:
+            logged_in(link)
+            if where == "parser":
+                monkeypatch.setattr(link.protocol.conn, "receive_data", fails)
+            else:
+                monkeypatch.setattr(WebSocketsSansIOProtocol, "handle_events", fails)
+            link.feed(frame(TEXT, PEER_TEXT))  # raises nothing
+            assert link.transport.aborts == 1 and link.guard.cut_off and not link.protocol._held
+            await asyncio.wait_for(link.ended.wait(), 10)
+            assert link.messages.empty() and link.failure is None and link.transport.aborts == 1
+    run(go())
+    got = lines(logs, "websocket input failed")
+    assert len(got) == 1 and got[0].endswith("error=RuntimeError"), got
+    assert len(lines(logs, "websocket aborted")) == 1
+    assert "text-of-the-input-error" not in logs.text
+    no_traceback_and_no_peer_text(logs)
+
+
+def test_text_split_inside_a_character_between_fragments_arrives():
+    async def go():
+        async with linked() as link:
+            logged_in(link)
+            link.feed(frame(TEXT, b"\xc3", fin=False))
+            link.feed(frame(CONT, b"\xa9"))
+            assert (await link.message())["text"] == "\u00e9"
+            link.feed(b"".join(fragments("a\U0001f600b".encode(), 2)))
+            assert (await link.message())["text"] == "a\U0001f600b"
+            assert link.close_code() is None and link.transport.aborts == 0
     run(go())

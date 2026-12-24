@@ -23,6 +23,7 @@ from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIO
 from uvicorn.server import ServerState
 from websockets import __version__ as websockets_version
 from websockets.exceptions import PayloadTooBig
+from websockets.protocol import State
 
 if TYPE_CHECKING:
     from .loginslots import Slot
@@ -225,8 +226,9 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
     """uvicorn's sans-I/O WebSocket protocol with a ``WsGuard``.
 
     After the login the input is parsed in slices, and the rest of a read is held while the application has a message to take:
-    something is held only while reading is paused, so it is never more than one read. Every way uvicorn has to close a
-    connection asks the guard to bound it."""
+    something is held only while reading is paused, so it is never more than one read. A text message that is not UTF-8 is
+    not given to uvicorn: before the login it reaches the app as bytes, after it it is refused (``_refuse_text``). Every way
+    uvicorn has to close a connection asks the guard to bound it."""
 
     def __init__(self, config: Config, server_state: ServerState, app_state: dict[str, Any], _loop: asyncio.AbstractEventLoop | None = None) -> None:
         super().__init__(config, server_state, app_state, _loop)
@@ -235,6 +237,7 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
         self._held_at = 0  # the offset of its first unparsed byte: the rest is never copied
         self._undelivered = 0  # messages in the queue that the app has not taken; uvicorn's own events are not counted
         self._unsent_pongs = 0  # bytes of ping answers written since writing was paused
+        self._text_refused = False  # a text that is not UTF-8 is logged once for a connection
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         super().connection_made(transport)
@@ -258,7 +261,7 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
             # a rest is there only when the transport delivers although reading is paused
             self._held = self._held[self._held_at:] + data if self._held_at < len(self._held) else data
             self._held_at = 0
-            self._parse_held()
+            self._take_held()
             return
         if not self.handshake_initiated:  # the upgrade request, which the HTTP protocol hands over in one call
             if len(data) <= PRELOGIN_MAX_REQUEST:
@@ -292,10 +295,11 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
         self._held, self._held_at = b"", 0
 
     def _take_held(self) -> None:
-        """``_parse_held`` for the app's own calls (``receive``, ``send``): no exception reaches the app from here."""
+        """``_parse_held`` for a logged-in connection (``data_received``, ``receive``, ``send``): no exception leaves it, one
+        ends the connection."""
         try:
             self._parse_held()
-        except Exception as exc:  # noqa: BLE001 — in data_received the transport would end the connection
+        except Exception as exc:  # noqa: BLE001 — whatever it is, the input cannot be parsed further
             self._held, self._held_at = b"", 0
             _LOG.warning("websocket input failed: error=%s", type(exc).__name__)
             self.guard._abort("its input could not be read")
@@ -318,16 +322,30 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
         super().handle_events()
 
     def send_receive_event_to_app(self) -> None:
-        if self.guard.unfinished and self.curr_msg_data_type == "text" and not self.close_sent:
+        if self.curr_msg_data_type == "text" and not self.close_sent:
             data = self.frames[0] if len(self.frames) == 1 else b"".join(self.frames)
             self.frames = [data]
             try:
                 data.decode()
             except UnicodeDecodeError:
+                if not self.guard.unfinished:
+                    self._refuse_text()
+                    return
                 self.curr_msg_data_type = "bytes"  # the route refuses it like any binary login message
         super().send_receive_event_to_app()
-        if not self.close_sent:  # else the message was discarded, or refused (1007)
+        if not self.close_sent:  # else the message was discarded
             self._undelivered += 1
+
+    def _refuse_text(self) -> None:
+        """A text message of a logged-in connection that is not UTF-8: not delivered. An open connection is closed with 1007;
+        when the peer's close is read already, its event behind this message ends the connection."""
+        self.frames = []
+        if self.guard.label is not None and not self._text_refused:  # one line, however many such messages the close follows
+            _LOG.info("websocket text is not UTF-8, not delivered: %s", self.guard.label)
+        self._text_refused = True
+        if self.conn.state is State.OPEN:
+            self.conn.send_close(1007)
+            self.handle_parser_exception()
 
     def handle_cont(self, event: Any) -> None:
         if self.close_sent:  # the rest of a message nobody will read

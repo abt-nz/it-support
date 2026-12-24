@@ -395,6 +395,7 @@ class Participant:
         self.control: ControlPeriod | None = None  # the running period of control through the web viewer
         self.control_lost = False  # an end line of this place could not be written: no more control input from it
         self.via_ai_link = False  # a manual place made for the viewer of the operator's AI link: MCP calls without `kind` never act as it
+        self.leaving = False  # about to go in the same action as another place: it does not keep the session going
         self.seats: set[ViewerSeat] = set()  # viewer connections of this place that are not gone yet, waiting ones included
         self.cut_offs = 0  # attachments in a row that the relay had to end
         self.watched = False  # a viewer has been attached to it
@@ -759,6 +760,12 @@ class Session:
         if admitted and self.state == "ended":
             return next((p for p in reversed(admitted) if p.kind == "ai"), admitted[-1])
         return None
+
+    def goes_on_without(self, p: Participant) -> bool:
+        """Whether the session stays on for somebody else when the place ``p`` is gone: only then may the viewer of ``p`` be told so.
+        A place that is about to go too, or whose access has ended, does not remain."""
+        return self.state != "ended" and not self.tunnel.closed and any(
+            q is not p and not q.leaving and self.mgr.participant_allowed(q) for q in self.active_participants())
 
     def participant_list(self) -> list[dict[str, Any]]:
         return [p.public() for p in self.active_participants()]
@@ -1240,8 +1247,11 @@ class SessionManager:
             except OSError:
                 pass
         p.downloads.clear()
+        final = {"t": "state", "state": "ended", "reason": reason}
+        if s.goes_on_without(p):
+            final["session_continues"] = True
         for v in list(p.viewers):
-            v.close(1000, {"t": "state", "state": "ended", "reason": reason})
+            v.close(1000, final)
             s.viewers.discard(v)
         p.viewers.clear()
 
@@ -2173,6 +2183,8 @@ class SessionManager:
                         if s.recorder is not None and getattr(s.recorder, "failed", None):
                             self.spawn(self.end_recorder(s))  # not awaited: a slow finalisation must not hold the other sessions
                         elif idle:  # each participant idles out on its own; the last one leaving ends the session ("idle")
+                            for p in idle:
+                                p.leaving = True
                             for p in idle:
                                 await self.leave(s, p, "relay", "idle")
                         elif wall > s.expires_at:

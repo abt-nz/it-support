@@ -196,6 +196,10 @@ class Transport(asyncio.Transport):
         self.aborts = 0
         self.aborted = asyncio.Event()
         self._losing = False
+        self.unsent = 0  # what the test says waits in the write buffer
+
+    def get_write_buffer_size(self) -> int:
+        return self.unsent
 
     def get_extra_info(self, name, default=None):
         return {"peername": ("127.0.0.1", 50000), "sockname": ("127.0.0.1", 8130)}.get(name, default)

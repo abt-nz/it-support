@@ -42,7 +42,8 @@ ITEM_OVERHEAD = 512  # counted per queued item on top of its payload
 DRAIN_S = 2.0  # how long the queue is still applied after signal_stop
 HEALTH_S = 0.5  # how often a dead ffmpeg and a short disk are looked for, however far apart the frames are
 LARGE_RECORDING = 1 << 30  # the disk reserve ends only recordings over this
-RESERVE_FACTOR = 10  # x min_free_mb: the free space below which large recordings end
+RESERVE_FACTOR = 10  # the disk reserve is this many times min_free_mb ...
+RESERVE_EXTRA_MB = 2048  # ... but at most this much above it, so that a large min_free_mb does not exceed the disk
 MAX_DIM = 16384  # canvas side cap even when the monitor size is unknown
 _BUDGET_PIXELS = 512 * MPIXEL  # of a recorder made without a shared budget
 _PIPE_CHUNK = 256 * 1024
@@ -58,7 +59,7 @@ def ffmpeg_available(binary: str) -> bool:
 
 def reserve_mb(min_free_mb: int) -> int:
     """The free space (MB) below which recordings over LARGE_RECORDING end."""
-    return RESERVE_FACTOR * min_free_mb
+    return min(RESERVE_FACTOR * min_free_mb, min_free_mb + RESERVE_EXTRA_MB)
 
 
 class CanvasBudget:

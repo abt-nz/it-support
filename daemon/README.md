@@ -20,7 +20,9 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   is asked, the logon screen is refused, and running sessions that somebody was not allowed into are ended. The one
   exception is the second place (viewer or AI) of a connected operator the user already allowed in this session.
 - **An indicator is always visible.** Every session shows an always-on-top indicator, in every mode,
-  `no_prompt` included. It names the operator ("AI on behalf of <operator>" for an AI session) and
+  `no_prompt` included. It names the operator (in the installed service "AI on behalf of <operator> is
+  connected to this computer" for an AI session and "Operator <operator> is connected to this computer"
+  otherwise, bold white on a dark background; a quick-support window says "AI on behalf of <operator>") and
   has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen. Until it
   does, the service sends the relay no "session open" answer, no screen tile and no cursor, and serves
   no input, command, file or clipboard request. If the indicator cannot be shown, the session is not
@@ -54,10 +56,16 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 - **Two separate windows, same fail-closed rules.** The SYSTEM helper's consent prompt and indicator are
   compact (about 360 logical px wide, DPI aware) windows anchored to the bottom-right corner of the work area
   of the monitor that holds the notification area (the primary monitor when there is none), fully on screen,
-  always on top. When a join prompt and the indicator are up together, the prompt sits directly above the
-  indicator without overlap. During the prompt, [X], Esc and Alt+F4 count as Deny. During a session they do
-  nothing: the indicator cannot be minimized or hidden, stays on top, and is shown again if something hides
-  it. It reports "shown" only once it is visible, not minimized, entirely on screen and on top, with the
+  always on top. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
+  colours. Neither takes the keyboard focus when it is shown, and no button has it: a key meant for another
+  program presses nothing. After the user switches to a window, Tab moves to its buttons. Long names and
+  purposes wrap and the window grows with them. When a join prompt and the indicator are up together, the prompt sits directly above the
+  indicator, or beside it when there is no room above, without overlap. The prompt has no Minimize and no
+  Maximize button and is shown again if something minimizes or hides it (Win+D); [X], Esc and Alt+F4 count
+  as Deny. Allow (green check) and Deny (red cross) are equal in size and neither is the default. The
+  indicator has no [X]: Abort is the only way to end the session from it, and Alt+F4 does nothing. It cannot
+  be minimized or hidden for good, stays on top, and is shown again if something hides it. It reports "shown"
+  only once it is visible, not minimized, entirely on screen and on top, with the
   operator lines drawn. The chat window is a different window of a different process (the user's), is NOT
   topmost, and never covers or replaces the consent or the indicator. The helper runs as SYSTEM while the tray
   host and the user's programs run at the user's integrity level, so UIPI stops them from clicking Allow or
@@ -110,7 +118,7 @@ runs another helper program for integration tests.
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -219,7 +227,12 @@ normally), shows an unread variant, and its menu has "Chat with support" and "Ex
 
 The SYSTEM helper's consent dialog and indicator (`ui_windows.go`) are separate compact windows (about 360
 logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure geometry is unit tested) at the
-bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator.
+bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator
+(beside it when there is no room above). Their height follows their content.
+
+The quick-support window keeps its own look, size and indicator line. While a session runs it cannot stay
+minimized (it is shown again without taking the focus) and it reports the indicator as shown only when it is
+visible, not minimized, on top and on a monitor. Before a session it can be minimized.
 
 Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvPrefix>LANG`) are in
 `helper/texts.go` and `helper/texts_chat.go`.
@@ -241,13 +254,26 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    one balloon; opening the chat clears it. Restart the tray host (end it in Task Manager; the service restarts it)
    with an unread reply stored meanwhile: one balloon, the mark again. Close the request on the relay: "Closed by
    support"; an idle or PC-removed close says "Closed"; the next message opens a new one.
-4. Open a support session in `ask` mode: the helper's consent prompt appears at the bottom-right corner, on top,
-   as its own window, with the chat window (if open) below it. Deny, [X], Esc, Alt+F4 and waiting out the
-   countdown each refuse. Allow: the indicator (same corner, same width) names the operator, Abort ends the
-   session at once. During the session [X], Esc, Alt+F4 do nothing and the indicator cannot be minimized (try
-   Win+D). Add a second operator: the join prompt shows directly above the indicator without overlapping it, and
-   moves up when the indicator grows with a second operator line. Try to click Allow or send keys to the helper's
-   windows from a user program: nothing happens (UIPI).
+4. Run this step at 100 %, 150 % and 200 % display scaling. Open a support session in `ask` mode: the helper's
+   consent prompt appears at the bottom-right corner, on top, as its own window, with the chat window (if open)
+   below it, without taking the keyboard focus. It has no Minimize or Maximize button, shows the blue badge in
+   its title bar, a large bold headline, a small grey countdown, and Allow (green check) and Deny (red cross)
+   of equal size, neither the default and neither with a focus rectangle; Space and Enter typed right after it
+   appears do nothing (try this on the first prompt of a freshly started helper, with another program in front).
+   Click the window: Esc refuses, Tab then Space presses a button. Win+D, "Show desktop" and Win+M: it is back within about half a second.
+   Deny, [X], Esc, Alt+F4 and waiting out the countdown each refuse. With three 80-character operator names
+   (join prompt) and a 500-character purpose every word is visible and the buttons are on screen. Allow: the
+   indicator (same corner, same width) has a dark background, bold white text, the badge inside the window, no
+   [X], and names the operator ("... is connected to this computer"); with one ordinary name it is as small as
+   before, a long name wraps and nothing is cut. Abort ends the session at once. During the session Alt+F4 does
+   nothing and the indicator comes back after Win+D. Add a second and third operator: the join prompt shows
+   above the indicator (or beside it) without overlapping it, and moves when the indicator grows. Switch high
+   contrast on and off while each window is up: system colours, then ours, within about half a second. Change
+   the display scaling while they are up: the icons and marks are back. Open and close sessions many times: the
+   helper's GDI object count (Task Manager) does not keep growing. Try to click Allow or send keys to the
+   helper's windows from a user program: nothing happens (UIPI). In quick mode: the window can be minimized
+   while it connects, is restored without taking the focus when the operator connects, and cannot stay
+   minimized during the session; its consent prompt looks as before.
 5. Kill the tray host process mid-consent and mid-session: the session is NOT affected (consent still answerable,
    the session continues, the indicator stays), and the tray host comes back after the backoff. Restart Explorer:
    the icon comes back. Stop the service: the tray hosts disappear. Log off: the tray of that session ends; log

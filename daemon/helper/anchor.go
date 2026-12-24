@@ -60,20 +60,36 @@ func anchorPoint(wa, mon pxRect, w, h, dpi int) (x, y int) {
 
 // stackedPoint places a w x h window directly next to base (an already placed window at the anchor): above it
 // for a taskbar at the bottom or right, below it for a taskbar on top, without overlap, in the same column.
+// When the work area is too low for that, it goes beside base (left of it; right of it with a left taskbar),
+// level with the anchor edge of base. With room for neither it is only kept inside the work area.
 func stackedPoint(wa, mon pxRect, w, h, dpi int, base pxRect) (x, y int) {
 	if dpi <= 0 {
 		dpi = 96
 	}
 	gap := windowGap / 2 * dpi / 96
-	if wa.L > mon.L && wa.T <= mon.T { // left taskbar: same column as the base
+	left := wa.L > mon.L && wa.T <= mon.T // left taskbar: same column as the base
+	top := wa.T > mon.T                   // top taskbar: anchor is the top corner, stack downwards
+	if left {
 		x = base.L
 	} else {
 		x = base.R - w
 	}
-	if wa.T > mon.T { // top taskbar: anchor is the top corner, stack downwards
+	if top {
 		y = base.B + gap
 	} else {
 		y = base.T - gap - h
+	}
+	if y < wa.T || (top && y+h > wa.B) {
+		bx, by := base.L-gap-w, base.B-h
+		if left {
+			bx = base.R + gap
+		}
+		if top {
+			by = base.T
+		}
+		if bx >= wa.L && bx+w <= wa.R {
+			return clampTo(wa, bx, by, w, h)
+		}
 	}
 	return clampTo(wa, x, y, w, h)
 }

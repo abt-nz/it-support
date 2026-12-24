@@ -4,6 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A session always ends completely.** A step of the end that fails (a journal line, a database row, the recorder) gets a
+  warning in the relay log and the other steps still run; an interrupted request does not stop the end half-way. A
+  quick-support PC whose revocation cannot be stored gets no new connection or session, and the relay retries it.
+- **Operator of `SESSION_END`.** A line without a named leaving operator (tunnel lost, ended by the PC, the 8-hour limit and
+  the like) now shows the operator who led the session at its end, not always the one who opened it. Whoever reads journals
+  by operator sees other names from this version on.
+- **End reasons from the PC.** Only `client_abort`, `helper_lost`, `user_logoff`, `service_stop` and `consent_required` are
+  kept. Any other value is the new reason `pc_other`; the PC's text is on the `SESSION_END` line as `pc_reason=`.
 - **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
   change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
   Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs

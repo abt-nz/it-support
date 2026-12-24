@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
@@ -541,10 +542,13 @@ def test_tunnel_loss_ends_every_session_of_the_pc_each_with_its_own_journal_line
         for sess in (a, b):
             await until(lambda sess=sess: env.relay.sessions.get(sess["session_id"]).state == "ended")
             assert env.relay.sessions.get(sess["session_id"]).end_reason == "tunnel_lost"
-        lines = [ln for ln in env.journal().splitlines() if "SESSION_END" in ln and "reason=tunnel_lost" in ln]
+        def lost():
+            return [ln for ln in env.journal().splitlines() if "SESSION_END" in ln and "reason=tunnel_lost" in ln]
+        await until(lambda: len(lost()) >= 2)  # a session reads as ended a moment before its line is written
+        lines = lost()
         assert len(lines) == 2
         assert sum(a["session_id"] in ln for ln in lines) == 1 and sum(b["session_id"] in ln for ln in lines) == 1
-        assert pc_id not in env.relay.sessions.by_pc or not env.relay.sessions.by_pc[pc_id]
+        await until(lambda: not env.relay.sessions.by_pc.get(pc_id))
     run(go())
 
 
@@ -568,15 +572,31 @@ def test_tunnel_closed_with_several_sessions_frees_the_pc_before_the_first_await
 
 
 def test_cancelling_the_tunnel_close_still_marks_every_session_ended(env, monkeypatch):
+    release = threading.Event()
+
+    def slow_stop(self, timeout=10.0):
+        release.wait(30)
+        self.stopped = True
+
     async def go():
         d, pc_id, a, b = await two(env)
         sa, sb = env.relay.sessions.get(a["session_id"]), env.relay.sessions.get(b["session_id"])
-        task = asyncio.ensure_future(env.relay.sessions.on_tunnel_closed(sa.tunnel, "tunnel_lost"))
-        await asyncio.sleep(0)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        assert sa.state == "ended" and sb.state == "ended"
-        assert sa.ended.is_set() and sb.ended.is_set()  # nobody waiting on s.ended hangs
+        monkeypatch.setattr(conftest.FakeRecorder, "stop", slow_stop)
+
+        async def close_then_cancel():
+            task = asyncio.ensure_future(env.relay.sessions.on_tunnel_closed(sa.tunnel, "tunnel_lost"))
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        try:
+            await env.on_relay_loop(close_then_cancel)
+            assert sa.state == "ended" and sb.state == "ended"
+            assert not sa.ended.is_set() and not sb.ended.is_set()  # the recordings are still open
+        finally:
+            release.set()
+        for s in (sa, sb):  # nobody waiting on s.ended hangs
+            await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 20)
+            assert recorder_of(s.id).stopped
         await d.close()
     run(go())
 

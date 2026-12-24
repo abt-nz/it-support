@@ -30,7 +30,7 @@ def relay_server(config: "uvicorn.Config") -> "uvicorn.Server":
 
 def server_config(app: Any = "it_support.app:app", *, host: str = "127.0.0.1", port: int = 8130, log_level: str | None = None) -> "uvicorn.Config":
     """The only place that builds the relay's uvicorn configuration (`serve` and the test harnesses). The limits on WebSockets and
-    on HTTP headers are checked first: ``wsguard.LimitCheckError`` when the installed libraries do not apply them."""
+    on HTTP headers and answers are checked first: ``wsguard.LimitCheckError`` when the installed libraries do not apply them."""
     import uvicorn
 
     from . import httpguard, wsguard

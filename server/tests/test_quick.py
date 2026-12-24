@@ -8,9 +8,11 @@ Covers the relay side end to end against the real app (conftest) and the fake da
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import re
+import socket
 import struct
 import time
 from types import SimpleNamespace
@@ -21,6 +23,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 import conftest
+from it_support import app as srv
 from it_support import notify as notify_mod
 from it_support import quick
 from it_support.notify import Notifier, sign
@@ -316,6 +319,42 @@ def test_download_file_name_follows_the_brand_exe(env_factory):
             r = await c.get(d["download_url"])
         assert r.status_code == 200 and 'filename="acme-help-quick-1901.exe"' in r.headers["content-disposition"]
     run(go())
+
+
+def test_an_interrupted_download_closes_its_file(env_factory, monkeypatch):
+    e = env_factory(settings={"idle_s": 1200.0})
+    publish(e, exe=fake_exe(body=b"quick" * (5 * 1024 * 1024)))  # far more than the socket buffers take
+    e.notes = add_notify_route(e)
+    opened = []
+
+    def noting(path, *args, **kwargs):
+        f = open(path, *args, **kwargs)
+        if str(path).endswith("it-support.exe"):
+            opened.append(f)  # kept here: only a close closes it
+        return f
+
+    monkeypatch.setattr(srv, "open", noting, raising=False)
+
+    async def go():
+        d = await issue(e)
+        target = d["download_url"][len(e.base):]
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            s.settimeout(10)
+            s.connect(("127.0.0.1", e.port))
+            s.sendall(f"GET {target} HTTP/1.1\r\nHost: relay\r\n\r\n".encode())
+            assert s.recv(1000).startswith(b"HTTP/1.1 200")
+            assert len(opened) == 1 and not opened[0].closed, "the download is over already"
+        await until(lambda: opened[0].closed, 10)
+        async with httpx.AsyncClient(timeout=30) as c:  # and after a whole download
+            assert (await c.get(d["download_url"])).status_code == 200
+        await until(lambda: len(opened) == 2 and opened[1].closed, 10)
+
+    gc.disable()  # the file must be closed by the answer's end, not by a collection that happens to run
+    try:
+        run(go())
+    finally:
+        gc.enable()
 
 
 def test_download_is_capped_at_three(qenv):

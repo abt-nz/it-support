@@ -1084,7 +1084,8 @@ class _Done:  # an awaitable that does nothing: the stub works whether the calle
 
 
 def _hard_stop_echo(env_factory, tmp_path, close):
-    """A reply is written and the process dies before `complete_echo`; returns (request_id, the stored row, the restarted env's receiver calls)."""
+    """A reply is written and the process dies before `complete_echo`; returns (request_id, the restarted env's receiver calls, the row's
+    `bot_meta`, the conversation id)."""
     import json
     env1 = env_factory(settings={"bot_token": BOT_TOKEN, **HOOK_URL})
     env1.rx = Rx(env1)
@@ -1092,20 +1093,20 @@ def _hard_stop_echo(env_factory, tmp_path, close):
 
     async def first():
         await add_resp(env1)
-        d, _ = await rdaemon(env1)
+        d, pc_id = await rdaemon(env1)
         a = await cmsg(d, "m1")
         rid = a["request_id"]
         await until(lambda: states(env1, rid) == ["sent"])
         await reply(env1, rid, "the answer", close=close)
         await d.close()
-        return rid
+        return rid, cvid(pc_id, COMPANY, NAME)
 
-    rid = run(first())
+    rid, conv = run(first())
     env1.stop()
     db = sqlite3.connect(env1.settings.data_dir / "support.sqlite3")
     stored = db.execute("SELECT bot_state, bot_meta FROM support_request_messages WHERE request_id=? AND id=2", (rid,)).fetchone()
     db.close()
-    assert stored[1] and json.loads(stored[1]) == {"conversation_id": cvid(COMPANY, NAME), "reopened": False, "close": close}  # written with the row (the close intent too), nothing more yet
+    assert stored[1] and json.loads(stored[1]) == {"conversation_id": conv, "reopened": False, "close": close}  # written with the row (the close intent too), nothing more yet
     assert stored[0] != "sent"  # no delivery result: it was never attempted
     env2 = _restart(env1, tmp_path)
     env2.start()
@@ -1116,19 +1117,19 @@ def _hard_stop_echo(env_factory, tmp_path, close):
         meta = json.loads(row(env2, rid, 2)["bot_meta"])
     finally:
         env2.stop()
-    return rid, calls, meta
+    return rid, calls, meta, conv
 
 
 def test_hard_stop_before_complete_echo_the_echo_still_carries_conversation_and_reopened_after_the_restart(env_factory, tmp_path):
-    rid, calls, meta = _hard_stop_echo(env_factory, tmp_path, close=False)
+    rid, calls, meta, conv = _hard_stop_echo(env_factory, tmp_path, close=False)
     assert [c["body"]["message_id"] for c in calls] == [f"{rid}/2"]  # sent once
     ev = calls[0]["body"]
-    assert ev["event"] == "support_reply" and ev["conversation_id"] == cvid(COMPANY, NAME) and ev["reopened"] is False and ev["reply_text"] == "the answer"
-    assert meta["conversation_id"] == cvid(COMPANY, NAME) and meta["reopened"] is False
+    assert ev["event"] == "support_reply" and ev["conversation_id"] == conv and ev["reopened"] is False and ev["reply_text"] == "the answer"
+    assert meta["conversation_id"] == conv and meta["reopened"] is False
 
 
 def test_hard_stop_before_complete_echo_a_closing_reply_is_still_announced_as_closing_after_the_restart(env_factory, tmp_path):
-    rid, calls, meta = _hard_stop_echo(env_factory, tmp_path, close=True)
+    rid, calls, meta, _ = _hard_stop_echo(env_factory, tmp_path, close=True)
     assert [c["body"]["message_id"] for c in calls] == [f"{rid}/2"]
     assert calls[0]["body"]["closed"] is True  # the request IS closed; the bot must not be told otherwise
 
@@ -1373,7 +1374,7 @@ def test_a_bot_reply_reopening_a_request_sends_the_agents_mode_message_before_th
 
     async def first():
         await add_resp(env1)
-        d, _ = await rdaemon(env1)
+        d, pc_id = await rdaemon(env1)
         a = await cmsg(d, "m1")
         rid = a["request_id"]
         await until(lambda: states(env1, rid) == ["sent"])
@@ -1384,7 +1385,7 @@ def test_a_bot_reply_reopening_a_request_sends_the_agents_mode_message_before_th
         await add_resp(env1)
         await settle(0.4)
         assert states(env1, rid) == ["sent", "hold"]  # closed: agents-mode message stays parked
-        out = await env1.relay.requests.bot_reply(reply_id="tg-1", conversation_id=cvid(COMPANY, NAME), user_id=UID, op_name="Op", text="echo")
+        out = await env1.relay.requests.bot_reply(reply_id="tg-1", conversation_id=cvid(pc_id, COMPANY, NAME), user_id=UID, op_name="Op", text="echo")
         assert out["reopened"] is True
         await cmsg(d, "m4")
         await until(lambda: states(env1, rid) == ["sent"] * 4)

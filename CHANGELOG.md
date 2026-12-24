@@ -11,6 +11,21 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   journal gets `FOLDER_PREPARE` lines. Folders of ended sessions are removed after 7 days, at a later upload of this kind. It works
   with the agents already installed, but not on a quick-support PC. See
   https://abt.nz/it-support/en/docs/uploading-programs/.
+- **A support conversation belongs to one Windows account of one PC.** `conversation_id` now also covers the PC and the
+  Windows user, so a reply through `POST /bot/reply` goes to the user who wrote in that conversation. A bot opens new
+  topics after the upgrade, and a person who writes from two PCs has two. The first start records whose the earlier ids
+  were: a reply to one goes to that user, or gets the new `409 conversation_ambiguous` when several users had it.
+- **Text of support notices.** `text` of `support_message` names the Windows account and is now
+  `PC <pc>, Windows account <login>: message from <name> (<company>)`. Markup characters of names,
+  accounts and quoted messages are shown as `·` in `text`; the fields are unchanged.
+- **A session always ends completely.** A step of the end that fails (a journal line, a database row, the recorder) gets a
+  warning in the relay log and the other steps still run; an interrupted request does not stop the end half-way. A
+  quick-support PC whose revocation cannot be stored gets no new connection or session, and the relay retries it.
+- **Operator of `SESSION_END`.** A line without a named leaving operator (tunnel lost, ended by the PC, the 8-hour limit and
+  the like) now shows the operator who led the session at its end, not always the one who opened it. Whoever reads journals
+  by operator sees other names from this version on.
+- **End reasons from the PC.** Only `client_abort`, `helper_lost`, `user_logoff`, `service_stop` and `consent_required` are
+  kept. Any other value is the new reason `pc_other`; the PC's text is on the `SESSION_END` line as `pc_reason=`.
 - **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
   change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
   Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs

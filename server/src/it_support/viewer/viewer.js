@@ -457,6 +457,7 @@
         helper_lost: 'lost contact with the helper on the PC',
         user_logoff: 'the user signed out',
         service_stop: 'the service on the PC was stopped',
+        pc_other: 'the PC ended the session for another reason',
         denied: 'the user denied access',
         timeout: 'the waiting time ran out',
         idle: 'no activity for 30 minutes',
@@ -582,6 +583,7 @@
         helper_lost: 'потеряна связь с помощником на ПК',
         user_logoff: 'пользователь вышел из системы',
         service_stop: 'служба на ПК остановлена',
+        pc_other: 'ПК завершил сеанс по другой причине',
         denied: 'пользователь отказал в доступе',
         timeout: 'время ожидания истекло',
         idle: 'нет активности 30 минут',
@@ -834,7 +836,9 @@
       }
     }
 
-    const reasonText = (reason) => T.reasons[reason] || String(reason)
+    // own keys only: a reason such as 'constructor' is not a text
+    const own = (texts, key) => (Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : undefined)
+    const reasonText = (reason) => own(T.reasons, reason) || String(reason)
 
     function applyState(next, reason) {
       state = next
@@ -1113,7 +1117,7 @@
         if (reason === 'pc_gone' || reason === 'operator_revoked') return fail(() => T.reopenErrors[reason])
         // the socket stays open in link_ended: the user may ask again
         awaitingReopen = true
-        banner(() => T.reopenErrors[reason] || T.reopenFailed(m.message || reason), 'error')
+        banner(() => own(T.reopenErrors, reason) || T.reopenFailed(m.message || reason), 'error')
         return showReopen('reopenRetry')
       }
       if (!attached) {

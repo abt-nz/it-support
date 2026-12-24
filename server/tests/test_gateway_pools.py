@@ -453,25 +453,28 @@ def test_bot_reply_resolves_the_conversation_only_in_the_tokens_pool(env_factory
     async def go():
         da, pa, db, pb = await request_daemons(env)
         a1 = await da.request_msg(SID, "printer is down", login=LOGIN, full_name=NAME, company="Acme")
-        b1 = await db.request_msg(SID, "vpn is down", login=LOGIN, full_name=NAME, company="Acme")  # the same conversation id in both pools
-        conv = env.relay.requests.store.get(a1["request_id"])["conversation_id"]
-        assert conv == env.relay.requests.store.get(b1["request_id"])["conversation_id"]
+        b1 = await db.request_msg(SID, "vpn is down", login=LOGIN, full_name=NAME, company="Acme")  # the same name in both pools: two conversations
+        conv_a = env.relay.requests.store.get(a1["request_id"])["conversation_id"]
+        conv_b = env.relay.requests.store.get(b1["request_id"])["conversation_id"]
+        assert conv_a != conv_b
         await gok(env, "a", "support_responsible_add", {"user_id": USER1, "name": "Оля"})
         await gok(env, "b", "support_responsible_add", {"user_id": USER2, "name": "Иван"})
-        r = await asyncio.to_thread(_reply, env, "a", USER1, _body(conv, "reply for a", "r-a"))
+        r = await asyncio.to_thread(_reply, env, "a", USER1, _body(conv_a, "reply for a", "r-a"))
         assert r.status_code == 200 and r.json()["request_id"] == a1["request_id"], r.text
         assert [m["msg"]["text"] for m in da.replies] == ["reply for a"] and db.replies == []
         # user1 is a responsible of a, not of b: not_responsible, and nothing reaches b's request
-        r = await asyncio.to_thread(_reply, env, "b", USER1, _body(conv, "to b", "r-b"))
+        r = await asyncio.to_thread(_reply, env, "b", USER1, _body(conv_b, "to b", "r-b"))
         assert r.status_code == 403 and r.json()["error"] == "not_responsible" and db.replies == []
-        # user2 is b's: the same conversation id lands in b's request
-        r = await asyncio.to_thread(_reply, env, "b", USER2, _body(conv, "reply for b", "r-a", USER2))  # the same reply_id as in pool a: its own key space
+        # a conversation of another pool is unknown to this one
+        r = await asyncio.to_thread(_reply, env, "b", USER2, _body(conv_a, "to a's", "r-x", USER2))
+        assert r.status_code == 404 and r.json()["error"] == "unknown_conversation" and db.replies == [], r.text
+        r = await asyncio.to_thread(_reply, env, "b", USER2, _body(conv_b, "reply for b", "r-a", USER2))  # the same reply_id as in pool a: its own key space
         assert r.status_code == 200 and r.json()["request_id"] == b1["request_id"] and r.json()["duplicate"] is False, r.text
         assert [m["msg"]["text"] for m in db.replies] == ["reply for b"]
         # idempotency is per pool: a repeat in the pool is a duplicate and sends nothing
-        r = await asyncio.to_thread(_reply, env, "a", USER1, _body(conv, "reply for a", "r-a"))
+        r = await asyncio.to_thread(_reply, env, "a", USER1, _body(conv_a, "reply for a", "r-a"))
         assert r.status_code == 200 and r.json()["duplicate"] is True and len(da.replies) == 1
-        r = await asyncio.to_thread(_reply, env, "a", USER1, _body(conv, "another text", "r-a"))
+        r = await asyncio.to_thread(_reply, env, "a", USER1, _body(conv_a, "another text", "r-a"))
         assert r.status_code == 409 and r.json()["error"] == "reply_id_conflict"
         await da.close(); await db.close()
     run(go())

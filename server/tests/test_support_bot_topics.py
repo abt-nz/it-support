@@ -41,9 +41,18 @@ COMPANY = "ООО Ромашка"
 NOTICE_TAIL = "Установите ответственных за исполнение заявок"
 
 
-def cvid(company: str, full_name: str) -> str:
+def cvid(pc_id: str, company: str, full_name: str, sid: str = SID) -> str:
     from it_support.conversation import conversation_id
-    return conversation_id(company, full_name)
+    return conversation_id(pc_id, sid, company, full_name)
+
+
+def old_cvid(company: str, full_name: str) -> str:
+    """The id of earlier releases: company and full name only."""
+    from it_support.conversation import old_conversation_id
+    return old_conversation_id(company, full_name)
+
+
+P1 = "pc_abcdefghijklmnopqrstuvwxyz"  # the PC of the pinned vectors
 
 
 def sid_n(n: int) -> str:
@@ -125,7 +134,7 @@ async def bot_ready(env, text=SECRET, **kw):
     d, pc_id = await rdaemon(env, **kw)
     a = await cmsg(d, text)
     await until(lambda: len(ev(env.notes, "support_message")) >= 1)
-    return d, pc_id, a, cvid(COMPANY, NAME)
+    return d, pc_id, a, cvid(pc_id, COMPANY, NAME)
 
 
 # ================================================================== conversation id
@@ -143,28 +152,39 @@ def test_normalize_case_whitespace_yo_and_nfkc():
 
 
 def test_conversation_id_shape_vector_and_stability():
-    from it_support.conversation import CONVERSATION_RE, conversation_id
-    cid = conversation_id("ООО Ромашка", "Ольга Петрова")
+    from it_support.conversation import CONVERSATION_RE, conversation_id, old_conversation_id
+    sid = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+    cid = conversation_id(P1, sid, "ООО Ромашка", "Ольга Петрова")
     assert re.fullmatch(r"cv_[0-9a-f]{20}", cid) and CONVERSATION_RE.fullmatch(cid)
     assert not CONVERSATION_RE.fullmatch(cid + "\n") and not CONVERSATION_RE.fullmatch("cv_" + "g" * 20)
-    assert cid == "cv_7ff572187ac0585c4fe9"                               # sha256("ооо ромашка\x1fольга петрова")[:20], pinned
-    assert conversation_id("", "Иванов") == "cv_bf9805449f95baedd3f0"
-    assert conversation_id("ООО Ромашка", "Ольга Петрова") == cid        # deterministic
+    assert cid == "cv_bb5547c63d461e29bd53"                               # sha256(pc, sid, "ооо ромашка", "ольга петрова" joined by 0x1f)[:20], pinned
+    assert conversation_id(P1, sid, "", "Иванов") == "cv_4830ac7f52b0716cee89"
+    assert conversation_id(P1, sid, "ООО Ромашка", "Ольга Петрова") == cid        # deterministic
+    # the ids of earlier releases, which the record of old ids is keyed by
+    assert old_conversation_id("ООО Ромашка", "Ольга Петрова") == "cv_7ff572187ac0585c4fe9"
+    assert old_conversation_id("", "Иванов") == "cv_bf9805449f95baedd3f0"
 
 
 def test_conversation_id_ignores_case_spaces_yo_and_tells_company_apart():
     from it_support.conversation import conversation_id
-    base = conversation_id("ООО Ромашка", "Фёдор Петров")
-    assert conversation_id("ооо  ромашка ", "  ФЕДОР   ПЕТРОВ") == base
-    assert conversation_id("ООО\tРомашка", "ФЁДОР\u00a0Петров") == base
-    assert conversation_id("ООО Ромашка", "Фёдор Петров ") == base
-    assert conversation_id("ООО Ромашка 2", "Фёдор Петров") != base
-    assert conversation_id("ООО Ромашка", "Фёдор Иванов") != base
-    assert conversation_id("", "Иванов") != conversation_id("ООО Ромашка", "Иванов")  # an old daemon's empty company is its own key
-    assert conversation_id("", "Иванов") == conversation_id("   ", "иванов")
+
+    def cid(company, full_name, pc_id=P1, sid=SID):
+        return conversation_id(pc_id, sid, company, full_name)
+
+    base = cid("ООО Ромашка", "Фёдор Петров")
+    assert cid("ооо  ромашка ", "  ФЕДОР   ПЕТРОВ") == base
+    assert cid("ООО\tРомашка", "ФЁДОР\u00a0Петров") == base
+    assert cid("ООО Ромашка", "Фёдор Петров ") == base
+    assert cid("ООО Ромашка 2", "Фёдор Петров") != base
+    assert cid("ООО Ромашка", "Фёдор Иванов") != base
+    assert cid("", "Иванов") != cid("ООО Ромашка", "Иванов")  # an old daemon's empty company is its own key
+    assert cid("", "Иванов") == cid("   ", "иванов")
     # the separator keeps (company, name) pairs apart
-    assert conversation_id("a b", "c") != conversation_id("a", "b c")
-    assert conversation_id("ab", "") != conversation_id("a", "b")
+    assert cid("a b", "c") != cid("a", "b c")
+    assert cid("ab", "") != cid("a", "b")
+    # the PC and the Windows account are part of the id
+    assert cid("ООО Ромашка", "Фёдор Петров", pc_id="pc_" + "b" * 26) != base
+    assert cid("ООО Ромашка", "Фёдор Петров", sid=SID2) != base
 
 
 # ================================================================== config
@@ -206,7 +226,7 @@ CREATE TABLE support_request_cmids (
 
 
 def test_migration_of_an_old_database_adds_columns_backfills_and_is_idempotent(tmp_path):
-    from it_support.conversation import conversation_id
+    from it_support.conversation import old_conversation_id
     path = tmp_path / "support.sqlite3"
     raw = sqlite3.connect(path)
     raw.executescript(OLD_SCHEMA)
@@ -232,7 +252,7 @@ def test_migration_of_an_old_database_adds_columns_backfills_and_is_idempotent(t
     s.close()
     req, m, cols, mcols, idx, tables = look()
     assert {"company", "conversation_id"} <= cols and {"company", "bot_state", "bot_at", "author_id", "reply_id"} <= mcols
-    assert req["company"] == "" and req["conversation_id"] == conversation_id("", "Ольга  Петрова")  # the backfill
+    assert req["company"] == "" and req["conversation_id"] == old_conversation_id("", "Ольга  Петрова")  # the backfill; never for the bot, so it keeps the old id
     assert req["full_name"] == "Ольга  Петрова" and req["state"] == "open"  # nothing else touched
     assert m["bot_state"] is None and m["text"] == "hi"  # old messages are never sent to the bot
     assert {"support_requests_conv", "support_request_messages_bot"} <= idx
@@ -296,14 +316,14 @@ def test_store_bot_state_and_reply_record_roundtrip(rstore):
 
 def test_company_missing_or_null_is_empty_and_the_ack_is_ok(env):
     async def go():
-        d, _ = await rdaemon(env)
+        d, pc_id = await rdaemon(env)
         cmid = "no-company-1"
         await d.send({"t": "request_msg", "cmid": cmid, "user": {"sid": SID, "login": LOGIN}, "full_name": NAME, "text": "from an old daemon", "at": "x"})
         await d.wait_for(lambda: cmid in d.acks)
         assert d.acks[cmid]["ok"] is True
         rid = d.acks[cmid]["request_id"]
         st = env.relay.requests.store
-        assert st.get(rid)["company"] == "" and st.get(rid)["conversation_id"] == cvid("", NAME)
+        assert st.get(rid)["company"] == "" and st.get(rid)["conversation_id"] == cvid(pc_id, "", NAME)
         assert st.messages(rid)[0]["company"] == ""
         ack = await cmsg(d, "null company", company=None)
         assert ack["ok"] is True and st.get(rid)["company"] == "" and [m["company"] for m in st.messages(rid)] == ["", ""]
@@ -315,12 +335,12 @@ def test_company_missing_or_null_is_empty_and_the_ack_is_ok(env):
 
 def test_company_is_trimmed_stored_per_message_and_journaled(env):
     async def go():
-        d, _ = await rdaemon(env)
+        d, pc_id = await rdaemon(env)
         a = await cmsg(d, "first", company="  ООО Ромашка  ")
         assert a["ok"] is True
         rid = a["request_id"]
         st = env.relay.requests.store
-        assert st.get(rid)["company"] == COMPANY and st.get(rid)["conversation_id"] == cvid(COMPANY, NAME)
+        assert st.get(rid)["company"] == COMPANY and st.get(rid)["conversation_id"] == cvid(pc_id, COMPANY, NAME)
         assert st.messages(rid)[0]["company"] == COMPANY
         line = journal_lines(env, "REQUEST_OPEN")[0].split(" | ", 4)[4]
         assert line == f'request_id={rid} sid={SID} login={LOGIN} full_name="{NAME}" company="{COMPANY}"'
@@ -328,10 +348,10 @@ def test_company_is_trimmed_stored_per_message_and_journaled(env):
         b = await cmsg(d, "second", company="Другая компания")
         assert b["ok"] is True and b["request_id"] == rid
         row = st.get(rid)
-        assert row["company"] == "Другая компания" and row["conversation_id"] == cvid("Другая компания", NAME)
+        assert row["company"] == "Другая компания" and row["conversation_id"] == cvid(pc_id, "Другая компания", NAME)
         assert [m["company"] for m in st.messages(rid)] == [COMPANY, "Другая компания"]
         c = await cmsg(d, "third", full_name="Ольга Иванова", company="Другая компания")
-        assert st.get(rid)["full_name"] == "Ольга Иванова" and st.get(rid)["conversation_id"] == cvid("Другая компания", "Ольга Иванова")
+        assert st.get(rid)["full_name"] == "Ольга Иванова" and st.get(rid)["conversation_id"] == cvid(pc_id, "Другая компания", "Ольга Иванова")
         await d.close()
     run(go())
 
@@ -474,14 +494,14 @@ def test_notice_text_company_forms_preview_cut_and_control_characters(env):
         await until(lambda: len(ev(notes, "support_request")) == 1)
         b = ev(notes, "support_request")[0]
         assert b["text"] == f"Новая заявка от клиента {COMPANY} ({NAME}): У меня не работает VPN. {NOTICE_TAIL}"
-        assert b["conversation_id"] == cvid(COMPANY, NAME) and b["full_name"] == NAME and b["company"] == COMPANY
+        assert b["conversation_id"] == cvid(pc_id, COMPANY, NAME, sid=sid_n(1)) and b["full_name"] == NAME and b["company"] == COMPANY
         assert b["message_preview"] == "У меня не работает VPN" and b["responsibles_missing"] is True
         assert b["reason"] == "opened" and b["request_id"] == a["request_id"] and b["pc_id"] == pc_id and b["login"] == LOGIN and b["v"] == 1
         # an old daemon's empty company: just the name
         await cmsg(d, "нет сети", sid=sid_n(2), company="")
         await until(lambda: len(ev(notes, "support_request")) == 2)
         b = ev(notes, "support_request")[1]
-        assert b["text"] == f"Новая заявка от клиента {NAME}: нет сети. {NOTICE_TAIL}" and b["company"] == "" and b["conversation_id"] == cvid("", NAME)
+        assert b["text"] == f"Новая заявка от клиента {NAME}: нет сети. {NOTICE_TAIL}" and b["company"] == "" and b["conversation_id"] == cvid(pc_id, "", NAME, sid=sid_n(2))
         # the preview is cut to 300 characters + an ellipsis
         await cmsg(d, "я" * 400, sid=sid_n(3))
         await until(lambda: len(ev(notes, "support_request")) == 3)
@@ -527,21 +547,21 @@ def test_agents_mode_holds_messages_and_pushes_with_the_missing_flag(env):
 
 def test_agents_mode_documents_carry_the_notice_and_conversation_fields(env):
     async def go():
-        d, _ = await rdaemon(env)
+        d, pc_id = await rdaemon(env)
         a = await cmsg(d, "не работает принтер")
         doc = await ok(env, "support_requests_list", {})
         assert doc["responsibles_missing"] is True and NOTICE_TAIL in doc["notice"]  # the top level may carry a general form of the notice
         e = doc["requests"][0]  # an entry carries the notice of its request, wrapped untrusted: it embeds the user's words
         assert e["responsibles_missing"] is True and NOTICE_TAIL in e["notice"] and "<untrusted" in e["notice"] and "не работает принтер" in e["notice"]
-        assert e["conversation_id"] == cvid(COMPANY, NAME) and COMPANY in e["company"] and e["company"].startswith("<untrusted")
+        assert e["conversation_id"] == cvid(pc_id, COMPANY, NAME) and COMPANY in e["company"] and e["company"].startswith("<untrusted")
         full = await ok(env, "support_request_read", {"request_id": a["request_id"]})
-        assert full["responsibles_missing"] is True and NOTICE_TAIL in full["notice"] and full["conversation_id"] == cvid(COMPANY, NAME)
+        assert full["responsibles_missing"] is True and NOTICE_TAIL in full["notice"] and full["conversation_id"] == cvid(pc_id, COMPANY, NAME)
         assert COMPANY in full["company"] and full["company"].startswith("<untrusted")
         await add_resp(env)  # somebody is responsible now: no notice any more
         doc = await ok(env, "support_requests_list", {})
         assert not doc.get("responsibles_missing") and "notice" not in doc and not doc["requests"][0].get("responsibles_missing") and "notice" not in doc["requests"][0]
         full = await ok(env, "support_request_read", {"request_id": a["request_id"]})
-        assert not full.get("responsibles_missing") and "notice" not in full and full["conversation_id"] == cvid(COMPANY, NAME)
+        assert not full.get("responsibles_missing") and "notice" not in full and full["conversation_id"] == cvid(pc_id, COMPANY, NAME)
         await d.close()
     run(go())
 
@@ -561,9 +581,10 @@ def test_every_message_becomes_one_support_message_with_all_fields(benv):
         m1, m2 = ev(env.notes, "support_message")
         rid, pcname = a["request_id"], env.relay.store.pc(pc_id)["name"]
         assert m1["message_text"] == SECRET and m2["message_text"] == "second\nline"
-        assert m1["text"] == f"Message from {NAME} ({COMPANY}) on PC {pcname}" and SECRET not in m1["text"]
+        account = LOGIN.replace("\\", "\u00b7")  # the backslash is shown as a middle dot
+        assert m1["text"] == f"PC {pcname}, Windows account {account}: message from {NAME} ({COMPANY})" and SECRET not in m1["text"]
         assert m1["event"] == "support_message" and m1["v"] == 1 and m1["operator"] == {"id": "-", "name": "-"} and isinstance(m1["ts"], int)
-        assert m1["conversation_id"] == cvid(COMPANY, NAME) and m1["full_name"] == NAME and m1["company"] == COMPANY
+        assert m1["conversation_id"] == cvid(pc_id, COMPANY, NAME) and m1["full_name"] == NAME and m1["company"] == COMPANY
         assert m1["pc"] == pcname and m1["pc_id"] == pc_id and m1["login"] == LOGIN
         assert m1["request_id"] == rid and m1["request_opened"] is True and m2["request_opened"] is False
         assert (m1["msg_id"], m2["msg_id"]) == (1, 2) and (m1["message_id"], m2["message_id"]) == (f"{rid}/1", f"{rid}/2")
@@ -922,7 +943,7 @@ def test_author_must_be_responsible_unknown_conversation_and_404(benv):
         d, pc_id, a, cv = await bot_ready(env, "hello")
         r = await breply(env, rbody(cv, uid="999"))
         assert r.status_code == 403 and r.json()["error"] == "not_responsible"
-        r = await breply(env, rbody(cvid("Никто", "Не знаю"), reply_id="nobody"))
+        r = await breply(env, rbody(cvid(pc_id, "Никто", "Не знаю"), reply_id="nobody"))
         assert r.status_code == 404 and r.json()["error"] == "unknown_conversation"
         assert len(env.relay.requests.store.messages(a["request_id"])) == 1 and d.replies == []
         await ok(env, "support_responsible_remove", {"user_id": UID})  # removed: refused from then on
@@ -1069,7 +1090,7 @@ def test_reply_rate_limit_per_author_and_request(env_factory):
     run(go())
 
 
-def test_reply_goes_to_the_newest_open_request_of_the_conversation_across_pcs(benv):
+def test_the_same_name_on_two_pcs_is_two_conversations_and_each_reply_reaches_its_own_pc(benv):
     env = benv
 
     async def go():
@@ -1078,20 +1099,23 @@ def test_reply_goes_to_the_newest_open_request_of_the_conversation_across_pcs(be
         d2, pc2 = await rdaemon(env, hostname="PC-TWO")
         a1 = await cmsg(d1, "from pc one")
         a2 = await cmsg(d2, "from pc two")
-        assert a1["request_id"] != a2["request_id"]  # the same person on two PCs: one conversation, two requests
-        cv = cvid(COMPANY, NAME)
+        assert a1["request_id"] != a2["request_id"]
+        cv1, cv2 = cvid(pc1, COMPANY, NAME), cvid(pc2, COMPANY, NAME)
+        assert cv1 != cv2
         await until(lambda: len(ev(env.notes, "support_message")) == 2)
-        assert {e["conversation_id"] for e in ev(env.notes, "support_message")} == {cv}
-        r = await breply(env, rbody(cv, "to the latest", reply_id="route-1"))
-        assert r.status_code == 200 and r.json()["request_id"] == a2["request_id"]
-        assert len(d2.replies) == 1 and d1.replies == []
+        assert {e["pc_id"]: e["conversation_id"] for e in ev(env.notes, "support_message")} == {pc1: cv1, pc2: cv2}
+        r = await breply(env, rbody(cv1, "to pc one", reply_id="route-1"))  # though pc two wrote last
+        assert r.status_code == 200 and r.json()["request_id"] == a1["request_id"]
+        assert len(d1.replies) == 1 and d2.replies == []
         await cmsg(d1, "pc one writes again")
-        r = await breply(env, rbody(cv, "now pc one", reply_id="route-2"))
-        assert r.json()["request_id"] == a1["request_id"] and len(d1.replies) == 1
-        # name/company are normalised: the same conversation typed differently on the other PC
+        r = await breply(env, rbody(cv2, "to pc two", reply_id="route-2"))
+        assert r.json()["request_id"] == a2["request_id"] and len(d2.replies) == 1 and len(d1.replies) == 1
+        # name/company are normalised: typed differently, the same PC keeps its conversation
         a3 = await cmsg(d2, "other spelling", full_name="  ОЛЬГА   ПЕТРОВА ", company="ооо ромашка")
         assert a3["request_id"] == a2["request_id"]
-        r = await breply(env, rbody(cv, "to pc two", reply_id="route-3"))
+        await until(lambda: len(ev(env.notes, "support_message")) == 4)
+        assert ev(env.notes, "support_message")[-1]["conversation_id"] == cv2
+        r = await breply(env, rbody(cv2, "to pc two again", reply_id="route-3"))
         assert r.json()["request_id"] == a2["request_id"]
         await d1.close()
         await d2.close()
@@ -1141,20 +1165,19 @@ def test_a_closed_request_that_cannot_be_reopened_is_409(benv):
         # the person changed the name on the same Windows user: another request is open there
         d2, pc2 = await rdaemon(env)
         b = await cmsg(d2, "first name", sid=sid_n(9), full_name="Анна Смирнова")
-        cv2 = cvid(COMPANY, "Анна Смирнова")
+        cv2 = cvid(pc2, COMPANY, "Анна Смирнова", sid=sid_n(9))
         await ok(env, "support_request_close", {"request_id": b["request_id"]})
         c = await cmsg(d2, "new name", sid=sid_n(9), full_name="Анна Козлова")
         assert c["opened"] is True
         r = await breply(env, rbody(cv2, "to the old name", reply_id="gone-2"))
         assert r.status_code == 409 and r.json()["error"] == "conversation_closed"
         assert st.get(b["request_id"])["state"] == "closed"
-        # an error is not remembered: the same reply_id works once the conversation is open again
-        d3, pc3 = await rdaemon(env)
-        await cmsg(d3, "back under the old name", sid=sid_n(10), full_name="Анна Смирнова")
+        # an error is not remembered: the same reply_id works once the request can be reopened
+        await ok(env, "support_request_close", {"request_id": c["request_id"]})
         r = await breply(env, rbody(cv2, "to the old name", reply_id="gone-2"))
         assert r.status_code == 200 and r.json()["duplicate"] is False
+        assert r.json()["reopened"] is True and r.json()["request_id"] == b["request_id"]
         await d2.close()
-        await d3.close()
     run(go())
 
 

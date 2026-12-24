@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -174,7 +175,8 @@ VIEWER_BACKLOG_BYTES = 8 * 1024 * 1024
 VIEWER_BACKLOG_HARD_BYTES = 64 * 1024 * 1024
 VIEWER_MESSAGE_OVERHEAD = 512  # a queued control message counts as its bytes plus this
 CURSOR_MAX = 1_000_000
-END_REASON_MAX = 64  # of an end reason that came from the PC
+PC_END_REASONS = ("client_abort", "helper_lost", "user_logoff", "service_stop")  # what a PC may end a session with; else pc_other
+END_REASON_MAX = 64  # of an unknown end reason from the PC (pc_reason in the journal)
 _LOG = logging.getLogger("support")
 KEYFRAME_MIN_INTERVAL = 1.0
 KEYFRAME_WAIT_S = 3.0
@@ -811,6 +813,8 @@ class SessionManager:
         self.resume: dict[str, tuple[str, str]] = {}  # resume token -> (session_id, participant_id)
         self._folder_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # pc_id -> lock, while somebody holds or awaits it
         self._tasks: set[asyncio.Task] = set()
+        self._end_tasks: set[asyncio.Task] = set()  # the slow parts of ends under way: stop() waits for them, never cancels them
+        self.quick_unrevoked: dict[str, dict[str, Any]] = {}  # pc_id -> a quick run that is over but not yet revoked (quick.end_pc)
         self._watchdog: asyncio.Task | None = None
 
     # -- infra
@@ -826,8 +830,9 @@ class SessionManager:
     async def stop(self) -> None:
         if self._watchdog:
             self._watchdog.cancel()
-        for s in self._all_live():
-            await self.end(s, "relay", "relay_restart")
+        await self._end_all(self._all_live(), "relay", "relay_restart", True)
+        while self._end_tasks:  # ends already under way, and those the tasks below start during the wait
+            await self._wait_slow(list(self._end_tasks))
         for t in list(self._tasks):
             t.cancel()
 
@@ -896,7 +901,8 @@ class SessionManager:
         ``target`` names the Windows user on a multi-user PC. The running session of the same user is joined (without a target the only
         running one is; with several, target_required). A user without a running session gets a NEW parallel session on a multi_session
         daemon (busy_other_user on an older one). A new session without a target on a PC with several active users is refused."""
-        if not self.relay.store.pc_open_allowed(op.agent_id, pc["pc_id"]):  # the tools check this first; a gateway principal opens only a PC of its own ACTIVE pool
+        # the tools check this first; a gateway principal opens only a PC of its own ACTIVE pool. A quick PC whose run is over is as revoked.
+        if quick.run_over(self.relay, pc["pc_id"]) or not self.relay.store.pc_open_allowed(op.agent_id, pc["pc_id"]):
             raise SessionError("unknown_pc", f"no PC {pc['pc_id']!r}")
         mode = self._forced_mode(op, pc, mode)
         self._check_consent_mode(pc, mode)
@@ -1278,11 +1284,61 @@ class SessionManager:
     async def end(self, s: Session, by: str, reason: str, *, notify_daemon: bool = True, who: Participant | None = None) -> None:
         """End a session. Everything up to the first await is synchronous and runs even when this task is cancelled later:
         state, the SESSION_END journal line and the DB row are written BEFORE the slow steps (daemon stop up to 5 s,
-        recorder finalisation up to ~20 s). ``s.ended`` is set last, in a finally, once the recording is closed."""
-        quick_pc = self._end_sync(s, by, reason, who)
+        recorder finalisation up to ~20 s). The slow steps are a task of their own that a cancel of the caller does not
+        interrupt; ``s.ended`` is set when it is done, once the recording is closed."""
+        task = self._end_begin(s, by, reason, notify_daemon, who)
+        if task is not None:
+            await self._wait_slow([task])
+
+    def _end_begin(self, s: Session, by: str, reason: str, notify_daemon: bool, who: Participant | None = None,
+                   pc_reason: str = "") -> asyncio.Task | None:
+        """The synchronous part of one end, then its slow part started. None when s had already ended."""
+        quick_pc = self._end_sync(s, by, reason, who, pc_reason)
         if quick_pc is None:
-            return
-        await self._end_slow(s, reason, notify_daemon, quick_pc)
+            return None
+        return self._start_slow(s, reason, notify_daemon, quick_pc)
+
+    def _start_slow(self, s: Session, reason: str, notify_daemon: bool, quick_pc: bool) -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(self._end_slow(s, reason, notify_daemon, quick_pc))
+        self._end_tasks.add(task)
+
+        def done(t: asyncio.Task) -> None:  # also for a task cancelled before its first step
+            self._end_tasks.discard(t)
+            self._end_done(s)
+
+        task.add_done_callback(done)
+        return task
+
+    @staticmethod
+    async def _wait_slow(tasks: list[asyncio.Task]) -> None:
+        """Wait for slow parts; a cancel of the caller leaves them running."""
+        if tasks:
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+
+    async def _end_all(self, sessions: list[Session], by: str, reason: str, notify_daemon: bool) -> None:
+        """The synchronous part of every end first, then the slow parts together. Nothing is awaited before the last session
+        reads as ended."""
+        slow: list[tuple[Session, bool]] = []
+        try:
+            for s in sessions:
+                try:
+                    quick_pc = self._end_sync(s, by, reason, None)
+                except Exception:  # noqa: BLE001 — one failing end does not stop the others
+                    self.relay.log.exception("session %s: end failed", s.id)
+                    continue
+                if quick_pc is not None:
+                    slow.append((s, quick_pc))
+        finally:
+            tasks = [self._start_slow(s, reason, notify_daemon, q) for s, q in slow]
+        await self._wait_slow(tasks)
+
+    @contextlib.contextmanager
+    def _step(self, s: Session, what: str):
+        """One step of an end: its failure gets a log line, and the end goes on."""
+        try:
+            yield
+        except Exception as exc:  # noqa: BLE001 — never keep a session from ending
+            self.relay.log.warning("session %s: %s failed while ending: %r", s.id, what, exc)
 
     async def end_recorder(self, s: Session) -> None:
         """End a session whose recorder failed; the recorder's code decides the end reason."""
@@ -1295,19 +1351,7 @@ class SessionManager:
     async def end_many(self, sessions: list[Session], by: str, reason: str) -> None:
         """End several sessions: the synchronous part of every end first (state, journal, DB, maps, viewers told), then the slow parts (daemon stop,
         recorder finalisation) together, as ``on_tunnel_closed`` does. Nothing is awaited before the last session reads as ended."""
-        slow: list[tuple[Session, bool]] = []
-        for s in sessions:
-            quick_pc = self._end_sync(s, by, reason, None)
-            if quick_pc is not None:
-                slow.append((s, quick_pc))
-        try:
-            if len(slow) == 1:
-                await self._end_slow(slow[0][0], reason, True, slow[0][1])
-            elif slow:
-                await asyncio.gather(*(self._end_slow(s, reason, True, q) for s, q in slow), return_exceptions=True)
-        finally:
-            for s, _q in slow:
-                self._end_done(s)
+        await self._end_all(sessions, by, reason, True)
 
     def revoke_links_where(self, match: Callable[[ViewerLink], bool], why: str) -> int:
         """Kill every reusable viewer link ``match`` selects, SYNCHRONOUSLY: out of the table, flagged (a socket that already holds the object
@@ -1323,91 +1367,95 @@ class SessionManager:
             n += 1
         return n
 
-    def _end_sync(self, s: Session, by: str, reason: str, who: Participant | None) -> bool | None:
+    def _end_sync(self, s: Session, by: str, reason: str, who: Participant | None, pc_reason: str = "") -> bool | None:
         """The synchronous part of end(): None when s had already ended, else whether the PC is a quick one to kick.
-        On any failure ``s.ended`` is still set (the slow part will not run)."""
+        Each step is guarded on its own. ``s.ended`` is left to the slow part; only a BaseException, after which there is
+        none, sets it here."""
         if s.state == "ended":
             return None
-        # Every place leaves BEFORE the session reads as ended: a reader outside the relay's loop (a status poll, a test thread) that sees
-        # state "ended" must never find a live place (the loop below finishes the rest of the places' cleanup).
-        for q in list(s.participants.values()):
-            q.state = "left"
-        s.state = "ended"
-        s.end_reason = reason
-        s.ended_at = time.time()
-        if s.recorder is not None:
-            try:
-                s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer below
-            except Exception as exc:  # noqa: BLE001 — never keep a session from ending
-                self.relay.log.warning("recorder: signal_stop failed for %s: %r", s.id, exc)
-        if s.tiles_refused:
-            self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
-        if s.cursors_refused:
-            self.relay.log.warning("session %s: %d cursor positions that were not valid were dropped", s.id, s.cursors_refused)
         try:
-            try:
+            name = s.operator.name
+            with self._step(s, "lead lookup"):  # before the places leave: without a named leaver, who led the session at its end
+                name = (who or s.lead()).operator.name
+            # Every place leaves BEFORE the session reads as ended: a reader outside the relay's loop (a status poll, a test thread) that
+            # sees state "ended" must never find a live place (the loop below finishes the rest of the places' cleanup).
+            for q in list(s.participants.values()):
+                q.state = "left"
+            s.state = "ended"
+            s.end_reason = reason
+            s.ended_at = time.time()
+            if s.recorder is not None:
+                with self._step(s, "recorder signal_stop"):
+                    s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer
+            if s.tiles_refused:
+                self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
+            if s.cursors_refused:
+                self.relay.log.warning("session %s: %d cursor positions that were not valid were dropped", s.id, s.cursors_refused)
+            with self._step(s, "jobs kill_session"):
                 self.relay.jobs.kill_session(s, reason)  # background jobs end with the session: JOB_END lines, push
-            except Exception as exc:  # noqa: BLE001 — never keep a session from ending
-                self.relay.log.warning("jobs: kill_session failed for %s: %r", s.id, exc)
-            try:
-                code = f" code={s.recorder_code}" if s.recorder_code and s.recorder_code != reason else ""  # our constants, never PC text
-                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={quote_value(reason)}{code}")
-            except JournalError:
-                pass
-            try:
+            with self._step(s, "SESSION_END journal line"):
+                extra = f" pc_reason={quote_value(pc_reason)}" if pc_reason else ""
+                if s.recorder_code and s.recorder_code != reason:
+                    extra += f" code={s.recorder_code}"  # our constants, never PC text
+                self.relay.journal.append(s.pc_name, s.pc_id, s.id, name, "SESSION_END", f"by={by} reason={quote_value(reason)}{extra}")
+            with self._step(s, "session DB row"):
                 self.relay.store.session_update(s.id, state="ended", end_reason=reason)
-            except Exception:  # noqa: BLE001
-                pass
-            quick_pc = quick.on_session_end(self.relay, s, reason)  # a quick PC never outlives its session: revoked here, kicked below
-            if s.tunnel.sessions.get(s.id) is s:
-                del s.tunnel.sessions[s.id]
-            if s.tunnel.streams.get(s.stream) is s:
-                del s.tunnel.streams[s.stream]
-            mine = self.by_pc.get(s.pc_id)
-            if mine is not None and mine.get(s.id) is s:
-                del mine[s.id]
-                if not mine:
-                    del self.by_pc[s.pc_id]
+            if s.quick:
+                with self._step(s, "quick end"):
+                    quick.on_session_end(self.relay, s, reason)  # a quick PC never outlives its session: revoked here, kicked below
+            with self._step(s, "tunnel session map"):
+                if s.tunnel.sessions.get(s.id) is s:
+                    del s.tunnel.sessions[s.id]
+            with self._step(s, "tunnel stream map"):
+                if s.tunnel.streams.get(s.stream) is s:
+                    del s.tunnel.streams[s.stream]
+            with self._step(s, "PC session map"):
+                mine = self.by_pc.get(s.pc_id)
+                if mine is not None and mine.get(s.id) is s:
+                    del mine[s.id]
+                    if not mine:
+                        del self.by_pc[s.pc_id]
             for v in list(s.viewers):
-                v.close(1000, {"t": "state", "state": "ended", "reason": reason})
+                with self._step(s, "viewer close"):
+                    v.close(1000, {"t": "state", "state": "ended", "reason": reason})
             s.viewers.clear()
             for p in list(s.participants.values()):
                 p.viewers.clear()
-                self.resume.pop(p.resume_token, None)
-                for dl in p.downloads.values():
-                    try:
-                        os.unlink(dl["path"])
-                    except OSError:
-                        pass
+                with self._step(s, "resume token removal"):
+                    self.resume.pop(p.resume_token, None)
+                for dl in list(p.downloads.values()):
+                    with self._step(s, "download removal"):
+                        try:
+                            os.unlink(dl["path"])
+                        except OSError:
+                            pass
                 p.downloads.clear()
                 p.state = "left"
-            for k in [k for k, (sid, _pid, _) in self.tickets.items() if sid == s.id]:
-                self.tickets.pop(k, None)
-            try:
+            with self._step(s, "ticket removal"):
+                for k in [k for k, (sid, _pid, _) in self.tickets.items() if sid == s.id]:
+                    self.tickets.pop(k, None)
+            with self._step(s, "participant DB rows"):
                 self.relay.store.participants_close(s.id, reason)
-            except Exception:  # noqa: BLE001
-                pass
         except BaseException:
+            s.state = "ended"
             self._end_done(s)
             raise
-        return bool(quick_pc)
+        return s.quick
 
     async def _end_slow(self, s: Session, reason: str, notify_daemon: bool, quick_pc: bool) -> None:
-        try:
+        """The slow part of an end, run as a task (_start_slow). Each step is guarded on its own."""
+        with self._step(s, "session_stop"):
             if notify_daemon and not s.tunnel.closed:
                 try:
                     await asyncio.wait_for(s.tunnel.send_json({"t": "session_stop", "session_id": s.id, "reason": reason}), 5)
                 except (TunnelClosed, asyncio.TimeoutError):
                     pass
-            if quick_pc:
+        if quick_pc:
+            with self._step(s, "quick kick"):
                 await quick.kick(self.relay, s.pc_id)  # reject{revoked} + 4403: the EXE exits; the recording is finalised after
-            if s.recorder is not None:
-                try:
-                    await asyncio.to_thread(s.recorder.stop)
-                except Exception:  # noqa: BLE001
-                    pass
-        finally:
-            self._end_done(s)
+        if s.recorder is not None:
+            with self._step(s, "recorder stop"):
+                await asyncio.to_thread(s.recorder.stop)
 
     def _end_done(self, s: Session) -> None:
         s.ended.set()
@@ -1418,34 +1466,27 @@ class SessionManager:
 
     # -- events from the tunnel
     async def on_tunnel_closed(self, t: Tunnel, reason: str) -> None:
-        live = [s for s in list(t.sessions.values()) if s.state != "ended"]
-        # The state/journal/DB/map part of every end() runs here, before the first await: _retire_replaced relies on one
+        # The state/journal/DB/map part of every end() runs before the first await: _retire_replaced relies on one
         # sleep(0) being enough for a new connection to see the PC as free, whatever the number of sessions. Only the slow
         # steps (recorder finalisation) then run in parallel.
-        slow: list[tuple[Session, bool]] = []
-        for s in live:
-            quick_pc = self._end_sync(s, "relay", reason, None)
-            if quick_pc is not None:
-                slow.append((s, quick_pc))
-        try:
-            if len(slow) == 1:
-                await self._end_slow(slow[0][0], reason, False, slow[0][1])
-            elif slow:
-                await asyncio.gather(*(self._end_slow(s, reason, False, q) for s, q in slow), return_exceptions=True)
-        finally:
-            for s, _q in slow:  # a cancel before the child tasks started would skip their own finally
-                self._end_done(s)
+        await self._end_all(list(t.sessions.values()), "relay", reason, False)
 
     def _tunnel_session(self, t: Tunnel, sid: Any) -> Session | None:
         return t.sessions.get(sid) if isinstance(sid, str) else None
 
     async def on_daemon_session_ended(self, t: Tunnel, m: dict[str, Any]) -> None:
+        """D->R `session_ended`. Returns after the synchronous part of the end: the tunnel's receive loop does not wait for the rest."""
         s = self._tunnel_session(t, m.get("session_id"))
-        if s is not None:
-            by = _clean_detail(m.get("by"))[:END_REASON_MAX] or "client_abort"  # it goes to the journal, the DB and the viewers
-            if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
-                by = "consent_required"  # the PC's consent requirement ended the session, not its user
-            await self.end(s, "daemon", by, notify_daemon=False)
+        if s is None:
+            return
+        by, pc_reason = m.get("by"), ""  # the reason goes to the journal, the DB and the viewers: only a known one, as is
+        if by is None or by == "":
+            by = "client_abort"
+        elif not isinstance(by, str) or by not in PC_END_REASONS:
+            by, pc_reason = "pc_other", _clean_detail(by)[:END_REASON_MAX]
+        if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
+            by = "consent_required"  # the PC's consent requirement ended the session, not its user
+        self._end_begin(s, "daemon", by, False, pc_reason=pc_reason)
 
     def on_daemon_error(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `error {session_id, error:"sas_failed", detail}` (PROTOCOL.md "Logon screen"): the PC could not send Ctrl+Alt+Del. Journals
@@ -1912,6 +1953,10 @@ class SessionManager:
                     quick.sweep(self.relay, wall)
                 except Exception as exc:  # noqa: BLE001
                     self.relay.log.warning("quick sweep error: %r", exc)
+                try:
+                    quick.retry_revocations(self.relay)
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("quick revocation retry error: %r", exc)
                 try:
                     drop_revoked(self.relay)
                 except Exception as exc:  # noqa: BLE001

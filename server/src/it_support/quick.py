@@ -4,8 +4,8 @@
 
 Issue (support_quick_link) -> `GET /dist/quick?k=` (the published daemon EXE + a trailer) -> `POST /enroll {quick_ticket}` ->
 tunnel -> the relay opens the session by itself (the issuer, no_prompt) and sends the viewer link to the notify webhook ->
-ANY end of that session revokes the PC row and kicks the tunnel. This module holds the pieces that are not routes or tools:
-the release gate, the trailer, the auto-open and the end-of-life hook."""
+ANY end of that session revokes the PC row and kicks the tunnel; a revocation that cannot be stored is remembered and retried.
+This module holds the pieces that are not routes or tools: the release gate, the trailer, the auto-open and the end-of-life hook."""
 from __future__ import annotations
 
 import asyncio
@@ -93,17 +93,36 @@ def _notify_key(pc_id: str, event: str) -> str:
     return f"quick:{pc_id}:{event}"
 
 
+def run_over(relay: Any, pc_id: str) -> bool:
+    """True for a quick PC whose run is over while its revocation is not stored yet: it gets no new tunnel and no session."""
+    return pc_id in relay.sessions.quick_unrevoked
+
+
 def end_pc(relay: Any, pc: dict[str, Any], reason: str, issuer_name: str = "-") -> bool:
     """Synchronous half of the end of a quick run: the PC row is revoked (it leaves the list; journal and recordings stay) and
-    QUICK_END is journaled. True when this call revoked it. Never raises."""
+    QUICK_END is journaled. True when this call revoked it. A revocation that cannot be stored is remembered in memory
+    (``run_over``); a later call keeps the reason and issuer of the first one. Never raises."""
     try:
-        if not relay.store.revoke(pc["pc_id"]):
+        pc_id = pc["pc_id"]
+        held = relay.sessions.quick_unrevoked.get(pc_id)
+        if held is not None:
+            pc, reason, issuer_name = held["pc"], held["reason"], held["issuer_name"]
+        try:
+            revoked = relay.store.revoke(pc_id)
+        except Exception:  # noqa: BLE001
+            if held is None:  # logged once, not on every retry
+                relay.sessions.quick_unrevoked[pc_id] = {"pc": {"pc_id": pc_id, "name": pc["name"]}, "reason": reason,
+                                                         "issuer_name": issuer_name}
+                relay.log.exception("quick revocation of %s was not stored; it will be retried", pc_id)
+            return False
+        relay.sessions.quick_unrevoked.pop(pc_id, None)
+        if not revoked:
             return False
         try:  # a notice still retrying is settled as dropped (its QUICK_NOTIFY line) BEFORE QUICK_END
-            relay.notifier.drop(_notify_key(pc["pc_id"], "quick_session_started"))
+            relay.notifier.drop(_notify_key(pc_id, "quick_session_started"))
         except Exception:  # noqa: BLE001
-            relay.log.exception("quick notice drop of %s failed", pc.get("pc_id"))
-        relay.audit("quick_end", pc_id=pc["pc_id"], reason=reason)
+            relay.log.exception("quick notice drop of %s failed", pc_id)
+        relay.audit("quick_end", pc_id=pc_id, reason=reason)
         _journal(relay, pc, "QUICK_END", f"reason={quote_value(reason)}", issuer_name)
         return True
     except Exception:  # noqa: BLE001
@@ -111,16 +130,23 @@ def end_pc(relay: Any, pc: dict[str, Any], reason: str, issuer_name: str = "-") 
         return False
 
 
+def retry_revocations(relay: Any) -> None:
+    """The watchdog's pass over the remembered runs: store their revocations now. Never raises."""
+    for held in list(relay.sessions.quick_unrevoked.values()):
+        end_pc(relay, held["pc"], held["reason"], held["issuer_name"])
+
+
 def on_session_end(relay: Any, session: Any, reason: str) -> bool:
-    """SessionManager.end() hook, in its synchronous section. True when the PC of this session is a quick one."""
+    """SessionManager.end() hook, in its synchronous section. True when the PC of this session is a quick one. The session says
+    which PC it is; the database is asked only for the issuer's name, which is optional."""
+    if not session.quick:
+        return False
     try:
-        pc = relay.store.pc(session.pc_id)
+        issuer_name = (relay.store.quick_for_pc(session.pc_id) or {}).get("issuer_name") or "-"
     except Exception:  # noqa: BLE001
-        return False
-    if not is_quick(pc):
-        return False
-    q = relay.store.quick_for_pc(pc["pc_id"])
-    end_pc(relay, pc, reason, (q or {}).get("issuer_name") or "-")
+        relay.log.exception("quick issuer lookup of %s failed", session.pc_id)
+        issuer_name = "-"
+    end_pc(relay, {"pc_id": session.pc_id, "name": session.pc_name}, reason, issuer_name)
     return True
 
 
@@ -212,7 +238,7 @@ def refused(relay: Any, pc: dict[str, Any], code: str) -> None:
     op = _issuer(relay, pc, q)
     if isinstance(op, str):
         end_pc(relay, pc, op, q["issuer_name"] or "-")
-    elif end_pc(relay, pc, f"open_failed_{code}", q["issuer_name"] or "-"):
+    elif end_pc(relay, pc, f"open_failed_{code}", q["issuer_name"] or "-") or run_over(relay, pc["pc_id"]):  # ended, stored or not
         relay.sessions.spawn(_open_failed(relay, pc, q, code))
 
 
@@ -238,6 +264,9 @@ async def quick_start(relay: Any, tunnel: Any, pc: dict[str, Any]) -> None:
         op = _issuer(relay, pc, q)
         if isinstance(op, str):
             await finish(relay, pc, op, issuer_name)
+            return
+        if run_over(relay, pc["pc_id"]):
+            await kick(relay, pc["pc_id"])
             return
         from .sessions import SessionError  # lazy: sessions imports this module
         try:
@@ -269,7 +298,7 @@ def sweep(relay: Any, now_wall: float) -> list[dict[str, Any]]:
     Returns the PCs revoked; the caller kicks nothing (they have no tunnel)."""
     out = []
     for pc in relay.store.quick_active_pcs():
-        if relay.registry.get(pc["pc_id"]) is not None or relay.sessions.for_pc(pc["pc_id"]) is not None:
+        if run_over(relay, pc["pc_id"]) or relay.registry.get(pc["pc_id"]) is not None or relay.sessions.for_pc(pc["pc_id"]) is not None:
             continue
         if now_wall - float(pc["created_at"]) <= relay.settings.quick_orphan_s:
             continue

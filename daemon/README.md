@@ -57,8 +57,9 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   compact (about 360 logical px wide, DPI aware) windows anchored to the bottom-right corner of the work area
   of the monitor that holds the notification area (the primary monitor when there is none), fully on screen,
   always on top. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
-  colours. Neither takes the keyboard focus when it is shown. Long names and purposes wrap and the window
-  grows with them. When a join prompt and the indicator are up together, the prompt sits directly above the
+  colours. Neither takes the keyboard focus when it is shown, and no button has it: a key meant for another
+  program presses nothing. After the user switches to a window, Tab moves to its buttons. Long names and
+  purposes wrap and the window grows with them. When a join prompt and the indicator are up together, the prompt sits directly above the
   indicator, or beside it when there is no room above, without overlap. The prompt has no Minimize and no
   Maximize button and is shown again if something minimizes or hides it (Win+D); [X], Esc and Alt+F4 count
   as Deny. Allow (green check) and Deny (red cross) are equal in size and neither is the default. The
@@ -257,7 +258,9 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    consent prompt appears at the bottom-right corner, on top, as its own window, with the chat window (if open)
    below it, without taking the keyboard focus. It has no Minimize or Maximize button, shows the blue badge in
    its title bar, a large bold headline, a small grey countdown, and Allow (green check) and Deny (red cross)
-   of equal size, neither the default. Win+D, "Show desktop" and Win+M: it is back within about half a second.
+   of equal size, neither the default and neither with a focus rectangle; Space and Enter typed right after it
+   appears do nothing (try this on the first prompt of a freshly started helper, with another program in front).
+   Click the window: Esc refuses, Tab then Space presses a button. Win+D, "Show desktop" and Win+M: it is back within about half a second.
    Deny, [X], Esc, Alt+F4 and waiting out the countdown each refuse. With three 80-character operator names
    (join prompt) and a 500-character purpose every word is visible and the buttons are on screen. Allow: the
    indicator (same corner, same width) has a dark background, bold white text, the badge inside the window, no

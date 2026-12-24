@@ -44,11 +44,13 @@ const (
 	indicatorRowGap   = 6  // between the badge, the text and the spacer
 	indicatorTextMin  = 26 // two text lines: the window with one ordinary name keeps its size
 	indicatorIconSize = 24
-	consentMargin     = 8
-	consentSpacing    = 4
-	markSize          = 16
-	consentButtonW    = 150
-	wrapSlack         = 2
+	// indicatorOperatorGap separates two operators' texts.
+	indicatorOperatorGap = 6
+	consentMargin        = 8
+	consentSpacing       = 4
+	markSize             = 16
+	consentButtonW       = 150
+	wrapSlack            = 2
 	// frameWidth is what the window frame takes of the outer width.
 	frameWidth = 16
 )
@@ -88,13 +90,46 @@ func wrapText(text string, width int, measure func(string) int) []string {
 	return out
 }
 
-// wrapLines wraps every paragraph on its own and concatenates them, order kept.
-func wrapLines(paras []string, width int, measure func(string) int) []string {
-	var out []string
-	for _, p := range paras {
-		out = append(out, wrapText(p, width, measure)...)
+// wrapBalanced is wrapText with lines of similar length: as many lines, at the narrowest width that gives that
+// number, so that no single word is left over on the last line. A text with a word wider than a line stays as
+// wrapText breaks it.
+func wrapBalanced(text string, width int, measure func(string) int) []string {
+	lines := wrapText(text, width, measure)
+	widest := 0
+	for _, word := range strings.Fields(text) {
+		widest = max(widest, measure(word))
 	}
-	return out
+	if len(lines) < 2 || widest > width {
+		return lines
+	}
+	lo, hi := widest, width
+	for lo < hi {
+		if mid := (lo + hi) / 2; len(wrapText(text, mid, measure)) > len(lines) {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return wrapText(text, hi, measure)
+}
+
+// textWidth is the room for text, in pixels, in a window of the logical outer width: its client width, or what
+// the frame leaves when client is not a usable value, less chrome logical pixels. px scales logical to pixels.
+func textWidth(client, outer, chrome int, px func(int) int) int {
+	if limit := px(outer - frameWidth); client <= 0 || client > limit {
+		client = limit
+	}
+	return client - px(chrome)
+}
+
+// indicatorTextWidth is the width the indicator wraps to: beside the badge, the two gaps of the row and its margins.
+func indicatorTextWidth(client int, px func(int) int) int {
+	return textWidth(client, IndicatorWidth, 2*indicatorMarginH+indicatorIconSize+2*indicatorRowGap+wrapSlack, px)
+}
+
+// consentTextWidth is the width the consent prompt of the logical width outer wraps to.
+func consentTextWidth(client, outer int, px func(int) int) int {
+	return textWidth(client, outer, 2*consentMargin+wrapSlack, px)
 }
 
 // fitWidth returns the first of widths (narrowest first) at which the content is no higher than workH. Widths
@@ -135,6 +170,45 @@ func markImage(n int, check bool, c rgb) *image.NRGBA {
 			}
 			if a := math.Max(0, math.Min(1, half+0.5-d)); a > 0 {
 				img.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: uint8(a*255 + 0.5)})
+			}
+		}
+	}
+	return img
+}
+
+// drawBadge paints the round "support" badge, n x n px and antialiased; the unread variant adds a red dot.
+func drawBadge(n int, unread bool) *image.NRGBA {
+	blue, white, red := rgb{0x1f, 0x6f, 0xd1}, rgb{0xff, 0xff, 0xff}, rgb{0xe0, 0x2b, 0x20}
+	// at is the colour at a point of the 32 x 32 design; false: transparent.
+	at := func(x, y float64) (rgb, bool) {
+		if unread {
+			if d := math.Hypot(x-24.5, y-7.5); d <= 5.5 {
+				return red, true
+			} else if d <= 7 {
+				return white, true
+			}
+		}
+		// a speech-bubble hint: white bars of "text" lines
+		if x >= 9 && (x < 23 && y >= 11 && y < 13 || x < 20 && y >= 16 && y < 18) {
+			return white, true
+		}
+		return blue, math.Hypot(x-16, y-16) <= 15.5
+	}
+	const samples = 4 // per pixel and axis
+	img := image.NewNRGBA(image.Rect(0, 0, n, n))
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			var r, g, b, covered int
+			for i := 0; i < samples*samples; i++ {
+				px := (float64(x) + (float64(i%samples)+0.5)/samples) * 32 / float64(n)
+				py := (float64(y) + (float64(i/samples)+0.5)/samples) * 32 / float64(n)
+				if c, ok := at(px, py); ok {
+					r, g, b, covered = r+int(c.R), g+int(c.G), b+int(c.B), covered+1
+				}
+			}
+			if covered > 0 {
+				img.SetNRGBA(x, y, color.NRGBA{R: uint8(r / covered), G: uint8(g / covered), B: uint8(b / covered),
+					A: uint8(covered * 255 / (samples * samples))})
 			}
 		}
 	}

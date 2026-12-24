@@ -103,11 +103,80 @@ func TestWrapTextCutsNothing(t *testing.T) {
 	}
 }
 
-func TestWrapLinesWrapsEachParagraphOnItsOwn(t *testing.T) {
-	got := wrapLines([]string{"aa bb cc", "dd", "… and 2 more"}, 5, runeWidth)
-	want := []string{"aa bb", "cc", "dd", "… and", "2", "more"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q, want %q", got, want)
+func TestWrapBalanced(t *testing.T) {
+	for _, c := range []struct {
+		name, in string
+		width    int
+		want     []string
+	}{
+		{"one line", "one two", 7, []string{"one two"}},
+		{"no word left over", "aaa bbb ccc dd", 11, []string{"aaa bbb", "ccc dd"}},
+		{"three lines", "aa bb cc dd ee", 8, []string{"aa bb", "cc dd", "ee"}},
+		{"word wider than a line", "aa abcdefgh", 5, []string{"aa", "abcde", "fgh"}},
+	} {
+		if got := wrapBalanced(c.in, c.width, runeWidth); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: wrapBalanced(%q, %d) = %q, want %q", c.name, c.in, c.width, got, c.want)
+		}
+	}
+	in := "AI on behalf of Ada Operator is connected to this computer"
+	for width := 10; width <= 80; width++ {
+		got, plain := wrapBalanced(in, width, runeWidth), wrapText(in, width, runeWidth)
+		if len(got) != len(plain) || strings.Join(got, " ") != in {
+			t.Fatalf("width %d: %q, greedy %q", width, got, plain)
+		}
+		for _, line := range got {
+			if runeWidth(line) > width {
+				t.Fatalf("width %d: line too wide: %q", width, line)
+			}
+		}
+	}
+}
+
+func TestTextWidths(t *testing.T) {
+	one := func(v int) int { return v }
+	oneAndHalf := func(v int) int { return v * 3 / 2 }
+	for _, c := range []struct {
+		name      string
+		got, want int
+	}{
+		{"indicator, client unknown", indicatorTextWidth(0, one), 290},
+		{"indicator, narrower client", indicatorTextWidth(340, one), 286},
+		{"indicator, client too wide", indicatorTextWidth(900, one), 290},
+		{"indicator at 150 %", indicatorTextWidth(0, oneAndHalf), 435},
+		{"consent", consentTextWidth(0, consentWidth, one), consentWidth - 34},
+		{"wide consent", consentTextWidth(700, 720, one), 682},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestBadgeImage(t *testing.T) {
+	for _, n := range []int{indicatorIconSize, 32, 36, 48} {
+		img := drawBadge(n, false)
+		if b := img.Bounds(); b.Dx() != n || b.Dy() != n {
+			t.Fatalf("%d: bounds %v", n, b)
+		}
+		// a round, antialiased disc: the same mirrored, clear corners, partly covered pixels on the rim
+		soft := 0
+		for y := 0; y < n; y++ {
+			for x := 0; x < n; x++ {
+				a := img.NRGBAAt(x, y).A
+				if a != img.NRGBAAt(n-1-x, y).A || a != img.NRGBAAt(x, n-1-y).A || a != img.NRGBAAt(y, x).A {
+					t.Fatalf("%d: not symmetric at %d,%d", n, x, y)
+				}
+				if a > 0 && a < 255 {
+					soft++
+				}
+			}
+		}
+		if img.NRGBAAt(0, 0).A != 0 || img.NRGBAAt(n/2, n/2).A != 255 || soft == 0 {
+			t.Errorf("%d: corner, middle or rim: %d soft pixels", n, soft)
+		}
+		if reflect.DeepEqual(img.Pix, drawBadge(n, true).Pix) {
+			t.Errorf("%d: unread looks like read", n)
+		}
 	}
 }
 

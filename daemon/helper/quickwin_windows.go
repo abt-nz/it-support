@@ -78,6 +78,7 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 			result <- fmt.Errorf("helper: quick window: %w", err)
 			return
 		}
+		noFocusOnShow(mw, btn)
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 			// The user closed it ([X], Alt+F4). The close itself is always cancelled: the window is disposed
 			// by Close (the one path the indicator and consent windows already use), which the quick run
@@ -259,6 +260,6 @@ func (w *walkQuickWindow) Close() {
 	w.mw, w.label, w.btn = nil, nil, nil
 	w.mu.Unlock()
 	if mw != nil {
-		w.u.root.Synchronize(func() { mw.Dispose() })
+		w.u.root.Synchronize(func() { retire(w.u, mw) })
 	}
 }

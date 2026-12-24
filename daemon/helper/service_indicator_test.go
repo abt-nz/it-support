@@ -58,18 +58,25 @@ func TestServiceIndicatorLineTexts(t *testing.T) {
 const (
 	modelRune = 7
 	modelLine = 17
-	modelText = IndicatorWidth - 2*indicatorMarginH - indicatorIconSize - 16
 )
+
+// modelText is the width fit() wraps to at 96 dpi.
+var modelText = indicatorTextWidth(0, func(v int) int { return v })
 
 func modelMeasure(s string) int { return modelRune * utf8.RuneCountInString(s) }
 
 func serviceLines(l Locale, ops []IndicatorOperator) []string {
-	return wrapLines(TextsFor(l).ServiceIndicatorLines(ops), modelText, modelMeasure)
+	var lines []string
+	for _, p := range TextsFor(l).ServiceIndicatorLines(ops) {
+		lines = append(lines, wrapBalanced(p, modelText, modelMeasure)...)
+	}
+	return lines
 }
 
-// modelHeight is the indicator's logical height: the old one, plus what the text needs beyond its minimum.
-func modelHeight(lines int) int {
-	return IndicatorBaseHeight + max(0, lines*modelLine-indicatorTextMin)
+// modelHeight is the indicator's logical height: the old one, plus what the text of lines in operators
+// paragraphs needs beyond its minimum.
+func modelHeight(lines, operators int) int {
+	return IndicatorBaseHeight + max(0, lines*modelLine+max(0, operators-1)*indicatorOperatorGap-indicatorTextMin)
 }
 
 var longNames = map[string]string{
@@ -114,7 +121,7 @@ func TestLongNamesWrapAndAreNotCut(t *testing.T) {
 				what := fmt.Sprintf("%s %v, %d operators", script, l, n)
 				sum := 0
 				for _, p := range paras {
-					w := wrapText(p, modelText, modelMeasure)
+					w := wrapBalanced(p, modelText, modelMeasure)
 					if modelMeasure(p) > modelText && len(w) < 2 {
 						t.Errorf("%s: %q did not wrap", what, p)
 					}
@@ -131,7 +138,7 @@ func TestLongNamesWrapAndAreNotCut(t *testing.T) {
 				if squash(lines) != squash(paras) {
 					t.Errorf("%s: text cut: %q", what, lines)
 				}
-				if len(lines) <= prev || modelHeight(len(lines)) < modelHeight(prev) {
+				if len(lines) <= prev || modelHeight(len(lines), len(paras)) < modelHeight(prev, len(paras)) {
 					t.Errorf("%s: %d lines after %d", what, len(lines), prev)
 				}
 				prev = len(lines)
@@ -168,7 +175,7 @@ func TestGrownIndicatorAndConsentOnRealScreens(t *testing.T) {
 	tallest := 0
 	for _, name := range longNames {
 		for _, l := range []Locale{LocaleEN, LocaleRU} {
-			tallest = max(tallest, modelHeight(len(serviceLines(l, operators(name, MaxIndicatorOperators+1)))))
+			tallest = max(tallest, modelHeight(len(serviceLines(l, operators(name, MaxIndicatorOperators+1))), MaxIndicatorOperators+1))
 		}
 	}
 	indicators := []int{IndicatorBaseHeight, (IndicatorBaseHeight + tallest) / 2, tallest}

@@ -50,7 +50,7 @@ func helperBrush(c rgb, sys walk.SystemColor, system bool) (walk.Brush, error) {
 // pointer for ever, so an icon per window would leak. UI thread only.
 var (
 	badgeWindowIcon *walk.Icon
-	badgeViewIcon   *walk.Icon
+	badgeViewIcons  = map[int]*walk.Icon{} // by dpi
 	markIcons       = map[markKey]*walk.Icon{}
 )
 
@@ -72,17 +72,18 @@ func badgeIcon() (*walk.Icon, error) {
 	return badgeWindowIcon, nil
 }
 
-// badgeInWindow is the same badge for drawing inside a window: tagged so that it is indicatorIconSize wide.
-func badgeInWindow() (*walk.Icon, error) {
-	if badgeViewIcon == nil {
-		img := drawIcon(false)
-		ic, err := walk.NewIconFromImageForDPI(img, img.Bounds().Dx()*96/indicatorIconSize)
-		if err != nil {
-			return nil, err
-		}
-		badgeViewIcon = ic
+// badgeInWindow is the same badge for drawing inside a window at dpi: indicatorIconSize wide and drawn at its
+// pixel size, so that Windows does not rescale it.
+func badgeInWindow(dpi int) (*walk.Icon, error) {
+	if ic, ok := badgeViewIcons[dpi]; ok {
+		return ic, nil
 	}
-	return badgeViewIcon, nil
+	ic, err := walk.NewIconFromImageForDPI(drawBadge(walk.IntFrom96DPI(indicatorIconSize, dpi), false), dpi)
+	if err != nil {
+		return nil, err
+	}
+	badgeViewIcons[dpi] = ic
+	return ic, nil
 }
 
 // markIcon is the green check of Allow or the red cross of Deny at dpi; in high contrast it has the system's
@@ -138,6 +139,56 @@ func labelMeasurer(l *walk.Label) (measure func(string) int, done func()) {
 func dropFrameButtons(h win.HWND, bits int32) {
 	win.SetWindowLong(h, win.GWL_STYLE, win.GetWindowLong(h, win.GWL_STYLE)&^bits)
 	win.SetWindowPos(h, 0, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
+}
+
+// noFocusOnShow keeps a window from taking the keyboard focus by itself. After every layout walk focuses the
+// first tab stop of a window that does not have the focus, which can bring it to the foreground: a key meant for
+// another program would then press Allow or Abort. So the buttons are no tab stops. A window that the user
+// activates has the focus itself, no button, and Esc works; Tab moves to the buttons.
+func noFocusOnShow(mw *walk.MainWindow, buttons ...*walk.PushButton) {
+	for _, b := range buttons {
+		h := b.Handle()
+		win.SetWindowLong(h, win.GWL_STYLE, win.GetWindowLong(h, win.GWL_STYLE)&^win.WS_TABSTOP)
+	}
+	mw.Activating().Attach(func() { win.SetFocus(mw.Handle()) })
+	// walk's message loop handles Tab only for its hidden root window, so it is done here.
+	tab := walk.NewAction()
+	if tab.SetShortcut(walk.Shortcut{Key: walk.KeyTab}) != nil {
+		return
+	}
+	tab.Triggered().Attach(func() {
+		next, focused := 0, win.GetFocus()
+		for i, b := range buttons {
+			if b.Handle() == focused {
+				next = (i + 1) % len(buttons)
+			}
+		}
+		// show the focus rectangle, which Windows hides until the keyboard is used
+		mw.SendMessage(win.WM_CHANGEUISTATE, uintptr(win.MAKELONG(win.UIS_CLEAR, win.UISF_HIDEFOCUS)), 0)
+		_ = buttons[next].SetFocus()
+	})
+	_ = mw.ShortcutActions().Add(tab)
+}
+
+// buttonStrip is a composite that paints what a button leaves free around itself (its margin and rounded
+// corners) with the background behind it, not with the system's button colour.
+type buttonStrip struct{ *walk.Composite }
+
+func (s buttonStrip) WndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
+	if msg == win.WM_CTLCOLORBTN {
+		msg = win.WM_CTLCOLORSTATIC // walk answers this one with the background's brush
+	}
+	return s.Composite.WndProc(hwnd, msg, wParam, lParam)
+}
+
+// disposeAfter is how long a hidden window lives on before it is disposed.
+const disposeAfter = time.Second
+
+// retire hides mw now and disposes it a moment later. walk computes a layout in goroutines, and disposing the
+// window while one runs can panic the process ("send on closed channel"). UI thread only.
+func retire(u *uiThread, mw *walk.MainWindow) {
+	mw.SetVisible(false)
+	time.AfterFunc(disposeAfter, func() { u.root.Synchronize(mw.Dispose) })
 }
 
 // guardEvery is how often a guarded window is checked: when something minimized or hid it (Win+D, "show

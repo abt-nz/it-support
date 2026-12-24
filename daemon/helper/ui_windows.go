@@ -78,8 +78,9 @@ type indicatorWindow struct {
 // indicatorLook is one indicator window and what is drawn in it. UI thread only.
 type indicatorLook struct {
 	mw     *walk.MainWindow
-	label  *walk.Label
-	lines  []string // one paragraph per operator
+	badge  *walk.ImageView                        // nil: no picture
+	labels [MaxIndicatorOperators + 1]*walk.Label // one per paragraph, the last for "... and N more"
+	lines  []string                               // one paragraph per operator
 	state  viewState
 	styled bool
 }
@@ -96,21 +97,31 @@ func (l *indicatorLook) fit() {
 			if !colors.System {
 				text = toColor(colors.IndicatorText)
 			}
-			l.label.SetTextColor(text) // white only on our background
+			for _, label := range l.labels {
+				label.SetTextColor(text) // white only on our background
+			}
 		}
 	}
 	l.state = state
 	// A height of 1: walk never makes a window smaller than its content, so this is "as high as needed".
 	size := walk.Size{Width: IndicatorWidth, Height: 1}
 	_ = l.mw.SetSize(size)
-	width := l.mw.ClientBoundsPixels().Width
-	if limit := l.mw.IntFrom96DPI(IndicatorWidth - frameWidth); width <= 0 || width > limit {
-		width = limit
+	if l.badge != nil {
+		if icon, err := badgeInWindow(state.dpi); err == nil {
+			_ = l.badge.SetImage(icon)
+		}
 	}
-	width -= l.mw.IntFrom96DPI(2*indicatorMarginH + indicatorIconSize + 2*indicatorRowGap + wrapSlack)
-	measure, done := labelMeasurer(l.label)
-	_ = l.label.SetText(strings.Join(wrapLines(l.lines, width, measure), "\n"))
-	done()
+	width := indicatorTextWidth(l.mw.ClientBoundsPixels().Width, l.mw.IntFrom96DPI)
+	for i, label := range l.labels {
+		text := ""
+		if i < len(l.lines) {
+			measure, done := labelMeasurer(label)
+			text = strings.Join(wrapBalanced(l.lines[i], width, measure), "\n")
+			done()
+		}
+		label.SetVisible(i < len(l.lines))
+		_ = label.SetText(text)
+	}
 	_ = l.mw.SetSize(size)
 	helperWins.layout() // the consent prompt above it moves with it
 }
@@ -160,19 +171,27 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			return
 		}
 		var mw *walk.MainWindow
-		var label *walk.Label
+		var strip *walk.Composite
+		var abort *walk.PushButton
+		look := &indicatorLook{lines: lines}
+		texts := make([]Widget, len(look.labels))
+		for i := range texts {
+			texts[i] = Label{AssignTo: &look.labels[i], NoPrefix: true, Visible: i < len(lines), Alignment: AlignHNearVNear,
+				Font: Font{Family: "MS Shell Dlg 2", PointSize: 8, Bold: true}}
+		}
 		row := []Widget{
-			Label{AssignTo: &label, NoPrefix: true, Font: Font{Family: "MS Shell Dlg 2", PointSize: 8, Bold: true}},
+			Composite{Layout: VBox{MarginsZero: true, Spacing: indicatorOperatorGap}, Children: texts},
 			HSpacer{},
 		}
 		// Without a system menu Windows draws no title bar icon, so the badge is inside the window. A picture
 		// that cannot be made never keeps the indicator from showing.
-		if badge, err := badgeInWindow(); err == nil {
+		if badge, err := badgeInWindow(96); err == nil {
 			row = append([]Widget{ImageView{
+				AssignTo:  &look.badge,
 				Image:     badge,
 				Mode:      ImageViewModeIdeal,
 				MinSize:   Size{Width: indicatorIconSize, Height: indicatorTextMin},
-				Alignment: AlignHNearVCenter,
+				Alignment: AlignHNearVNear, // beside the first operator
 			}}, row...)
 		}
 		err := MainWindow{
@@ -185,11 +204,13 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			},
 			Children: []Widget{
 				Composite{Layout: HBox{MarginsZero: true, Spacing: indicatorRowGap}, Children: row},
-				PushButton{Text: Current().IndicatorAbortBtn, OnClicked: func() {
-					select {
-					case ind.abortCh <- struct{}{}:
-					default:
-					}
+				Composite{AssignTo: &strip, Layout: HBox{MarginsZero: true}, Children: []Widget{
+					PushButton{AssignTo: &abort, Text: Current().IndicatorAbortBtn, OnClicked: func() {
+						select {
+						case ind.abortCh <- struct{}{}:
+						default:
+						}
+					}},
 				}},
 			},
 		}.Create()
@@ -197,6 +218,8 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			result <- fmt.Errorf("helper: indicator window: %w", err)
 			return
 		}
+		noFocusOnShow(mw, abort)
+		_ = walk.InitWrapperWindow(buttonStrip{strip})
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 			*canceled = true // only Abort ends the session; the window itself cannot be closed
 		})
@@ -206,13 +229,13 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		if icon, err := badgeIcon(); err == nil {
 			_ = mw.SetIcon(icon)
 		}
-		look := &indicatorLook{mw: mw, label: label, lines: lines}
+		look.mw = mw
 		look.fit()
 		helperWins.ind = mw
 		helperWins.layout() // bottom-right of the work area of the tray's monitor
 		fail := func(msg string) {
 			helperWins.ind = nil
-			mw.Dispose()
+			retire(u, mw)
 			helperWins.layout()
 			result <- fmt.Errorf("helper: indicator %s", msg)
 		}
@@ -284,7 +307,7 @@ func (ind *indicatorWindow) hide(u *uiThread) {
 	}
 	u.root.Synchronize(func() {
 		helperWins.ind = nil
-		look.mw.Dispose()
+		retire(u, look.mw)
 		helperWins.layout()
 	})
 }
@@ -358,11 +381,12 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		defer cd.mu.Unlock()
 		select {
 		case <-stop:
-			mw.Dispose() // closed while it was being made
+			retire(u, mw) // closed while it was being made
 			return
 		default:
 		}
 		if look != nil {
+			noFocusOnShow(mw, look.allow, look.deny)
 			dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX)
 			if icon, err := badgeIcon(); err == nil {
 				_ = mw.SetIcon(icon)
@@ -393,6 +417,11 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 				case <-t.C:
 					text := ConsentCountdownText(time.Until(deadline))
 					mw.Synchronize(func() {
+						select {
+						case <-stop:
+							return // the window is being retired
+						default:
+						}
 						if !mw.IsDisposed() {
 							setCountdown(text)
 						}
@@ -407,6 +436,7 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 func createQuickConsent(req ConsentRequestMsg, deadline time.Time, countdown *ConsentCountdown) (*walk.MainWindow, func(string), error) {
 	var mw *walk.MainWindow
 	var label *walk.Label
+	var allow, deny *walk.PushButton
 	err := MainWindow{
 		AssignTo: &mw,
 		Title:    Current().ConsentWindowTitle(),
@@ -420,8 +450,8 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, countdown *Co
 			Composite{
 				Layout: HBox{},
 				Children: []Widget{
-					PushButton{Text: Current().ConsentAllowLabel, OnClicked: func() { countdown.Grant() }},
-					PushButton{Text: Current().ConsentDenyLabel, OnClicked: func() { countdown.Deny() }},
+					PushButton{AssignTo: &allow, Text: Current().ConsentAllowLabel, OnClicked: func() { countdown.Grant() }},
+					PushButton{AssignTo: &deny, Text: Current().ConsentDenyLabel, OnClicked: func() { countdown.Deny() }},
 				},
 			},
 		},
@@ -429,6 +459,7 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, countdown *Co
 	if err != nil {
 		return nil, nil, err
 	}
+	noFocusOnShow(mw, allow, deny)
 	return mw, func(text string) { _ = label.SetText(text) }, nil
 }
 
@@ -535,11 +566,7 @@ func (l *consentLook) sizeTo(width int) int {
 
 // wrap writes text i into its label, broken to the window's width.
 func (l *consentLook) wrap(i int) {
-	width := l.mw.ClientBoundsPixels().Width
-	if limit := l.mw.IntFrom96DPI(l.width - frameWidth); width <= 0 || width > limit {
-		width = limit
-	}
-	width -= l.mw.IntFrom96DPI(2*consentMargin + wrapSlack)
+	width := consentTextWidth(l.mw.ClientBoundsPixels().Width, l.width, l.mw.IntFrom96DPI)
 	measure, done := labelMeasurer(l.labels[i])
 	_ = l.labels[i].SetText(strings.Join(wrapText(l.texts[i], width, measure), "\n"))
 	done()
@@ -554,10 +581,11 @@ func (cd *consentDialog) close(u *uiThread) {
 	cd.mu.Lock()
 	mw, stop := cd.mw, cd.stop
 	cd.mw, cd.stop = nil, nil
-	cd.mu.Unlock()
+	// Closed under the lock: show()'s closure either has published mw, which was read above, or sees stop closed.
 	if stop != nil {
 		close(stop)
 	}
+	cd.mu.Unlock()
 	if mw == nil {
 		return
 	}
@@ -566,7 +594,7 @@ func (cd *consentDialog) close(u *uiThread) {
 		if compact {
 			helperWins.consent = nil
 		}
-		mw.Dispose()
+		retire(u, mw)
 		if compact {
 			helperWins.layout()
 		}

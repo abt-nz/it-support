@@ -17,7 +17,7 @@ import pytest
 
 from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
 from fake_daemon import FakeDaemon, new_key, pub_b64
-from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv  # noqa: F401  (qenv is a fixture)
+from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv, until  # noqa: F401  (qenv is a fixture)
 from test_quick import ticket_of as quick_ticket_of
 from test_target_user_spec import refused
 
@@ -495,27 +495,40 @@ def test_session_end_is_journaled_before_the_slow_steps(env, monkeypatch):
 
 
 def test_cancelled_end_still_leaves_the_journal_line_and_releases_the_pc(env, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_stop(self, timeout=10.0):
+        entered.set()
+        release.wait(30)
+        self.stopped = True
+
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
         sid = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "cancel me"}))["data"]["session_id"]
-        import time as _t
-        monkeypatch.setattr(FakeRecorder, "stop", lambda self, timeout=10.0: _t.sleep(1.0))
+        monkeypatch.setattr(FakeRecorder, "stop", slow_stop)
         s = env.relay.sessions.get(sid)
+        rec = next(x for x in FakeRecorder.instances if x.path.stem == sid)
 
         async def end_then_cancel():
             task = asyncio.get_running_loop().create_task(env.relay.sessions.end(s, "relay", "relay_restart"))
-            await asyncio.sleep(0.2)
-            task.cancel()  # SessionManager.stop() cancels its spawned tasks
+            await until(entered.is_set, 10)
+            task.cancel()  # the caller is cancelled while the recorder finalises
             try:
                 await task
             except asyncio.CancelledError:
                 return "cancelled"
             return "finished"
-        assert await env.on_relay_loop(end_then_cancel) == "cancelled"
-        assert "reason=relay_restart" in env.journal()
-        assert env.relay.store.open_sessions() == []
-        assert env.relay.sessions.for_pc(pc_id) is None and s.ended.is_set()
+        try:
+            assert await env.on_relay_loop(end_then_cancel) == "cancelled"
+            assert "reason=relay_restart" in env.journal()
+            assert env.relay.store.open_sessions() == []
+            assert env.relay.sessions.for_pc(pc_id) is None
+            assert not s.ended.is_set() and not rec.stopped  # not before the recording is closed
+        finally:
+            release.set()
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 20)
+        assert rec.stopped
         await d.close()
     run(go())
 

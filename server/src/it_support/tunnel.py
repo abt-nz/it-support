@@ -328,7 +328,9 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             relay.log.info("tunnel reject unknown_pc %s ip=%s", pc_id, ip)
             await _reject(ws, "unknown_pc", CLOSE_UNKNOWN_PC)
             return
-        if current["state"] != "active":
+        from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)
+
+        if current["state"] != "active" or quick.run_over(relay, pc_id):  # a quick run that is over counts before it is stored
             await _reject(ws, "revoked", CLOSE_REVOKED)
             return
         if current["pubkey"] != row["pubkey"]:  # the proof was checked against a key that is not the PC's any more
@@ -346,8 +348,6 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         if full and out is None:
             relay.capacity.on_full(pc_id, "refused")
             if is_quick(row):
-                from . import quick  # lazy, as below
-
                 quick.refused(relay, row, "capacity")
             await _reject(ws, "capacity", 1013)
             return
@@ -395,8 +395,6 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
     try:
         tunnel.hb_task = asyncio.create_task(_heartbeat(relay, tunnel))
         if is_quick(row):
-            from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)
-
             # spawned, not awaited: the open waits for a `res` that only _recv_loop below resolves
             relay.sessions.spawn(quick.quick_start(relay, tunnel, row))
         relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], tunnel.version_received[:64])
@@ -434,9 +432,17 @@ async def _kick(t: Tunnel) -> None:
 
 
 def drop_revoked(relay: Any) -> int:
-    """Kick, in the background, every connected PC that is revoked (the watchdog's sweep; it never waits for a PC). Returns how many."""
+    """Kick, in the background, every connected PC that is revoked, or is a quick one whose run is over (the watchdog's sweep; it
+    never waits for a PC). Returns how many."""
+    from . import quick  # lazy, as above
+
     live = {t.pc_id: t for t in relay.registry.all() if not t.closed and not t.dropping}
-    revoked = relay.store.revoked_among(live)
+    try:
+        revoked = set(relay.store.revoked_among(live))
+    except Exception as exc:  # noqa: BLE001 — the remembered runs are kicked all the same
+        relay.log.warning("revoked PC sweep error: %r", exc)
+        revoked = set()
+    revoked.update(pc_id for pc_id in live if quick.run_over(relay, pc_id))
     for pc_id in revoked:
         live[pc_id].dropping = True
         relay.sessions.spawn(_kick(live[pc_id]))

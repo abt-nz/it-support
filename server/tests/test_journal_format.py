@@ -579,16 +579,17 @@ def test_sas_failed_detail(env):
     run(go())
 
 
-@pytest.mark.parametrize("by, shown", [("closed code=0", '"closed code=0"'), ("it's", '"it\'s"'), ("client_abort", "client_abort")],
-                         ids=["space", "apostrophe", "bare"])
-def test_session_end_and_job_end_reason(env, by, shown):
+@pytest.mark.parametrize("by, reason, said", [
+    ("closed code=0", "pc_other", ' pc_reason="closed code=0"'), ("it's", "pc_other", ' pc_reason="it\'s"'), ("client_abort", "client_abort", "")],
+    ids=["space", "apostrophe", "bare"])
+def test_session_end_and_job_end_reason(env, by, reason, said):
     async def go():
         d, _, sid = await ai_session(env)
         d.job_script = {"hold": True}
         jid = (await start(env, sid))["job_id"]
         await d.end_session(by)
-        assert await written(env, "SESSION_END") == [f"by=daemon reason={shown}"]
-        assert await written(env, "JOB_END") == [f"job_id={jid} reason=session_ended session_end={shown} state=killed"]
+        assert await written(env, "SESSION_END") == [f"by=daemon reason={reason}{said}"]
+        assert await written(env, "JOB_END") == [f"job_id={jid} reason=session_ended session_end={reason} state=killed"]
         await d.close()
     run(go())
 
@@ -624,7 +625,8 @@ def test_quick_launch_user_and_host_and_quick_end_reason(qenv):
         assert details(qenv, "QUICK_LAUNCH") == ['elevated=False user="Alice Smith" host="WIN CLIENT"']
         await d.end_session("closed by=relay")
         await journal_has(qenv, pc_id, "QUICK_END")
-        assert details(qenv, "QUICK_END") == ['reason="closed by=relay"']
+        assert details(qenv, "QUICK_END") == ["reason=pc_other"]  # the PC's own words stay in pc_reason
+        assert await written(qenv, "SESSION_END") == ['by=daemon reason=pc_other pc_reason="closed by=relay"']
         await d.close()
     run(go())
 

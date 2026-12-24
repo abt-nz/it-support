@@ -2208,7 +2208,9 @@ def test_only_one_request_is_queued():
         await settle()
         assert conn.calls == ["/gate"]
         conn.go["/gate"].set()
-        await conn.answered(1001)
+        await conn.has_written(b"HTTP/1.1 ", 1001)
+        written = conn.wire.written  # one of the small requests is `GET /204`: answered with 204, all others with 200
+        assert written.count(b"HTTP/1.1 ") == 1001 and written.count(b"HTTP/1.1 200") == 1000
         assert conn.calls == ["/gate", *(f"/{n}" for n in range(1000))]
         assert max(conn.queued) <= 1 and conn.open and not conn.wire.paused and not conn.protocol._held
 
@@ -2221,7 +2223,9 @@ def test_requests_behind_a_chunked_body_queue_at_most_one_slice():
         await settle()
         conn.feed(LAST_CHUNK + b"".join(map(small, range(1000))))
         assert 1 <= len(conn.protocol.pipeline) <= SLICE // 18 and conn.wire.paused and conn.protocol._held
-        await conn.answered(1001)
+        await conn.has_written(b"HTTP/1.1 ", 1001)
+        written = conn.wire.written  # one of the small requests is `GET /204`: answered with 204, all others with 200
+        assert written.count(b"HTTP/1.1 ") == 1001 and written.count(b"HTTP/1.1 200") == 1000
         assert conn.calls == ["/read", *(f"/{n}" for n in range(1000))]
         assert max(conn.queued) <= SLICE // 18 and conn.open and not conn.wire.paused
 

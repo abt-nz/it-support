@@ -11,7 +11,7 @@ import time
 
 import httpx
 
-from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, new_daemon, run
 from test_mcp_push_spec import Stream, init, post, rpc, subscribe  # noqa: F401
 from test_multi_operator import more_members, open_as, sess, until  # noqa: F401  (more_members: autouse fixture)
 
@@ -496,17 +496,25 @@ def test_owner_ai_place_leaving_kills_only_its_jobs(env):
 
 
 def test_running_job_keeps_idle_owner_in_the_session(env_factory):
-    env = env_factory(settings={"idle_s": 1.0})
+    env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
         d, pc, sid = await setup(env)
         d.job_script = {"hold": True}
         jid = (await start(env, sid))["job_id"]
-        await asyncio.sleep(3.0)  # three times idle_s with no tool call at all
-        assert sess(env, sid).state == "active" and len(sess(env, sid).live_participants()) == 1
+        s = sess(env, sid)
+        await env.rewind_activity(700, s.opener)  # well past idle_s with no tool call at all
+        await asyncio.sleep(0.4)  # a few watchdog ticks
+        assert s.state == "active" and len(s.live_participants()) == 1
         # after the job ends the normal idle clock applies again
         await tool(env, "support_job_kill", {"job_id": jid})
-        await until(lambda: env.relay.sessions.get(sid) is None or sess(env, sid).state != "active", 8)
+        await until(lambda: env.relay.jobs.get(jid).done.is_set(), 30)  # set after the owner was touched
+        await env.rewind_activity(400, s.opener)
+        await asyncio.sleep(0.4)
+        assert s.state == "active"
+        await env.rewind_activity(400, s.opener)
+        await until(lambda: s.ended.is_set(), 30)
+        assert s.end_reason == "idle"
         await d.close()
     run(go())
 

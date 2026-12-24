@@ -33,6 +33,8 @@ OP_ALICE = "11111111-1111-4111-8111-111111111111"
 OP_BOB = "22222222-2222-4222-8222-222222222222"
 OP_EVE = "33333333-3333-4333-8333-333333333333"  # not an operator: no token
 MEMBERS = {OP_ALICE: "Алиса Админова", OP_BOB: "Bob"}  # operator id -> name; Env creates each on first use
+# Settings of a test that ages the idle clock by hand (Env.rewind_activity); a stalled runner must not end anything by another limit.
+IDLE_CLOCK = {"idle_s": 600.0, "dead_after_s": 600.0, "stream_start_s": 600.0}
 
 
 def run(coro):
@@ -209,6 +211,13 @@ class Env:
     async def stop_bot_worker(self) -> None:
         """Stop the relay's background bot worker: it must not handle the delivery rows a test is about to edit by hand."""
         await self.on_relay_loop(self.relay.requests.bot.stop)
+
+    async def rewind_activity(self, seconds: float, *participants) -> None:
+        """Move these participants' idle clocks ``seconds`` into the past, relative to their value: a missing touch() still shows."""
+        async def go() -> None:
+            for p in participants:
+                p.last_activity -= seconds
+        await self.on_relay_loop(go)
 
     def journal(self) -> str:
         parts = list((self.root / "storage" / "support" / "journal").glob("*.log"))

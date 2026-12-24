@@ -207,8 +207,8 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         tun.transfers.pop(tid, None)
 
 
-async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool) -> str:
-    """file_put: send the request, stream CHUNKs (R->D), wait for the res."""
+async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool) -> str | None:
+    """file_put: send the request, stream CHUNKs (R->D), wait for the res. Returns the path the PC answered, None when it named none."""
     tun = s.require_active()
     tid = str(uuid.uuid4())
     try:
@@ -237,7 +237,8 @@ async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Itera
         tun.drop_request(rid)
     if not res.get("ok"):
         raise _fail(res, "file_put failed")
-    return str(res.get("path") or dest_path)
+    path = res.get("path")
+    return path if isinstance(path, str) and path else None
 
 
 class Upload:

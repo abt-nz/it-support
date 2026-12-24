@@ -31,7 +31,7 @@ it-support = "it_support.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-it_support = ["viewer/*", "uia/*.ps1"]
+it_support = ["viewer/*", "uia/*.ps1", "protected_folder/*.ps1"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A protected folder for uploaded programs.** `dest_path` of `support_file_push` is optional. Without it the relay prepares a
+  folder for the session under `Program Files\<product name> Uploads`, which only SYSTEM and Administrators can open, checks its
+  owner and rights and puts the file there. If the folder is not as expected, the file is not uploaded. The answer has two new
+  fields, `folder` (`protected` or `not_checked`) and `note`; a script that compares the whole answer must allow for them. The
+  journal gets `FOLDER_PREPARE` lines. Folders of ended sessions are removed after 7 days, at a later upload of this kind. It works
+  with the agents already installed, but not on a quick-support PC. See
+  https://abt.nz/it-support/en/docs/uploading-programs/.
 - **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
   change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
   Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs

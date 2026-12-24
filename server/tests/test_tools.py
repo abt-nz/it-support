@@ -307,7 +307,9 @@ def test_file_push_and_pull_round_trip(env):
         src.write_bytes(payload)
         r = await env.tool("support_file_push", {"session_id": sid, "file_path": f"storage/tmp/{OP_ALICE}/in.bin", "dest_path": "C:\\drop\\in.bin"})
         assert not r["isError"], r["text"]
-        assert r["data"] == {"path": "C:\\drop\\in.bin", "size": 700_000, "sha256": hashlib.sha256(payload).hexdigest()}
+        assert r["data"] == {"path": "C:\\drop\\in.bin", "size": 700_000, "sha256": hashlib.sha256(payload).hexdigest(), "folder": "not_checked",
+                             "note": "The relay did not check this folder and cannot tell whether the PC user can write to it. If so, do not start this file as SYSTEM: "
+                                     "upload it again without dest_path."}
         assert d.files["C:\\drop\\in.bin"] == payload
         # existing file and overwrite=false: the PC refuses
         r = await env.tool("support_file_push", {"session_id": sid, "file_path": f"storage/tmp/{OP_ALICE}/in.bin", "dest_path": "C:\\drop\\in.bin"})

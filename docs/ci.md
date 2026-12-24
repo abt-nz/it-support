@@ -1,6 +1,6 @@
 # Continuous integration
 
-Three workflows, on GitHub-hosted `ubuntu-24.04` runners only: `.github/workflows/pr.yml` (named `CI`), described
+Three workflows, on GitHub-hosted runners (`ubuntu-24.04`, and `windows-latest` for the job `windows` of `CI`): `.github/workflows/pr.yml` (named `CI`), described
 here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
 `.github/workflows/dependency-scan.yml` (named `Dependency scan`, [below](#dependency-scan)). `CI` runs on pull
 requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
@@ -16,6 +16,7 @@ apt in the job that needs them.
 |---|---|
 | `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one |
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
+| `windows` | On `windows-latest`: `go test ./core/ops -run '^TestProtectedFolder'` runs the relay's script for the protected upload folder through the agent's own `Exec` in Windows PowerShell 5.1: in full mode, in Constrained Language Mode (machine variable `__PSLockdownPolicy=4`; the test checks the mode) and as SYSTEM through the task scheduler. It checks the folder and its rights, a second run, two runs at once, each refusal, the cleaning, a file uploaded with the agent's upload code, and that an ordinary local user can neither read nor write there. The command and the judgement come from the relay's module (`server/tests/protected_folder_cli.py`). The tests change the machine, so they run only with `IT_SUPPORT_TEST_WINDOWS_FOLDER=1`; a skipped test fails the job |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
 | `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
 | `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
@@ -132,8 +133,7 @@ Require these status checks on `main` (the job ids of the workflow):
 - `spdx`
 - `license/cla` (CLA Assistant, below)
 
-`image` is not in the list; add it if you want the image
-build to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
+`image` and `windows` are not in the list; add them if you want them to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
 an unrelated change. Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
@@ -146,7 +146,7 @@ On a new pull request the CLA Assistant bot asks the author to sign once; the ch
 
 ## What CI cannot test: Windows stall detection
 
-CI runs on Linux only. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its
+Apart from the job `windows`, which runs only the tests of the protected upload folder, CI runs on Linux. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its
 `//go:build windows` tests (`daemon/core/winprobe/probe_windows_test.go`, `daemon/core/ops/stats_windows_test.go`) but run
 none of it. So these are NOT executed anywhere in CI: the job-object accounting (`QueryInformationJobObject`), `EnumWindows` /
 `EnumDesktops` in session 0, `WM_GETTEXT`, `PrintWindow`, and the helper-side capture of a real dialog. What is tested on Linux:
@@ -176,8 +176,7 @@ dialog appears:
 
 ## What CI cannot test: Windows PowerShell 5.1 and Constrained Language Mode
 
-The wrapper around a PowerShell command (`daemon/core/ops/pswrap.go`) is run in CI only by PowerShell 7 on Linux, with
-Constrained Language Mode switched on from inside the script. NOT covered: anything on Windows PowerShell 5.1, the CLIXML
+The wrapper around a PowerShell command (`daemon/core/ops/pswrap.go`) is run in CI by PowerShell 7 on Linux, with Constrained Language Mode switched on from inside the script, and on Windows PowerShell 5.1 only with the one script of the protected upload folder (job `windows`). NOT covered: anything else on Windows PowerShell 5.1, the CLIXML
 it writes on `stderr`, the console code page, the decoding in `daemon/core/ops/oem_windows.go` at run time, AppLocker and
 App Control. The Constrained Language Mode path on Windows PowerShell 5.1 is not verified until a live check.
 

@@ -19,6 +19,10 @@ makes the running job stall: it stores a report and PNG pictures under the next 
 until it is set (``job_shot_gate_index``: only for that picture); ``stall_job(..., seq=N)`` picks the stall number; ``png_head`` builds a picture that
 is a PNG header only.
 
+Protected upload folder: an ``exec`` as system whose command prints ``@@PF1@@`` is the preparation. It is recorded in ``folder_execs``; ``folder_gate`` (an
+asyncio.Event) holds its answer back; ``folder_result`` (res fields, or a callable taking the message) replaces the answer, which by default is the two
+result lines of a good folder built from ``folder_programs``, ``folder_attrs`` and ``folder_sddl`` (Program Files, root, session folder).
+
 Output: ``stdout`` / ``stderr`` of the script are str or bytes. ``job_output`` pages them like the real agent: the first and the last ``HEAD_TAIL``
 bytes, pages cut at rune boundaries, one U+FFFD per byte that is not UTF-8 (``to_text``). ``job_output_hook(request, fields)`` returns the answer
 fields to send instead (None: no answer; may be async). ``mute_kill``: ``job_kill`` is only recorded.
@@ -52,6 +56,7 @@ import hashlib
 import inspect
 import io
 import json
+import re
 import struct
 import uuid
 from typing import Any
@@ -151,6 +156,21 @@ class FakeSess:
         self.task: asyncio.Task | None = None
 
 
+STOCK_PROGRAMS_SDDL = ("O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+                       "D:PAI(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;CIIO;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"
+                       "(A;;0x1301bf;;;SY)(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;BA)(A;OICIIO;GA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GXGR;;;BU)(A;OICIIO;GA;;;CO)"
+                       "(A;;0x1200a9;;;AC)(A;OICIIO;GXGR;;;AC)(A;;0x1200a9;;;S-1-15-2-2)(A;OICIIO;GXGR;;;S-1-15-2-2)")
+CLOSED_FOLDER_SDDL = "O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+
+def folder_names(m: dict) -> dict:
+    """The relay's names in the first line of the preparation command: {rn, tn, sn, live}."""
+    first = m["command"].split("\n", 1)[0]
+    out: dict = dict(re.findall(r"\$(rn|tn|sn)='([^']*)'", first))
+    out["live"] = re.findall(r"'([^']*)'", re.search(r"\$live=@\(([^)]*)\)", first).group(1))
+    return out
+
+
 DEFAULT_FEATURES = ["exec", "screen", "input", "files", "clipboard", "multi_operator", "jobs"]
 
 
@@ -198,6 +218,12 @@ class FakeDaemon:
         self.mute_kill = False
         self._later_tasks: set[asyncio.Task] = set()
         self.exec_result: dict = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
+        self.folder_execs: list[dict] = []  # the preparations of a protected upload folder
+        self.folder_gate: asyncio.Event | None = None
+        self.folder_result: Any = None
+        self.folder_programs = "C:\\Program Files"
+        self.folder_attrs = [16, 16, 16]
+        self.folder_sddl = [STOCK_PROGRAMS_SDDL, CLOSED_FOLDER_SDDL, CLOSED_FOLDER_SDDL]
         self.desktop = "C:\\Users\\alice\\Desktop"
         self.desktop_result: dict | None = None
         self.frames_sent = 0
@@ -401,7 +427,9 @@ class FakeDaemon:
             self.inputs.extend(m["ev"])
         elif t == "exec":
             self.last_exec = m
-            if not (m["run_as"] == "user" and "Desktop" in m["command"]):
+            if m["run_as"] == "system" and "@@PF1@@" in m["command"]:
+                await self._prepare_folder(m)
+            elif not (m["run_as"] == "user" and "Desktop" in m["command"]):
                 await self._res(m, **self.exec_result)
             elif self.desktop_result is not None:  # a test's own answer to the Desktop lookup
                 await self._res(m, **self.desktop_result)
@@ -443,6 +471,23 @@ class FakeDaemon:
         elif t == "clip_set":
             self.clipboard = m["text"]
             await self._res(m)
+
+    # -- the protected upload folder
+    def folder_answer(self, removed: str = "") -> dict:
+        """The res fields of a preparation that went well."""
+        parts = "|".join(f"{a}|{s}" for a, s in zip(self.folder_attrs, self.folder_sddl))
+        return {"exit_code": 0, "stdout": f"@@PF1@@ok|FullLanguage|{self.folder_programs}|{parts}@@\r\n@@PF2@@{removed}@@\r\n", "stderr": "",
+                "truncated": False, "duration_ms": 900}
+
+    async def _prepare_folder(self, m: dict) -> None:
+        self.folder_execs.append(m)
+
+        async def answer() -> None:
+            result = self.folder_result
+            if callable(result):
+                result = result(m)
+            await self._res(m, **(self.folder_answer() if result is None else result))
+        await self._gated(self.folder_gate, answer)
 
     # -- support requests (the service side of the tray chat)
     async def request_msg(self, sid: str, text: str, *, login: str = "WIN-TEST\\alice", full_name: str | None = "Alice A.", cmid: str | None = None,

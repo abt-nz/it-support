@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A support conversation belongs to one Windows account of one PC.** `conversation_id` now also covers the PC and the
+  Windows user, so a reply through `POST /bot/reply` goes to the user who wrote in that conversation. A bot opens new
+  topics after the upgrade, and a person who writes from two PCs has two. The first start records whose the earlier ids
+  were: a reply to one goes to that user, or gets the new `409 conversation_ambiguous` when several users had it.
+- **Text of support notices.** `text` of `support_message` names the Windows account and is now
+  `PC <pc>, Windows account <login>: message from <name> (<company>)`. Markup characters of names,
+  accounts and quoted messages are shown as `·` in `text`; the fields are unchanged.
 - **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
   change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
   Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs

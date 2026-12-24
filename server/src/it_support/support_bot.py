@@ -33,9 +33,9 @@ from .auth.bearer import AuthError, bearer_token, challenge, log_text
 from .auth.gateway_identity import USE_REPLY, USER_ID_RE, header_values, SIGNATURE_HEADER, DELEGATED_TOKEN_HEADER
 from .bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, json_object, read_limited
 from .clientip import rate_key
-from .conversation import CONVERSATION_RE, conversation_id
+from .conversation import CONVERSATION_RE
 from .notify import EVENT_SUPPORT_MESSAGE, EVENT_SUPPORT_REPLY, Event
-from .requests import BOT_PENDING, RequestError, check_text, normalize_user_id
+from .requests import BOT_PENDING, RequestError, check_text, display_text, normalize_user_id
 from .surrogates import has_surrogate
 
 MAX_RESPONSIBLES = 50
@@ -349,9 +349,11 @@ class BotLink:
         company = row.get("company") or ""
         full_name = row.get("full_name") or req["full_name"]
         pc, login = req["pc_name"], _plain(req["windows_login"], 80)
-        who = _plain(full_name, 100) + (f" ({_plain(company, 100)})" if company else "")
-        return Event(EVENT_SUPPORT_MESSAGE, "-", "-", f"Message from {who} on PC {pc}"[:2000], {
-            "conversation_id": conversation_id(company, full_name), "full_name": full_name, "company": company,
+        who = display_text(full_name, 100) + (f" ({display_text(company, 100)})" if company else "")
+        account = f", Windows account {display_text(login, 80)}" if login else ""
+        text = f"PC {display_text(pc, 100)}{account}: message from {who}"  # typed words last: they cannot pass for the PC or the account
+        return Event(EVENT_SUPPORT_MESSAGE, "-", "-", text[:2000], {
+            "conversation_id": row["conversation_id"], "full_name": full_name, "company": company,  # the id stored with the message, never recomputed
             "pc": pc, "pc_id": req["pc_id"], "login": login, "request_id": request_id, "request_opened": msg_id == 1,
             "msg_id": msg_id, "message_id": f"{request_id}/{msg_id}", "message_text": row["text"], "message_at": _iso(row["at"]),
             "backlog": bool(row.get("bot_backlog")), "responsible_user_ids": ids})
@@ -361,7 +363,7 @@ class BotLink:
         meta = json.loads(row.get("bot_meta") or "{}")
         author = {"kind": row["kind"], "user_id": row["author_id"], "name": row["operator"]}
         company = req.get("company") or ""
-        who = _plain(req["full_name"], 100) + (f" ({_plain(company, 100)})" if company else "")
+        who = display_text(req["full_name"], 100) + (f" ({display_text(company, 100)})" if company else "")
         # `closed` is final once `complete_echo` stored it; before that (a stop between the reply row and `complete_echo`) it is the close intent
         # stored with the row, true when the request IS closed now
         closed = bool(meta["closed"]) if "closed" in meta else bool(meta.get("close")) and req.get("state") == "closed"
@@ -465,7 +467,7 @@ def _gate(request: Request) -> JSONResponse | None:
 
 
 _STATUS = {"text_invalid": 400, "text_too_long": 400, "not_responsible": 403, "unknown_conversation": 404, "reply_id_conflict": 409,
-           "conversation_closed": 409, "rate_limited": 429, "journal_failed": 503, "store_failed": 503}
+           "conversation_ambiguous": 409, "conversation_closed": 409, "rate_limited": 429, "journal_failed": 503, "store_failed": 503}
 
 
 @router.post("/bot/reply")

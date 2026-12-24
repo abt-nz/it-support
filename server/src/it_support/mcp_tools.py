@@ -101,7 +101,7 @@ TOOLS: list[dict[str, Any]] = [
            "win_session": _s("integer", "Windows session id from support_list_pcs users: only to break target_ambiguous", minimum=1)},
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
-          {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
+          {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
     _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",

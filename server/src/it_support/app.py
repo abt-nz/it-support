@@ -94,8 +94,10 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 
 _ANN_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-_ANN_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
-_DESTRUCTIVE = {"support_exec", "support_pc_remove", "support_pc_remove_bulk", "support_file_push", "support_job_kill"}
+_ANN_WRITE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+# The write tools that are NOT destructive. Every other write tool is announced destructive, a new one too until it is listed here.
+_NOT_DESTRUCTIVE = {"support_session_link", "support_scroll", "support_request_read", "support_request_reply", "support_request_close",
+                    "support_responsible_add", "support_delivery_resend", "support_quick_link"}
 
 _AUDIT = logging.getLogger("support.audit")
 
@@ -307,6 +309,8 @@ class Relay:
                              st.hello_timeout_s + st.proof_timeout_s, wsguard.PRELOGIN_DEADLINE_S)
         if st.require_consent:
             self.log.info("require_consent is on: a session on an installed PC needs the PC user's Allow")
+        else:
+            self.log.info("require_consent is off: sessions without the PC user's Allow are possible (mode=no_prompt)")
         if "gateway" in st.auth_mode_set:
             if self.identity.kids:
                 self.log.info("gateway identity on (auth_modes=%s), key ids %s", st.auth_modes, ",".join(self.identity.kids))
@@ -392,8 +396,8 @@ def _tools_list(require_consent: bool = False) -> dict[str, Any]:
     tools = []
     for t in mcp_tools.TOOLS_CONSENT if require_consent else mcp_tools.TOOLS:
         ann = dict(_ANN_READ if t["rw"] == "read" else _ANN_WRITE)
-        if t["name"] in _DESTRUCTIVE:
-            ann["destructiveHint"] = True
+        if t["name"] in _NOT_DESTRUCTIVE:
+            ann["destructiveHint"] = False
         tools.append({k: v for k, v in t.items() if k != "rw"} | {"annotations": ann})
     return {"tools": tools}
 

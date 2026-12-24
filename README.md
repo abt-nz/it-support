@@ -139,6 +139,10 @@ These are rules of the product, enforced by the relay and the daemon, not option
 consent prompt: an operator may ask for the `no_prompt` mode, unless the relay (`require_consent`, off by default) or the PC
 (`RequireConsent`) forbids it. The agent is instructed to ask for it only when the operator says so; the relay does not check that.
 
+[`deploy/.env.example`](deploy/.env.example) switches `require_consent` on, so a relay whose `.env` is copied from it refuses
+`no_prompt`: no session at the Windows logon or lock screen, and the viewer link of an AI session gives no own place without a
+prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_CONSENT=false` in `.env`.
+
 - **Consent.** In the default `ask` mode the PC user sees a dialog and only an explicit "Allow" starts the session. No answer,
   "Deny", a crashed dialog or any unexpected answer refuses it (the relay also treats anything but an explicit grant as a denial).
   In `ask` mode a second or third operator joining a running session is asked again. A PC can also require consent for

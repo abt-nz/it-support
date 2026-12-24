@@ -4,6 +4,17 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
+  change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
+  Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs
+  are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_CONSENT=false` in `.env`.
+- **Tool hints.** `destructiveHint` is now true also for `support_keys`, `support_type`, `support_click`, `support_ui_act`,
+  `support_session_open`, `support_session_close`, `support_clipboard_set`, `support_installer_link` and
+  `support_responsible_remove`. A client may ask for confirmation before these.
+- **`support_session_link` is a write tool.** `readOnlyHint` is false and its `_meta` tag changes from `read` to `write`: a
+  gateway that reads the tag changes its behaviour.
+- **A log line when consent is optional.** At start a relay with `require_consent` off logs that sessions without the PC
+  user's Allow are possible.
 - **Names a PC reports, as agents see them.** A host name, user name or login stays plain only when it has the shape of a
   name (up to 64 of `A-Z a-z 0-9 . _ $ @ -` and the backslash); any other value is wrapped as untrusted data, also in
   `windows_login` and in refusal texts. A wrapped login may be passed back as `user` of `support_session_open`. `os` holds

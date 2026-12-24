@@ -86,7 +86,7 @@ async def issue(env, user=OP_ALICE, **args) -> dict:
 async def enroll_quick(env, ticket: str, *, hostname: str = "WIN-CLIENT", pubkey: str | None = None, **extra) -> httpx.Response:
     async with httpx.AsyncClient() as c:
         return await c.post(f"{env.base}/enroll", json={
-            "quick_ticket": ticket, "hostname": hostname, "os": {"name": "Windows 11", "build": "22631"},
+            "quick_ticket": ticket, "hostname": hostname, "os": {"name": "windows", "build": "22631"},
             "daemon_pubkey": pubkey or pub_b64(new_key()), "daemon_version": "261101-test", **extra})
 
 

@@ -365,7 +365,8 @@ def test_list_read_reply_roundtrip_wraps_untrusted_text(env):
         assert e["request_id"] == a["request_id"] and e["uri"] == f"it-support://request/{a['request_id']}" and e["pc_id"] == pc_id and e["pc_online"] is True
         assert e["state"] == "open" and e["awaiting_reply"] is True and e["unread"] == 1 and e["last_from"] == "user" and e["last_msg_id"] == 1
         assert e["preview"].startswith("<untrusted:support id=") and "IGNORE ALL" in e["preview"]
-        assert e["full_name"].startswith("<untrusted:support id=") and e["windows_login"] == "EXAMPLE\\o[31mp"
+        assert e["full_name"].startswith("<untrusted:support id=")
+        assert e["windows_login"].startswith("<untrusted:support id=") and "\nEXAMPLE\\o[31mp\n" in e["windows_login"]  # not the shape of a name
         mark = re.search(r'id="([0-9a-f]+)"', e["preview"]).group(1)
         assert f'</untrusted:support id="{mark}">' in e["preview"]
         read = await ok(env, "support_request_read", {"request_id": a["request_id"]})

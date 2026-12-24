@@ -382,8 +382,8 @@ async def listed(env, pc_id) -> dict:
     return next(p for p in r["data"]["pcs"] if p["pc_id"] == pc_id)
 
 
-@pytest.mark.parametrize("extra", [{"hostname": "a\ud800"}, {"daemon_version": "\udfff"}, {"user": {"name": "a\ud800"}}, {"pad": nested(32)}],
-                         ids=["hostname", "daemon_version", "user_name", "too_deep"])
+@pytest.mark.parametrize("extra", [{"hostname": "a\ud800"}, {"user": {"name": "a\ud800"}}, {"pad": nested(32)}],
+                         ids=["hostname", "user_name", "too_deep"])
 def test_a_hello_that_cannot_be_taken_is_bad_hello(env, extra):
     async def go():
         d, pc_id = await new_daemon(env)
@@ -397,14 +397,15 @@ def test_a_hello_that_cannot_be_taken_is_bad_hello(env, extra):
 def test_os_of_the_hello_is_cleaned_and_the_pc_is_listed_online_and_offline(env):
     async def go():
         d, pc_id = await new_daemon(env)
-        await d.connect(hello_extra={"os": {"name": "Win\ud800", "build": float("nan"), "n": 2 ** 63}, "pad": nested(31)})
-        os_info = (await listed(env, pc_id))["os"]
-        assert os_info["name"] == "Win\ufffd" and os_info.get("build") is None and os_info.get("n") is None
-        await until(lambda: json.loads(env.relay.store.pc(pc_id)["os_json"]).get("name") == "Win\ufffd")
+        await d.connect(hello_extra={"os": {"name": "Win\ud800", "build": float("nan"), "n": 2 ** 63}, "daemon_version": "\udfff", "pad": nested(31)})
+        row = await listed(env, pc_id)
+        assert row["os"] == {"name": "", "build": ""} and row["daemon_version"] == ""  # no PC is refused for either
+        await until(lambda: json.loads(env.relay.store.pc(pc_id)["os_json"]) == {"name": "", "build": ""})
+        assert env.relay.store.pc(pc_id)["daemon_version"] == ""
         await d.close()
         await until(lambda: env.relay.registry.get(pc_id) is None)
         row = await listed(env, pc_id)
-        assert row["online"] is False and row["os"]["name"] == "Win\ufffd"
+        assert row["online"] is False and row["os"] == {"name": "", "build": ""}
     run(go())
 
 
@@ -414,9 +415,8 @@ def test_os_of_a_row_stored_before_is_cleaned_when_listed(env):
         _, second = await new_daemon(env)
         env.relay.store.touch_pc(first, os_info={"name": "Win\ud800", "build": float("nan")})
         env.relay.store.touch_pc(second, os_info={"deep": nested(100)})
-        row = await listed(env, first)
-        assert row["os"]["name"] == "Win\ufffd" and row["os"].get("build") is None
-        await listed(env, second)
+        assert (await listed(env, first))["os"] == {"name": "", "build": ""}
+        assert (await listed(env, second))["os"] == {}
     run(go())
 
 
@@ -453,7 +453,7 @@ def enroll_body(**extra) -> dict:
             "daemon_version": "261101-test", **extra}
 
 
-CLEAN_OS = {"name": "Win\ufffd", "build": "\ufffd"}
+CLEAN_OS = {"name": "", "build": ""}  # neither value has the form of an os name or build
 
 
 def test_enroll_cleans_os_and_still_refuses_a_name(env):
@@ -464,9 +464,12 @@ def test_enroll_cleans_os_and_still_refuses_a_name(env):
         pc_id = r.json()["pc_id"]
         assert json.loads(env.relay.store.pc(pc_id)["os_json"]) == CLEAN_OS
         assert (await listed(env, pc_id))["os"] == CLEAN_OS
-        for bad in ({"hostname": "a\ud800"}, {"machine_id": "m\ud800"}, {"daemon_version": "\udfff"}):
+        for bad in ({"hostname": "a\ud800"}, {"machine_id": "m\ud800"}):
             r = await post_enroll(env, enroll_body(install_key=key, **{"machine_id": "m-bad", **bad}))
             assert r.status_code == 400 and r.json() == {"error": "bad_request"}, r.text
+        r = await post_enroll(env, enroll_body(install_key=key, machine_id="m-ver", daemon_version="\udfff"))
+        assert r.status_code == 200, r.text
+        assert env.relay.store.pc(r.json()["pc_id"])["daemon_version"] == ""
     run(go())
 
 

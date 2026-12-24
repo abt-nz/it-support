@@ -191,7 +191,7 @@ class Daemon:
 
     def enroll(self, key=None, expect=200):
         r = self.relay.http.post("/enroll", json={"install_key": key or self.relay.get_install_key(), "machine_id": self.machine,
-                                                  "hostname": self.name, "os": {"name": "Windows 11", "build": "22631"},
+                                                  "hostname": self.name, "os": {"name": "windows", "build": "22631"},
                                                   "daemon_pubkey": base64.b64encode(self.pub).decode(),
                                                   "daemon_version": self.version})
         assert r.status_code == expect, (r.status_code, r.text)
@@ -205,7 +205,7 @@ class Daemon:
 
     def hello(self, pc_id=None):
         return {"t": "hello", "proto": 1, "pc_id": pc_id or self.pc_id, "daemon_version": self.version, "hostname": self.name,
-                "os": {"name": "Windows 11", "build": "22631"}, "user": {"name": "alice"},
+                "os": {"name": "windows", "build": "22631"}, "user": {"name": "alice"},
                 "monitors": [{"i": 0, "x": 0, "y": 0, "w": 1920, "h": 1080, "primary": True}],
                 "features": ["exec", "screen", "input", "files", "clipboard"]}
 

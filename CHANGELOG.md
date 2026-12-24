@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Names a PC reports, as agents see them.** A host name, user name or login stays plain only when it has the shape of a
+  name (up to 64 of `A-Z a-z 0-9 . _ $ @ -` and the backslash); any other value is wrapped as untrusted data, also in
+  `windows_login` and in refusal texts. A wrapped login may be passed back as `user` of `support_session_open`. `os` holds
+  only `name` and `build`; a value of these or of `daemon_version` outside a short fixed character set is empty, so a
+  script that reads them must allow for that. `support_pc_remove_bulk` shows PC names by the same rule. The viewer, the
+  journal, the webhook and the tray are unchanged.
 - **Values in journal lines.** A free-text value (a purpose, a path, a name, an error) that holds a space, `=`, `"` or `'` is
   written in double quotes, with a `"` inside it doubled: `purpose="fix the printer"`. A value longer than 2048 characters is
   cut. A failed file transfer of the viewer reads `result=error error=...`, and `region=` holds four integers (`x,y,w,h`).

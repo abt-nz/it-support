@@ -246,7 +246,7 @@ class FakeDaemon:
     async def connect(self, *, bad_sig: bool = False, hello_extra: dict | None = None) -> dict:
         self.ws = await websockets.connect(self.ws_url, max_size=None)
         hello = {"t": "hello", "proto": 1, "pc_id": self.pc_id, "daemon_version": self.version, "hostname": self.hostname,
-                 "os": {"name": "Windows 11", "build": "22631"}, "user": {"name": self.user} if self.user else {"name": None},
+                 "os": {"name": "windows", "build": "22631"}, "user": {"name": self.user} if self.user else {"name": None},
                  "monitors": self.monitors, "features": self.features,
                  **({"win_users": self.win_users} if self.win_users is not None and "target_user" in self.features else {}), **(hello_extra or {})}
         await self.ws.send(json.dumps(hello))

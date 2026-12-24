@@ -32,12 +32,14 @@ from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
 from .journal import MAX_DETAIL, JournalError, quote_value
 from .auth import Operator
+from .pcnames import shown_name
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available, reserve_mb)
 from .state import is_quick, pcid8, safe_name
 from .surrogates import replace_surrogates
 from .targets import Target, TargetError
 from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed, drop_revoked
+from ._vendor.untrusted import new_marker_id
 
 ERROR_TEXTS = {"denied": "the user on the PC denied access", "timeout": "the user on the PC did not answer in time",
                "no_user": "nobody is logged on to the PC", "busy": "the PC reports a session already running",
@@ -66,25 +68,24 @@ def daemon_error_text(code: str, detail: str, brand: Brand) -> str:
     return error_text(code, brand)
 
 
-def sessions_info(sessions: "list[Session]") -> str:
+def sessions_info(sessions: "list[Session]", mark: Callable[[Any], Any] | None = None) -> str:
     """` sessions=[...]` for a refusal text: the PC's running sessions (id, state, user, Windows session, operators)."""
     return " sessions=" + targets.sessions_json([
-        {"session_id": s.id, "state": s.state, "login": (s.target or {}).get("login"), "sid": (s.target or {}).get("sid"),
-         "win_session": (s.target or {}).get("win_session"), "operators": [p.operator.name for p in s.live_participants()]}
-        for s in sessions])
+        {**(s.target or {}), "session_id": s.id, "state": s.state, "operators": [p.operator.name for p in s.live_participants()]}
+        for s in sessions], mark)
 
 
 def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users: list[dict[str, Any]] | None, *,
                  session: "Session | None" = None, version: str = "", sessions: "list[Session] | None" = None, same_win: bool = False,
-                 consent_only: bool = False, pc_consent: bool = False) -> str:
-    """The agent-facing message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
-    so the agent can pick (the agent renders `code: message`)."""
-    ul = " users=" + targets.users_json(users)
+                 consent_only: bool = False, pc_consent: bool = False, mark: Callable[[Any], Any] | None = None) -> str:
+    """The message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
+    so the agent can pick (the agent renders `code: message`). `mark` is for the agents' text: it marks the logins (the caller marks `label`)."""
+    ul = " users=" + targets.users_json(users, mark)
     if sessions and code == "target_required":
         return (f"PC {pc_name} has {len(sessions)} support sessions running; pass user (DOMAIN\\name or SID) or request_id to join that user's "
-                f"session or to open one for another user." + sessions_info(sessions) + ul)
+                f"session or to open one for another user." + sessions_info(sessions, mark) + ul)
     if sessions and code == "target_ambiguous":
-        return f"{label} matches several running sessions on PC {pc_name}; pass win_session." + sessions_info(sessions) + ul
+        return f"{label} matches several running sessions on PC {pc_name}; pass win_session." + sessions_info(sessions, mark) + ul
     if code == "target_required":
         return (f"PC {pc_name} has several users logged on; pass user (DOMAIN\\name or SID) or request_id "
                 f"(win_session only to break a tie)." + ul)
@@ -110,6 +111,8 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     if code == "busy_other_user":
         t = session.target if session is not None else None
         who = (t or {}).get("login") or "nobody"
+        if mark is not None and (t or {}).get("login"):
+            who = mark(t.get("raw_login", t["login"]))
         win = (t or {}).get("win_session")
         ops = ", ".join(f"{p.operator.name} ({p.kind})" for p in session.live_participants()) if session is not None else ""
         head = f"PC {pc_name}: a session for {who} (Windows session {win if win is not None else 'unknown'}) is running, operators: {ops or 'none'}; "
@@ -124,6 +127,21 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     return code
 
 
+def refusal(code: str, reason: str | None, who: str, pc_name: str, users: list[dict[str, Any]] | None, *, note: str = "",
+            **kw: Any) -> "SessionError":
+    """The SessionError of a target refusal, with both texts: for people and for agents. `who` is the login or SID the refusal names, as
+    received; `note` the relay's own words after it."""
+    mid = new_marker_id()
+
+    def mark(login: Any) -> Any:
+        return shown_name(login, mid, targets.MAX_LOGIN)
+
+    def text(head: str, **extra: Any) -> str:
+        return refusal_text(code, reason, (head + note) or "the user", pc_name, users, **kw, **extra)
+
+    return SessionError(code, text(targets.clean_login(who)), text(mark(who) or "", mark=mark))
+
+
 def consent_required_text(pc_name: str) -> str:
     """The refusal of a session or place that would not ask the user of an installed PC (setting require_consent)."""
     return (f"this relay opens a session on PC {pc_name} only with the consent of the user at the PC: mode=no_prompt is switched off by the relay's "
@@ -135,8 +153,13 @@ def _target_from_res(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not targets.valid_win_session(raw.get("win_session")):
         return None
     login = raw.get("login")
-    return {"win_session": raw["win_session"], "sid": targets.norm_sid(raw.get("sid")),
-            "login": targets.clean_login(login) if isinstance(login, str) and len(login) <= targets.MAX_LOGIN else None}
+    if not isinstance(login, str) or len(login) > targets.MAX_LOGIN:
+        login = None
+    out = {"win_session": raw["win_session"], "sid": targets.norm_sid(raw.get("sid")),
+           "login": None if login is None else targets.clean_login(login)}
+    if out["login"] != login:
+        out["raw_login"] = login  # for agents: a name is judged as received (pcnames)
+    return out
 
 
 DAEMON_ERRORS = {"denied", "timeout", "no_user", "busy", "helper_failed", "helper_blocked", "user_not_active", "target_ambiguous", "busy_other_user",
@@ -215,10 +238,11 @@ class ViewerLink:
 class SessionError(Exception):
     """code: busy | pc_offline | denied | timeout | no_user | helper_failed | helper_blocked | journal_unavailable | recorder_unavailable ..."""
 
-    def __init__(self, code: str, message: str | None = None) -> None:
+    def __init__(self, code: str, message: str | None = None, agent_message: str | None = None) -> None:
         super().__init__(message or code)
         self.code = code
-        self.message = message or code
+        self.message = message or code  # for people (the viewer)
+        self.agent_message = agent_message or self.message  # for agents: what the PC supplied is marked (pcnames)
 
 
 def _plain_value(v: Any) -> str:
@@ -760,9 +784,12 @@ class Session:
             "screen": self.screen, "last_error": self.last_error, "recorder_code": self.recorder_code,
         }
 
-    def target_public(self) -> dict[str, Any] | None:
+    def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
         t = self.target
-        return {"win_session": t["win_session"], "sid": t["sid"], "login": t["login"]} if t else None
+        if not t:
+            return None
+        login = t["login"] if mark is None else mark(t.get("raw_login", t["login"]))
+        return {"win_session": t["win_session"], "sid": t["sid"], "login": login}
 
 
 class SessionManager:
@@ -861,15 +888,15 @@ class SessionManager:
             if tunnel is None:
                 raise SessionError("pc_offline", f"PC {pc['name']} is offline")
             if targets.FEATURE not in tunnel.features:
-                raise SessionError("daemon_outdated", refusal_text("daemon_outdated", None, "", pc["name"], None, version=tunnel.daemon_version))
+                raise refusal("daemon_outdated", None, "", pc["name"], None, version=tunnel.daemon_version)
         live = self.live_for_pc(pc["pc_id"])
-        label = target.label if target is not None else ""
+        who, note = (target.label, target.note) if target is not None else ("", "")
         multi = tunnel is not None and tunnel.multi_session
         try:
             idx = targets.place(target, [x.target for x in live], multi)
         except TargetError as exc:
-            raise SessionError(exc.code, refusal_text(exc.code, exc.reason, label or "the user", pc["name"], tunnel.win_users if tunnel else None,
-                                                      session=live[0] if live else None, sessions=live)) from None
+            raise refusal(exc.code, exc.reason, who, pc["name"], tunnel.win_users if tunnel else None, note=note,
+                          session=live[0] if live else None, sessions=live) from None
         if idx is not None:
             return await self._join(live[idx], op, pc, purpose, mode, kind)
         chosen: dict[str, Any] | None = None
@@ -885,16 +912,15 @@ class SessionManager:
                 chosen = targets.resolve(target, users, mode) if target is not None else targets.implicit(users)
             except TargetError as exc:
                 if not (nobody and exc.code == "user_not_active"):
-                    raise SessionError(exc.code, refusal_text(exc.code, exc.reason, label or "the user", pc["name"], users)) from None
+                    raise refusal(exc.code, exc.reason, who, pc["name"], users, note=note) from None
             if nobody:
                 # Nobody is at the PC (nobody signed in, only disconnected users, or the only user behind the lock screen): nobody can
                 # answer a consent prompt and a disconnected Windows session has no screen. Refused before anything is sent to the PC.
                 if mode != "no_prompt" or tunnel.consent_required:
-                    raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, label, pc["name"], users,
-                                                                        consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
+                    raise refusal("nobody_logged_in", None, who, pc["name"], users, note=note,
+                                  consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
                 if not tunnel.logon_screen:
-                    raise SessionError("daemon_outdated", refusal_text("daemon_outdated", "logon_screen", label, pc["name"], users,
-                                                                       version=tunnel.daemon_version))
+                    raise refusal("daemon_outdated", "logon_screen", who, pc["name"], users, note=note, version=tunnel.daemon_version)
                 # The daemon shows the console's logon or lock screen and follows the user who signs in. An ACTIVE but locked user (e.g. RDP
                 # session 3 locked on an RDS server) stays the target: logon:true together with that target. A disconnected or missing user
                 # has no screen of its own: the target is dropped and the console logon screen is shown.
@@ -904,8 +930,8 @@ class SessionManager:
         if chosen is not None:
             clash = next((x for x in live if x.target is not None and x.target.get("win_session") == chosen["win_session"]), None)
             if clash is not None:  # the helper of that Windows session is already serving a session: nothing is sent to the PC
-                raise SessionError("busy_other_user", refusal_text("busy_other_user", None, label, pc["name"], tunnel.win_users, session=clash, same_win=True))
-        s = await self._open_new(op, pc, purpose, mode, kind, chosen, label, logon=logon)
+                raise refusal("busy_other_user", None, who, pc["name"], tunnel.win_users, note=note, session=clash, same_win=True)
+        s = await self._open_new(op, pc, purpose, mode, kind, chosen, who, note, logon=logon)
         return s, s.opener, False
 
     def _forced_mode(self, op: Operator, pc: dict[str, Any], mode: str) -> str:
@@ -948,8 +974,8 @@ class SessionManager:
             raise self._busy(s, pc, f"all {MAX_OPERATORS} places are taken")
         if mode == "ask" and s.screen != "desktop":
             # The session shows the logon or lock screen: nobody there could answer the consent prompt.
-            raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
-                                                                consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
+            raise refusal("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
+                          consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
         if mode == "ask" and s.target and targets.FEATURE in tunnel.features:
             # The pinned user's Windows session is disconnected (the relay's current list): nobody there could answer the consent
             # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session).
@@ -958,7 +984,7 @@ class SessionManager:
             pinned = next((u for u in users if u["win_session"] == t["win_session"]
                            and (t["sid"] is None or u["sid"].casefold() == t["sid"].casefold())), None)
             if pinned is not None and pinned["state"] == "disconnected":
-                raise SessionError("user_not_active", refusal_text("user_not_active", "disconnected", t["login"] or "the user", pc["name"], users))
+                raise refusal("user_not_active", "disconnected", t.get("raw_login", t["login"]) or "", pc["name"], users)
         st = self.settings
         p = Participant(op, kind, mode, purpose)
         s.participants[p.pid] = p  # reserve the place before any await: concurrent joins never exceed MAX_OPERATORS
@@ -997,7 +1023,7 @@ class SessionManager:
                 except JournalError:
                     pass
                 if err == "busy_other_user":
-                    raise SessionError(err, refusal_text(err, None, "", pc["name"], tunnel.win_users, session=s))
+                    raise refusal(err, None, "", pc["name"], tunnel.win_users, session=s)
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             consent = res.get("consent")
             ok_values = ("granted",) if mode == "ask" else ("granted", "not_required")
@@ -1078,7 +1104,7 @@ class SessionManager:
             await s.push_screen_config()
 
     async def _open_new(self, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str,
-                        chosen: dict[str, Any] | None = None, label: str = "", logon: bool = False) -> Session:
+                        chosen: dict[str, Any] | None = None, who: str = "", note: str = "", logon: bool = False) -> Session:
         st = self.settings
         tunnel = self.relay.registry.get(pc["pc_id"])
         if tunnel is None:
@@ -1086,7 +1112,7 @@ class SessionManager:
         if "screen" not in tunnel.features:
             raise SessionError("no_screen_feature", "the program on the PC cannot stream the screen; update it")
         s = Session(self, pc, tunnel, op, mode, kind, purpose,
-                    {"win_session": chosen["win_session"], "sid": chosen["sid"], "login": chosen["login"]} if chosen else None)
+                    {k: chosen[k] for k in ("win_session", "sid", "login", "raw_login") if k in chosen} if chosen else None)
         # Reserve before any await: the PC's session set (one per Windows user), the id, the tunnel binding and the stream number.
         self.by_pc.setdefault(pc["pc_id"], {})[s.id] = s
         self.by_id[s.id] = s
@@ -1139,7 +1165,7 @@ class SessionManager:
                 # an answer the relay could not read is not a refusal: the PC may have started the session
                 await self._abort_open(s, err, notify_daemon=res.get("error") == BAD_ANSWER)
                 if err in TARGET_ERRORS:
-                    raise SessionError(err, refusal_text(err, reason, label or "the user", s.pc_name, tunnel.win_users))
+                    raise refusal(err, reason, who, s.pc_name, tunnel.win_users, note=note)
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             placed = _target_from_res(res.get("target"))  # where the helper really runs (the daemon re-picks live by SID)
             if placed is not None:

@@ -22,6 +22,7 @@ from . import frames, pcjson, targets, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
+from .pcnames import clean_os, clean_version
 from .surrogates import may_hold_surrogate, replace_surrogates
 
 PROTO_VERSION = 1
@@ -89,8 +90,9 @@ class Tunnel:
     def __init__(self, ws: WebSocket, pc_id: str, hello: dict[str, Any], ip: str) -> None:
         self.ws, self.pc_id, self.ip = ws, pc_id, ip  # the hello itself is not kept: only what is taken from it below
         self.hostname = str(hello.get("hostname") or "")
-        self.daemon_version = str(hello.get("daemon_version") or "")
-        self.os = hello.get("os") if isinstance(hello.get("os"), dict) else {}
+        self.version_received = str(hello.get("daemon_version") or "")  # what the update check compares
+        self.daemon_version = clean_version(hello.get("daemon_version"))  # what is stored and shown
+        self.os = clean_os(hello.get("os"))
         user = hello.get("user")
         self.user_name = str(user.get("name")) if isinstance(user, dict) and user.get("name") else None
         self.monitors: list[dict[str, Any]] = targets.clean_monitors(hello.get("monitors"))
@@ -272,7 +274,7 @@ def _storable(hello: dict[str, Any]) -> bool:
     """The strings the relay takes from a hello can be made and written (a lone surrogate cannot be stored)."""
     user = hello.get("user")
     try:
-        for value in (hello.get("pc_id"), hello.get("hostname"), hello.get("daemon_version"), user.get("name") if isinstance(user, dict) else None):
+        for value in (hello.get("pc_id"), hello.get("hostname"), user.get("name") if isinstance(user, dict) else None):
             str(value or "").encode()
     except (UnicodeEncodeError, RecursionError):
         return False
@@ -377,7 +379,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
-            "update": relay.dist.update_for(tunnel.daemon_version),
+            "update": relay.dist.update_for(tunnel.version_received),
             **({"features": [SUPPORT_REQUESTS]} if agree else {}),
         })
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it
@@ -397,7 +399,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
 
             # spawned, not awaited: the open waits for a `res` that only _recv_loop below resolves
             relay.sessions.spawn(quick.quick_start(relay, tunnel, row))
-        relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], str(tunnel.daemon_version)[:64])
+        relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], tunnel.version_received[:64])
         await _recv_loop(relay, tunnel)
     finally:
         tunnel.closed = True

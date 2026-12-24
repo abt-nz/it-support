@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 FEATURE = "target_user"  # hello feature of the installed Windows service
 MULTI_SESSION = "multi_session"  # hello feature (always together with target_user): one support session per Windows user at once
@@ -59,8 +59,11 @@ def parse_win_users(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(login, str) or len(login) > MAX_LOGIN:
             continue
         locked = e.get("locked")  # optional (a daemon without logon_screen omits it): anything but a bool counts as not locked
-        out.append({"win_session": ws, "sid": sid, "login": _CTRL.sub("", login), "state": state, "console": console,
-                    "locked": locked if isinstance(locked, bool) else False})
+        entry = {"win_session": ws, "sid": sid, "login": _CTRL.sub("", login), "state": state, "console": console,
+                 "locked": locked if isinstance(locked, bool) else False}
+        if entry["login"] != login:
+            entry["raw_login"] = login  # for agents: a name is judged as received (pcnames)
+        out.append(entry)
     out.sort(key=lambda u: u["win_session"])
     return out[:MAX_USERS]
 
@@ -88,11 +91,13 @@ def clean_monitors(raw: Any) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class Target:
-    """What an operator asked for. `label` is for messages only, e.g. 'EXAMPLE\\alice (request rq_x)'."""
+    """What an operator asked for. `label` and `note` are for messages only: the login or SID as received, then the relay's own words,
+    e.g. 'EXAMPLE\\alice' and ' (request rq_x)'."""
     sid: str | None = None
     login: str | None = None
     win_session: int | None = None
     label: str = ""
+    note: str = ""
 
 
 class TargetError(Exception):
@@ -215,22 +220,27 @@ def place(spec: Target | None, running: list[dict[str, Any] | None], multi: bool
     raise TargetError("busy_other_user")
 
 
-def sessions_json(items: list[dict[str, Any]] | None) -> str:
+def _shown_login(entry: dict[str, Any], mark: Callable[[Any], Any] | None) -> Any:
+    """The login of a user or session entry: cleaned (for people), or what `mark` makes of the login as received (for agents)."""
+    return clean_login(entry.get("login")) if mark is None else mark(entry.get("raw_login", entry.get("login")))
+
+
+def sessions_json(items: list[dict[str, Any]] | None, mark: Callable[[Any], Any] | None = None) -> str:
     """The PC's running sessions for refusal texts: compact JSON `[{session_id, state, login, sid, win_session, operators}]`."""
-    out = [{"session_id": i.get("session_id"), "state": i.get("state"), "login": clean_login(i.get("login")) if i.get("login") else None,
+    out = [{"session_id": i.get("session_id"), "state": i.get("state"), "login": _shown_login(i, mark) if i.get("login") else None,
             "sid": i.get("sid"), "win_session": i.get("win_session"), "operators": [clean_login(n) for n in (i.get("operators") or [])]}
            for i in (items or [])]
     return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
 
-def public(users: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """The list as agents see it."""
-    return [{"login": clean_login(u.get("login")), "sid": u.get("sid"), "state": u.get("state"), "console": bool(u.get("console")),
+def public(users: list[dict[str, Any]] | None, mark: Callable[[Any], Any] | None = None) -> list[dict[str, Any]]:
+    """The list as agents (`mark`) and people see it."""
+    return [{"login": _shown_login(u, mark), "sid": u.get("sid"), "state": u.get("state"), "console": bool(u.get("console")),
              "win_session": u.get("win_session"), "locked": bool(u.get("locked"))} for u in (users or [])]
 
 
-def users_json(users: list[dict[str, Any]] | None) -> str:
-    return json.dumps(public(users), ensure_ascii=False, separators=(",", ":"))
+def users_json(users: list[dict[str, Any]] | None, mark: Callable[[Any], Any] | None = None) -> str:
+    return json.dumps(public(users, mark), ensure_ascii=False, separators=(",", ":"))
 
 
 def parse_user_arg(s: Any) -> Target:

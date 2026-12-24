@@ -111,7 +111,7 @@ func TestWrapBalanced(t *testing.T) {
 	}{
 		{"one line", "one two", 7, []string{"one two"}},
 		{"no word left over", "aaa bbb ccc dd", 11, []string{"aaa bbb", "ccc dd"}},
-		{"three lines", "aa bb cc dd ee", 8, []string{"aa bb", "cc dd", "ee"}},
+		{"three lines", "aa bb cc dd ee", 7, []string{"aa bb", "cc dd", "ee"}},
 		{"word wider than a line", "aa abcdefgh", 5, []string{"aa", "abcde", "fgh"}},
 	} {
 		if got := wrapBalanced(c.in, c.width, runeWidth); !reflect.DeepEqual(got, c.want) {

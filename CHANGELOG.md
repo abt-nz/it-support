@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Limits on request headers.** The headers of an HTTP request have 30 s to arrive and are at most 64 KiB; over the size
+  the answer is `431 headers_too_large`. When the relay answers before the body is complete, the rest has 30 s. A connection
+  that runs out of time is closed without an answer. See "Request headers" in `PROTOCOL.md`.
 - **Clearer answers of the MCP endpoint.** A malformed request gets an error answer, and text without a UTF-8 form is shown
   as U+FFFD in answers and audit lines. A request `id` that cannot be written back as JSON is refused.
 - **A protected folder for uploaded programs.** `dest_path` of `support_file_push` is optional. Without it the relay prepares a

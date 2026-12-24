@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 import threading
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from uvicorn import __version__ as uvicorn_version
 from uvicorn.config import Config
@@ -424,14 +424,14 @@ async def _probe() -> None:
     await asyncio.sleep(0)
 
 
-def self_check() -> None:
-    """Run the installed parser through the limits; ``LimitCheckError`` when one does not hold. Works with and without a
-    running event loop (the check has its own, on its own thread)."""
+def run_check(probe: Callable[[], Coroutine[Any, Any, None]]) -> str:
+    """Why ``probe`` fails; "" when it passes. Works with and without a running event loop (the check has its own, on its own
+    thread)."""
     result: list[str] = []
 
     def run() -> None:
         try:
-            asyncio.run(_probe())
+            asyncio.run(probe())
         except LimitCheckError as exc:
             result.append(str(exc))
         except BaseException as exc:  # noqa: BLE001 — any failure means the limits are not known to work
@@ -439,10 +439,15 @@ def self_check() -> None:
         else:
             result.append("")
 
-    thread = threading.Thread(target=run, name="ws-limit-check", daemon=True)
+    thread = threading.Thread(target=run, name="limit-check", daemon=True)
     thread.start()
     thread.join(_CHECK_TIMEOUT_S)
-    why = result[0] if result else "the check did not finish"
+    return result[0] if result else "the check did not finish"
+
+
+def self_check() -> None:
+    """Run the installed parser through the limits; ``LimitCheckError`` when one does not hold."""
+    why = run_check(_probe)
     if why:
         raise LimitCheckError(f"the WebSocket limits do not work with the installed uvicorn {uvicorn_version} / websockets "
                               f"{websockets_version}: {why}; the relay does not start")

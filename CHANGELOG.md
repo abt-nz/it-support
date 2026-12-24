@@ -7,6 +7,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **Limits on request headers.** The headers of an HTTP request have 30 s to arrive and are at most 64 KiB; over the size
   the answer is `431 headers_too_large`. When the relay answers before the body is complete, the rest has 30 s. A connection
   that runs out of time is closed without an answer. See "Request headers" in `PROTOCOL.md`.
+- **The journal shows when a person controlled a PC through the web viewer.** New `VIEWER_CONTROL` lines: one at the start of a
+  period of mouse and keyboard input and one at its end, with the duration, the time of the last input and counts of clicks,
+  wheel messages, key presses and Ctrl+Alt+Del. Keys and text are never written. Pointer movement alone is forwarded without a
+  line. A period ends after 5 minutes without input, when the person leaves or when the session ends. If the start line cannot
+  be written, the input is not forwarded and the session ends.
 - **Clearer answers of the MCP endpoint.** A malformed request gets an error answer, and text without a UTF-8 form is shown
   as U+FFFD in answers and audit lines. A request `id` that cannot be written back as JSON is refused.
 - **A protected folder for uploaded programs.** `dest_path` of `support_file_push` is optional. Without it the relay prepares a

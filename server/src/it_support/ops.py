@@ -11,8 +11,8 @@ import uuid
 from typing import Any, Callable, Iterable
 
 from . import frames, uia
-from .sessions import Session
-from .tunnel import BAD_ANSWER, TunnelClosed
+from .sessions import Participant, Session
+from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
 TRANSFER_TIMEOUT_S = 300.0
@@ -319,16 +319,34 @@ async def file_list(s: Session, path: str) -> list[dict[str, Any]]:
     return [e for e in (res.get("entries") or []) if isinstance(e, dict)]
 
 
-async def send_input(s: Session, events: list[dict[str, Any]]) -> None:
+def _input_tunnel(s: Session, events: list[dict[str, Any]]) -> Tunnel:
+    """The tunnel these input events would go to; raises what refuses them."""
     tun = s.require_active()
     if any(e.get("k") == "sas" for e in events) and not tun.logon_screen:  # Ctrl+Alt+Del: only a daemon that knows `sas` gets it
         raise OpError("unsupported: Ctrl+Alt+Delete needs a newer program on the PC (feature logon_screen)")
+    return tun
+
+
+async def send_input(s: Session, events: list[dict[str, Any]]) -> None:
+    """Forward input events. Journals nothing itself: the agent tools write their own lines, the web viewer's input goes through
+    ``send_viewer_input``."""
+    tun = _input_tunnel(s, events)
     if any(e.get("k") == "sas" for e in events):
         s.last_error = None  # a fresh attempt: an older sas_failed must not be read as the answer to this one
     try:
         await tun.send_json({"t": "input", "session_id": s.id, "ev": events})
     except TunnelClosed:
         raise OpError("PC went offline") from None
+
+
+async def send_viewer_input(s: Session, p: Participant, events: list[dict[str, Any]]) -> None:
+    """Input of the web viewer: ``send_input`` inside the place's journaled control period (VIEWER_CONTROL start and end lines with
+    counts, never keys or text). Pointer moves alone are forwarded without a journal line."""
+    if all(e["k"] == "move" for e in events):
+        await send_input(s, events)
+        return
+    _input_tunnel(s, events)  # refused input writes no line
+    await s.control_period(p).forward(events, lambda: send_input(s, events))
 
 
 _KEYS = {"move", "down", "up", "wheel", "key", "text", "sas"}

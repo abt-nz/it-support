@@ -462,7 +462,7 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
     s.touch(p)
     try:
         if t == "input":
-            await ops.send_input(s, ops.sanitize_events(m.get("ev")))
+            await ops.send_viewer_input(s, p, ops.sanitize_events(m.get("ev")))
         elif t == "screen_config":
             mon = m.get("monitor", s.monitor)
             if isinstance(mon, bool) or not isinstance(mon, int) or s.monitor_info(mon) is None:

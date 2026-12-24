@@ -25,7 +25,7 @@ import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Coroutine
 
 from . import frames
 from . import quick
@@ -190,6 +190,7 @@ ACK_HOLD_MAX_S = 5.0  # the agent's own timeout is 15 s from sending
 ACK_POLL_S = 0.05
 ACK_HELD_MAX = 64  # more than this: the peer ignores the window, holding is pointless
 THIN_MAX_S = 10.0  # a long recording keeps at least one frame per this many seconds
+VIEWER_CONTROL_PAUSE_S = 300.0  # without control input from the web viewer, this long ends a place's control period
 # recorder failure code -> end reason; every other code is recorder_failed
 RECORDER_REASONS = {"screen_too_large": "screen_too_large", "relay_busy": "relay_busy",
                     "recording_limit": "recording_limit", "disk_reserve": "recording_limit"}
@@ -266,6 +267,66 @@ def _iso(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class ControlPeriod:
+    """One period of a place's control through the web viewer, open between its VIEWER_CONTROL start and end lines (PROTOCOL.md §I).
+
+    Every forwarded control event lies between the two lines: the period is found, its start line written and the send put into
+    ``sending`` with no await in between; the send may wait (the tunnel's send lock, a slow socket: the server waits BEFORE it writes
+    the frame), so it is a task of its own, and ``Session.end_control`` cancels it in the same step that writes the end line. A
+    cancelled send never reaches the socket; one that did is counted in the step that handed it over."""
+
+    def __init__(self) -> None:
+        self.first = self.last = self.seen = time.monotonic()  # first and last forwarded input; the pause runs from `seen` (arrival)
+        self.last_wall = time.time()
+        self.clicks = self.wheel = self.keys = self.sas = 0
+        self.sending: set[asyncio.Task] = set()
+
+    def expired(self) -> bool:
+        return time.monotonic() - self.seen >= VIEWER_CONTROL_PAUSE_S
+
+    async def forward(self, events: list[dict[str, Any]], send: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """``send`` these control events; they count only when they went out. Returns without an error when the period ended first."""
+        arrived, wall = time.monotonic(), time.time()
+        self.seen = arrived
+
+        async def deliver() -> None:
+            await send()
+            # no await from here on: the end line cannot come between the send and its count
+            self.last, self.last_wall = max(self.last, arrived), max(self.last_wall, wall)
+            self._count(events)
+
+        task = asyncio.get_running_loop().create_task(deliver())
+        self.sending.add(task)
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            self.sending.discard(task)
+        if not task.cancelled():
+            task.result()
+
+    def _count(self, events: list[dict[str, Any]]) -> None:
+        """Numbers only: what was pressed or typed is never kept."""
+        for e in events:
+            k = e["k"]
+            if k == "down":
+                self.clicks += 1
+            elif k == "wheel":
+                self.wheel += 1
+            elif k == "key":
+                self.keys += 1 if e["down"] else 0
+            elif k == "text":
+                self.keys += len(e["s"])
+            elif k == "sas":
+                self.sas += 1
+
+    def end_detail(self, pid: str) -> str:
+        return (f"phase=end pid={pid} duration_s={int(self.last - self.first)} last_input={_iso(self.last_wall)} "
+                f"clicks={self.clicks} wheel={self.wheel} keys={self.keys} sas={self.sas}")
+
+
 class Participant:
     """One operator (a person at the viewer, or an AI agent) connected to a session. A session has up to MAX_OPERATORS.
     Everything that must not leak between operators is per participant: the resume token, the downloads, the idle clock."""
@@ -282,6 +343,8 @@ class Participant:
         self.resume_token = secrets.token_urlsafe(16)
         self.downloads: dict[str, dict[str, Any]] = {}
         self.last_activity = time.monotonic()
+        self.control: ControlPeriod | None = None  # the running period of control through the web viewer
+        self.control_lost = False  # an end line of this place could not be written: no more control input from it
         self.via_ai_link = False  # a manual place made for the viewer of the operator's AI link: MCP calls without `kind` never act as it
 
     @property
@@ -664,6 +727,32 @@ class Session:
         except JournalError:
             if self.state != "ended":
                 self.mgr.spawn(self.mgr.end(self, "relay", "journal_failed"))
+            raise
+
+    def control_period(self, p: Participant) -> ControlPeriod:
+        """The place's period for a control input that is about to be forwarded: the running one, or a new one with its start line
+        written first (a pause that ran out gets its end line before that). JournalError: forward nothing."""
+        if p.control is not None and p.control.expired():
+            self.end_control(p)
+        if p.control_lost:
+            raise JournalError("journal not writable")
+        if p.control is None:
+            self.log("VIEWER_CONTROL", f"phase=start pid={p.pid}", who=p)
+            p.control = ControlPeriod()
+        return p.control
+
+    def end_control(self, p: Participant) -> None:
+        """End the place's control period, if one runs: its sends still waiting are dropped and the end line is written. Tried once:
+        a place whose end line failed forwards no more control input (its next start line would follow a start line)."""
+        period, p.control = p.control, None
+        if period is None:
+            return
+        for task in period.sending:
+            task.cancel()
+        try:
+            self.log("VIEWER_CONTROL", period.end_detail(p.pid), who=p)
+        except JournalError:
+            p.control_lost = True
             raise
 
     def require_active(self, who: Participant | None = None) -> Tunnel:
@@ -1115,6 +1204,8 @@ class SessionManager:
         if not [q for q in s.active_participants() if q is not p]:
             await self.end(s, by, reason, who=p)  # SESSION_END carries the leaver's name
             return
+        with contextlib.suppress(JournalError):  # a failed line never blocks the leave (s.log ends the session)
+            s.end_control(p)
         try:
             s.log("PARTICIPANT_LEAVE", f"pid={p.pid} by={by} reason={reason}", who=p)
         except JournalError:
@@ -1393,6 +1484,9 @@ class SessionManager:
                 self.relay.log.warning("session %s: %d cursor positions that were not valid were dropped", s.id, s.cursors_refused)
             with self._step(s, "jobs kill_session"):
                 self.relay.jobs.kill_session(s, reason)  # background jobs end with the session: JOB_END lines, push
+            for q in list(s.participants.values()):
+                with self._step(s, "VIEWER_CONTROL journal line"):
+                    s.end_control(q)  # before SESSION_END; input still waiting to be sent is dropped
             with self._step(s, "SESSION_END journal line"):
                 extra = f" pc_reason={quote_value(pc_reason)}" if pc_reason else ""
                 if s.recorder_code and s.recorder_code != reason:
@@ -1941,6 +2035,16 @@ class SessionManager:
                 if s.state == "ended":
                     return
 
+    def _expire_control(self) -> None:
+        """Write the end line of every control period whose pause ran out."""
+        for s in self._all_live():
+            for p in s.live_participants():
+                if p.control is not None and p.control.expired():
+                    try:
+                        s.end_control(p)
+                    except Exception as exc:  # noqa: BLE001 — the watchdog must survive; a failed line already ends the session
+                        self.relay.log.warning("session %s: control period end failed: %r", s.id, exc)
+
     async def _watch(self) -> None:
         n = 0
         while True:
@@ -1948,6 +2052,7 @@ class SessionManager:
             now = time.monotonic()
             wall = time.time()
             n += 1
+            self._expire_control()  # before anything below that awaits
             if n % 5 == 0:
                 try:
                     quick.sweep(self.relay, wall)

@@ -165,10 +165,12 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		}
 	}
 
-	var abandoned atomic.Bool // set when show() gave up waiting: a late closure must not create the window
+	// Claimed once, by whoever is first: the closure to publish its window, or show() to give up. After show()
+	// gave up, a closure creates nothing, or retires the window it was still making.
+	var claimed atomic.Bool
 	result := make(chan error, 1)
 	u.root.Synchronize(func() {
-		if abandoned.Load() {
+		if claimed.Load() {
 			return
 		}
 		var mw *walk.MainWindow
@@ -281,7 +283,11 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			fail("window off screen")
 			return
 		}
-		ind.look = look
+		if !claimed.CompareAndSwap(false, true) {
+			fail("creation timed out")
+			return
+		}
+		ind.look = look // show() holds ind.mu and waits for result
 		ind.guard = guard
 		go keepVisible(mw, guard, nil, func(restored bool) {
 			if restored || viewStateOf(mw) != look.state {
@@ -294,8 +300,10 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	case err := <-result:
 		return err
 	case <-time.After(indicatorShowTimeout):
-		abandoned.Store(true)
-		return fmt.Errorf("helper: indicator creation timed out")
+		if claimed.CompareAndSwap(false, true) {
+			return fmt.Errorf("helper: indicator creation timed out")
+		}
+		return <-result // published just now: the closure sends at once
 	}
 }
 
@@ -383,8 +391,6 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		if look != nil {
 			look.allow.Clicked().Attach(grant)
 			look.deny.Clicked().Attach(deny)
-			// Before the stop check: a retired window must have no tab stop for a late layout to focus.
-			noFocusOnShow(mw, look.allow, look.deny)
 		}
 		// [X], Alt+F4 and Esc count as Deny (fail closed; README "What the PC user can rely on"). The close
 		// itself is always cancelled: close(), which the runner calls once the answer is in, hides the window.
@@ -405,6 +411,7 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		default:
 		}
 		if look != nil {
+			noFocusOnShow(mw, look.allow, look.deny)
 			dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX)
 			if icon, err := badgeIcon(); err == nil {
 				_ = mw.SetIcon(icon)

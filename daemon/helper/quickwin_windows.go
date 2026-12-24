@@ -59,8 +59,12 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		return nil, err
 	}
 	w := &walkQuickWindow{u: u, closed: make(chan struct{}), abortCh: make(chan struct{}, 1)}
+	var claimed atomic.Bool // as in indicatorWindow.show: the closure publishes, or this call gives up
 	result := make(chan error, 1)
 	u.root.Synchronize(func() {
+		if claimed.Load() {
+			return
+		}
 		var mw *walk.MainWindow
 		var label *walk.Label
 		var btn *walk.PushButton
@@ -88,23 +92,30 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		})
 		win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
 		mw.SetVisible(true)
+		if !claimed.CompareAndSwap(false, true) {
+			retire(mw) // the caller gave up: nobody would close this window
+			return
+		}
 		w.mu.Lock()
 		w.mw, w.label, w.btn = mw, label, btn
 		w.mu.Unlock()
 		result <- nil
 	})
 	select {
-	case err := <-result:
-		if err != nil {
-			return nil, err
-		}
-		// Only while a session runs: before one the user may minimize the window.
-		mw, _, _ := w.parts()
-		go keepVisible(mw, w.closed, w.session.Load, func(bool) {})
-		return w, nil
+	case err = <-result:
 	case <-time.After(quickWindowTimeout):
-		return nil, fmt.Errorf("helper: quick window creation timed out")
+		if claimed.CompareAndSwap(false, true) {
+			return nil, fmt.Errorf("helper: quick window creation timed out")
+		}
+		err = <-result // published just now: the closure sends at once
 	}
+	if err != nil {
+		return nil, err
+	}
+	// Only while a session runs: before one the user may minimize the window.
+	mw, _, _ := w.parts()
+	go keepVisible(mw, w.closed, w.session.Load, func(bool) {})
+	return w, nil
 }
 
 // userClose is the button and [X]: in a session an Abort (the helper relays it to the session manager,

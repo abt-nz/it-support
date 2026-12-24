@@ -4,7 +4,7 @@
 
 A connection takes a slot when it arrives and its guard (``wsguard``) gives it back at the login or when the connection ends.
 When there is no room, the oldest unfinished connection that is older than a login takes is dropped for the newcomer; when
-none is that old, the newcomer is refused. The same class caps the gateway bodies being read (``auth/gate.read_body``)."""
+none is that old, the newcomer is refused. The caller's own limiter is asked before anything is dropped. The same class caps the gateway bodies being read (``auth/gate.read_body``)."""
 from __future__ import annotations
 
 import time
@@ -36,19 +36,24 @@ class LoginSlots:
         self._all: dict[Slot, None] = {}  # insertion ordered: the first one is the oldest
         self._by_key: dict[str, dict[Slot, None]] = {}
 
-    def admit(self, key: str, drop: Callable[[str], None]) -> Slot | None:
+    def admit(self, key: str, drop: Callable[[str], None], allow: Callable[[], bool] | None = None) -> Slot | None:
         """A slot for ``key``, or None. ``drop("slot")`` is how this connection is ended if a later one needs its place. A key at
-        its own limit only ever takes the place of its own oldest connection."""
+        its own limit only ever takes the place of its own oldest connection. ``allow()`` is asked once, only when there is a place
+        to give (room, or an oldest connection that may be dropped) and before that one is dropped; False: None, nothing changed."""
         now = self._clock()
         full: dict[Slot, None] | None = None
         if self.per_key is not None and self.count(key) >= self.per_key:
             full = self._by_key.get(key, {})
         elif len(self._all) >= self.total:
             full = self._all
+        oldest: Slot | None = None
         if full is not None:
             oldest = next(iter(full), None)
             if oldest is None or now - oldest.since <= self.drop_after_s:
                 return None
+        if allow is not None and not allow():
+            return None
+        if oldest is not None:
             oldest.release()
             oldest._drop("slot")
         slot = Slot(self, key, now, drop)

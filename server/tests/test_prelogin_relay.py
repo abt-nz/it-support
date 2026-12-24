@@ -577,6 +577,33 @@ def test_two_hundred_viewers_may_wait(relay):
     run(go())
 
 
+@pytest.mark.parametrize("path", ["/tunnel", "/viewer/ws"])
+def test_over_the_per_minute_limit_no_old_login_is_dropped(relay, path):
+    env = relay()
+
+    async def go():
+        if path == "/tunnel":
+            env.relay.tunnel_slots.drop_after_s = 0.0
+            held = await hold(env, path, 20)  # the most of one address
+            env.relay.handshake_limiter = Limiter(0, 60)
+            slots, refusal, answer = env.relay.tunnel_slots, tunnel_refusal, ("busy", 1013)
+        else:
+            env.relay.viewer_slots = LoginSlots(2, drop_after_s=0.0)
+            held = await hold(env, path, 2)
+            env.relay.viewer_limiter = Limiter(0, 60)
+            slots, refusal, answer = env.relay.viewer_slots, viewer_refusal, ("rate_limited", 1013)
+        count = len(held)
+        ws = await RawWs.open(env.port, path)
+        assert await refusal(ws) == answer
+        ws.close()
+        assert len(slots) == count
+        await held[0].send_json({"t": "no"})  # the oldest is still waited for
+        assert await refusal(held[0]) == (("bad_hello", 4401) if path == "/tunnel" else ("bad_ticket", 4401))
+        close_all(held)
+        await until(lambda: len(slots) == 0)
+    run(go())
+
+
 # ------------------------------------------------------------------ malformed first input
 
 MALFORMED = {

@@ -29,8 +29,12 @@ def test_limit_values():
     assert wsguard.PRELOGIN_SPARE_BYTES == 16 * KIB and wsguard.PRELOGIN_MAX_FRAMES == 256
     assert wsguard.PRELOGIN_DEADLINE_S == 30 and wsguard.PRELOGIN_MAX_REQUEST == 64 * KIB
     assert 0 < wsguard.PRELOGIN_CLOSE_S < 10
+    assert wsguard.LOGGED_IN_CLOSE_S == 5 and wsguard.MAX_FRAGMENTS == 16 * KIB
+    assert wsguard.UNSENT_PONG_BYTES == 16 * KIB and wsguard._SLICE == 4096
+    assert wsguard.PING_INTERVAL_S == 20 and wsguard.PING_TIMEOUT_S == 20
     opts = wsguard.ws_options()
-    assert opts == {"ws": wsguard.RelayWebSocketProtocol, "ws_max_size": 64 * KIB, "ws_per_message_deflate": False}
+    assert opts == {"ws": wsguard.RelayWebSocketProtocol, "ws_max_size": 64 * KIB, "ws_per_message_deflate": False,
+                    "ws_ping_interval": 20, "ws_ping_timeout": 20}
     assert issubclass(wsguard.RelayWebSocketProtocol, WebSocketsSansIOProtocol)
 
 
@@ -467,7 +471,29 @@ def _no_deadline(monkeypatch):
     monkeypatch.setattr(wsguard.RelayWebSocketProtocol, "connection_made", WebSocketsSansIOProtocol.connection_made)
 
 
-BROKEN = [_no_raise, _large_server_limit, _library_class, _no_frame_budget, _no_login, _no_deadline]
+def _no_holding(monkeypatch):
+    monkeypatch.setattr(wsguard, "_SLICE", 1 << 20)
+
+
+def _no_fragment_limit(monkeypatch):
+    monkeypatch.setattr(wsguard, "MAX_FRAGMENTS", 10 ** 9)
+
+
+def _other_ping_values(monkeypatch):
+    real = wsguard.ws_options
+    monkeypatch.setattr(wsguard, "ws_options", lambda: {**real(), "ws_ping_interval": 30.0})
+
+
+def _no_bounded_end(monkeypatch):
+    monkeypatch.setattr(wsguard.WsGuard, "closing", lambda self: None)
+
+
+def _no_ping_budget(monkeypatch):
+    monkeypatch.setattr(wsguard, "UNSENT_PONG_BYTES", 1 << 30)
+
+
+BROKEN = [_no_raise, _large_server_limit, _library_class, _no_frame_budget, _no_login, _no_deadline,
+          _no_holding, _no_fragment_limit, _other_ping_values, _no_bounded_end, _no_ping_budget]
 
 
 @pytest.mark.parametrize("breaking", BROKEN, ids=[f.__name__.strip("_") for f in BROKEN])

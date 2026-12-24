@@ -188,9 +188,10 @@ MAX_LINKS = 10000  # above this no secret is issued (single-use behaviour) + one
 ACK_HOLD_BYTES = 8 * 1024 * 1024  # a recorder with more than this queued holds back the screen_ack of its tunnel
 ACK_HOLD_MAX_S = 5.0  # the agent's own timeout is 15 s from sending
 ACK_POLL_S = 0.05
-ACK_HELD_MAX = 64  # more than this: the peer ignores the window, holding is pointless
+ACK_HELD_MAX = 64  # at most this many screen_ack of a tunnel wait; the oldest is dropped
 THIN_MAX_S = 10.0  # a long recording keeps at least one frame per this many seconds
 VIEWER_CONTROL_PAUSE_S = 300.0  # without control input from the web viewer, this long ends a place's control period
+VIEWERS_PER_PLACE = 8  # viewer connections of one place, and of one link, waiting and attached together
 # recorder failure code -> end reason; every other code is recorder_failed
 RECORDER_REASONS = {"screen_too_large": "screen_too_large", "relay_busy": "relay_busy",
                     "recording_limit": "recording_limit", "disk_reserve": "recording_limit"}
@@ -203,6 +204,53 @@ def link_key(ticket: str) -> str:
 
 def _secret_digest(secret: str) -> bytes:
     return hashlib.sha256(secret.encode("utf-8", "replace")).digest()
+
+
+class ViewerSeat:
+    """What one viewer connection counts toward: its link and the place it is attached to, or waits at. Given back when the connection
+    is gone. All of it is synchronous, so a check and its take are one step. After ``release`` a take counts nothing and succeeds: the
+    connection was lost while it waited, and its caller finds that out by itself."""
+
+    def __init__(self) -> None:
+        self.link: ViewerLink | None = None
+        self.place: Participant | None = None
+        self.gone = False
+
+    def take_link(self, link: ViewerLink) -> bool:
+        """False, and nothing changed, when the link has VIEWERS_PER_PLACE connections already."""
+        if self.gone or link is self.link:
+            return True
+        if len(link.seats) >= VIEWERS_PER_PLACE:
+            return False
+        if self.link is not None:
+            self.link.seats.discard(self)
+        link.seats.add(self)
+        self.link = link
+        return True
+
+    def take_place(self, p: Participant) -> bool:
+        """Count at ``p`` instead of the former place; False, and nothing changed, when ``p`` is full."""
+        if self.gone or p is self.place:
+            return True
+        if p.full:
+            return False
+        self.leave_place()
+        p.seats.add(self)
+        self.place = p
+        return True
+
+    def leave_place(self) -> None:
+        if self.place is not None:
+            self.place.seats.discard(self)
+            self.place = None
+
+    def release(self) -> None:
+        """The connection is gone; it may be called again."""
+        self.gone = True
+        self.leave_place()
+        if self.link is not None:
+            self.link.seats.discard(self)
+            self.link = None
 
 
 @dataclass(eq=False)
@@ -229,6 +277,7 @@ class ViewerLink:
     created: float = field(default_factory=time.monotonic)
     issued_at: float = field(default_factory=time.time)  # wall clock: compared with the principals/end marks
     revoked: str = ""  # a pool suspension / close or principals/end took the link: why. Set before anything is awaited; no reopen after it
+    seats: set[ViewerSeat] = field(default_factory=set)  # connections through this link that are not gone yet (VIEWERS_PER_PLACE)
 
     def expired(self, now: float, window: float) -> bool:
         if now - self.created > LINK_MAX_AGE_S:
@@ -346,6 +395,11 @@ class Participant:
         self.control: ControlPeriod | None = None  # the running period of control through the web viewer
         self.control_lost = False  # an end line of this place could not be written: no more control input from it
         self.via_ai_link = False  # a manual place made for the viewer of the operator's AI link: MCP calls without `kind` never act as it
+        self.seats: set[ViewerSeat] = set()  # viewer connections of this place that are not gone yet, waiting ones included
+        self.cut_offs = 0  # attachments in a row that the relay had to end
+        self.watched = False  # a viewer has been attached to it
+        self.pulling = 0  # downloads under way
+        self.uploads = 0  # uploads not finished: sending, or waiting for the PC's confirmation
 
     @property
     def name(self) -> str:
@@ -354,6 +408,10 @@ class Participant:
     @property
     def live(self) -> bool:
         return self.state != "left"
+
+    @property
+    def full(self) -> bool:
+        return len(self.seats) >= VIEWERS_PER_PLACE
 
     def touch(self) -> None:
         self.last_activity = time.monotonic()
@@ -1710,13 +1768,16 @@ class SessionManager:
                 pass
             return
         t.held_acks.append((time.monotonic() + ACK_HOLD_MAX_S, msg))
+        while len(t.held_acks) > ACK_HELD_MAX:  # acks are cumulative: a later one covers the oldest, and takes over its time
+            due, _ = t.held_acks.popleft()
+            t.held_acks[0] = (due, t.held_acks[0][1])
         if t.ack_flusher is None:
             t.ack_flusher = self.spawn(self._flush_acks(t))  # the receive loop never waits
 
     async def _flush_acks(self, t: Tunnel) -> None:
         try:
             while t.held_acks and not t.closed:
-                if self._recorders_behind(t) and len(t.held_acks) <= ACK_HELD_MAX and t.held_acks[0][0] > time.monotonic():
+                if self._recorders_behind(t) and t.held_acks[0][0] > time.monotonic():
                     await asyncio.sleep(ACK_POLL_S)
                     continue
                 await t.send_json(t.held_acks.popleft()[1])
@@ -1775,6 +1836,13 @@ class SessionManager:
         except Exception as exc:  # noqa: BLE001
             self.relay.log.warning("principal check failed: %r", exc)
             return False
+
+    def ticket_place(self, ticket: str) -> tuple[Session, Participant] | None:
+        """The place a ticket names, without spending it; None when ``claim_ticket`` would refuse it."""
+        entry = self.tickets.get(ticket or "")
+        if entry is None or entry[2] < time.monotonic():
+            return None
+        return self._live(entry[0], entry[1])
 
     def consume_ticket(self, ticket: str) -> tuple[Session, Participant] | None:
         entry = self.tickets.pop(ticket or "", None)  # single use, whatever happens next
@@ -1858,6 +1926,18 @@ class SessionManager:
             except Exception:  # noqa: BLE001  (the failure is the waiters' business)
                 pass
 
+    def _own_manual(self, s: Session, p: Participant) -> Participant | None:
+        """The operator's active manual place in this session, whatever credential opened it."""
+        return next((q for q in s.places_for(p.operator) if q.kind == "manual" and q.state == "active"), None)
+
+    def viewer_place(self, s: Session, p: Participant) -> Participant:
+        """Where a viewer that comes for ``p`` would be attached now: for an active AI place the operator's active manual place
+        opened with the same credential, else ``p``."""
+        if p.kind != "ai" or p.state != "active" or s.state != "active":
+            return p
+        mine = self._own_manual(s, p)
+        return mine if mine is not None and mine.credential == p.credential else p
+
     async def own_place_for_viewer(self, s: Session, p: Participant, link: ViewerLink | None = None) -> Participant:
         """A human opening the viewer link of an AI place gets their OWN manual place of the same operator in this session (the AI
         leaving must not drop the human's viewer): the operator's live manual place, else a new one joined without a second consent
@@ -1868,7 +1948,7 @@ class SessionManager:
         if p.kind != "ai" or p.state != "active" or s.state != "active":
             return p
         log = self.relay.log
-        mine = next((q for q in s.places_for(p.operator) if q.kind == "manual" and q.state == "active"), None)
+        mine = self._own_manual(s, p)
         if mine is not None and mine.credential != p.credential:
             log.warning("viewer of AI place %s in %s: the operator's manual place was opened with another credential: attached to the AI place", p.pid, s.id)
             return p

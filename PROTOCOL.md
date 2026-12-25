@@ -104,7 +104,7 @@ R→D job_shot   {id, session_id, job_id, stall_seq, index, transfer_id} → res
 Files:
 - R→D `file_list {id, session_id, path}` → `res {entries:[{name, dir, size, mtime}]}`.
 - R→D `file_put {id, session_id, transfer_id, path, size, sha256, overwrite}` followed by R→D CHUNKs → `res {path}`.
-- R→D `file_get {id, session_id, transfer_id, path, max_bytes:104857600}` → `res {size, sha256}`, then D→R CHUNKs.
+- R→D `file_get {id, session_id, transfer_id, path, max_bytes:104857600}` → `res {size, sha256}`, then D→R CHUNKs. The relay keeps the file only if the received bytes match `size` (0 included) and `sha256`, when the `res` has one. With `size` 0 no CHUNK is needed: the relay checks what has arrived by then, does not wait and ignores later chunks.
 
 Clipboard:
 - R→D `clip_get {id, session_id}` → `res {text}` (`text` of at most 1 MiB in UTF-8; the relay refuses a longer one with an error `too_large`).

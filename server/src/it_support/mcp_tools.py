@@ -255,7 +255,8 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_file_list", "List a folder on the PC. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
     _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). Without dest_path it goes into this session's protected folder under Program Files, "
           "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
-          "path in the answer is the path asked for; pc_path (untrusted) is added when the PC answered another one. kind=ai sessions only.",
+          "path in the answer is the path asked for (without dest_path it is wrapped as untrusted when the PC's Program Files path is not the usual one); "
+          "pc_path (untrusted) is added when the PC answered another one. kind=ai sessions only.",
           {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC; omit it for a program to run as SYSTEM"), "overwrite": _s("boolean")},
           ["session_id", "file_path"], rw="write", tier="medium"),
     _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
@@ -1392,6 +1393,7 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         if not c.who.live:
             raise ToolError("not_a_participant: your place in this session has ended; the file was not uploaded")
         dest = ops.join_win(folder, protected_folder.file_name(src.name))
+    plain = not prepared or protected_folder.usual_folder(folder)  # else the prepared path is marked in what the agent gets
     c.log(s, "FILE_PUT", f"path={quote_value(dest)} size={size} sha256={digest} via=agent source={quote_value(src.name)}")
     try:
         answered = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite)
@@ -1401,11 +1403,11 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         if prepared and str(exc).startswith("not_found"):
             if s.protected_dir == folder:  # not when another upload of the session has already dropped it or prepared a new one
                 s.protected_dir = s.protected_name = None
-            raise ToolError(f"protected_folder_gone: {folder} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
+            raise ToolError(f"protected_folder_gone: {folder if plain else _wrap(folder, c.mid)} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
         raise
     protected = protected_folder.is_inside(s.protected_dir, answered)
     _quiet_log(c, s, "FILE_PUT", f"path={quote_value(answered or dest)} result=ok" + (" folder=protected" if protected else ""))
-    return {"path": dest, **({"pc_path": _wrap(answered[:PC_PATH_MAX], c.mid)} if answered and answered != dest else {}),
+    return {"path": dest if plain else _wrap(dest, c.mid), **({"pc_path": _wrap(answered[:PC_PATH_MAX], c.mid)} if answered and answered != dest else {}),
             "size": size, "sha256": digest, "folder": "protected" if protected else "not_checked",
             "note": _PROTECTED if protected else _NOT_CHECKED + ("" if on_quick else _NOT_CHECKED_ADVICE)}
 

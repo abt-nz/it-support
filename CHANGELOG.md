@@ -61,7 +61,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **Result fields from a PC are checked.** `support_file_push` answers `path` with the path that was asked for and adds
   `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
   Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
-  usable size fails at once with `bad answer from the PC`.
+  usable size fails at once with `bad answer from the PC`. When a PC reports a Program Files path other than
+  `<drive>:\Program Files` or `<drive>:\Program Files (x86)`, an agent gets the protected upload folder's paths marked as untrusted.
 - **The agent puts the Ctrl+Alt+Del policy back.** The Windows service changes `SoftwareSASGeneration` while it runs. It now
   records the old value and restores it, or removes the value if it was not set, at every orderly stop, shutdown, update
   restart and uninstall. A value that somebody else changed meanwhile stays. On a PC where an older agent already changed

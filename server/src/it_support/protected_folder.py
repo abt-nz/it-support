@@ -21,6 +21,8 @@ NAME_RE = re.compile(r"u_[0-9a-f]{16}")
 ROOT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()-]{0,71}")
 # No part ends in a dot or a space, so none is `.` or `..`: the text is the folder it names. prepare.ps1 checks the same pattern.
 PROGRAMS_RE = re.compile(r"[A-Za-z]:(?:\\[A-Za-z0-9 ()._-]{0,63}[A-Za-z0-9()_-]){1,4}")
+# The Program Files an agent sees plain, the whole value. Any other path the PC reports, with what is below it, is marked as the PC's word.
+USUAL_PROGRAMS_RE = re.compile(r"[A-Za-z]:\\Program Files(?: \(x86\))?")
 MAX_SDDL = 4096
 MAX_ACES = 64
 FILE_NAME_MAX = 200  # UTF-16 units; the agent adds 19 characters while it writes, NTFS takes 255
@@ -201,9 +203,16 @@ _FAULTS = {"link": "is a link", "not_a_folder": "is not a folder", "owner": "has
            "foreign_writer": "can be changed by others than SYSTEM, Administrators and Windows itself"}
 
 
-def _refused(path: str, fault: str, sddl: str) -> FolderError:
-    return FolderError("protected_folder_refused", f"{path} on the PC {_FAULTS[fault]}. The file was not uploaded. An administrator should look at that "
-                       "folder; or pass dest_path to choose a folder yourself", reason=fault, path=path, sddl=sddl)
+def usual_folder(folder: str) -> bool:
+    """Whether an agent sees the prepared ``folder`` (``<Program Files>\\<root>\\<name>``) plain."""
+    return USUAL_PROGRAMS_RE.fullmatch(folder.rsplit("\\", 2)[0]) is not None
+
+
+def _refused(programs: str, path: str, fault: str, sddl: str) -> FolderError:
+    rest = f" on the PC {_FAULTS[fault]}. The file was not uploaded. An administrator should look at that folder; or pass dest_path to choose a folder yourself"
+    plain = USUAL_PROGRAMS_RE.fullmatch(programs) is not None  # else the path is the detail, which agent_message marks
+    return FolderError("protected_folder_refused", path + rest if plain else "", reason=fault, path=path, sddl=sddl,
+                       detail="" if plain else path, tail="" if plain else rest)
 
 
 def judge(stdout: str, stderr: str, timed_out: bool, names: Names) -> Folder:
@@ -239,7 +248,7 @@ def _judge(stdout: str, stderr: str, timed_out: bool, names: Names) -> Folder:
         if not re.fullmatch(r"[0-9]{1,10}", attributes):  # '-': the script stopped although the relay sees no fault before this folder
             raise bad
         if fault := check(int(attributes), sddl):
-            raise _refused(path, fault, sddl)
+            raise _refused(programs, path, fault, sddl)
     return Folder(folder, parts[1], removed(stdout), removed_field(stdout))
 
 

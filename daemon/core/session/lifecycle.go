@@ -326,6 +326,12 @@ func (m *Manager) start(req startReq) {
 			failDetail("no_user", detailNobodyToAsk)
 			return
 		}
+		// A prompt goes only to an unlocked user. (A logon start is never `ask` here: under the policy it was refused above.)
+		if s.mode == "ask" && u.Locked {
+			m.logf("session %s: Windows session %d is locked: its user is not asked", s.id, u.WinSession)
+			failDetail("no_user", m.lockedDetail())
+			return
+		}
 		if logon {
 			if c, ok := cl.ConsoleSession(); ok {
 				onConsole = c == u.WinSession
@@ -379,6 +385,11 @@ func (m *Manager) start(req startReq) {
 
 	consent := "not_required"
 	if s.mode == "ask" {
+		if m.userLocked(s.win) { // read again: bringing the helper up takes time
+			m.logf("session %s: Windows session %d is locked: its user is not asked", s.id, s.win)
+			failDetail("no_user", m.lockedDetail())
+			return
+		}
 		if err := hc.send(map[string]any{"t": "consent_request", "operator": s.operator, "mode": s.mode,
 			"kind": s.kind, "purpose": s.purpose, "timeout_s": timeoutS}); err != nil {
 			fail("helper_failed")
@@ -399,6 +410,11 @@ func (m *Manager) start(req startReq) {
 		timer.Stop()
 		if code != "" {
 			fail(code)
+			return
+		}
+		if m.userLocked(s.win) { // read again: the screen may have been locked while the prompt was up
+			m.logf("session %s: allowed while Windows session %d is locked: refused", s.id, s.win)
+			failDetail("no_user", m.lockedDetail())
 			return
 		}
 		consent = "granted"

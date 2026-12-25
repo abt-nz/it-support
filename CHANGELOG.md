@@ -9,6 +9,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.
   If your reverse proxy writes a request log, leave the query of `/dist/` out of it too: it holds one-time download
   tickets. See https://abt.nz/it-support/en/docs/deploy/.
+- **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
+  session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
+  is told that the user must unlock first. Quick support is unchanged.
 - **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
   is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
   `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.

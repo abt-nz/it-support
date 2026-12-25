@@ -7,7 +7,8 @@ become spaces and outer spaces are dropped; the detail is the LAST field (split 
 its newlines are written as ``\\n``. Every character that is not printable (``str.isprintable``) is written as a visible code
 (see ``escape_text``), when a line is written and when it is read.
 A value in a detail that may hold free text is built with ``quote_value``.
-A write failure raises JournalError: the caller fails closed (refuse the action / end the session).
+A write failure raises JournalError: the caller fails closed (refuse the action / end the session). It can leave a fragment
+without a newline at the end of the file; the next append ends that line with ``INTERRUPTED_MARK`` and leaves the fragment as it is.
 A file has no size limit and is read in blocks (``Journal.open_page``)."""
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from .state import pcid8, safe_name
 MAX_DETAIL = 8192  # source characters of a detail
 MAX_COMMAND_DETAIL = MAX_DETAIL + 8000  # for a line that holds a whole command (up to 8000 characters)
 MAX_VALUE = 2048  # source characters of one value of a detail
+INTERRUPTED_MARK = "…[line interrupted]"  # ends a fragment that a failed write left without its newline
 READ_BLOCK = 1 << 20  # bytes read from a journal file at once
 MAX_LINE_BYTES = 1 << 20  # a longer line, its newline counted (only a damaged file has one), is shown cut
 CUT_LINE_BYTES = 64 << 10  # the bytes shown of such a line
@@ -276,10 +278,13 @@ class Journal:
             try:
                 fd = os.open(
                     file_stem(pc_name, pc_id) + ".log",
-                    os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                    os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
                     0o640, dir_fd=dfd,
                 )
                 try:
+                    size = os.fstat(fd).st_size
+                    if size and os.pread(fd, 1, size - 1) != b"\n":  # in one write with the new line
+                        line = f"{INTERRUPTED_MARK}\n{line}"
                     data = memoryview(line.encode("utf-8", errors="backslashreplace"))
                     while data:
                         data = data[os.write(fd, data):]

@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A cut journal line no longer swallows the next one.** After a crash or a full disk in the middle of a line, the next
+  event starts on its own line, and the cut one ends with `…[line interrupted]`, so a read with `date` finds the new event.
+  This applies to new lines only: lines glued together earlier stay as they are.
 - **Long calls fit the client's time limit.** `wait_s` of `support_job_status`, `support_requests_list` and
   `support_request_read` is now 0..50: Claude Code gives up on a call after 60 s by default. A value of 51..120 is still
   accepted and waits at most 50 s. The agent instructions and tool descriptions say what to do when the client itself

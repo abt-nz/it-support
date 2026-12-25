@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
+  unfinished build folders. There is nothing to set.
 - **The relay log leaves out the part of a request address after `?`.** This covers request and WebSocket lines,
   warnings, errors and tracebacks, on all paths. A request line keeps the client address, method, path and status,
   with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.

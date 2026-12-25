@@ -5,6 +5,7 @@ code has, the configuration reference page is generated from the code (it is pri
 with the books; the user documentation is no longer in this repository), and the public documents carry no internal references."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import subprocess
@@ -12,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from it_support import cli, wsguard
 from docs_helpers import load_generator
@@ -105,6 +107,23 @@ def test_compose_env_and_proxy_files():
     assert "support.example.com" in caddy and "reverse_proxy" in caddy and "X-Forwarded-For" in caddy
     for p in PUBLIC_PATHS:
         assert p in caddy
+
+
+def test_the_env_example_trusts_exactly_the_gateway_pinned_in_the_compose_file():
+    compose = yaml.safe_load(read("deploy/docker-compose.yml"))
+    (pinned,) = compose["networks"]["default"]["ipam"]["config"]
+    subnet, gateway = ipaddress.ip_network(pinned["subnet"]), ipaddress.ip_address(pinned["gateway"])
+    assert gateway in subnet and gateway not in (subnet.network_address, subnet.broadcast_address)
+    # inside the range an older .env trusts: an installation that is updated keeps working
+    assert subnet.subnet_of(ipaddress.ip_network("172.16.0.0/12"))
+    values = re.findall(r"^IT_SUPPORT_TRUSTED_PROXIES=(.*)$", read("deploy/.env.example"), re.M)
+    assert values == [f"{gateway}/32"]
+    settings = Settings.from_env({"IT_SUPPORT_TRUSTED_PROXIES": values[0]})
+    assert settings.trusted_proxies == (ipaddress.ip_network(f"{gateway}/32"),)
+    # the relay is on that default network, and its port is reachable from this host only
+    relay = compose["services"]["relay"]
+    assert "networks" not in relay and "network_mode" not in relay
+    assert relay["ports"] == ["127.0.0.1:8130:8130"]
 
 
 def test_example_toml_holds_the_defaults():

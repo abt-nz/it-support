@@ -77,6 +77,8 @@ jobs:
           tools/ci/python-tests.sh "${args[@]}"
       - name: The route filter of deploy/Caddyfile.example in a real Caddy (pinned image, docker)
         run: python3 tools/ci/check-caddy-example.py
+      - name: The pinned network of deploy/docker-compose.yml, new and updated, in a real Docker Compose (docker)
+        run: python3 tools/ci/check-compose-network.py
 
   go:
     runs-on: ubuntu-24.04

@@ -28,7 +28,7 @@ def test_the_four_tools_are_in_the_catalogue_with_the_contracted_arguments():
         assert TOOLS[n]["inputSchema"]["additionalProperties"] is False and TOOLS[n]["_meta"]["tier"] == "low"
     p = {n: TOOLS[n]["inputSchema"] for n in NAMES}
     assert set(p["support_requests_list"]["properties"]) == {"state", "pc", "awaiting", "limit", "since", "wait_s"} and p["support_requests_list"]["required"] == []
-    assert p["support_requests_list"]["properties"]["wait_s"]["maximum"] == 120 and p["support_requests_list"]["properties"]["limit"]["maximum"] == 200
+    assert p["support_requests_list"]["properties"]["wait_s"]["maximum"] == 50 and p["support_requests_list"]["properties"]["limit"]["maximum"] == 200
     assert set(p["support_request_read"]["properties"]) == {"request_id", "after_id", "wait_s"} and p["support_request_read"]["required"] == ["request_id"]
     assert set(p["support_request_reply"]["properties"]) == {"request_id", "text", "kind", "close"} and p["support_request_reply"]["required"] == ["request_id", "text"]
     assert p["support_request_reply"]["properties"]["kind"]["enum"] == ["ai", "manual"]

@@ -197,11 +197,13 @@ job_max_per_session = 4
 
 # Messages kept per support request (the PC user's chat with support); older ones are deleted, message ids keep growing.
 request_ring = 200
-# User messages one Windows user may send per minute from one PC; more get `rate_limited`.
+# User messages one Windows user may send per minute from one PC; more get `rate_limited`. Each user also has an
+# allowance of 200 messages, which comes back by one a minute. A message over a limit is not delivered.
 request_rate_per_min = 10
 # Replies one operator may send per minute to one support request; more get `rate_limited`.
 request_reply_rate_per_min = 10
-# Open support requests one PC may have at once; more get `too_many_requests`.
+# Open support requests one PC may have at once; more get `too_many_requests`. Also the number of Windows users of one
+# PC that can have a partly used message allowance at once; a further one gets `rate_limited` until one is full again.
 request_max_open_per_pc = 20
 # An open support request with no message for this many seconds (7 days) is closed with the reason `idle`.
 request_idle_close_s = 604800.0

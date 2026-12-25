@@ -233,7 +233,7 @@ TOOLS: list[dict[str, Any]] = [
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "cell": _s(desc="Grid cell, e.g. C7"),
            "button": _s(enum=["left", "right", "middle"]), "double": _s("boolean"), "monitor": _MON},
           ["session_id"], rw="write", tier="medium"),
-    _tool("support_type", "Type text on the PC (also a password the operator gave you, on the logon/lock screen: then only its length is journaled). kind=ai sessions only.", {"session_id": _SID, "text": _s(desc="Up to 4096 chars")}, ["session_id", "text"], rw="write", tier="medium"),
+    _tool("support_type", "Type text on the PC (also a password the operator gave you, on the logon/lock screen; only its length is journaled). kind=ai sessions only.", {"session_id": _SID, "text": _s(desc="Up to 4096 chars")}, ["session_id", "text"], rw="write", tier="medium"),
     _tool("support_keys", "Press key chords: 'ctrl+c', 'win+r enter' (space-separated). Prefer keys to clicks: tab/shift+tab move focus, space toggles focused checkbox, enter = default button, alt+<letter> = menu. "
           "ctrl+alt+del (the Windows secure attention sequence, for the lock screen) is sent as one event where the PC's program supports it, else unsupported. A failed Ctrl+Alt+Del (policy, not the console session) is reported in support_session_status last_error. Never type a password with keys: use support_type. kind=ai sessions only.", {"session_id": _SID, "keys": _s(["string", "array"], "Chords: one string, or a list of chord strings", items={"type": "string"})}, ["session_id", "keys"], rw="write", tier="medium"),
     _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). kind=ai sessions only.", {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "dy": _s("integer")}, ["session_id", "x", "y", "dy"], rw="write", tier="medium"),
@@ -251,7 +251,9 @@ TOOLS: list[dict[str, Any]] = [
           "pass `session_id` (with `date`) to copy that one recording into your tmp storage; the answer has its executor_path.",
           {"pc": _PC, "date": _s(desc="YYYY-MM-DD"), "session_id": _s(desc="Copy this session's recording into your tmp storage (only when the relay keeps recordings outside storage)")},
           ["pc"], rw="read", tier="low"),
-    _tool("support_installer_link", "Single-use download link of this server's MSI (24 h). rotate_key invalidates the old install key.",
+    _tool("support_installer_link", "Single-use download link of this server's MSI (24 h). rotate_key invalidates the old install key. "
+          "Advise the operator to rotate the key once the rollout with this installer is finished and its PCs are enrolled "
+          "(enrolled PCs stay connected; a PC not yet enrolled then needs a new installer); rotate only when the operator asks.",
           {"rotate_key": _s("boolean")}, [], rw="write", tier="high"),
     _tool("support_quick_link",
           "One-time link to a quick-help EXE for a client PC without installing anything (24 h; the client runs it without admin rights). "
@@ -1228,8 +1230,8 @@ async def t_support_type(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     _ai_only(c.who, "support_type")
     text = _str(a, "text", max_len=4096)
     s.require_active(c.who)
-    # On the logon / lock screen what is typed is a password: a 64-bit hash of it could be brute-forced offline, so only the length is journaled.
-    c.log(s, "AI_TYPE", f"length={len(text)}" + (f" sha256={hashlib.sha256(text.encode()).hexdigest()[:16]}" if s.screen == "desktop" else ""))
+    # Typed text may be a password, so only its length is journaled.
+    c.log(s, "AI_TYPE", f"length={len(text)}")
     await ops.send_input(s, [{"k": "text", "s": text}])
     return {"ok": True, "length": len(text)}
 
@@ -1511,7 +1513,9 @@ async def t_support_installer_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(f"installer_unavailable: {exc}") from None
     ticket = r.store.ticket_issue(r.settings.installer_ticket_ttl_s, pool_id)
     return {"msi_url": f"{r.settings.public_url}/dist/installer?k={ticket}",
-            "silent_install": f"msiexec /i {r.settings.brand.exe_stem}-{r.settings.instance_id}.msi /qn", "key_version": version}
+            "silent_install": f"msiexec /i {r.settings.brand.exe_stem}-{r.settings.instance_id}.msi /qn", "key_version": version,
+            "note": "For the operator: when the rollout with this installer is finished and its PCs are enrolled, the install key should be rotated; "
+                    "enrolled PCs stay connected, a PC not yet enrolled then needs a new installer."}
 
 
 async def t_support_quick_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:

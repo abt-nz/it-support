@@ -4,6 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
+  have `sha256=`. Lines written before are not changed.
+- **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed
+  copy and enrolls with it, also when the relay is reachable only later. A PC that is not yet enrolled takes a new key from a
+  later install or repair. The key is removed at the service start, and within about 15 seconds when a repair writes it again.
+- **The installer link answer advises a key rotation after a rollout.** `support_installer_link` returns one more field,
+  `note`: rotate the install key when the rollout with this installer is finished and its PCs are enrolled; enrolled PCs stay
+  connected, a PC not yet enrolled then needs a new installer. The relay does not rotate the key by itself.
 - **A closed viewer link stays closed.** After `support_session_close` or 24 hours since its first open a link cannot be
   used to request a new session, also from a page that was already waiting; the page says which of the two it was. The
   same tool now closes the links of a place that has already left a running session, and reports when a link of your own
@@ -17,6 +25,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
   An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before. A PC installed with an
   older MSI has this only after a new MSI is installed over it.
+- **The PC keeps a closer watch on its consent prompt and session indicator.** A prompt that cannot be shown completely
+  counts as Deny. A session ends with `helper_lost` when the indicator cannot be kept on screen; a change of the
+  displays by itself does not end it. The same holds for quick support.
 - **A window of the agent that goes away can no longer crash it.** It is hidden and kept until its program ends.
   After 200 closed windows in one session a new consent prompt counts as Deny.
 - **The windows on the PC are easier to read and to notice.** The consent prompt of the installed agent shows who asks in

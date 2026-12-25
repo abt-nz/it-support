@@ -22,7 +22,7 @@ from it_support import tunnel as tunnel_mod
 from it_support import wsguard
 from it_support.journal import JournalError
 from test_jobs import journal_lines, until
-from test_requests import FEATS, LOGIN, NAME, SID, SID2, msg, ok, rdaemon, sha16
+from test_requests import FEATS, LOGIN, NAME, SID, SID2, msg, ok, rdaemon
 from test_quick import add_notify_route
 from test_support_bot_topics import BOT_TOKEN, HOOK_URL, bot_ready, breply, rbody
 from test_tools import session
@@ -137,7 +137,7 @@ def test_valid_surrogate_pairs_are_accepted_everywhere(env):
         row = env.relay.requests.store.get(ack["request_id"])
         assert row["windows_login"] == "EXAMPLE\\" + smile and row["full_name"] == "Ann " + smile
         assert env.relay.requests.store.messages(ack["request_id"])[0]["text"] == "hi " + smile
-        assert f"sha256={sha16('hi ' + smile)}" in journal_lines(env, "REQUEST_MSG")[0]
+        assert journal_lines(env, "REQUEST_MSG")[0].split(" | ", 4)[4] == f"request_id={ack['request_id']} msg_id=1 dir=from_user length=4"
         assert f'full_name="Ann {smile}" company="Acme {smile}"' in journal_lines(env, "REQUEST_OPEN")[0]
         await d.close()
     run(go())
@@ -429,7 +429,10 @@ def test_failure_of_the_store_failed_line_is_ignored(env, exc):
 def test_both_details_are_built_before_the_first_line_is_written(env, monkeypatch):
     async def go():
         d, _ = await rdaemon(env)
-        monkeypatch.setattr(requests_mod, "sha16", raiser(RuntimeError("boom")))
+        class Unmeasurable(str):  # only the message line asks for the length: its detail fails, the one of the open line does not
+            def __len__(self):
+                raise RuntimeError("boom")
+        monkeypatch.setattr(requests_mod, "check_text", Unmeasurable)
         assert (await msg(d))["error"] == "store_failed"
         assert env.journal() == "" and rows(env) == []
         await d.close()

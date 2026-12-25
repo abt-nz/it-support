@@ -17,6 +17,9 @@ import (
 func seal(plain []byte) ([]byte, error)    { return append([]byte(nil), plain...), nil }
 func unseal(sealed []byte) ([]byte, error) { return append([]byte(nil), sealed...), nil }
 
+// renameDurable replaces newPath with oldPath.
+func renameDurable(oldPath, newPath string) error { return os.Rename(oldPath, newPath) }
+
 // EnsureStateDir creates dir with mode 0700 and tightens an existing one.
 func EnsureStateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {

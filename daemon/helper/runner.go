@@ -65,8 +65,9 @@ type surfaceBackend struct {
 func (b *surfaceBackend) ShowIndicator(ops []IndicatorOperator) error {
 	return b.surface.ShowIndicator(ops)
 }
-func (b *surfaceBackend) HideIndicator()             { b.surface.HideIndicator() }
-func (b *surfaceBackend) AbortChan() <-chan struct{} { return b.surface.AbortChan() }
+func (b *surfaceBackend) HideIndicator()              { b.surface.HideIndicator() }
+func (b *surfaceBackend) AbortChan() <-chan struct{}  { return b.surface.AbortChan() }
+func (b *surfaceBackend) IndicatorLost() <-chan error { return b.surface.IndicatorLost() }
 
 func runConn(ctx context.Context, conn net.Conn, sessionID string, backend Backend) error {
 	defer conn.Close()
@@ -153,8 +154,12 @@ type runner struct {
 	// input, screenshot and clipboard messages are ignored, so nothing is
 	// captured, injected or read without the on-screen indicator.
 	indicatorUp atomic.Bool
+	// indMu makes showing, hiding and losing the indicator one after another, so that a report about an
+	// indicator that is gone is not sent. indicatorDead: it failed or was lost, this run shows none again.
+	indMu         sync.Mutex
+	indicatorDead bool
 	// cancelRun ends this helper's run (set by run()); used when the
-	// indicator cannot be shown.
+	// indicator cannot be shown or kept.
 	cancelRun context.CancelFunc
 
 	// desk is the thread-locked desktop worker (deskworker.go) that runs ALL capture, SendInput, cursor and
@@ -212,6 +217,7 @@ func (r *runner) run(ctx context.Context) error {
 	defer r.desk.Stop()
 
 	go r.watchAbort(ctx, cancel)
+	go r.watchIndicator(ctx)
 	go r.pollMonitors(ctx)
 	// ReadFrame blocks on the pipe and cannot see ctx: closing the conn on
 	// cancel (caller's ctx or local Abort) is what unblocks it.
@@ -257,9 +263,7 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 			r.showIndicator(msg)
 		}
 	case "indicator_hide":
-		r.indicatorUp.Store(false)
-		r.stopStream() // no indicator, no stream
-		r.backend.HideIndicator()
+		r.hideIndicator()
 	case "stream_start":
 		var msg StreamStartMsg
 		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
@@ -301,27 +305,63 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 }
 
 // showIndicator shows (or re-labels) the indicator. Fail closed: when the
-// backend cannot show it, the helper tells the service with the §E `abort`
-// message (the one H→S "end this session" message the contract has, which
-// the service maps to a client abort), stops any stream and ends its own
-// run. The service never gets to stream or inject input without it.
+// backend cannot show it, see indicatorFailed. The service never gets to
+// stream or inject input without it.
 func (r *runner) showIndicator(msg IndicatorShowMsg) {
+	r.indMu.Lock()
+	defer r.indMu.Unlock()
+	if r.indicatorDead {
+		return
+	}
 	if err := r.backend.ShowIndicator(msg.List()); err != nil {
-		r.indicatorUp.Store(false)
-		r.stopStream()
-		// indicator_state first so the service fails the open with the reason,
-		// then abort, then this run ends.
-		_ = r.conn.WriteJSON(IndicatorStateMsg{T: "indicator_state", Shown: false, Error: err.Error()})
-		_ = r.conn.WriteJSON(AbortMsg{T: "abort"})
-		if r.cancelRun != nil {
-			r.cancelRun()
-		}
+		r.indicatorFailed(err)
 		return
 	}
 	r.indicatorUp.Store(true)
 	// The service serves nothing until it reads this (confirmIndicator). Sent
 	// on every indicator_show: first open, respawned helper, re-label.
 	_ = r.conn.WriteJSON(IndicatorStateMsg{T: "indicator_state", Shown: true})
+}
+
+func (r *runner) hideIndicator() {
+	r.indMu.Lock()
+	defer r.indMu.Unlock()
+	r.indicatorUp.Store(false)
+	r.stopStream() // no indicator, no stream
+	r.backend.HideIndicator()
+}
+
+// indicatorFailed is the end of a run whose indicator cannot be shown or kept:
+// it stops any stream, tells the service with `indicator_state {shown:false}`
+// (on which the service ends the session or refuses to open it) and ends the
+// run. It sends no `abort`: that is the PC user's own end of the session.
+// r.indMu is held.
+func (r *runner) indicatorFailed(err error) {
+	r.indicatorDead = true
+	r.indicatorUp.Store(false)
+	r.stopStream()
+	_ = r.conn.WriteJSON(IndicatorStateMsg{T: "indicator_state", Shown: false, Error: err.Error()})
+	if r.cancelRun != nil {
+		r.cancelRun()
+	}
+}
+
+// watchIndicator ends the run when a shown indicator is lost. A report that
+// arrives while no indicator is up is about one that is gone and is ignored.
+func (r *runner) watchIndicator(ctx context.Context) {
+	lost := r.backend.IndicatorLost()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case err := <-lost:
+			r.indMu.Lock()
+			if r.indicatorUp.Load() && ctx.Err() == nil {
+				r.indicatorFailed(err)
+			}
+			r.indMu.Unlock()
+		}
+	}
 }
 
 func (r *runner) setMonitors(m []Monitor) {

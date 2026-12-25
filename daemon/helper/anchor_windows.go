@@ -64,19 +64,3 @@ func (s *helperWindows) layout() {
 		placeAt(s.consent, x, y, w, h)
 	}
 }
-
-// onScreen reports whether the window lies entirely inside the monitor it is on.
-func onScreen(mw *walk.MainWindow) bool {
-	h := mw.Handle()
-	var r win.RECT
-	if !win.GetWindowRect(h, &r) {
-		return false
-	}
-	hm := win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONEAREST)
-	var mi win.MONITORINFO
-	mi.CbSize = uint32(unsafe.Sizeof(mi))
-	if !win.GetMonitorInfo(hm, &mi) {
-		return false
-	}
-	return r.Left >= mi.RcMonitor.Left && r.Top >= mi.RcMonitor.Top && r.Right <= mi.RcMonitor.Right && r.Bottom <= mi.RcMonitor.Bottom
-}

@@ -6,7 +6,6 @@ the fake daemon playing the service side of the tray chat, real SSE for the push
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 import time
@@ -52,10 +51,6 @@ async def ok(env, name, args, user=OP_ALICE):
     r = await env.tool(name, args, user=user)
     assert not r["isError"], r["text"]
     return r["data"]
-
-
-def sha16(text):
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 # ------------------------------------------------------------------ negotiation
@@ -109,12 +104,12 @@ def test_message_opens_a_request_and_is_journaled_without_text(env, capsys):
         assert re.fullmatch(r"rq_[0-9a-f]{20}", ack["request_id"]) and ack["at"].endswith("Z")
         ack2 = await msg(d, "second one")
         assert ack2["opened"] is False and ack2["msg_id"] == 2 and ack2["request_id"] == ack["request_id"]
-        # journal: open + one line per message, session field `-`, operator field `-`, length and sha256 only
+        # journal: open + one line per message, session field `-`, operator field `-`, length only
         opens, msgs = journal_lines(env, "REQUEST_OPEN"), journal_lines(env, "REQUEST_MSG")
         assert len(opens) == 1 and len(msgs) == 2
         parts = [p.strip() for p in opens[0].split(" | ", 4)]
         assert parts[1] == "-" and parts[2] == "-" and parts[4] == f"request_id={ack['request_id']} sid={SID} login={LOGIN} full_name=\"{NAME}\" company="
-        assert msgs[0].split(" | ", 4)[4] == f"request_id={ack['request_id']} msg_id=1 dir=from_user length={len(SECRET)} sha256={sha16(SECRET)}"
+        assert msgs[0].split(" | ", 4)[4] == f"request_id={ack['request_id']} msg_id=1 dir=from_user length={len(SECRET)}"
         assert SECRET not in env.journal() and "second one" not in env.journal()
         row = env.relay.requests.store.get(ack["request_id"])
         assert row["pc_id"] == pc_id and row["user_sid"] == SID and row["windows_login"] == LOGIN and row["full_name"] == NAME and row["last_msg_id"] == 2
@@ -386,8 +381,11 @@ def test_list_read_reply_roundtrip_wraps_untrusted_text(env):
         assert "<untrusted" not in read["messages"][0]["text"]
         j = journal_lines(env, "REQUEST_MSG")[-1].split(" | ", 4)
         assert j[1].strip() == "-" and j[2].strip() == "Алиса Админова"
-        assert j[4] == f"request_id={a['request_id']} msg_id=2 dir=to_user kind=manual length=13 sha256={sha16('Try rebooting')}"
+        assert j[4] == f"request_id={a['request_id']} msg_id=2 dir=to_user kind=manual length=13"
         assert "Try rebooting" not in env.journal()
+        await ok(env, "support_request_reply", {"request_id": a["request_id"], "text": "Готово", "kind": "ai"})
+        assert journal_lines(env, "REQUEST_MSG")[-1].split(" | ", 4)[4] == f"request_id={a['request_id']} msg_id=3 dir=to_user kind=ai length=6"
+        assert "Готово" not in env.journal()
         await d.close()
     run(go())
 

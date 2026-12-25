@@ -103,7 +103,7 @@ TOOLS: list[dict[str, Any]] = [
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name).",
+    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted.",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
@@ -130,7 +130,7 @@ TOOLS: list[dict[str, Any]] = [
           "A run_as=system dialog is not on the screen: read its texts, kill the job, rerun silently or with run_as=user. "
           "Call it once when the user asks about the job; do not loop on it. "
           "wait_s (0..120, default 0) long-polls: it returns as soon as the job state changes or wait_s seconds pass. "
-          "output_error: the final output is missing or incomplete.",
+          "output_error: the final output is missing or incomplete; what the PC wrote in it is wrapped as untrusted.",
           {"job_id": _JOB, "wait_s": _s("integer", "Long-poll seconds, 0..120 (default 0 = answer now)", minimum=0, maximum=120)}, ["job_id"], rw="read", tier="low"),
     _tool("support_job_output", "A page of a background job's stdout or stderr by byte offset (the output of a running job so far, or the final one). "
           "Pass next_offset as offset for the next page; gap=true means bytes in the middle of a very long output were dropped; eof=true at the end of a finished job. "
@@ -239,7 +239,8 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). kind=ai sessions only.", {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "dy": _s("integer")}, ["session_id", "x", "y", "dy"], rw="write", tier="medium"),
     _tool("support_file_list", "List a folder on the PC. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
     _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). Without dest_path it goes into this session's protected folder under Program Files, "
-          "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. kind=ai sessions only.",
+          "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
+          "path in the answer is the path asked for; pc_path (untrusted) is added when the PC answered another one. kind=ai sessions only.",
           {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC; omit it for a program to run as SYSTEM"), "overwrite": _s("boolean")},
           ["session_id", "file_path"], rw="write", tier="medium"),
     _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
@@ -583,7 +584,7 @@ async def t_support_session_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
 async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64), touch=False, allow_joining=True, kind=_kind_arg(a))
     you = {k: q.pid for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None}
-    return {**s.info(), "target": s.target_public(_login_mark(c.mid)), "you": you}
+    return {**s.info(c.mid), "target": s.target_public(_login_mark(c.mid)), "you": you}
 
 
 def _admitted_places(c: Ctx, s: Session, kind: str | None) -> list[Participant]:
@@ -1273,6 +1274,7 @@ async def t_support_file_list(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
 _NOT_CHECKED = "The relay did not check this folder and cannot tell whether the PC user can write to it."
 _NOT_CHECKED_ADVICE = " If so, do not start this file as SYSTEM: upload it again without dest_path."
 _PROTECTED = "Start the program from this path; do not install anything into this folder, it is temporary."
+PC_PATH_MAX = 2048  # of the path a PC answered to file_put, when it is not the one asked for
 
 
 async def _protected_folder(c: Ctx, s: Session) -> str:
@@ -1351,10 +1353,10 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
                 s.protected_dir = s.protected_name = None
             raise ToolError(f"protected_folder_gone: {folder} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
         raise
-    final = answered or dest
     protected = protected_folder.is_inside(s.protected_dir, answered)
-    _quiet_log(c, s, "FILE_PUT", f"path={quote_value(final)} result=ok" + (" folder=protected" if protected else ""))
-    return {"path": final, "size": size, "sha256": digest, "folder": "protected" if protected else "not_checked",
+    _quiet_log(c, s, "FILE_PUT", f"path={quote_value(answered or dest)} result=ok" + (" folder=protected" if protected else ""))
+    return {"path": dest, **({"pc_path": _wrap(answered[:PC_PATH_MAX], c.mid)} if answered and answered != dest else {}),
+            "size": size, "sha256": digest, "folder": "protected" if protected else "not_checked",
             "note": _PROTECTED if protected else _NOT_CHECKED + ("" if on_quick else _NOT_CHECKED_ADVICE)}
 
 

@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
+  is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
+  `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.
+- **Result fields from a PC are checked.** `support_file_push` answers `path` with the path that was asked for and adds
+  `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
+  Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
+  usable size fails at once with `bad answer from the PC`.
 - **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
   have `sha256=`. Lines written before are not changed.
 - **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed

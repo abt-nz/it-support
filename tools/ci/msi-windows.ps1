@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
 #
-# Installs the MSIs of tools/ci/windows_msis.py on a Windows machine and checks what stays of the product and of the folder for
-# uploaded programs. It changes the machine (services, products, folders under Program Files): only for a CI runner that is thrown
+# Installs the MSIs of tools/ci/windows_msis.py on a Windows machine and checks which repairs are refused, what stays of the
+# exe, the product and the folder for uploaded programs. It changes the machine (services, products, folders under Program Files): only for a CI runner that is thrown
 # away (job msi-windows), elevated. -Python runs server/tests/protected_folder_cli.py, the relay's side of that folder.
 param([Parameter(Mandatory)][string]$MsiDir, [Parameter(Mandatory)][string]$LogDir, [Parameter(Mandatory)][string]$Python)
 Set-StrictMode -Version Latest
@@ -33,6 +33,8 @@ $TempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTemp
 $Work = Join-Path $TempBase "msi-windows-$([Guid]::NewGuid().ToString('N'))"
 $null = New-Item -ItemType Directory -Path $Work
 $Cli = Join-Path $PSScriptRoot '..\..\server\tests\protected_folder_cli.py'
+# The message of the launch condition that refuses a repair (installer/support.wxs).
+$Refusal = "This repair mode can replace a newer $($m.product) with an older one. Run an ordinary repair instead (msiexec /fomus)."
 
 # Only a real boolean counts: an empty result of a command or a list must not pass as true.
 function Assert([object]$ok, [string]$text) {
@@ -49,15 +51,15 @@ function Step([string]$StepName, [scriptblock]$StepBody) {
     $script:done += $StepName
 }
 
-# msiexec with a verbose log; returns the log's text.
-function Msi([string]$log, [string]$arguments) {
+# msiexec with a verbose log and the expected exit code; returns the log's text.
+function Msi([string]$log, [string]$arguments, [int]$code = 0) {
     $path = Join-Path $LogDir "$log.log"
     for ($attempt = 1; ; $attempt++) {
         $p = Start-Process -FilePath (Join-Path $System32 'msiexec.exe') -ArgumentList "$arguments /qn /norestart /l*v `"$path`"" -Wait -PassThru
         if ($p.ExitCode -ne 1618 -or $attempt -ge 5) { break } # 1618: another installation runs
         Start-Sleep -Seconds 20
     }
-    Assert ($p.ExitCode -eq 0) "msiexec $arguments ends with exit code 0 (got $($p.ExitCode))"
+    Assert ($p.ExitCode -eq $code) "msiexec $arguments ends with exit code $code (got $($p.ExitCode))"
     $text = Get-Content -Raw -LiteralPath $path
     Assert (-not [string]::IsNullOrEmpty($text)) "the log $log.log is not empty"
     $text -split "`r?`n" | Where-Object { $_ -like '*Component: SupportService;*' } | ForEach-Object { Write-Host "     $_" }
@@ -110,6 +112,73 @@ function Running() {
     $again = Service
     Assert ($null -ne $again -and $again.ProcessId -eq $s.ProcessId) 'the service did not crash or restart within 5 seconds'
     return $s.ProcessId
+}
+
+function ExeHash() {
+    return (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash
+}
+
+# The version Windows Installer compares: the *Part properties come from VS_FIXEDFILEINFO, not from the version's strings.
+function ExeVersion() {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath)
+    return [version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+}
+
+function ExeProcesses() {
+    Get-CimInstance -ClassName Win32_Process -Filter "Name='$($m.exe)'" | Where-Object { $_.ExecutablePath -eq $ExePath }
+}
+
+# Stops the service and waits until no process holds the exe. A requested stop starts no recovery action.
+function StopAgent() {
+    $s = Service
+    Assert ($null -ne $s) "the service $($m.service) exists"
+    $r = Invoke-CimMethod -InputObject $s -MethodName StopService
+    Assert ($r.ReturnValue -eq 0) "the service takes the stop (result $($r.ReturnValue))"
+    $limit = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $limit -and ((Service).State -ne 'Stopped' -or @(ExeProcesses).Count -gt 0)) { Start-Sleep -Seconds 1 }
+    Assert ((Service).State -eq 'Stopped') 'the service is stopped'
+    foreach ($left in @(ExeProcesses)) { Stop-Process -Id $left.ProcessId -Force -ErrorAction SilentlyContinue }
+    $limit = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $limit -and @(ExeProcesses).Count -gt 0) { Start-Sleep -Seconds 1 }
+    Assert (@(ExeProcesses).Count -eq 0) "no process runs $ExePath"
+}
+
+function StartAgent() {
+    $r = Invoke-CimMethod -InputObject (Service) -MethodName StartService
+    Assert ($r.ReturnValue -eq 0) "the service takes the start (result $($r.ReturnValue))"
+    $limit = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $limit -and (Service).State -ne 'Running') { Start-Sleep -Seconds 1 }
+    $null = Running
+}
+
+# Makes the installed exe newer than the packaged one, as after an update of the agent by itself: the major number of
+# FILEVERSION in its VS_FIXEDFILEINFO goes up by one. Returns the new hash.
+function MakeNewer() {
+    $before = ExeVersion
+    $hash = ExeHash
+    StopAgent
+    $bytes = [IO.File]::ReadAllBytes($ExePath)
+    $latin = [Text.Encoding]::Latin1 # one character per byte: IndexOf searches the bytes
+    $text = $latin.GetString($bytes)
+    $key = $latin.GetString([Text.Encoding]::Unicode.GetBytes('VS_VERSION_INFO'))
+    $signature = $latin.GetString([byte[]](0xBD, 0x04, 0xEF, 0xFE)) # 0xFEEF04BD
+    $found = 0
+    for ($i = $text.IndexOf($key, [StringComparison]::Ordinal); $i -ge 0; $i = $text.IndexOf($key, $i + 1, [StringComparison]::Ordinal)) {
+        $at = $text.IndexOf($signature, $i + $key.Length, [StringComparison]::Ordinal)
+        if ($at -lt 0 -or $at -gt $i + $key.Length + 4) { continue }
+        # dwFileVersionMS is at +8, its high word (the major number) at +10
+        $major = [BitConverter]::ToUInt16($bytes, $at + 10)
+        [BitConverter]::GetBytes([uint16]($major + 1)).CopyTo($bytes, $at + 10)
+        $found++
+    }
+    Assert ($found -eq 1) "the exe has one VS_FIXEDFILEINFO (found $found)"
+    [IO.File]::WriteAllBytes($ExePath, $bytes)
+    $after = ExeVersion
+    Assert ($after -gt $before) "Windows reads a greater version of the exe ($after after $before)"
+    $newer = ExeHash
+    Assert ($newer -cne $hash) 'the exe has other bytes'
+    StartAgent
+    return $newer
 }
 
 # The product is gone: service, exe and the entry of the product list.
@@ -218,27 +287,70 @@ try {
         $log = Msi '1-install' "/i `"$MsiFirst`""
         Removal $log 0 1
         $null = Running
+        $script:packagedHash = ExeHash
         HasProducts @($CodeFirst)
         $prepared = Prepare
         HasText $prepared.File $prepared.Text
         $script:prepared = $prepared
     }
 
+    Step 'a newer exe' {
+        $script:newerHash = MakeNewer
+    }
+
+    # Modes a and d replace a newer exe: refused, however they reach msiexec, and nothing changes.
+    Step 'refused repairs' {
+        $servicePid = Running
+        $cases = @("/fa `"$MsiFirst`"", "/fd `"$MsiFirst`"") +
+            @('amus', 'AMUS', 'dmus', 'DMUS' | ForEach-Object { "/i `"$MsiFirst`" REINSTALL=ALL REINSTALLMODE=$_" })
+        Assert ($cases.Count -eq 6) 'six refused command lines'
+        $number = 0
+        foreach ($case in $cases) {
+            $number++
+            $log = Msi "2-refused-$number" $case 1603
+            Assert ($log.Contains($Refusal)) 'the log shows the message of the launch condition'
+            Assert ((ExeHash) -ceq $script:newerHash) 'the newer exe is unchanged'
+            $after = Running
+            Assert ($after -eq $servicePid) 'the service was not touched'
+            HasProducts @($CodeFirst)
+            Intact $script:prepared
+        }
+    }
+
+    # The ordinary repair, and mode c (it only concerns files with the checksum attribute), keep the newer exe.
     Step 'repair' {
-        $log = Msi '2-repair' "/fa `"$MsiFirst`""
+        foreach ($mode in 'omus', 'cmus', 'ocmus') {
+            $log = Msi "2-repair-$mode" "/f$mode `"$MsiFirst`""
+            Removal $log 0 1
+            Assert ($log -match 'Property\(S\): REINSTALL = ALL') 'the run was a repair of everything'
+            Assert ((ExeHash) -ceq $script:newerHash) "the repair $mode keeps the newer exe"
+            Intact $script:prepared
+            $null = Running
+            HasProducts @($CodeFirst)
+        }
+    }
+
+    # The way back from a broken exe: delete it and run the ordinary repair.
+    Step 'rescue' {
+        StopAgent
+        Remove-Item -LiteralPath $ExePath -Force
+        Assert (-not (Test-Path -LiteralPath $ExePath)) "$ExePath is deleted"
+        $log = Msi '2-rescue' "/fomus `"$MsiFirst`""
         Removal $log 0 1
-        Assert ($log -match 'Property\(S\): REINSTALL = ALL') 'the run was a repair of everything'
-        Intact $script:prepared
         $null = Running
+        Assert ((ExeHash) -ceq $script:packagedHash) 'the packaged exe is back'
+        Intact $script:prepared
         HasProducts @($CodeFirst)
     }
 
     Step 'upgrade' {
+        $script:newerHash = MakeNewer
         $log = Msi '3-upgrade' "/i `"$MsiSecond`""
         Removal $log 0 2 # the new product, and the nested removal of the old one
         HasProducts @($CodeSecond)
         Intact $script:prepared
         $null = Running
+        Assert ((ExeHash) -ceq $script:newerHash) 'the upgrade keeps the newer exe'
         Assert ($log -match 'Component: SupportService;\s+Installed: Local;\s+Request: Absent;\s+Action: Null') `
             'the old product leaves the service component, which the new one holds'
     }
@@ -349,9 +461,29 @@ try {
         Gone
     }
 
+    # The refusal is only for a repair: these runs go through with a replacing mode on the command line.
+    Step 'a replacing mode at install, upgrade and uninstall' {
+        $log = Msi '10-install' "/i `"$MsiFirst`" REINSTALLMODE=amus"
+        Assert ($log -match 'Property\(S\): REINSTALLMODE = amus') 'the install received the mode'
+        Removal $log 0 1
+        HasProducts @($CodeFirst)
+        $null = Running
+        $log = Msi '10-upgrade' "/i `"$MsiSecond`" REINSTALLMODE=amus"
+        Assert ($log -match 'Property\(S\): REINSTALLMODE = amus') 'the upgrade received the mode'
+        Removal $log 0 2
+        HasProducts @($CodeSecond)
+        $null = Running
+        $log = Msi '10-uninstall' "/x $CodeSecond REINSTALLMODE=amus"
+        Assert ($log -match 'Property\(S\): REINSTALLMODE = amus') 'the uninstall received the mode'
+        Removal $log 1 0
+        Gone
+        NoRoot
+    }
+
     $script:step = 'end'
-    $expected = @('install', 'repair', 'upgrade', 'uninstall', 'uninstall with a file in use', 'link inside the folder',
-        'the folder is a link', 'two products side by side', 'properties on the command line change nothing')
+    $expected = @('install', 'a newer exe', 'refused repairs', 'repair', 'rescue', 'upgrade', 'uninstall',
+        'uninstall with a file in use', 'link inside the folder', 'the folder is a link', 'two products side by side',
+        'properties on the command line change nothing', 'a replacing mode at install, upgrade and uninstall')
     Assert (($script:done -join '|') -ceq ($expected -join '|')) "all $($expected.Count) steps ran"
     Write-Host "$($script:checks) checks passed"
 } finally {

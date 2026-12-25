@@ -135,6 +135,9 @@ other_component_guids = dict(kv.split("=", 1) for kv in sys.argv[5].split(","))
 fails = []
 # the uninstall of the folder for uploaded programs, as the MSI must carry it (support.wxs writes `$$` for this `$`)
 CONDITION = 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $SupportService=2'
+# the refusal of a repair that could put the packaged exe over a newer one, and its message ({} is the product)
+REPAIR_CONDITION = 'NOT Installed OR REMOVE="ALL" OR NOT (REINSTALLMODE ~>< "a" OR REINSTALLMODE ~>< "d")'
+REPAIR_MESSAGE = "This repair mode can replace a newer {} with an older one. Run an ordinary repair instead (msiexec /fomus)."
 
 
 def check(cond, msg):
@@ -230,6 +233,9 @@ for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, gui
     check(any("64-bit" in d for d in lc), p + "64-bit Windows launch condition")
     cond = [r["Condition"] for r in table(which, "LaunchCondition")]
     check("Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD >= 10240" in cond, p + "Windows 10 / Server 2016 launch condition")
+    refusals = [(r["Condition"], r["Description"]) for r in table(which, "LaunchCondition") if "REINSTALLMODE" in r["Condition"]]
+    check(refusals == [(REPAIR_CONDITION, REPAIR_MESSAGE.format(product))],
+          p + f"the launch condition of the repair modes and its message ({refusals})")
     found = {r["Property"]: r["Signature_"] for r in table(which, "AppSearch")}
     loc = {r["Signature_"]: r for r in table(which, "RegLocator")}.get(found.get("WINDOWSBUILD"), {})
     check(loc.get("Root") == "2" and loc.get("Key") == "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"

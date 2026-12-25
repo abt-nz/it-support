@@ -440,3 +440,67 @@ test('index.html has no inline script, style or event handler (the CSP allows no
   }
   assert.doesNotMatch(html, /<style\b|\sstyle=|\son[a-z]+=/)
 })
+
+// ---------------------------------------------------------------- a closed link, and a link past its 24 hours
+
+const DEAD_LINKS = [
+  { name: 'a closed link', error: { reason: 'link_closed' },
+    says: { en: [/link was closed/i, /ask the agent for a new/i], ru: [/ссылк/i, /закры/i, /агент/i, /нов/i] } },
+  { name: 'a link past its 24 hours', error: { reason: 'link_expired', max_age_s: 86400 },
+    says: { en: [/24[ -]?h/i, /ask the agent for a new/i], ru: [/24[ -]?(ч|час)/i, /агент/i, /нов/i] } },
+]
+/** What a fresh attach sends besides, as the relay does for an expired link. */
+const onAttach = (error) => ({ t: 'error', ...error, ...(error.reason === 'link_expired' ? { window_s: 3600 } : {}) })
+const onReopen = (error) => ({ t: 'error', ref: 'reopen', ...error })
+/** The text of the sliding window: not what either of the two says. */
+const WINDOW_TEXT = /60 min|after the last disconnect|60 мин|после последнего отключения/
+
+const ARRIVALS = {
+  'on a fresh attach': (env, error) => env.ws().push(onAttach(error)),
+  'on reopen': (env, error) => {
+    env.ws().push(linkEndedMsg('client_abort', false))
+    env.$('reopenBtn').click()
+    env.ws().push(onReopen(error))
+  },
+  'while the PC user is being asked': (env, error) => {
+    env.ws().push(linkEndedMsg('', true))
+    env.$('reopenBtn').click()
+    env.ws().push({ t: 'reopening', pc_name: 'BUH-PC' })
+    env.ws().push(onReopen(error))
+  },
+}
+
+for (const lang of ['en', 'ru']) {
+  for (const { name, error, says } of DEAD_LINKS) {
+    for (const [when, arrive] of Object.entries(ARRIVALS)) {
+      tdom(`${lang}: ${name}, ${when}: its own text, no button, no retry, the secret is forgotten`, () => {
+        const env = boot({ lang, link: true })
+        arrive(env, error)
+        env.ws().lose(4401)
+        bothLanguages(env, (l) => {
+          for (const re of says[l]) assert.match(env.banner(), re, l)
+          assert.doesNotMatch(env.banner(), WINDOW_TEXT, l)
+          assert.equal(gone(env.$('reopenBtn')), true, 'a button is offered')
+        })
+        assert.equal(env.w.localStorage.getItem(LINK_KEY), null)
+        assert.equal(env.timers.length, 0, 'no retry is planned')
+        assert.equal(env.sockets.length, 1)
+      })
+    }
+  }
+}
+
+const WINDOW_EXPIRED = {
+  en: 'The time to reopen the link has run out (it works for 60 min after the last disconnect). Ask the agent for a new one.',
+  ru: 'Срок повторного открытия ссылки истёк (она действует 60 мин после последнего отключения). Запросите новую у агента.',
+}
+
+for (const lang of ['en', 'ru']) {
+  tdom(`${lang}: link_expired without max_age_s keeps the text of the window`, () => {
+    const env = boot({ lang, link: true })
+    env.ws().push({ t: 'error', reason: 'link_expired', window_s: 3600 })
+    env.ws().lose(4401)
+    bothLanguages(env, (l) => assert.equal(env.banner(), WINDOW_EXPIRED[l]))
+    assert.equal(env.w.localStorage.getItem(LINK_KEY), null)
+  })
+}

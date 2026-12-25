@@ -401,6 +401,7 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 - `duration_ms`, `stdout_total` and `stderr_total` of a running job are taken from the PC only as non-negative integers (a bool is not one). Each one that is not falls back alone: to the relay's clock, to the last known total.
 - `support_file_push`: `path` is the path the relay asked for. When the PC answered another one, `pc_path` holds it, cut to 2048 characters and wrapped. `folder` and the journal line go by the PC's answer.
 - The `size` of a `file_get`, `screenshot` or `job_shot` res must be a non-negative integer: without one the operation fails at once with `bad answer from the PC`.
+- Plain as well: short codes and step names that the relay's own scripts print on the PC (`support_ui_find`, `support_ui_act`, the protected upload folder), limited to a fixed set of characters without spaces.
 
 ### Bulk removal (`support_pc_remove_bulk`)
 - What it covers: the active PCs enrolled at or after `since` (ISO 8601 date or date-time, no offset = UTC; unreadable or in the future: `invalid_argument`), of `key_version` when given (a PC whose version is unknown then does not match). A gateway caller: the PCs of its own pool. A bearer operator: only PCs of the relay-wide key, none of a pool and none left over from a closed pool. Quick-support PCs are left out of everything.

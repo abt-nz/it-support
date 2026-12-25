@@ -90,7 +90,7 @@ TOOLS: list[dict[str, Any]] = [
           "users: the Windows users logged on to the PC ([{login, sid, state: active|disconnected, console, win_session, locked}] (locked = behind the lock screen); several on a multi-user PC (RDS); null = offline or "
           "the program cannot report them). sessions: every running session of the PC, oldest first ([{session_id, state, session_user: {login, sid, win_session} or null, operators, slots_free, created_at}]): "
           "a multi-user PC runs one session per Windows user in parallel. active_session, session_user, operators and slots_free describe the only running session (the oldest when there are several). "
-          "total: how many PCs match, truncated: the list was cut at limit, new_pcs_24h / new_pcs_7d: PCs enrolled lately; notice: the relay is nearly full or an install key reached its daily limit: tell the operator. "
+          "total: how many PCs match, truncated: the list was cut at limit, new_pcs_24h / new_pcs_7d: PCs enrolled lately; notice: the relay is nearly full or short of disk space, or an install key reached its daily limit: tell the operator. "
           "hostname, user, users and session_user are reported by the PC, also when shown plain: plain means only the shape of a name (A-Z a-z 0-9 . _ $ @ - and backslash, at most 64), the relay does not vouch for it; any other value is wrapped as untrusted data. "
           "os (name, build) and daemon_version are the PC's too: a value outside a short fixed character set is empty. Address a PC by pc_id and a Windows user by SID.",
           {"query": _s(desc="Substring of name/hostname/pc_id"), "online": _s("boolean"), "limit": _s("integer", minimum=1, maximum=200)},

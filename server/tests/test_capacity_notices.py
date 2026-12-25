@@ -60,13 +60,17 @@ def state(env, key: str) -> dict:
 
 
 def age(env, key: str, by: float = 86401) -> None:
-    """A day later, for this notice."""
-    st = state(env, key)
-    assert st, key
-    for name in ("audit_at", "sent_at"):
-        if name in st:
-            st[name] -= by
-    env.relay.store.notice_mark(key, st)
+    """A day later, for this notice: as the relay remembers it and as the store has it."""
+    async def go() -> None:  # on the relay's loop: no check of the watchdog runs in between
+        held, stored = env.relay.capacity._notices.get(key), state(env, key)
+        assert held or stored, key
+        for st in (held, stored):
+            for name in ("audit_at", "sent_at"):
+                if st and name in st:
+                    st[name] -= by
+        if stored:
+            env.relay.store.notice_mark(key, stored)
+    asyncio.run_coroutine_threadsafe(go(), env.loop).result(30)
 
 
 async def quiet(env) -> None:

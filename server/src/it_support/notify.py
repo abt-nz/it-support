@@ -38,6 +38,9 @@ EVENT_PC_ORPHANED = "pc_orphaned"  # a PC lost its pool because the pool was clo
 EVENT_ENROLL_LIMIT = "enroll_limit_reached"  # a key reached its daily limit of new PCs: fields key_version, new_pcs_24h, limit
 EVENT_TUNNELS_HIGH = "tunnels_high"  # 80 % of max_tunnels in use: fields tunnels, max_tunnels, new_pcs_24h
 EVENT_TUNNELS_FULL = "tunnels_full"  # no free place, a PC refused or pushed off: fields reason, tunnels, max_tunnels (a pool: pcs_online, pcs), new_pcs_24h
+# About the relay's disks (capacity.py), for the relay's owner alone: fields roles, free_mb, total_mb, threshold_mb (the step reached), min_free_mb
+EVENT_DISK_LOW = "disk_low"  # a disk is running short of space
+EVENT_DISK_FULL = "disk_full"  # a disk is almost out of space
 HEADER_DELIVERY = "X-It-Support-Delivery"
 # Wait before attempt 1, 2, 3...: the first attempt is inline (its entry is never slept), so this is three attempts, the retries
 # after 10 s and 30 s. A one-entry schedule means no retries.

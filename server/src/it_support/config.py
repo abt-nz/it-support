@@ -213,7 +213,7 @@ class Settings:
     enroll_new_per_day: int = 200  # new PCs per install key in 24 h; 0 = no limit
     handshake_per_min: int = 120
     enroll_bad_key_per_10min: int = 5
-    min_free_mb: int = 200
+    min_free_mb: int = 200  # free MB a recorded session needs to start; also sets the disk notices (disk_space.py), 0 switches them off
     recorder_interval_s: float = 0.5
     recorder_keepalive_s: float = 2.0
     recorder_max_mpixels: int = 512  # canvases of all recorders together, millions of pixels

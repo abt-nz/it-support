@@ -358,7 +358,8 @@ def test_message_is_counted_before_the_first_journal_line(env):
     run(go())
 
 
-def test_repeats_and_refusals_by_a_limit_are_not_counted(env_factory):
+def test_repeats_and_refusals_by_a_limit_are_not_counted(env_factory, monkeypatch):
+    monkeypatch.setattr(requests_mod, "LONG_RUN_REFILL_S", 1e-6)  # no long-run counter stays in use: the open-request limit is what refuses
     env = env_factory(settings={"request_rate_per_min": 2, "request_max_open_per_pc": 1})
 
     async def go():

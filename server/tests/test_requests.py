@@ -210,7 +210,8 @@ def test_journal_failure_stores_and_delivers_nothing(env):
     run(go())
 
 
-def test_rate_limit_and_open_request_limit(env_factory):
+def test_rate_limit_and_open_request_limit(env_factory, monkeypatch):
+    monkeypatch.setattr("it_support.requests.LONG_RUN_REFILL_S", 1e-6)  # no long-run counter stays in use: the open-request limit is what refuses
     env = env_factory(settings={"request_rate_per_min": 3, "request_max_open_per_pc": 2})
 
     async def go():

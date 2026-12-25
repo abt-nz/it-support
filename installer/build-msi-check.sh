@@ -16,7 +16,7 @@
 #          --docker  force the container mode
 #        Without a flag: direct when CI=true or docker is absent, else docker.
 # Env:   SUPPORT_MSI_CHECK_MODE    direct | docker    (same as the flags; the flag wins)
-#        SUPPORT_MSI_CHECK_IMAGE   base image          (default python:3.12-slim = the relay's FROM, Debian 13,
+#        SUPPORT_MSI_CHECK_IMAGE   base image          (default python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 = the relay's FROM, Debian 13,
 #                                                      wixl 0.106; bookworm's wixl 0.101 ignores File/@DefaultVersion
 #                                                      and misplaces RemoveExistingProducts, and fails here)
 #        SUPPORT_MSI_CHECK_RMI=1   remove the image afterwards when THIS run pulled it
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="${SUPPORT_MSI_CHECK_IMAGE:-python:3.12-slim}"  # keep = server/Dockerfile FROM
+IMAGE="${SUPPORT_MSI_CHECK_IMAGE:-python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76}"  # keep = server/Dockerfile FROM
 OUT=""
 MODE="${SUPPORT_MSI_CHECK_MODE:-}"
 while [[ $# -gt 0 ]]; do

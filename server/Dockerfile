@@ -2,7 +2,22 @@
 # Copyright (c) 2026 Andrei Shvechkov
 # it-support relay image. Build from the repository root (the MSI source in installer/ lives outside server/):
 #   docker build -f server/Dockerfile -t it-support:<tag> .
-FROM python:3.12-slim AS relay
+# Build inputs are pinned (docs/ci.md, "Pinned build inputs"). The base is named once, by its multi-arch index digest;
+# installer/build-msi-check.sh names the same reference.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS base
+
+# The project's wheel. The build backend comes from server/requirements-build.lock.txt (version and hashes of
+# server/uv.lock) and stays in this stage.
+FROM base AS build
+WORKDIR /app
+COPY server/requirements-build.lock.txt /app/server/requirements-build.lock.txt
+RUN pip install --no-cache-dir --require-hashes -r /app/server/requirements-build.lock.txt
+COPY server/pyproject.toml /app/server/pyproject.toml
+COPY server/src /app/server/src
+RUN pip wheel --no-cache-dir --no-deps --no-build-isolation --wheel-dir /app/wheels /app/server
+
+# The relay image: the last stage, so the default target.
+FROM base AS relay
 
 WORKDIR /app
 
@@ -18,9 +33,8 @@ RUN apt-get update \
 COPY server/requirements.lock.txt /app/server/requirements.lock.txt
 RUN pip install --no-cache-dir --require-hashes -r /app/server/requirements.lock.txt
 # The package itself (the web viewer, served at /view, is package data); its dependencies are installed above.
-COPY server/pyproject.toml /app/server/pyproject.toml
-COPY server/src /app/server/src
-RUN pip install --no-cache-dir --no-deps /app/server
+COPY --from=build /app/wheels /app/wheels
+RUN pip install --no-cache-dir --no-deps --no-index /app/wheels/it_support-*.whl
 # wixl source of the MSI: support.wxs (the default `wxs_path` setting points here).
 COPY installer /app/installer
 

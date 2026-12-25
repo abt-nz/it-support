@@ -24,6 +24,11 @@ dependencies = [
 # pytest-xdist: `-n auto`. jsonschema: only the schema self-test (tests/test_args_schema_validation.py); the relay validates with argcheck, not with it
 test = ["pytest>=8", "pytest-xdist", "websockets>=12", "jsonschema>=4.18"]
 
+# The build backend of the relay image and CI, exact: server/requirements-build.lock.txt is its export with hashes
+# (tools/ci/check-lock.sh). [build-system] above stays open for a plain `pip install ./server`.
+[dependency-groups]
+build = ["setuptools==84.2.1"]
+
 [project.scripts]
 it-support = "it_support.cli:main"
 

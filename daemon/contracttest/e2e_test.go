@@ -137,6 +137,12 @@ func startRelay(t *testing.T) *relayEnv {
 		t.Fatal(err)
 	}
 	e.cmd = cmd
+	// registered first, so it runs after stopProc (cleanups are last-in, first-out): the output is complete then
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("relay output:\n%s", e.out.String())
+		}
+	})
 	t.Cleanup(func() { stopProc(cmd) })
 	waitFor(t, 30*time.Second, "relay /healthz", func() bool {
 		r, err := e.client.Get(e.base + "/healthz")
@@ -153,11 +159,6 @@ func startRelay(t *testing.T) *relayEnv {
 	if err := json.Unmarshal(raw, &e.tokens); err != nil {
 		t.Fatalf("operator tokens: %v", err)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("relay output:\n%s", e.out.String())
-		}
-	})
 	return e
 }
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import mimetypes
@@ -46,7 +47,7 @@ from .auth.bearer import AuthError, authenticate, network_refusal, unauthorized,
 from .capacity import Capacity
 from .clientip import client_ip, rate_key
 from .config import Settings
-from .dist import Dist
+from .dist import Dist, ReleaseRefused
 from .jobs import JobManager
 from .journal import Journal, JournalError, quote_value
 from .mcp_push import McpPush, McpSession, ResourceNotFound
@@ -266,7 +267,7 @@ class Relay:
         self.mcp_push.register(self.jobs)
         self.requests = RequestManager(self)  # PC-user support requests (requests.py); also the `it-support://request` resource provider
         self.mcp_push.register(self.requests)
-        self.dist = Dist(settings.dist_dir)
+        self.dist = Dist(settings.dist_dir, tuple(parse_pubkeys(settings.release_pubkeys).values()))
         self.msi = MsiBuilder(settings.data_dir, settings.wxs_path, settings.wixl, self.dist, next_version=self.store.next_msi_version, brand=settings.brand)
         self.notifier = notifier or Notifier(settings.notify_webhook_url, settings.notify_webhook_secret)
         if self.notifier.agent_of is None:
@@ -312,6 +313,9 @@ class Relay:
                              "(shared rate limits, wrong IPs in the journal). Set trusted_proxies (IT_SUPPORT_TRUSTED_PROXIES) to the "
                              "proxy's address; the proxy must overwrite or append X-Forwarded-For")
         self._warn_moved_dirs()
+        if not self.dist.release_keys:
+            self.log.warning("release_pubkeys (IT_SUPPORT_RELEASE_PUBKEYS) is empty: the relay does not check the signed release "
+                             "before it hands out installers")
         if st.hello_timeout_s + st.proof_timeout_s >= wsguard.PRELOGIN_DEADLINE_S:
             self.log.warning("hello_timeout_s + proof_timeout_s is %gs, but a tunnel login has %gs in all: the latter decides",
                              st.hello_timeout_s + st.proof_timeout_s, wsguard.PRELOGIN_DEADLINE_S)
@@ -685,19 +689,30 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         if row is None:
             r.bad_key_limiter.hit(rate_key(ip))
             return JSONResponse({"error": "bad_ticket"}, status_code=403, headers=nostore)
-        art = r.dist.artifact()
-        path = r.dist.file_for(art["file"], art["sha256"]) if art and not quick.release_gate(r.dist) else None
-        if path is None:
+        checked = path = None
+        if r.dist.release_keys:  # the exe that is sent is the checked bytes, not the file read again
+            try:
+                checked = await asyncio.to_thread(r.dist.release)
+                why = quick.version_gate(checked.version)
+            except ReleaseRefused as exc:
+                why = str(exc)
+            if why:
+                r.log.warning("quick download refused: %s", why)
+                checked = None
+        else:
+            art = r.dist.artifact()
+            path = r.dist.file_for(art["file"], art["sha256"]) if art and not quick.release_gate(r.dist) else None
+        if checked is None and path is None:
             return JSONResponse({"error": "quick_unavailable"}, status_code=503, headers=nostore)
         try:
             trailer = quick.build_trailer(enroll_url=st.public_url or _public_fallback(request), ticket=k, project_num=st.instance_id, operator=row["issuer_name"])
-            f = open(path, "rb")
+            f = io.BytesIO(checked.exe) if checked else open(path, "rb")
         except (OSError, ValueError):
             return JSONResponse({"error": "quick_unavailable"}, status_code=503, headers=nostore)
         if not r.store.quick_count_download(k, st.quick_max_downloads):  # a concurrent download took the last one
             f.close()
             return JSONResponse({"error": "bad_ticket"}, status_code=403, headers=nostore)
-        size = os.fstat(f.fileno()).st_size
+        size = len(checked.exe) if checked else os.fstat(f.fileno()).st_size
 
         def _body():
             try:

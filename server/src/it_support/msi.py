@@ -21,7 +21,7 @@ from typing import Callable
 
 from . import protected_folder
 from .config import Brand
-from .dist import Dist
+from .dist import Dist, Release, ReleaseRefused
 from .private_files import DIR_MODE, FILE_MODE, make_private_dirs, tighten
 
 _LOG = logging.getLogger("it_support.msi")
@@ -144,20 +144,35 @@ class MsiBuilder:
             return "no release is published (dist manifest has no windows/amd64 artifact)"
         return None
 
-    async def build(self, install_key: str, key_version: int, enroll_url: str, pool_id: str | None = None) -> Path:
+    async def release(self) -> Release | None:
+        """The checked release for one build; None when releases are not checked."""
+        if not self.dist.release_keys:
+            return None
+        try:
+            return await asyncio.to_thread(self.dist.release)
+        except ReleaseRefused as exc:
+            raise MsiError(str(exc)) from None
+
+    async def build(self, install_key: str, key_version: int, enroll_url: str, pool_id: str | None = None,
+                    checked: Release | None = None) -> Path:
         why = self.available()
         if why:
             raise MsiError(why)
         if not _KEY_RE.fullmatch(install_key):
             raise MsiError("the install key is empty or holds characters other than letters, digits, - and _")
         uploads = uploads_folder(self.brand.product)
-        art = self.dist.artifact()
-        assert art is not None
-        exe = self.dist.file_for(art["file"], art["sha256"])
-        if exe is None:
-            raise MsiError("the published exe is missing from the dist dir")
-        release = str(self.dist.manifest()["version"])  # type: ignore[index]
-        file_version = pe_file_version(exe.read_bytes())
+        checked = checked or await self.release()
+        if checked:  # with the check on, everything below comes from this one snapshot
+            art, release, data = checked.artifact, checked.version, checked.exe
+        else:
+            art = self.dist.artifact()
+            assert art is not None
+            exe = self.dist.file_for(art["file"], art["sha256"])
+            if exe is None:
+                raise MsiError("the published exe is missing from the dist dir")
+            release = str(self.dist.manifest()["version"])  # type: ignore[index]
+            data = exe.read_bytes()
+        file_version = pe_file_version(data)
         if file_version is None:
             raise MsiError("the published exe has no VERSIONINFO file version (build.sh stamps it); "
                            "an MSI without one cannot upgrade an installed exe")
@@ -168,7 +183,8 @@ class MsiBuilder:
         brand_key = "|".join((b.product, b.manufacturer, b.service, b.exe, b.upgrade_code, b.registry_subkey, *b.component_guids, uploads))
         # the install key is part of the name: a key that changes without a key_version bump (migrate-legacy hands a pool the global key) must not serve an MSI built with the old one
         key_fp = hashlib.sha256(install_key.encode()).hexdigest()[:8]
-        tag = hashlib.sha256(f"{enroll_url}|{release}|{art['sha256']}|{wxs_sha}|{brand_key}|{key_fp}".encode()).hexdigest()[:16]
+        mark = "|checked" if checked else ""  # an MSI cached without the check is not served with it
+        tag = hashlib.sha256(f"{enroll_url}|{release}|{art['sha256']}|{wxs_sha}|{brand_key}|{key_fp}{mark}".encode()).hexdigest()[:16]
         out = self.dir / (f"{key_version}-{tag}.msi" if pool_id is None else f"{pool_id}-{key_version}-{tag}.msi")  # cache key: (pool, key version, build)
         async with self._lock:
             if out.is_file():
@@ -181,7 +197,10 @@ class MsiBuilder:
             with tempfile.TemporaryDirectory(dir=self.dir, prefix=_BUILD_PREFIX) as tmp:
                 bindir = Path(tmp) / "bin"
                 bindir.mkdir()
-                (bindir / b.exe).symlink_to(exe.resolve())
+                if checked:
+                    (bindir / b.exe).write_bytes(data)
+                else:
+                    (bindir / b.exe).symlink_to(exe.resolve())
                 part = Path(tmp) / "out.msi"
                 # the install key is in no argument, only in this owner-only file
                 fd = os.open(Path(tmp) / "support.wxs", os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)

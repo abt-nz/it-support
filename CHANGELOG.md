@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The relay can check the signed release before it hands out installers.** With `release_pubkeys` set, the MSI, the
+  quick-support download and the update offered to a PC need a `manifest.sig` made with one of these keys and an exe that
+  matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set
+  `IT_SUPPORT_RELEASE_PUBKEYS` to the public key of your release signature (two keys, comma-separated, while you rotate).
+  Without it nothing changes, and the relay log warns at start that releases are not checked.
 - **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
   unfinished build folders. There is nothing to set.
 - **The notices about support requests are in English.** With no responsible operator set, the `text` of the

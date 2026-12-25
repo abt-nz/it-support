@@ -180,7 +180,7 @@ def test_a_link_held_across_principals_end_cannot_reopen(env_factory):
         assert mgr.participant_allowed(p) is False
         assert mgr.reopen_precheck(other) is None
         # access granted again later: a link or a place made AFTER the end counts
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(1.01)  # a token's iat is whole seconds: the next session's must be of a later second than the end
         s2, p2, fresh = await open_link(env, "a", pa)
         assert mgr.participant_allowed(p2) is True and mgr.reopen_precheck(fresh) is None
         await da.close()

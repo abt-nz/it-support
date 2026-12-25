@@ -379,6 +379,7 @@ class Ctx:
         self.mcp = mcp  # the caller's McpSession (mcp_push.py) when the request carried a known Mcp-Session-Id, else None (stateless)
         self.mid = new_marker_id()
         self.who: Participant | None = None  # the caller's participant, set by session()
+        self.began = time.time()  # wall clock: compared with the principals/end marks after a wait
         # The caller's pool: a bearer operator (agent "") sees every PC; a gateway principal only the PCs of its own agent's pool. What lies outside
         # it answers exactly like what does not exist (unknown_pc, unknown_session, unknown_job, unknown_request).
         self.agent = op.agent_id
@@ -390,6 +391,14 @@ class Ctx:
     def pool_id(self) -> str | None:
         """The pool the caller's own data lives in: its pool for a gateway principal, None (the global list / key / tickets) for a bearer."""
         return None if not self.agent else (self.scope or None)
+
+    def check_not_ended(self) -> None:
+        """After a wait, before any data or side effect: the token was checked before the call began, and `principals/end` may have come since."""
+        reason = self.relay.store.principal_end_refusal(self.op.user_id, self.agent, self.began)
+        if reason == "principal_ended":
+            raise ToolError("principal_ended: your access was ended while this call was waiting")
+        if reason:
+            raise ToolError(f"{reason}: the relay cannot check your access; try again later")
 
     def find_session(self, session_id: str) -> Session:
         """The session, when the caller's pool holds its PC; says nothing about the caller's place in it."""
@@ -766,6 +775,7 @@ async def t_support_job_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(job.session_id)  # the caller's place in it (touches its idle clock)
     if wait_s and job.running:
         await job.wait_change(wait_s)
+        c.check_not_ended()
         c.session(job.session_id)  # still a participant after the wait (a revoked place is refused)
     return await c.relay.jobs.status(s, job, op=c.op, wrap=lambda t: _wrap(t, c.mid))
 
@@ -1550,6 +1560,7 @@ async def t_support_requests_list(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     if wait_s:
         scope = c.relay.store.scope_pool(c.agent)  # a gateway principal waits on its own pool's cursor, never the global one
         await mgr.wait_cursor(mgr.store.cursor(scope) if since is None else since, wait_s, scope)
+        c.check_not_ended()
     return mgr.list_doc(state=state, pc_id=pc_id, awaiting=awaiting, limit=limit, mid=c.mid, agent_id=c.agent)
 
 
@@ -1561,6 +1572,7 @@ async def t_support_request_read(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         c.mcp.subscribe(request_uri(req["request_id"]))
     if wait_s:
         await mgr.wait_message(req["request_id"], after_id, wait_s)
+        c.check_not_ended()
         req = _request_or_error(c, a)
     users = [m["id"] for m in mgr.store.messages(req["request_id"], after_id) if m["sender"] == "user"]
     if users:

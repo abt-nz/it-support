@@ -27,7 +27,9 @@ import (
 
 // End to end: the real relay (python, uvicorn, server/) and the real linux daemon
 // build (headless: helper stub with auto-consent). The relay is driven the way the agent drives it, through
-// its MCP endpoint, exactly as the relay's own tests do. Skipped when the python venv or its packages are absent.
+// its MCP endpoint, exactly as the relay's own tests do. Skipped when python3, the relay's packages or the go
+// toolchain are absent, or the relay does not give the stub installer; with IT_SUPPORT_TEST_REQUIRE_RELAY=1 (CI)
+// each of these is a failure.
 //
 // ffmpeg and wixl are replaced by tiny shell scripts (the host has neither), like the relay's own harness does.
 
@@ -98,17 +100,26 @@ type relayEnv struct {
 	tokens map[string]string // operator id -> bearer token
 }
 
+// skipOrFail skips the test, or fails it when IT_SUPPORT_TEST_REQUIRE_RELAY=1.
+func skipOrFail(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("IT_SUPPORT_TEST_REQUIRE_RELAY") == "1" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
 func startRelay(t *testing.T) *relayEnv {
 	py := os.Getenv("IT_SUPPORT_TEST_PYTHON")
 	if py == "" {
 		p, err := exec.LookPath("python3")
 		if err != nil {
-			t.Skip("python3 not found (set IT_SUPPORT_TEST_PYTHON)")
+			skipOrFail(t, "python3 not found (set IT_SUPPORT_TEST_PYTHON)")
 		}
 		py = p
 	}
 	if err := exec.Command(py, "-c", "import fastapi, uvicorn, PIL, cryptography, httpx, websockets").Run(); err != nil {
-		t.Skipf("relay python dependencies missing: %v", err)
+		skipOrFail(t, "relay python dependencies missing: %v", err)
 	}
 	relaySrc := repoPath(t, "server/src")
 	dir := t.TempDir()
@@ -126,6 +137,12 @@ func startRelay(t *testing.T) *relayEnv {
 		t.Fatal(err)
 	}
 	e.cmd = cmd
+	// registered first, so it runs after stopProc (cleanups are last-in, first-out): the output is complete then
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("relay output:\n%s", e.out.String())
+		}
+	})
 	t.Cleanup(func() { stopProc(cmd) })
 	waitFor(t, 30*time.Second, "relay /healthz", func() bool {
 		r, err := e.client.Get(e.base + "/healthz")
@@ -142,11 +159,6 @@ func startRelay(t *testing.T) *relayEnv {
 	if err := json.Unmarshal(raw, &e.tokens); err != nil {
 		t.Fatalf("operator tokens: %v", err)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("relay output:\n%s", e.out.String())
-		}
-	})
 	return e
 }
 
@@ -238,7 +250,7 @@ func (e *relayEnv) installKey() string {
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		e.t.Skipf("the relay cannot build the (stub) installer here (HTTP %d): no install key to enroll with", resp.StatusCode)
+		skipOrFail(e.t, "the relay cannot build the (stub) installer here (HTTP %d): no install key to enroll with", resp.StatusCode)
 	}
 	source, err := os.ReadFile(filepath.Join(e.dir, "wixl.source"))
 	if err != nil {
@@ -290,7 +302,7 @@ func buildDaemon(t *testing.T) string {
 		return builtBin
 	}
 	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("no go toolchain on PATH")
+		skipOrFail(t, "no go toolchain on PATH")
 	}
 	dir, err := os.MkdirTemp("", "it-support-bin")
 	if err != nil {

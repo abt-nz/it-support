@@ -23,6 +23,7 @@ from fake_daemon import new_key, pub_b64
 from it_support import dist as dist_module
 from it_support.config import Settings
 from it_support.dist import Dist
+from it_support.msi import MsiError
 from test_msi_build import FAKE_WIXL
 
 RELEASE_KEY, NEXT_KEY, OTHER_KEY = new_key(), new_key(), new_key()
@@ -200,10 +201,8 @@ def test_the_right_signature_alone_ends_the_refusal(release):
     assert dist.refusal() is None and dist.update_for("261101-test") == offer(NEW_VERSION, NEW_EXE)
 
 
-def test_the_exe_is_not_hashed_again_while_it_is_the_same_file(release, monkeypatch):
-    big = fake_exe(body=b"x" * (1 << 20))
-    publish(release, exe=big)
-    expected = offer(exe=big)  # before the patches: only what Dist hashes is counted
+def count_hashed(monkeypatch) -> list[int]:
+    """The sizes of everything that is fed to sha256 from now on."""
     fed = []
 
     class Counting:
@@ -229,6 +228,14 @@ def test_the_exe_is_not_hashed_again_while_it_is_the_same_file(release, monkeypa
     monkeypatch.setattr(hashlib, "new", lambda name, data=b"", **kw: counted(real_new, (name,), kw, data))
     if hasattr(dist_module, "sha256"):  # imported by name
         monkeypatch.setattr(dist_module, "sha256", hashlib.sha256)
+    return fed
+
+
+def test_the_exe_is_not_hashed_again_while_it_is_the_same_file(release, monkeypatch):
+    big = fake_exe(body=b"x" * (1 << 20))
+    publish(release, exe=big)
+    expected = offer(exe=big)  # before the patches: only what Dist hashes is counted
+    fed = count_hashed(monkeypatch)
     dist = checking(release)
     assert dist.update_for("261101-test") == expected
     first = sum(fed)
@@ -247,10 +254,28 @@ def test_an_exe_over_the_size_limit_is_refused(release, monkeypatch):
     assert_refused(dist, release)
 
 
+@pytest.mark.parametrize("name", ["manifest.json", "manifest.sig"])
+def test_a_symlinked_manifest_or_signature_works(release, name):
+    target = release.tmp / name
+    os.replace(release.dist / name, target)
+    (release.dist / name).symlink_to(target)
+    assert checking(release).update_for("261101-test") == offer()
+
+
+@pytest.mark.parametrize("name,limit", [("manifest.json", "MAX_MANIFEST_BYTES"), ("manifest.sig", "MAX_SIGNATURE_BYTES")])
+def test_a_manifest_or_signature_over_the_size_limit_is_refused(release, monkeypatch, name, limit):
+    size = (release.dist / name).stat().st_size
+    monkeypatch.setattr(dist_module, limit, size)
+    assert checking(release).refusal() is None
+    monkeypatch.setattr(dist_module, limit, size - 1)
+    assert_refused(checking(release), release)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs here")
-def test_a_fifo_at_the_exe_name_is_refused_without_blocking(release):
-    missing_exe(release)
-    os.mkfifo(release.dist / NAME)
+@pytest.mark.parametrize("name", [NAME, "manifest.json", "manifest.sig"])
+def test_a_fifo_at_a_release_name_is_refused_without_blocking(release, name):
+    (release.dist / name).unlink()
+    os.mkfifo(release.dist / name)
     dist, answers = checking(release), []
     worker = threading.Thread(target=lambda: answers.append((dist.refusal(), dist.update_for("261101-test"))), daemon=True)
     worker.start()
@@ -297,6 +322,25 @@ def test_bytes_that_do_not_match_are_not_kept(release):
     sign(release)
     assert dist.update_for("261101-test") == offer(NEW_VERSION, NEW_EXE)
     assert dist._exe[2] == NEW_EXE
+
+
+def test_an_exe_that_does_not_match_is_hashed_once(release, monkeypatch):
+    dist = checking(release)
+    changed_exe(release)
+    fed = count_hashed(monkeypatch)
+    for _ in range(20):
+        assert dist.update_for("261101-test") is None
+    assert sum(fed) == len(CHANGED_EXE)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("file", 1), ("file", None), ("sha256", int("1" * 64)), ("sha256", None),
+    ("file", NAME + "\n"), ("sha256", "a" * 64 + "\n"),
+], ids=["file-number", "file-null", "sha-number", "sha-null", "file-newline", "sha-newline"])
+def test_a_manifest_entry_with_a_bad_file_or_sha256_is_dropped(release, field, value):
+    entry = {"os": "windows", "arch": "amd64", "file": NAME, "sha256": "a" * 64}
+    put(release.dist / "manifest.json", json.dumps({"version": VERSION, "artifacts": [{**entry, field: value}]}).encode())
+    assert Dist(release.dist).artifact() is None
 
 
 def test_without_keys_nothing_is_checked(release):
@@ -384,6 +428,15 @@ def bare(release, monkeypatch):
 
 def build(builder):
     return run(builder.build(KEY, 1, "https://relay.invalid/support"))
+
+
+def test_with_keys_no_published_release_is_refused_by_the_build(bare):
+    (bare.dist / "manifest.json").unlink()
+    builder = bare.builder(RELEASE_KEY)
+    assert builder.available() is None  # release() says it
+    with pytest.raises(MsiError, match="no release is published"):
+        build(builder)
+    assert "no release is published" in bare.builder().available()  # without keys, as before
 
 
 def new_release(env):

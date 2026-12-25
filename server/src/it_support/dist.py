@@ -25,6 +25,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_EXE_BYTES = 256 * 1024 * 1024  # a checked exe is held in memory
+MAX_MANIFEST_BYTES = 1024 * 1024  # these two limits are of the checked path
+MAX_SIGNATURE_BYTES = 4096
 _LOG = logging.getLogger("it_support.dist")
 
 
@@ -63,10 +65,10 @@ def _find(doc: dict[str, Any] | None, os_name: str, arch: str) -> dict[str, Any]
     return None
 
 
-def _open_regular(p: Path) -> int | None:
-    """A read descriptor of a regular file that is not a symlink, else None."""
+def _open_regular(p: Path, follow: bool = False) -> int | None:
+    """A read descriptor of a regular file, else None; a symlink counts only with `follow`."""
     try:  # O_NONBLOCK: opening a FIFO must not wait for a writer
-        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(p, os.O_RDONLY | (0 if follow else getattr(os, "O_NOFOLLOW", 0)) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         return None
     try:
@@ -76,6 +78,18 @@ def _open_regular(p: Path) -> int | None:
         pass
     os.close(fd)
     return None
+
+
+def _read_bounded(p: Path, limit: int) -> bytes:
+    """The bytes of a regular file, or of a symlink to one: OSError when there is none, ValueError over `limit` bytes."""
+    fd = _open_regular(p, follow=True)
+    if fd is None:
+        raise OSError("not a readable regular file")
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("over the size limit")
+    return data
 
 
 class Dist:
@@ -122,11 +136,11 @@ class Dist:
         """The current release, checked against release_keys: manifest, signature and exe of one consistent state, or
         ReleaseRefused. Nothing is remembered about a refusal: the next call reads manifest and signature again."""
         try:
-            raw = (self.dir / "manifest.json").read_bytes()
-        except OSError:
+            raw = _read_bounded(self.dir / "manifest.json", MAX_MANIFEST_BYTES)
+        except (OSError, ValueError):
             raise ReleaseRefused("no release is published") from None
         try:
-            signature = base64.b64decode((self.dir / "manifest.sig").read_bytes().strip(), validate=True)
+            signature = base64.b64decode(_read_bounded(self.dir / "manifest.sig", MAX_SIGNATURE_BYTES).strip(), validate=True)
         except (OSError, ValueError):
             raise ReleaseRefused("manifest.sig is missing or is not a signature") from None
         if not any(self._signed_by(key, signature, raw) for key in self.release_keys):

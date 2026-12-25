@@ -140,7 +140,7 @@ class MsiBuilder:
             return "wixl is not installed in the relay image"
         if not self.wxs.is_file():
             return "support.wxs is missing from the relay image"
-        if self.dist.artifact() is None:
+        if not self.dist.release_keys and self.dist.artifact() is None:  # with keys, release() reads and checks the manifest
             return "no release is published (dist manifest has no windows/amd64 artifact)"
         return None
 

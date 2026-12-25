@@ -51,7 +51,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   build with no key compiled in is never installed. A signed manifest whose version is older than the
   running one is refused too (anti-rollback, see Build). A failed new version is rolled back.
 - **Removal works normally.** Uninstalling the MSI ("Apps & features", or `msiexec /x`) removes the
-  service. The program uses no other persistence, no hiding and no anti-removal.
+  service. The program uses no other persistence, no hiding and no anti-removal. The Ctrl+Alt+Del policy that the
+  service changes is restored when it stops (see "On the PC").
 - **Logoff ends the session.** A logoff or disconnect of the target user's Windows session (the user who
   consented) ends the session (`user_logoff`). On a multi-user PC (RDS) other users logging on or connecting
   do not end it; on a PC with one user a console switch away from that user does, because the session gets
@@ -352,6 +353,13 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   key and local users can read it, so rotate the key when the rollout is finished.
 - `Program Files\<product name> Uploads\` is made by the relay when a file is uploaded without a destination (SYSTEM and
   Administrators only). The uninstall of the MSI removes it, an upgrade keeps it.
+- **Ctrl+Alt+Del policy:** at each start the service sets `SoftwareSASGeneration` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System` to 1 (3 if it was 2; 1 and 3 stay). The old value is
+  recorded as `SASPolicyBefore` in the MSI registry key and restored at every orderly end of the service (stop, shutdown,
+  update restart, uninstall), unless somebody else changed the policy meanwhile. An uninstall can still leave it changed:
+  on a PC where an older agent already changed it, and after a crash or kill with no start before the uninstall. In the
+  second case `SASPolicyBefore` stays in the product's key too: an administrator who checks and removes the policy value
+  should delete it as well, or a later install may act on the old record.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,
   default DisplayName>`, value `RequireConsent` (REG_DWORD, 64-bit view), set by the PC's administrator or by Group
   Policy; the MSI and the relay never write it. No value or 0 is off; anything else, or a read error, is on.

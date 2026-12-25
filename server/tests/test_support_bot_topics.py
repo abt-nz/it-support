@@ -38,7 +38,7 @@ UID = "1001"
 UID2 = "tg:2002"
 RNAME = "Мария Петрова"
 COMPANY = "ООО Ромашка"
-NOTICE_TAIL = "Установите ответственных за исполнение заявок"
+NOTICE_TAIL = "Set the responsible operators for support requests"
 
 
 def cvid(pc_id: str, company: str, full_name: str, sid: str = SID) -> str:
@@ -488,7 +488,7 @@ def test_notice_text_company_forms_preview_cut_and_control_characters(env):
         a = await cmsg(d, "У меня не работает VPN", sid=sid_n(1))
         await until(lambda: len(ev(notes, "support_request")) == 1)
         b = ev(notes, "support_request")[0]
-        assert b["text"] == f"Новая заявка от клиента {COMPANY} ({NAME}): У меня не работает VPN. {NOTICE_TAIL}"
+        assert b["text"] == f"New request from client {COMPANY} ({NAME}): У меня не работает VPN. {NOTICE_TAIL}"
         assert b["conversation_id"] == cvid(pc_id, COMPANY, NAME, sid=sid_n(1)) and b["full_name"] == NAME and b["company"] == COMPANY
         assert b["message_preview"] == "У меня не работает VPN" and b["responsibles_missing"] is True
         assert b["reason"] == "opened" and b["request_id"] == a["request_id"] and b["pc_id"] == pc_id and b["login"] == LOGIN and b["v"] == 1
@@ -496,12 +496,12 @@ def test_notice_text_company_forms_preview_cut_and_control_characters(env):
         await cmsg(d, "нет сети", sid=sid_n(2), company="")
         await until(lambda: len(ev(notes, "support_request")) == 2)
         b = ev(notes, "support_request")[1]
-        assert b["text"] == f"Новая заявка от клиента {NAME}: нет сети. {NOTICE_TAIL}" and b["company"] == "" and b["conversation_id"] == cvid(pc_id, "", NAME, sid=sid_n(2))
+        assert b["text"] == f"New request from client {NAME}: нет сети. {NOTICE_TAIL}" and b["company"] == "" and b["conversation_id"] == cvid(pc_id, "", NAME, sid=sid_n(2))
         # the preview is cut to 300 characters + an ellipsis
         await cmsg(d, "я" * 400, sid=sid_n(3))
         await until(lambda: len(ev(notes, "support_request")) == 3)
         b = ev(notes, "support_request")[2]
-        assert b["message_preview"] == "я" * 300 + "…" and b["text"] == f"Новая заявка от клиента {COMPANY} ({NAME}): {'я' * 300}…. {NOTICE_TAIL}"
+        assert b["message_preview"] == "я" * 300 + "…" and b["text"] == f"New request from client {COMPANY} ({NAME}): {'я' * 300}…. {NOTICE_TAIL}"
         exact = await cmsg(d, "я" * 300, sid=sid_n(4))
         await until(lambda: len(ev(notes, "support_request")) == 4)
         assert ev(notes, "support_request")[3]["message_preview"] == "я" * 300 and exact["ok"]
@@ -515,7 +515,7 @@ def test_notice_text_company_forms_preview_cut_and_control_characters(env):
         await until(lambda: len(ev(notes, "support_request")) == 6)
         w = ev(notes, "support_request")[5]
         assert w["reason"] == "waiting" and w["message_preview"] == "а теперь ещё и принтер" and w["responsibles_missing"] is True
-        assert w["text"] == f"Новая заявка от клиента {COMPANY} ({NAME}): а теперь ещё и принтер. {NOTICE_TAIL}"
+        assert w["text"] == f"New request from client {COMPANY} ({NAME}): а теперь ещё и принтер. {NOTICE_TAIL}"
         assert ev(notes, "support_message") == []
         await d.close()
     run(go())

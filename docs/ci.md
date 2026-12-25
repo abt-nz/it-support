@@ -267,5 +267,5 @@ python3 tools/ci/test_vuln_scan.py
 ```
 
 The end-to-end tests of `daemon/contracttest` start the relay from `server/src` with `python3`, or with the Python that
-`IT_SUPPORT_TEST_PYTHON` names. Without `IT_SUPPORT_TEST_REQUIRE_RELAY=1` they skip when the relay's packages are
-missing.
+`IT_SUPPORT_TEST_PYTHON` names. Without `IT_SUPPORT_TEST_REQUIRE_RELAY=1` they skip when `python3`, the relay's
+packages or the Go toolchain are missing, or the relay does not give the stub installer; with it, each of these fails.

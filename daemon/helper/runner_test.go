@@ -21,17 +21,27 @@ import (
 type gateBackend struct {
 	Backend
 	indicatorErr error
+	lost         chan error // when set, stands in for the backend's IndicatorLost
 	inputs       atomic.Int32
 	captures     atomic.Int32
+	shows        atomic.Int32 // calls of ShowIndicator
 }
 
 func newGateBackend() *gateBackend { return &gateBackend{Backend: newBackend()} }
 
 func (g *gateBackend) ShowIndicator(ops []IndicatorOperator) error {
+	g.shows.Add(1)
 	if g.indicatorErr != nil {
 		return g.indicatorErr
 	}
 	return g.Backend.ShowIndicator(ops)
+}
+
+func (g *gateBackend) IndicatorLost() <-chan error {
+	if g.lost != nil {
+		return g.lost
+	}
+	return g.Backend.IndicatorLost()
 }
 
 func (g *gateBackend) SendInputEvents(evs []ResolvedInputEvent) error {
@@ -101,7 +111,7 @@ func nextFrame(t *testing.T, ch <-chan map[string]any) map[string]any {
 	return nil
 }
 
-func TestIndicatorFailureAbortsAndNeverStreamsOrAcceptsInput(t *testing.T) {
+func TestIndicatorFailureReportsNotShownAndNeverStreamsOrAcceptsInput(t *testing.T) {
 	g := newGateBackend()
 	g.indicatorErr = errors.New("cannot create window")
 	r, peer, ctx, cancels := newTestRunner(t, g)
@@ -110,13 +120,14 @@ func TestIndicatorFailureAbortsAndNeverStreamsOrAcceptsInput(t *testing.T) {
 
 	r.dispatch(ctx, mustJSON(t, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "manual"}))
 
-	// indicator_state {shown:false,error} first, then abort (fail closed).
+	// indicator_state {shown:false,error} and nothing else: `abort` is the PC user's own end of a session.
 	st := nextFrame(t, frames)
 	if st["t"] != "indicator_state" || st["shown"] != false || st["error"] != "cannot create window" {
 		t.Fatalf("want indicator_state shown:false + error, got %v", st)
 	}
-	if ab := nextFrame(t, frames); ab["t"] != "abort" {
-		t.Fatalf("want abort after indicator_state, got %v", ab)
+	_ = r.conn.c.Close() // dispatch has returned: whatever it wrote has been read
+	if extra := <-frames; extra != nil {
+		t.Fatalf("frame after indicator_state: %v", extra)
 	}
 	if cancels.Load() != 1 {
 		t.Fatalf("run not cancelled after indicator failure (%d)", cancels.Load())
@@ -304,5 +315,162 @@ func TestClipGetTooLargeSendsError(t *testing.T) {
 	m := nextFrame(t, frames)
 	if m["t"] != "clip" || m["error"] != "too_large" || m["text"] != "" {
 		t.Fatalf("want clip too_large, got %v", m)
+	}
+}
+
+// lose hands the watcher a report over an unbuffered channel.
+func lose(t *testing.T, lost chan<- error, why string) {
+	t.Helper()
+	select {
+	case lost <- errors.New(why):
+	case <-time.After(3 * time.Second):
+		t.Fatal("nobody listens for a lost indicator")
+	}
+}
+
+func TestIndicatorLostInSession(t *testing.T) {
+	g := newGateBackend()
+	g.lost = make(chan error)
+	r, peer, ctx, cancels := newTestRunner(t, g)
+	go r.watchIndicator(ctx)
+	got := make(chan map[string]any, 4096) // every JSON frame; closed when the pipe ends
+	go func() {
+		defer close(got)
+		for {
+			_, payload, err := ReadFrame(peer)
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil {
+				got <- m
+			}
+		}
+	}()
+	state := func() map[string]any {
+		t.Helper()
+		for {
+			if m := nextFrame(t, got); m["t"] == "indicator_state" {
+				return m
+			}
+		}
+	}
+
+	r.dispatch(ctx, mustJSON(t, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "ai"}))
+	if st := state(); st["shown"] != true {
+		t.Fatalf("not shown: %v", st)
+	}
+	r.dispatch(ctx, mustJSON(t, StreamStartMsg{T: "stream_start", Monitor: 0, FPSMax: 30, Quality: 50}))
+
+	lose(t, g.lost, "window is gone")
+	if st := state(); st["shown"] != false || st["error"] != "window is gone" {
+		t.Fatalf("want indicator_state shown:false + error, got %v", st)
+	}
+	r.indMu.Lock() // the report is handled under indMu: this waits for its end
+	up := r.indicatorUp.Load()
+	r.indMu.Unlock()
+	if up {
+		t.Fatal("gate still open")
+	}
+	if cancels.Load() != 1 {
+		t.Fatalf("run cancelled %d times", cancels.Load())
+	}
+	r.streamMu.Lock()
+	streaming := r.streamCancel != nil
+	r.streamMu.Unlock()
+	if streaming {
+		t.Fatal("stream still running without an indicator")
+	}
+
+	// input and screenshots are ignored from here on
+	time.Sleep(150 * time.Millisecond) // a capture of the stopped stream finishes
+	inputs, captures := g.inputs.Load(), g.captures.Load()
+	r.dispatch(context.Background(), mustJSON(t, InputMsg{T: "input", Ev: []InputEvent{{K: "down", B: "left"}}}))
+	r.dispatch(context.Background(), mustJSON(t, ScreenshotMsg{T: "screenshot", Monitor: 0, TransferID: "00000000-0000-0000-0000-000000000001"}))
+	time.Sleep(150 * time.Millisecond)
+	if g.inputs.Load() != inputs || g.captures.Load() != captures {
+		t.Fatalf("input or capture without an indicator: inputs %d->%d captures %d->%d", inputs, g.inputs.Load(), captures, g.captures.Load())
+	}
+	_ = r.conn.c.Close()
+	for m := range got {
+		if m["t"] == "abort" || m["t"] == "indicator_state" {
+			t.Fatalf("unexpected frame after the report: %v", m)
+		}
+	}
+}
+
+// A report while no indicator is up is about one that is gone. The second send returns only when the
+// watcher has finished with the first.
+func TestIndicatorLostBeforeShownIsIgnored(t *testing.T) {
+	g := newGateBackend()
+	g.lost = make(chan error)
+	r, peer, ctx, cancels := newTestRunner(t, g)
+	go r.watchIndicator(ctx)
+	frames := readFrames(peer, 1)
+	lose(t, g.lost, "stale")
+	lose(t, g.lost, "stale")
+	r.dispatch(ctx, mustJSON(t, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "ai"}))
+	if st := nextFrame(t, frames); st["t"] != "indicator_state" || st["shown"] != true {
+		t.Fatalf("want indicator_state shown:true, got %v", st)
+	}
+	if cancels.Load() != 0 {
+		t.Fatal("run cancelled by a report about no indicator")
+	}
+}
+
+func TestLostAfterHideIsIgnored(t *testing.T) {
+	g := newGateBackend()
+	g.lost = make(chan error)
+	r, peer, ctx, cancels := newTestRunner(t, g)
+	go r.watchIndicator(ctx)
+	frames := readFrames(peer, 2)
+	show := mustJSON(t, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "ai"})
+	r.dispatch(ctx, show)
+	if st := nextFrame(t, frames); st["shown"] != true {
+		t.Fatalf("not shown: %v", st)
+	}
+	r.dispatch(ctx, mustJSON(t, IndicatorHideMsg{T: "indicator_hide"}))
+	lose(t, g.lost, "stale")
+	lose(t, g.lost, "stale")
+	r.dispatch(ctx, show)
+	if st := nextFrame(t, frames); st["t"] != "indicator_state" || st["shown"] != true {
+		t.Fatalf("want indicator_state shown:true, got %v", st)
+	}
+	if cancels.Load() != 0 {
+		t.Fatal("run cancelled by a report about a hidden indicator")
+	}
+}
+
+// A run whose indicator was lost shows none again: a later indicator_show is neither shown nor answered.
+func TestNoIndicatorAfterALostOne(t *testing.T) {
+	g := newGateBackend()
+	g.lost = make(chan error)
+	r, peer, ctx, _ := newTestRunner(t, g)
+	go r.watchIndicator(ctx)
+	frames := readFrames(peer, 3)
+	show := mustJSON(t, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "ai"})
+	r.dispatch(ctx, show)
+	if st := nextFrame(t, frames); st["shown"] != true {
+		t.Fatalf("not shown: %v", st)
+	}
+	lose(t, g.lost, "window is gone")
+	if st := nextFrame(t, frames); st["t"] != "indicator_state" || st["shown"] != false {
+		t.Fatalf("want indicator_state shown:false, got %v", st)
+	}
+	r.dispatch(ctx, show)
+	if n := g.shows.Load(); n != 1 {
+		t.Fatalf("ShowIndicator called %d times, want 1", n)
+	}
+	if r.indicatorUp.Load() {
+		t.Fatal("gate open again")
+	}
+	_ = r.conn.c.Close()
+	select {
+	case m := <-frames:
+		if m != nil {
+			t.Fatalf("a frame after the report: %v", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pipe not closed")
 	}
 }

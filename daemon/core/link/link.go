@@ -51,6 +51,9 @@ const (
 	capacityBackoff   = 30 * time.Second // reject capacity: the shortest wait
 )
 
+// installKeyPoll is how often Run looks at the install key source (a variable for tests).
+var installKeyPoll = 15 * time.Second
+
 // ErrNotConnected is returned by Send/SendBinary while no tunnel is up.
 var ErrNotConnected = errors.New("link: not connected")
 
@@ -218,12 +221,16 @@ type Config struct {
 	// EnrollURL is the relay base from the MSI registry (no /enroll, no trailing slash; contract
 	// choice A). Empty: the value persisted at the last enrollment.
 	EnrollURL string
-	// InstallKey returns the install key the MSI wrote ("" when gone). It is polled at New and before
-	// every enrollment; a new value is sealed into the state dir (a reinstall may carry a rotated key, it
-	// does NOT mean the PC is un-enrolled).
+	// InstallKey returns the install key the MSI wrote ("" when gone). It is polled at New, before every
+	// enrollment and every installKeyPoll while Run runs, enrolled or not (a repair writes the value
+	// again without a restart of the service); a new value is sealed into the state dir (a reinstall may
+	// carry a rotated key, it does NOT mean the PC is un-enrolled). Enrollment sends the sealed copy. Nil =
+	// no install key and no polling.
 	InstallKey func() string
-	// OnInstallKeySealed runs once the install key is sealed AND the PC is enrolled (Windows:
-	// ClearMSIInstallKey, so the key does not stay readable in the registry).
+	// OnInstallKeySealed runs as soon as the value InstallKey returns is sealed and reads back the same,
+	// enrolled or not (Windows: ClearMSIInstallKey, so the key does not stay in the registry). It runs
+	// again while InstallKey keeps returning that value, so it must be harmless to repeat. The link never
+	// runs two calls of it (or of InstallKey) at once.
 	OnInstallKeySealed func()
 	Version            string
 	Hello              func() HelloInfo
@@ -262,6 +269,12 @@ type Link struct {
 	welcome        *Welcome
 
 	tileMu sync.Mutex // one SCREEN_TILE writer at a time (seq order == wire order)
+
+	// keyMu makes one step of reading the install key source, sealing the value and OnInstallKeySealed, so
+	// the watcher and the enrollment never seal an older value over a newer one. It is never taken with mu
+	// held, and nothing under it uses the network.
+	keyMu       sync.Mutex
+	keyMismatch bool // the read-back mismatch is in the log already (guarded by keyMu)
 }
 
 type wsConn struct {
@@ -389,29 +402,72 @@ func (l *Link) Connected() bool {
 	return l.cur != nil
 }
 
-// importInstallKey seals a new install key from the MSI source.
+// importInstallKey seals a new install key from the MSI source, then lets the source be cleared.
 func (l *Link) importInstallKey() error {
 	if l.cfg.InstallKey == nil {
 		return nil
 	}
+	l.keyMu.Lock()
+	defer l.keyMu.Unlock()
 	fresh := strings.TrimSpace(l.cfg.InstallKey())
 	if fresh == "" {
+		l.keyMismatch = false
 		return nil
 	}
 	changed, err := l.store.putInstallKey(fresh)
 	if err != nil {
 		return err
 	}
+	if l.store.installKey() != fresh {
+		if !l.keyMismatch {
+			l.keyMismatch = true
+			l.cfg.Logf("link: the sealed install key does not read back; the source value is kept")
+		}
+		return nil
+	}
+	l.keyMismatch = false
 	if changed {
 		l.cfg.Logf("link: install key sealed into the state dir")
 	}
-	l.mu.Lock()
-	enrolled := l.state.enrolled() && !l.forceEnroll
-	l.mu.Unlock()
-	if enrolled && l.cfg.OnInstallKeySealed != nil {
+	if l.cfg.OnInstallKeySealed != nil {
 		l.cfg.OnInstallKeySealed()
 	}
 	return nil
+}
+
+// retryClearInstallKey runs OnInstallKeySealed again when the source still holds the sealed key.
+func (l *Link) retryClearInstallKey() {
+	if l.cfg.InstallKey == nil || l.cfg.OnInstallKeySealed == nil {
+		return
+	}
+	l.keyMu.Lock()
+	defer l.keyMu.Unlock()
+	if v := strings.TrimSpace(l.cfg.InstallKey()); v != "" && v == l.store.installKey() {
+		l.cfg.OnInstallKeySealed()
+	}
+}
+
+// watchInstallKey imports a value the install key source gets while the link runs, until ctx ends. A
+// failure is logged when it differs from the one before; it never ends the link.
+func (l *Link) watchInstallKey(ctx context.Context) {
+	t := time.NewTicker(installKeyPoll)
+	defer t.Stop()
+	logged := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		failure := ""
+		if err := l.importInstallKey(); err != nil {
+			failure = err.Error()
+		}
+		if failure != "" && failure != logged {
+			l.cfg.Logf("link: import the install key: %s", failure)
+		}
+		logged = failure
+	}
 }
 
 func (l *Link) hello() HelloInfo {
@@ -493,9 +549,7 @@ func (l *Link) ensureEnrolled(ctx context.Context) error {
 	} else {
 		l.cfg.Logf("link: enrolled as %s (project %s)", res.PCID, res.ProjectNum)
 	}
-	if l.cfg.OnInstallKeySealed != nil && l.store.installKey() != "" {
-		l.cfg.OnInstallKeySealed()
-	}
+	l.retryClearInstallKey()
 	return nil
 }
 
@@ -727,8 +781,21 @@ func (l *Link) takeDialed() *wsConn {
 }
 
 // Run keeps the tunnel up until ctx ends: dial (enrolling first when needed), serve, reconnect with
-// backoff and jitter. It returns ctx.Err() on a clean stop.
+// backoff and jitter. It returns ctx.Err() on a clean stop. While it runs, watchInstallKey runs beside it;
+// Run returns only after that has stopped.
 func (l *Link) Run(ctx context.Context, h Handler) error {
+	if l.cfg.InstallKey != nil {
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			l.watchInstallKey(watchCtx)
+		}()
+		defer func() {
+			stopWatch()
+			<-watched
+		}()
+	}
 	backoff := l.cfg.MinBackoff
 	for {
 		if ctx.Err() != nil {

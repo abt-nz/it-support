@@ -113,7 +113,7 @@ func markIcon(check bool, dpi int, hc bool) (*walk.Icon, error) {
 
 // labelMeasurer measures the width of one line in the font of l, as walk does. done releases the DC.
 func labelMeasurer(l *walk.Label) (measure func(string) int, done func()) {
-	h := win.GetWindow(l.Handle(), win.GW_CHILD) // walk's label wraps a static control that has the font
+	h := labelInner(l)
 	hdc := win.GetDC(h)
 	if hdc == 0 {
 		return func(string) int { return 0 }, func() {} // no wrapping: walk then widens the window, nothing is cut
@@ -200,39 +200,83 @@ func retire(mw *walk.MainWindow) {
 	mw.SetVisible(false)
 }
 
-// guardEvery is how often a guarded window is checked: when something minimized or hid it (Win+D, "show
-// desktop", another program), it is shown again, on top, without taking the focus.
-const guardEvery = 500 * time.Millisecond
-
-// keepVisible guards mw until stop is closed. A tick does nothing while active (nil = always) says no. after
-// runs on the UI thread on every guarded tick; restored means the window had to be shown again.
-func keepVisible(mw *walk.MainWindow, stop <-chan struct{}, active func() bool, after func(restored bool)) {
-	t := time.NewTicker(guardEvery)
+// everyUI runs fn on mw's UI thread, each time `every` after the previous run ended, until fn says no, stop is
+// closed or mw is retired. The next run is asked for only after the last one ran, so while the user drags a
+// window, runs are missing and none pile up.
+func everyUI(mw *walk.MainWindow, stop <-chan struct{}, every time.Duration, fn func() (again bool)) {
+	t := time.NewTimer(every)
 	defer t.Stop()
+	answer := make(chan bool, 1)
 	for {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
-			mw.Synchronize(func() {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				if !retiredWindows.live(mw) || (active != nil && !active()) {
-					return
-				}
-				h := mw.Handle()
-				restored := win.IsIconic(h) || !win.IsWindowVisible(h)
-				if restored {
-					win.ShowWindow(h, win.SW_SHOWNOACTIVATE)
-				}
-				if uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST == 0 {
-					win.SetWindowPos(h, win.HWND_TOPMOST, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
-				}
-				after(restored)
-			})
 		}
+		mw.Synchronize(func() {
+			again := false
+			select {
+			case <-stop:
+			default:
+				again = retiredWindows.live(mw) && fn()
+			}
+			answer <- again
+		})
+		select {
+		case <-stop:
+			return
+		case again := <-answer:
+			if !again {
+				return
+			}
+		}
+		t.Reset(every)
 	}
+}
+
+// guard is what keepVisible does with a window. All of it runs on the UI thread; every field may be nil.
+type guard struct {
+	active func() bool                     // nil: always
+	gen    func() int                      // the number of the window's content; nil: it never changes
+	check  func() error                    // why the window is not complete; nil: it is only kept visible
+	place  func()                          // puts the window back on a monitor
+	after  func(restored, incomplete bool) // refits or repairs
+	lost   func(error)                     // the window could not be kept complete for lostAfter
+}
+
+// keepVisible guards mw until stop is closed. A tick does nothing while active says no. restored means the
+// window had to be shown again, incomplete that it stands but a part of it is missing.
+func keepVisible(mw *walk.MainWindow, stop <-chan struct{}, g guard) {
+	var count guardCount
+	everyUI(mw, stop, guardEvery, func() bool {
+		if g.active != nil && !g.active() {
+			count = guardCount{}
+			return true
+		}
+		var found error
+		var moved, lost bool
+		if g.check != nil {
+			found = g.check() // what the tick finds is judged, before anything is put right
+			gen := 0
+			if g.gen != nil {
+				gen = g.gen()
+			}
+			moved, lost = count.tick(gen, readDisplays(mw), found)
+		}
+		h := mw.Handle()
+		restored := raise(h)
+		if g.place != nil {
+			if s := readStanding(h); !s.onMonitor || (moved && !s.inside) {
+				g.place()
+			}
+		}
+		incomplete := found != nil && readStanding(h).check(false) == nil && g.check() != nil
+		if g.after != nil {
+			g.after(restored, incomplete)
+		}
+		if lost && g.lost != nil {
+			g.lost(found)
+		}
+		return true
+	})
 }

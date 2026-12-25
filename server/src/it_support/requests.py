@@ -8,7 +8,7 @@ The PC user of an installed PC writes to support from the tray at any time; the 
 Store: `support.sqlite3` (tables `support_requests`, `support_request_messages`, `support_request_cmids`, `support_conversation_owners`
 (written by `state.py` only); a global change cursor in `meta`).
 The user's text may hold a password: it lives in the store only. The journal (fail closed, written BEFORE anything is stored or delivered,
-session field `-`) keeps its length and a sha256 prefix; the log and the webhook never carry it."""
+session field `-`) keeps its length only; the log and the webhook never carry it."""
 from __future__ import annotations
 
 import asyncio
@@ -845,7 +845,7 @@ class RequestManager:
         request_id = "rq_" + secrets.token_hex(10) if opened else req["request_id"]
         msg_id = 1 if opened else req["last_msg_id"] + 1
         open_detail = f"request_id={request_id} sid={sid} login={quote_value(login)} full_name={quote_value(name)} company={quote_value(company)}"
-        msg_detail = f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)} sha256={sha16(text)}"
+        msg_detail = f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)}"
         q.append(mono)  # before the journal: the message counts also when the journal or the store then fails
         try:
             if opened:
@@ -999,7 +999,7 @@ class RequestManager:
             if reopen:
                 self._journal(req["pc_name"], req["pc_id"], name, "REQUEST_REOPEN", f"request_id={request_id} by=bot user_id={author_id}")
             self._journal(req["pc_name"], req["pc_id"], name, "REQUEST_MSG",
-                          f"request_id={request_id} msg_id={msg_id} dir=to_user kind={kind}{who} length={len(text)} sha256={sha16(text)}{journal_extra}")
+                          f"request_id={request_id} msg_id={msg_id} dir=to_user kind={kind}{who} length={len(text)}{journal_extra}")
         except JournalError:
             raise RequestError("journal_failed", "the journal is not writable; nothing was stored or sent") from None
         echo = self.bot_mode_of_pc(req["pc_id"])  # bot mode of the request's pool: the reply is queued for the operator bot IN the transaction that stores it (strict order by msg id)

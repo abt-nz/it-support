@@ -85,7 +85,8 @@ def main(exe_dir: Path, out: Path) -> None:
     brand = settings.brand
     (out / "msis.json").write_text(json.dumps({
         "product": brand.product, "service": brand.service, "exe": brand.exe,
-        "uploads": protected_folder.root_name(brand.product), "msis": msis}, indent=1) + "\n")
+        "uploads": protected_folder.root_name(brand.product),
+        "registry": f"SOFTWARE\\{brand.manufacturer}\\{brand.registry_subkey}", "msis": msis}, indent=1) + "\n")
 
 
 if __name__ == "__main__":

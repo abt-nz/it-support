@@ -17,11 +17,13 @@ type stubQuickWindow struct {
 	closed  chan struct{}
 	once    sync.Once
 	abortCh chan struct{}
+	lostCh  chan error // the stub never reports a lost indicator itself
 }
 
 // NewQuickWindow opens the quick-support window with its first status line.
 func NewQuickWindow(text string) (QuickWindow, error) {
-	return &stubQuickWindow{text: text, closed: make(chan struct{}), abortCh: make(chan struct{}, 1)}, nil
+	return &stubQuickWindow{text: text, closed: make(chan struct{}), abortCh: make(chan struct{}, 1),
+		lostCh: make(chan error, 1)}, nil
 }
 
 func (w *stubQuickWindow) SetText(text string) {
@@ -76,6 +78,7 @@ func (w *stubQuickWindow) HideIndicator() {
 	w.mu.Unlock()
 }
 
-func (w *stubQuickWindow) AbortChan() <-chan struct{} { return w.abortCh }
-func (w *stubQuickWindow) Closed() <-chan struct{}    { return w.closed }
-func (w *stubQuickWindow) Close()                     { w.once.Do(func() { close(w.closed) }) }
+func (w *stubQuickWindow) AbortChan() <-chan struct{}  { return w.abortCh }
+func (w *stubQuickWindow) IndicatorLost() <-chan error { return w.lostCh }
+func (w *stubQuickWindow) Closed() <-chan struct{}     { return w.closed }
+func (w *stubQuickWindow) Close()                      { w.once.Do(func() { close(w.closed) }) }

@@ -14,7 +14,9 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 
 - **Consent is the default.** A session in `ask` mode, or with a missing or unknown mode, shows a
   consent dialog on the PC. Only an explicit "Allow" grants the session. No answer within the timeout,
-  "Deny", Abort, a crashed dialog, or any unexpected answer refuses it.
+  "Deny", Abort, a crashed dialog, or any unexpected answer refuses it. "Allow" counts only when the prompt shows
+  who asks and why at that moment; a prompt that cannot show it within 2 seconds counts as Deny. The
+  quick-support prompt follows the same rule.
 - **The PC can require consent.** With the registry policy `RequireConsent` (see "On the PC") the installed
   service admits nobody without an explicit "Allow", whatever mode the relay sends: a `no_prompt` session or join
   is asked, the logon screen is refused, and running sessions that somebody was not allowed into are ended. The one
@@ -23,12 +25,18 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   `no_prompt` included. It names the operator (in the installed service "AI on behalf of <operator> is
   connected to this computer" for an AI session and "Operator <operator> is connected to this computer"
   otherwise, bold white on a dark background; a quick-support window says "AI on behalf of <operator>") and
-  has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen. Until it
+  has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen:
+  it does so only when Windows reports the operator lines and the Abort button as present and visible. Until it
   does, the service sends the relay no "session open" answer, no screen tile and no cursor, and serves
   no input, command, file or clipboard request. If the indicator cannot be shown, the session is not
   started. If the helper dies mid-session, it is restarted and must confirm the indicator again, otherwise
   the session ends. The daemon waits 10 s for that confirmation (the helper's own show timeout is 5 s)
   and 20 s in all for a respawn (process launch, pipe accept, hello, indicator).
+  If the indicator cannot be kept on screen during a session for about 3 seconds, the session ends (`helper_lost`).
+  A change of the displays (docking, resolution, a remote desktop reconnect, a locked screen) does not end a
+  session by itself; a disconnect of the Windows session still ends a session that does not follow the console, as
+  a logoff does. A helper whose window thread stops ends its process. The quick-support window follows the
+  same rules.
   One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
   screens; it stays on the user's desktop.
 - **Abort ends the session at once.** The relay is told (`session_ended client_abort`). Nothing
@@ -68,7 +76,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   indicator has no [X]: Abort is the only way to end the session from it, and Alt+F4 does nothing. It cannot
   be minimized or hidden for good, stays on top, and is shown again if something hides it. It reports "shown"
   only once it is visible, not minimized, entirely on screen and on top, with the
-  operator lines drawn. The chat window is a different window of a different process (the user's), is NOT
+  operator lines and the Abort button. The chat window is a different window of a different process (the user's), is NOT
   topmost, and never covers or replaces the consent or the indicator. The helper runs as SYSTEM while the tray
   host and the user's programs run at the user's integrity level, so UIPI stops them from clicking Allow or
   sending input to the helper's windows. The tray host has no consent, indicator or session role at all: it
@@ -120,7 +128,7 @@ runs another helper program for integration tests.
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -162,9 +170,9 @@ runs another helper program for integration tests.
 ## Service ↔ helper additions to §E
 
 §E is the service-helper pipe section of `PROTOCOL.md`. The service needs one H→S message that it does not list: `indicator_state {shown:bool,
-error?}`. The helper sends `shown:true` once the indicator window is actually up. It sends
-`shown:false` (or `abort`) when the window cannot be shown. The service treats a missing
-`indicator_state` as "not shown".
+error?}`. The helper sends `shown:true` once the indicator is up with the operator lines and Abort. It sends
+`shown:false` when the window cannot be shown, and also during a session when it cannot be kept on screen, and then
+ends its run. The service treats a missing `indicator_state` as "not shown".
 
 Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `probe_shot {req, monitor, transfer_id}` and H→S
 `probe_windows_result {req, windows, desktops, monitors, error?}` (PROTOCOL.md §A "Stall detection", §E). The helper answers
@@ -232,9 +240,10 @@ logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure g
 bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator
 (beside it when there is no room above). Their height follows their content.
 
-The quick-support window keeps its own look, size and indicator line. While a session runs it cannot stay
-minimized (it is shown again without taking the focus) and it reports the indicator as shown only when it is
-visible, not minimized, on top and on a monitor. Before a session it can be minimized.
+The quick-support window keeps its own look, size and indicator line, and its prompt and indicator follow the
+rules above. While a session runs it cannot stay minimized (it is shown again without taking the focus) and it
+reports the indicator as shown only when it is visible, not minimized, on top and on a monitor, with the operator
+lines and the Abort button. Before a session it can be minimized.
 
 Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvPrefix>LANG`) are in
 `helper/texts.go` and `helper/texts_chat.go`.
@@ -333,8 +342,11 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
 - The state directory is `%ProgramData%\it-support\` (the brand's `StateDirName`) (SYSTEM and Administrators only). It holds the
   DPAPI-sealed device key, the enrollment state, the update state and `daemon.log`. The log holds
   events only: no keys and no command output.
-- The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
-  the install key is sealed into the state directory and removed from the registry.
+- The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). At the first service
+  start the install key is sealed into the state directory and then removed from the registry, before enrollment; enrollment uses
+  the sealed copy. A repair writes `EnrollKey` again and does not always restart the service: the running service looks for it
+  about every 15 s, enrolled or not, and seals and removes it the same way. The MSI that Windows keeps in `C:\Windows\Installer` while the product is installed still holds the install
+  key and local users can read it, so rotate the key when the rollout is finished.
 - `Program Files\<product name> Uploads\` is made by the relay when a file is uploaded without a destination (SYSTEM and
   Administrators only). The uninstall of the MSI removes it, an upgrade keeps it.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,

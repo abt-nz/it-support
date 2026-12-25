@@ -31,7 +31,7 @@ EXAMPLE = ROOT / "deploy" / "config.example.toml"
 
 SECTIONS: list[tuple[str, str, list[str]]] = [
     ("Identity and addresses", "", ["instance_id", "public_url", "web_base"]),
-    ("Directories and external programs", "", ["data_dir", "storage_dir", "journal_dir", "recordings_dir", "dist_dir", "viewer_dir", "wxs_path", "ffmpeg", "wixl", "ocr_lang"]),
+    ("Directories and external programs", "", ["data_dir", "storage_dir", "journal_dir", "recordings_dir", "dist_dir", "release_pubkeys", "viewer_dir", "wxs_path", "ffmpeg", "wixl", "ocr_lang"]),
     ("Who may connect", "See https://abt.nz/it-support/en/docs/operators-and-tokens/ and https://abt.nz/it-support/en/docs/deploy/.",
      ["mcp_allowed_networks", "trusted_proxies", "oauth_register_per_hour", "oauth_login_fail_per_10min", "oauth_max_clients"]),
     ("Gateway identity", "See https://abt.nz/it-support/en/docs/operators-and-tokens/, \"Gateway identity\".",

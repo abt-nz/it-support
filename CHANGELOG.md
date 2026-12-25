@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The relay can check the signed release before it hands out installers.** With `release_pubkeys` set, the MSI, the
+  quick-support download and the update offered to a PC need a `manifest.sig` made with one of these keys and an exe that
+  matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set
+  `IT_SUPPORT_RELEASE_PUBKEYS` to the public key of your release signature (two keys, comma-separated, while you rotate).
+  Without it nothing changes, and the relay log warns at start that releases are not checked.
 - **A PC journal is readable at any size.** The limit of 64 MiB per journal file is gone. `support_journal_read` returns at
   most 256 KiB of lines per call and `support_journal_export` at most 64 MiB, the newest ones; both take `before` and answer
   `omitted` and `next_before` to go on with older lines. At most two journals are read at once, a further call may answer

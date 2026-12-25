@@ -1574,14 +1574,16 @@ async def t_support_installer_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(f"installer_unavailable: {why}")
     pool_id = c.pool_id  # the caller's pool: its key, its MSI, its tickets (a bearer operator: the global key)
     try:
+        checked = await r.msi.release()  # before the rotation: a refused release leaves the key as it is
         if _bool(a, "rotate_key"):
             r.store.rotate_key(pool_id)
             r.audit("install_key_rotated", user=c.op.user_id, key_version=r.store.key_version(pool_id), **({"agent_id": c.agent} if c.agent else {}))
         key, version = r.store.install_key(pool_id), r.store.key_version(pool_id)
+        snapshot = {"checked": checked} if checked else {}  # nothing extra to pass when releases are not checked
         if pool_id is None:
-            await r.msi.build(key, version, r.settings.public_url)
+            await r.msi.build(key, version, r.settings.public_url, **snapshot)
         else:
-            await r.msi.build(key, version, r.settings.public_url, pool_id=pool_id)
+            await r.msi.build(key, version, r.settings.public_url, pool_id=pool_id, **snapshot)
     except PoolError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
     except MsiError as exc:
@@ -1601,7 +1603,7 @@ async def t_support_quick_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     if len(purpose) < 3:
         raise ToolError("purpose is required: say why the help is started")
     kind = _enum(a, "kind", ("manual", "ai"), "manual")
-    if why := quick.release_gate(r.dist):
+    if why := await asyncio.to_thread(quick.release_gate, r.dist):
         raise ToolError(f"quick_unavailable: {why}")
     issued = r.store.quick_issue(issuer_id=c.op.user_id, issuer_name=c.op.name, kind=kind, purpose=purpose,
                                  ttl_s=r.settings.quick_ticket_ttl_s, max_pending=r.settings.quick_max_pending,

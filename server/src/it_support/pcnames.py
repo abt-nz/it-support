@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""Text a PC reports about itself (host name, user, logins, `os`, program version), as agents see it (PROTOCOL.md "Names a PC reports").
+"""Text a PC supplies, as agents see it: what it reports about itself (host name, user, logins, `os`, program version; PROTOCOL.md
+"Names a PC reports") and the text of its errors ("Errors and result fields of session tools").
 Pure: the only import from the package is the vendored wrapper."""
 from __future__ import annotations
 
@@ -8,9 +9,15 @@ import json
 import re
 from typing import Any
 
-from ._vendor.untrusted import wrap_untrusted
+from ._vendor.untrusted import new_marker_id, wrap_untrusted
 
 CAPABILITY = "support"
+# The codes an `error` of the PC's program starts with (daemon/core/ops, daemon/core/session), and the relay's own `bad_answer`.
+ERROR_CODES = frozenset({
+    "access_denied", "bad_answer", "bad_request", "busy", "denied", "exec_error", "exists", "failed", "helper_failed", "helper_lost",
+    "io_error", "is_a_directory", "no_session", "no_user", "not_a_file", "not_active", "not_found", "screenshot_failed", "session_ended",
+    "sha256_mismatch", "timeout", "too_large", "unsupported"})
+ERROR_TEXT_MAX = 300  # characters of the PC's part of an error
 _NAME_RE = re.compile(r"[A-Za-z0-9._$@\\-]{1,64}")  # always with fullmatch: `$` would accept a trailing newline
 _OS_RE = re.compile(r"[A-Za-z0-9._-]{0,64}")
 _VERSION_RE = re.compile(r"[A-Za-z0-9._+-]{0,64}")
@@ -30,6 +37,22 @@ def shown_name(value: Any, mid: str, cap: int = 80) -> str | None:
         return value
     text = _CTRL.sub(" ", str(value))[:cap].strip()
     return wrap_untrusted(CAPABILITY, text, marker_id=mid) if text else ""
+
+
+def marked(text: str, mid: str | None = None) -> str:
+    """``text`` of a PC for an agent: wrapped as untrusted, under a fresh marker id without ``mid``. Empty stays empty."""
+    return wrap_untrusted(CAPABILITY, text, marker_id=mid or new_marker_id()) if text else ""
+
+
+def agent_error(value: Any) -> str:
+    """The `error` of a PC for an agent. "<code>: <detail>" or "<code>" with a code of ERROR_CODES: the code is plain, the detail marked.
+    Anything else is "pc_error: <marked whole text>". The text is cut before it is wrapped, so the wrapper is always whole."""
+    if isinstance(value, str):
+        code, _, detail = value.partition(":")
+        if code in ERROR_CODES:
+            detail = detail.removeprefix(" ")[:ERROR_TEXT_MAX]
+            return f"{code}: {marked(detail)}" if detail else code
+    return "pc_error: " + marked(str(value)[:ERROR_TEXT_MAX])
 
 
 def clean_os(raw: Any) -> dict[str, str]:

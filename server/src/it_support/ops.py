@@ -11,6 +11,7 @@ import uuid
 from typing import Any, Callable, Iterable
 
 from . import frames, uia
+from .pcnames import agent_error
 from .sessions import Participant, Session
 from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
@@ -21,15 +22,21 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class OpError(Exception):
-    """A failed PC operation. ``maybe_sent``: the request left the relay but no usable answer came (timeout, tunnel lost, an answer the
-    relay refused), so the PC may have acted."""
+    """A failed PC operation. ``str()`` is for people (viewer, journal), ``agent_message`` for agents: what the PC supplied is marked
+    (pcnames). ``maybe_sent``: the request left the relay but no usable answer came (timeout, tunnel lost, an answer the relay
+    refused), so the PC may have acted."""
 
     maybe_sent = False
 
+    def __init__(self, message: str, agent_message: str | None = None) -> None:
+        super().__init__(message)
+        self.agent_message = agent_message or message
+
 
 def _fail(res: dict[str, Any], default: str) -> OpError:
-    e = OpError(str(res.get("error") or default))
-    e.maybe_sent = res.get("error") == BAD_ANSWER
+    error = res.get("error")
+    e = OpError(str(error or default), agent_error(error) if error else None)  # without a text of the PC the relay's own stays plain
+    e.maybe_sent = error == BAD_ANSWER
     return e
 
 
@@ -122,6 +129,18 @@ def join_win(directory: str, name: str) -> str:
     return directory.rstrip("\\/") + "\\" + name
 
 
+def _is_count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _stated_size(res: dict[str, Any]) -> int:
+    """The `size` a res states for the CHUNKs that follow. Without a usable one there is nothing to wait for or to check against."""
+    size = res.get("size")
+    if not _is_count(size):
+        raise OpError("bad answer from the PC")
+    return size
+
+
 async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **fields: Any) -> tuple[bytes, int, int]:
     """A request whose answer is a PNG: the res (w, h, size, sha256) and the CHUNKs of ``transfer_id``. Checks size and hash. Used by the
     screenshot and by the pictures of a stall report (job_shot)."""
@@ -133,7 +152,7 @@ async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **field
         res = await _req(s, t_name, 30, transfer_id=tid, **fields)
         if not res.get("ok"):
             raise _fail(res, f"{what} failed")
-        size = int(res.get("size") or 0)
+        size = _stated_size(res)
         if size > max_bytes:
             raise OpError(f"{what} is {size} bytes, over the {max_bytes} limit")
         if size and not tr.done.done():
@@ -150,7 +169,8 @@ async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **field
             raise OpError(f"{what} size mismatch")
         if res.get("sha256") and hashlib.sha256(data).hexdigest() != str(res["sha256"]).lower():
             raise OpError(f"{what} sha256 mismatch")
-        return data, int(res.get("w") or 0), int(res.get("h") or 0)
+        w, h = (v if _is_count(v) else 0 for v in (res.get("w"), res.get("h")))
+        return data, w, h
     finally:
         tun.transfers.pop(tid, None)
 
@@ -187,7 +207,7 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         res = await _req(s, "file_get", 60, transfer_id=tid, path=path, max_bytes=max_bytes)
         if not res.get("ok"):
             raise _fail(res, "file_get failed")
-        size = int(res.get("size") or 0)
+        size = _stated_size(res)
         if size > max_bytes:
             raise OpError(f"file is {size} bytes; the transfer limit is {max_bytes}")
         if size == 0 and not tr.done.done():  # an empty file sends no chunk: check what has arrived, without waiting

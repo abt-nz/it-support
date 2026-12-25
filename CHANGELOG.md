@@ -7,6 +7,17 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
   session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
   is told that the user must unlock first. Quick support is unchanged.
+- **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
+  `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
+  An update does not change your `.env`: one with `172.16.0.0/12` keeps working.
+  **Before you update,** check with `docker network inspect` that no other Docker network overlaps `172.30.255.0/28` and
+  that no container of another project is attached to `deploy_default`. Otherwise `docker compose up` can stop the relay
+  and fail.
+  **To narrow your `.env`, or if it names the old gateway:** run `docker compose down` (without `-v`, which deletes the
+  data), set `IT_SUPPORT_TRUSTED_PROXIES=172.30.255.1/32` for a proxy on the host, then run `docker compose up -d`. For
+  a proxy in a container on this network, set that container's fixed address in the new subnet instead.
+  With a wrong value every client looks like the proxy, and `IT_SUPPORT_MCP_ALLOWED_NETWORKS`, if set, answers 403.
+  Steps and details: https://abt.nz/it-support/en/docs/deploy/.
 - **Ending a gateway user's access also ends the tokens issued before.** After `POST /admin/principals/end` a delegated or
   operator identity token issued up to that second is refused with `401` and reason `principal_ended`, on every request that
   takes one; a token issued later works. When the relay cannot check this it answers `503`. A `support_requests_list`,

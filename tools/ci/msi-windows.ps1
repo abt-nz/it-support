@@ -302,8 +302,9 @@ try {
     Step 'refused repairs' {
         $servicePid = Running
         $cases = @("/fa `"$MsiFirst`"", "/fd `"$MsiFirst`"") +
-            @('amus', 'AMUS', 'dmus', 'DMUS' | ForEach-Object { "/i `"$MsiFirst`" REINSTALL=ALL REINSTALLMODE=$_" })
-        Assert ($cases.Count -eq 6) 'six refused command lines'
+            @('amus', 'AMUS', 'dmus', 'DMUS' | ForEach-Object { "/i `"$MsiFirst`" REINSTALL=ALL REINSTALLMODE=$_" }) +
+            @("/i `"$MsiFirst`" REMOVE=ALL REINSTALL=ALL REINSTALLMODE=amus") # REMOVE=ALL does not make it an uninstall
+        Assert ($cases.Count -eq 7) 'seven refused command lines'
         $number = 0
         foreach ($case in $cases) {
             $number++

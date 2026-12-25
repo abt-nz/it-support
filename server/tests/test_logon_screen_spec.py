@@ -15,6 +15,7 @@ import pytest
 from conftest import OP_ALICE, OP_BOB, new_daemon, run
 from fake_daemon import DEFAULT_FEATURES
 from it_support import keys, ops, targets
+from test_jobs import journal_lines
 from test_target_user_spec import FEATS, LFEATS, RDS, U, U9, U18, U21, open_for, open_ok, pc_entry, refused, sid, tdaemon, until, users_in
 from test_viewer import ticket_of
 from test_viewer_link_reuse import attach
@@ -447,25 +448,22 @@ def test_sas_failed_is_journaled_shown_to_viewers_and_read_by_the_agent(env):
     run(go())
 
 
-# ------------------------------------------------------------------ typed text is not hashed on the logon / lock screen
+# ------------------------------------------------------------------ typed text is journaled as its length only
 
-def test_typed_text_has_no_hash_on_the_logon_and_lock_screen_but_keeps_it_on_a_desktop(env):
+def test_typed_text_is_journaled_as_its_length_only_on_every_screen(env):
     async def go():
         d, pc_id = await tdaemon(env, [], features=LFEATS)
         data = await open_ok(env, pc_id, mode="no_prompt", kind="ai")
         sid_ = data["session_id"]
-        assert not (await env.tool("support_type", {"session_id": sid_, "text": "Pa55w0rd!"}))["isError"]
-        j = env.journal()
-        assert "AI_TYPE | length=9" in j and "sha256" not in j.split("AI_TYPE", 1)[1].splitlines()[0] and "Pa55w0rd" not in j
-        await d.send_session_target({"win_session": 7, "sid": sid(1010), "login": "EXAMPLE\\carol"}, "locked")
-        await until(lambda: session_of(env, pc_id).screen == "locked")
-        assert not (await env.tool("support_type", {"session_id": sid_, "text": "Pa55w0rd!"}))["isError"]
-        assert all("sha256" not in ln for ln in env.journal().splitlines() if "AI_TYPE" in ln)
-        await d.send_session_target({"win_session": 7, "sid": sid(1010), "login": "EXAMPLE\\carol"}, "desktop")
-        await until(lambda: session_of(env, pc_id).screen == "desktop")
-        assert not (await env.tool("support_type", {"session_id": sid_, "text": "hello"}))["isError"]
-        last = [ln for ln in env.journal().splitlines() if "AI_TYPE" in ln][-1]
-        assert "length=5 sha256=" in last
+        texts = ["hello", "Pa55w0rd!", "Пароль №1 😀"]
+        for screen in ("logon", "locked", "desktop"):
+            if screen != "logon":  # the session opens on the logon screen
+                await d.send_session_target({"win_session": 7, "sid": sid(1010), "login": "EXAMPLE\\carol"}, screen)
+            await until(lambda: session_of(env, pc_id).screen == screen)
+            for text in texts:
+                assert not (await env.tool("support_type", {"session_id": sid_, "text": text}))["isError"]
+        assert [ln.split(" | ", 4)[4] for ln in journal_lines(env, "AI_TYPE")] == ["length=5", "length=9", "length=11"] * 3
+        assert not any(text in env.journal() for text in texts)
         await d.close()
     run(go())
 

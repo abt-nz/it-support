@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
+  have `sha256=`. Lines written before are not changed.
 - **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed
   copy and enrolls with it, also when the relay is reachable only later. A PC that is not yet enrolled takes a new key from a
   later install or repair. The key is removed at the service start, and within about 15 seconds when a repair writes it again.

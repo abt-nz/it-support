@@ -69,11 +69,6 @@ def ev(notes, name):
     return [c["body"] for c in notes if c["body"]["event"] == name]
 
 
-def sha16(text):
-    import hashlib
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
 def add_gated_route(env):
     """A `/notify` that holds its FIRST call until `gate` is set (the bot worker is then busy sending message 1)."""
     calls: list[dict] = []
@@ -689,8 +684,11 @@ def test_user_text_never_reaches_the_log_or_the_journal(benv, caplog, capsys):
             await asyncio.sleep(0.2)
             j = env.journal()
             lines = [ln for ln in j.splitlines() if " | REQUEST_MSG | " in ln]
-            assert any(f"length={len(SECRET)} sha256={sha16(SECRET)}" in ln for ln in lines)
-            assert any(f"dir=to_user kind=bot user_id={UID} length={len(reply_secret)} sha256={sha16(reply_secret)}" in ln for ln in lines)
+            rid = a["request_id"]
+            assert [ln.split(" | ", 4)[4] for ln in lines] == [
+                f"request_id={rid} msg_id=1 dir=from_user length={len(SECRET)}",
+                f"request_id={rid} msg_id=2 dir=to_user kind=bot user_id={UID} length={len(reply_secret)}",
+                f"request_id={rid} msg_id=3 dir=from_user length={len('second secret hunter3')}"]
             for secret in (SECRET, "hunter2", "hunter3", reply_secret):
                 assert secret not in j and secret not in caplog.text, secret
             assert BOT_TOKEN not in caplog.text and BOT_TOKEN not in j

@@ -6,6 +6,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 - **A file transfer and a command end with their session.** When a support session ends, a file transfer to the PC that is
   not complete leaves no file, and no new command starts.
+- **The relay log leaves out the part of a request address after `?`.** This covers request and WebSocket lines,
+  warnings, errors and tracebacks, on all paths. A request line keeps the client address, method, path and status,
+  with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.
+  If your reverse proxy writes a request log, leave the query of `/dist/` out of it too: it holds one-time download
+  tickets. See https://abt.nz/it-support/en/docs/deploy/.
 - **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
   session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
   is told that the user must unlock first. Quick support is unchanged.

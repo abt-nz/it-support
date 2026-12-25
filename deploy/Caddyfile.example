@@ -3,6 +3,8 @@
 # Paths that must reach the relay from the internet: /tunnel /enroll /dist /view* /viewer/ws /mcp /oauth /.well-known
 # (https://abt.nz/it-support/en/docs/deploy/). Everything else gets no route here. To pass the whole host through, delete the
 # @relay line and the last handle block, and write `handle {` instead of `handle @relay {`.
+# Caddy writes no request log unless you add `log`. If you do, leave the query of /dist/ out of it: it holds one-time
+# download tickets. Caddy's error log holds the address too. See "The container log" on the deploy page above.
 support.example.com {
 	# Not for /mcp: GET /mcp is a Server-Sent Events stream (MCP push) and must reach the client chunk by chunk, never compressed or buffered.
 	@compressible not path /mcp

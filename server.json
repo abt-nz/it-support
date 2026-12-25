@@ -56,8 +56,8 @@
         },
         {
           "name": "IT_SUPPORT_TRUSTED_PROXIES",
-          "description": "Comma-separated CIDRs of your reverse proxy, whose X-Forwarded-For is believed. Required behind a proxy.",
-          "placeholder": "172.16.0.0/12"
+          "description": "Comma-separated CIDRs of your reverse proxy, whose X-Forwarded-For is believed. Required behind a proxy. For a proxy on the Docker host, the gateway of the container's network.",
+          "placeholder": "172.17.0.1/32"
         }
       ],
       "transport": {

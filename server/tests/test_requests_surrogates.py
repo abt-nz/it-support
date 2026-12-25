@@ -19,6 +19,7 @@ from fake_daemon import FakeDaemon
 from it_support import app as srv
 from it_support import requests as requests_mod
 from it_support import tunnel as tunnel_mod
+from it_support import wsguard
 from it_support.journal import JournalError
 from test_jobs import journal_lines, until
 from test_requests import FEATS, LOGIN, NAME, SID, SID2, msg, ok, rdaemon, sha16
@@ -213,13 +214,15 @@ def test_tool_argument_with_such_a_code_point_is_refused_and_the_pc_stays_online
     run(go())
 
 
-def test_a_message_that_cannot_be_encoded_does_not_close_the_tunnel(env):
+def test_a_message_that_cannot_be_encoded_does_not_close_the_tunnel(env, monkeypatch):
     async def go():
         d, pc_id = await rdaemon(env)
         t = env.relay.registry.get(pc_id)
+        aborts: list[float] = []
+        monkeypatch.setattr(wsguard.of(t.ws), "abort_in", aborts.append)
         with pytest.raises(UnicodeError):
             await env.on_relay_loop(lambda: t.send_json({"t": "probe", "v": "\ud800"}))
-        assert t.closed is False
+        assert t.closed is False and aborts == []
         await d.close()
     run(go())
 

@@ -413,7 +413,8 @@ def test_store_failure_in_a_reply_that_would_reopen_leaves_the_request_closed(be
 
 # ================================================================== the cap of open requests per PC applies to a reopen
 
-def test_a_reopen_over_the_open_requests_per_pc_limit_is_409(env_factory):
+def test_a_reopen_over_the_open_requests_per_pc_limit_is_409(env_factory, monkeypatch):
+    monkeypatch.setattr("it_support.requests.LONG_RUN_REFILL_S", 1e-6)  # the second user needs the PC's only long-run counter
     env = env_factory(settings={"bot_token": BOT_TOKEN, "request_max_open_per_pc": 1, **HOOK_URL})
     env.notes = add_notify_route(env)
 

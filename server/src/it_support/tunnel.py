@@ -320,6 +320,11 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             relay.log.info("tunnel reject unknown_pc %s ip=%s", pc_id, ip)
             await _reject(ws, "unknown_pc", CLOSE_UNKNOWN_PC)
             return
+        # With release keys welcome.update is made here, off the loop: it may have to read and hash a new exe, and nothing may be
+        # awaited after the proof. A value one round trip old is good enough: the agent checks the release itself.
+        checked_update = None
+        if relay.dist.release_keys:
+            checked_update = await asyncio.to_thread(relay.dist.update_for, str(hello.get("daemon_version") or ""))
         nonce = secrets.token_bytes(32)
         await ws.send_text(json.dumps({"t": "challenge", "nonce": base64.b64encode(nonce).decode()}))
         proof = await wsguard.recv_json(ws, s.proof_timeout_s, PROOF_LIMIT, pcjson.read)
@@ -386,7 +391,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
-            "update": relay.dist.update_for(tunnel.version_received),
+            "update": checked_update if relay.dist.release_keys else relay.dist.update_for(tunnel.version_received),
             **({"features": [SUPPORT_REQUESTS]} if agree else {}),
         })
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it

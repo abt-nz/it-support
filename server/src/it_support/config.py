@@ -150,6 +150,9 @@ class Settings:
     auth_modes: str = "bearer"
     # Public keys (standard base64 of the raw 32 bytes, comma-separated) of the gateway whose signed identity the relay accepts.
     identity_pubkeys: str = field(default="", repr=False)
+    # Public keys (same format; one or two) of the release signature. Set = installers only from a release whose manifest.sig and exe
+    # pass the check (dist.py); empty = not checked.
+    release_pubkeys: str = field(default="", repr=False)
     # Longest life of one SSE stream opened with an operator identity token (the stream also ends at the token's exp + 30 s).
     identity_stream_max_s: float = 600.0
     # Clock skew accepted on a request signature, and on both ends of a token's [iat, exp].
@@ -303,6 +306,14 @@ class Settings:
                 parse_pubkeys(kw["identity_pubkeys"])
             except ValueError as exc:
                 raise ValueError(f"identity_pubkeys (IT_SUPPORT_IDENTITY_PUBKEYS): {exc}") from None
+        if "release_pubkeys" in kw:
+            try:
+                value = kw["release_pubkeys"] = kw["release_pubkeys"].strip()
+                parse_pubkeys(value)
+                if value and not 1 <= sum(1 for part in value.split(",") if part.strip()) <= 2:  # "," must not switch the check off
+                    raise ValueError("expected one or two public keys")
+            except ValueError as exc:
+                raise ValueError(f"release_pubkeys (IT_SUPPORT_RELEASE_PUBKEYS): {exc}") from None
         if not 0 < kw.get("identity_skew_s", cls.identity_skew_s) <= MAX_ALLOWED_SKEW_S:
             raise ValueError(f"identity_skew_s (IT_SUPPORT_IDENTITY_SKEW_S) must be greater than 0 and at most {MAX_ALLOWED_SKEW_S:g}")
         if not 0 <= kw.get("identity_token_skew_s", cls.identity_token_skew_s) <= MAX_ALLOWED_SKEW_S:
@@ -456,7 +467,8 @@ def _coerce(name: str, kind: str, value: Any) -> Any:
     except (TypeError, ValueError) as exc:
         if kind == "networks":
             raise ValueError(f"{name} ({env}): {exc}") from None
-        raise ValueError(f"{name} ({env})={value!r} is not a valid {kind}") from None
+        shown = "" if name == "release_pubkeys" else f"={value!r}"
+        raise ValueError(f"{name} ({env}){shown} is not a valid {kind}") from None
     raise AssertionError(kind)
 
 

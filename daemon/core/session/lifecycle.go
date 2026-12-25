@@ -530,6 +530,9 @@ func (m *Manager) indicatorShow(s *sess) map[string]any {
 	return msg
 }
 
+// errIndicatorNotShown is confirmIndicator's error when the helper says it could not show the indicator.
+var errIndicatorNotShown = errors.New("helper reported the indicator is not shown")
+
 // confirmIndicator shows the indicator and waits for the helper's positive
 // confirmation. Anything else (shown:false, abort, lost helper, timeout,
 // session ended) is an error.
@@ -547,10 +550,18 @@ func (m *Manager) confirmIndicator(s *sess, hc *helperConn, timeout time.Duratio
 	select {
 	case ok := <-hc.indicator:
 		if !ok {
-			return errors.New("helper reported the indicator is not shown")
+			return errIndicatorNotShown
 		}
 		return nil
 	case <-hc.lost:
+		// A helper ends its run right after it reported that: the report, read before the loss, still counts.
+		select {
+		case ok := <-hc.indicator:
+			if !ok {
+				return errIndicatorNotShown
+			}
+		default:
+		}
 		return errors.New("helper lost")
 	case <-t.C:
 		return errors.New("no indicator confirmation")

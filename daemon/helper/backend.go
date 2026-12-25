@@ -49,14 +49,18 @@ type Backend interface {
 	// the indicator itself cannot be closed — only Abort ends the session.
 	// ShowIndicator names every connected operator (up to 3, one line each);
 	// called again it re-labels the window. It returns nil only once the indicator window is really
-	// visible (or its text was updated); an error means it is NOT up, and
-	// the runner then aborts the session (fail closed).
+	// visible with the names and the Abort button; an error means it is NOT up, and
+	// the runner then ends the session (fail closed).
 	ShowIndicator(operators []IndicatorOperator) error
 	HideIndicator()
 
 	// AbortChan delivers a value every time the local Abort control is
 	// used. The runner relays it as H→S `abort`.
 	AbortChan() <-chan struct{}
+
+	// IndicatorLost delivers why, once, when an indicator that was shown can no longer be kept on screen.
+	// The runner then ends the session (fail closed).
+	IndicatorLost() <-chan error
 
 	// Close releases every backend resource (windows, message-loop thread,
 	// dialog). Called once, when Run is returning.

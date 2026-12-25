@@ -7,6 +7,7 @@ package helper
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -29,6 +30,9 @@ import (
 type uiThread struct {
 	root *walk.MainWindow
 }
+
+// uiStoppedExit is the exit code of a process whose window thread stopped.
+const uiStoppedExit = 3
 
 var (
 	uiOnce sync.Once
@@ -56,6 +60,9 @@ func getUIThread() (*uiThread, error) {
 			ui = &uiThread{root: mw}
 			close(ready)
 			mw.Run() // pumps messages for mw AND every window Synchronize creates here
+			// Without this loop no window of the process is drawn or answers: the process ends with it. A normal
+			// exit does not get here, the process ends while the loop runs.
+			os.Exit(uiStoppedExit)
 		}()
 		<-ready
 	})
@@ -72,6 +79,7 @@ type indicatorWindow struct {
 	mu      sync.Mutex
 	look    *indicatorLook // nil: no window
 	abortCh chan struct{}
+	lostCh  chan error    // why a shown indicator could no longer be kept on screen
 	guard   chan struct{} // closed by hide(): stops the keep-visible watchdog
 }
 
@@ -80,9 +88,12 @@ type indicatorLook struct {
 	mw     *walk.MainWindow
 	badge  *walk.ImageView                        // nil: no picture
 	labels [MaxIndicatorOperators + 1]*walk.Label // one per paragraph, the last for "... and N more"
-	lines  []string                               // one paragraph per operator
+	abort  *walk.PushButton
+	lines  []string // one paragraph per operator
 	state  viewState
 	styled bool
+	// showing is true while show() waits for a relabel to be complete: the guard leaves the window alone.
+	showing bool
 }
 
 // fit colours the window, wraps the lines to its width and makes it as high as its content.
@@ -126,22 +137,81 @@ func (l *indicatorLook) fit() {
 	helperWins.layout() // the consent prompt above it moves with it
 }
 
-func newIndicatorWindow() *indicatorWindow {
-	return &indicatorWindow{abortCh: make(chan struct{}, 1)}
+// parts are what the indicator must show: the operator lines and the Abort button.
+func (l *indicatorLook) parts() []winPart {
+	var ps []winPart
+	for i := 0; i < len(l.lines) && i < len(l.labels); i++ {
+		label := l.labels[i]
+		ps = append(ps, winPart{part{name: fmt.Sprintf("operator %d", i+1), text: l.lines[i], pointSize: 8},
+			func() win.HWND { return labelInner(label) }})
+	}
+	return append(ps, winPart{part{name: "Abort button", text: Current().IndicatorAbortBtn, pointSize: 8, button: true},
+		func() win.HWND { return l.abort.Handle() }})
 }
 
-// indicatorShowTimeout bounds how long show() waits for the UI thread to
-// create the window. A wedged message loop must not look like "shown".
+// check reports why the indicator is not completely shown; strict is standing.check's.
+func (l *indicatorLook) check(strict bool) error {
+	if err := readStanding(l.mw.Handle()).check(strict); err != nil {
+		return err
+	}
+	return checkParts(l.mw, l.parts())
+}
+
+// put restores the window and places it.
+func (l *indicatorLook) put() {
+	raise(l.mw.Handle())
+	helperWins.layout()
+}
+
+// write puts the whole content into the window, also what is gone from it.
+func (l *indicatorLook) write() {
+	for _, label := range l.labels {
+		clearStale(label)
+	}
+	_ = l.abort.SetText(Current().IndicatorAbortBtn)
+	l.abort.SetVisible(true)
+	l.fit()
+}
+
+// repair writes the content again and asks for a new layout.
+func (l *indicatorLook) repair() {
+	l.write()
+	l.mw.RequestLayout()
+}
+
+func newIndicatorWindow() *indicatorWindow {
+	return &indicatorWindow{abortCh: make(chan struct{}, 1), lostCh: make(chan error, 1)}
+}
+
+// offerLost hands err to whoever listens on ch, without ever blocking.
+func offerLost(ch chan error, err error) {
+	select {
+	case ch <- fmt.Errorf("helper: indicator lost: %w", err):
+	default:
+	}
+}
+
+// dropLost takes back a report that nobody has read: it was about an indicator that is gone.
+func dropLost(ch chan error) {
+	select {
+	case <-ch:
+	default:
+	}
+}
+
+// indicatorShowTimeout bounds how long show() waits for the window to be
+// there and complete. A wedged message loop must not look like "shown".
 const indicatorShowTimeout = 5 * time.Second
 
 // show creates (or re-labels) the indicator and returns nil only when the
-// window really exists and is visible. Any failure is returned, never
-// swallowed: the runner turns it into an abort so no stream or input ever
-// runs without the indicator (fail closed).
+// window is on screen with every operator line and the Abort button. Any
+// failure is returned, never swallowed: the runner then ends the session, so
+// no stream or input ever runs without the indicator (fail closed).
 func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) error {
 	ind.mu.Lock()
 	defer ind.mu.Unlock()
 	lines := ServiceIndicatorLines(operators)
+	deadline := time.Now().Add(indicatorShowTimeout)
 	if look := ind.look; look != nil {
 		done := make(chan error, 1)
 		look.mw.Synchronize(func() {
@@ -153,16 +223,27 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			if win.IsIconic(h) || !win.IsWindowVisible(h) {
 				win.ShowWindow(h, win.SW_SHOWNOACTIVATE) // a size set on a minimized window is lost
 			}
+			look.showing = true
 			look.lines = lines
-			look.fit()
+			look.write()
 			done <- nil
 		})
 		select {
 		case err := <-done:
-			return err
-		case <-time.After(indicatorShowTimeout):
+			if err != nil {
+				return err
+			}
+		case <-time.After(time.Until(deadline)):
 			return fmt.Errorf("helper: indicator update timed out")
 		}
+		// After a failure the guard stays off: the session ends and the window is closed.
+		return awaitShown(look.mw, time.Until(deadline), func() error {
+			err := look.check(false)
+			if err == nil {
+				look.showing = false
+			}
+			return err
+		}, look.put)
 	}
 
 	// Claimed once, by whoever is first: the closure to publish its window, or show() to give up. After show()
@@ -181,7 +262,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		var strip *walk.Composite
 		var abort *walk.PushButton
 		look := &indicatorLook{lines: lines}
-		guard := make(chan struct{}) // closed by hide(): the window is done
+		stop := make(chan struct{}) // closed by hide(): the window is done
 		texts := make([]Widget, len(look.labels))
 		for i := range texts {
 			texts[i] = Label{AssignTo: &look.labels[i], NoPrefix: true, Visible: i < len(lines), Alignment: AlignHNearVNear,
@@ -214,7 +295,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 				Composite{Layout: HBox{MarginsZero: true, Spacing: indicatorRowGap}, Children: row},
 				Composite{AssignTo: &strip, Layout: HBox{MarginsZero: true}, Children: []Widget{
 					PushButton{AssignTo: &abort, Text: Current().IndicatorAbortBtn, OnClicked: func() {
-						if !retiredWindows.counts(mw, guard) {
+						if !retiredWindows.counts(mw, stop) {
 							return // abortCh serves the next indicator too
 						}
 						select {
@@ -229,6 +310,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			result <- fmt.Errorf("helper: indicator window: %w", err)
 			return
 		}
+		look.abort = abort
 		noFocusOnShow(mw, abort)
 		_ = walk.InitWrapperWindow(buttonStrip{strip})
 		abort.SetBackground(walk.NullBrush()) // a button has no background of its own: walk then takes the window's
@@ -258,7 +340,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		}
 		mw.SetVisible(true)
 		// walk may resize on the first show and the DPI may differ from the creation-time layout: fit and place
-		// again now that the window is shown, before the on-screen checks.
+		// again now that the window is shown. show() then checks what is on screen.
 		look.fit()
 		inLayout := false // a DPI change resizes the window (WM_SIZE): re-anchor it, without recursing
 		mw.SizeChanged().Attach(func() {
@@ -269,57 +351,63 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			helperWins.layout()
 			inLayout = false
 		})
-		// The same confirmation as always: visible, not minimized, on screen, topmost.
-		h := mw.Handle()
-		if !mw.Visible() || !win.IsWindowVisible(h) {
-			fail("window not visible")
-			return
-		}
-		if win.IsIconic(h) {
-			fail("window minimized")
-			return
-		}
-		if uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST == 0 {
-			fail("window not topmost")
-			return
-		}
-		if !onScreen(mw) {
-			fail("window off screen")
-			return
-		}
 		if !claimed.CompareAndSwap(false, true) {
 			fail("creation timed out")
 			return
 		}
 		ind.look = look // show() holds ind.mu and waits for result
-		ind.guard = guard
-		go keepVisible(mw, guard, nil, func(restored bool) {
-			if restored || viewStateOf(mw) != look.state {
-				look.fit()
-			}
-		})
+		ind.guard = stop
 		result <- nil
 	})
+	var err error
 	select {
-	case err := <-result:
-		return err
-	case <-time.After(indicatorShowTimeout):
+	case err = <-result:
+	case <-time.After(time.Until(deadline)):
 		if claimed.CompareAndSwap(false, true) {
 			return fmt.Errorf("helper: indicator creation timed out")
 		}
-		return <-result // published just now: the closure sends at once
+		err = <-result // published just now: the closure sends at once
 	}
+	if err != nil {
+		return err
+	}
+	look, stop := ind.look, ind.guard
+	if err := awaitShown(look.mw, time.Until(deadline), func() error { return look.check(true) }, look.put); err != nil {
+		ind.hideLocked(u)
+		return err
+	}
+	// Only an indicator that was found complete is guarded and can be reported as lost.
+	go keepVisible(look.mw, stop, guard{
+		active: func() bool { return !look.showing },
+		check:  func() error { return look.check(false) },
+		place:  helperWins.layout,
+		after: func(restored, incomplete bool) {
+			if restored || viewStateOf(look.mw) != look.state {
+				look.fit()
+			}
+			if incomplete {
+				look.repair()
+			}
+		},
+		lost: func(err error) { offerLost(ind.lostCh, err) },
+	})
+	return nil
 }
 
 func (ind *indicatorWindow) hide(u *uiThread) {
 	ind.mu.Lock()
+	defer ind.mu.Unlock()
+	ind.hideLocked(u)
+}
+
+// hideLocked is hide with ind.mu held.
+func (ind *indicatorWindow) hideLocked(u *uiThread) {
 	look := ind.look
 	ind.look = nil
 	if ind.guard != nil {
 		close(ind.guard)
 		ind.guard = nil
 	}
-	ind.mu.Unlock()
 	if look == nil {
 		return
 	}
@@ -327,6 +415,7 @@ func (ind *indicatorWindow) hide(u *uiThread) {
 		helperWins.ind = nil
 		retire(look.mw)
 		helperWins.layout()
+		dropLost(ind.lostCh) // a tick that ran while the guard was being stopped
 	})
 }
 
@@ -373,12 +462,19 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		var mw *walk.MainWindow
 		var setCountdown func(string)
 		var look *consentLook
+		var parts []winPart // what the prompt must show
 		var err error
 		// A button, [X], Alt+F4 or Esc answers only while the window is in use: see retiredSet.counts.
+		// Allow counts only for a prompt that shows all its parts at that moment.
 		grant := func() {
-			if retiredWindows.counts(mw, stop) {
-				countdown.Grant()
+			if !retiredWindows.counts(mw, stop) {
+				return
 			}
+			if len(parts) == 0 || checkParts(mw, parts) != nil {
+				countdown.Deny()
+				return
+			}
+			countdown.Grant()
 		}
 		deny := func() {
 			if retiredWindows.counts(mw, stop) {
@@ -387,10 +483,10 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		}
 		if cd.compact {
 			if look, err = createCompactConsent(req, deadline); err == nil {
-				mw, setCountdown = look.mw, look.setCountdown
+				mw, setCountdown, parts = look.mw, look.setCountdown, look.parts()
 			}
 		} else {
-			mw, setCountdown, err = createQuickConsent(req, deadline, grant, deny)
+			mw, setCountdown, parts, err = createQuickConsent(req, deadline, grant, deny)
 		}
 		if err != nil {
 			countdown.Deny() // can't show the dialog: fail closed, not open
@@ -433,12 +529,29 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		cd.mw = mw
 		if look != nil {
 			look.fit() // the DPI may differ from the creation-time layout
-			go keepVisible(mw, stop, nil, func(restored bool) {
+			go keepVisible(mw, stop, guard{after: func(restored, _ bool) {
 				if restored || viewStateOf(mw) != look.state {
 					look.fit()
 				}
-			})
+			}})
 		}
+
+		// A prompt that does not show all its parts within promptCheckWait is refused. Runs are counted, not
+		// time: none happens while the user drags the window.
+		runs := 0
+		go everyUI(mw, stop, checkEvery, func() bool {
+			if checkParts(mw, parts) == nil {
+				return false
+			}
+			if runs++; runs < int(promptCheckWait/checkEvery) {
+				if layoutDue(runs) {
+					mw.RequestLayout()
+				}
+				return true
+			}
+			countdown.Deny()
+			return false
+		})
 
 		go func() {
 			t := time.NewTicker(1 * time.Second)
@@ -465,10 +578,25 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 	})
 }
 
+// promptParts are the texts a prompt must show: who asks, who is connected already (a join) and why. The
+// countdown is not one of them.
+func promptParts(labels [3]*walk.Label, texts [3]string, pointSizes [3]int) []winPart {
+	names := [3]string{"headline", "connected line", "purpose"}
+	ps := make([]winPart, len(labels))
+	for i := range ps {
+		label := labels[i]
+		ps[i] = winPart{part{name: names[i], text: texts[i], pointSize: pointSizes[i]},
+			func() win.HWND { return labelInner(label) }}
+	}
+	return ps
+}
+
 // createQuickConsent builds the quick exe's prompt in its original look.
-func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny func()) (*walk.MainWindow, func(string), error) {
+func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny func()) (*walk.MainWindow, func(string), []winPart, error) {
 	var mw *walk.MainWindow
 	var label *walk.Label
+	var shown [3]*walk.Label
+	texts := [3]string{consentHeadline(req), consentConnectedText(req), ConsentPurposeLine(req.Purpose)}
 	var allowBtn, denyBtn *walk.PushButton
 	err := MainWindow{
 		AssignTo: &mw,
@@ -476,9 +604,9 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny f
 		Size:     Size{Width: 420, Height: consentHeightQuick(req)},
 		Layout:   VBox{},
 		Children: []Widget{
-			Label{Text: consentHeadline(req)},
-			Label{Text: consentConnectedText(req), Visible: req.Join && len(req.Connected) > 0},
-			Label{Text: ConsentPurposeLine(req.Purpose)},
+			Label{AssignTo: &shown[0], Text: texts[0]},
+			Label{AssignTo: &shown[1], Text: texts[1], Visible: req.Join && len(req.Connected) > 0},
+			Label{AssignTo: &shown[2], Text: texts[2]},
 			Label{AssignTo: &label, Text: ConsentCountdownText(time.Until(deadline))},
 			Composite{
 				Layout: HBox{},
@@ -490,10 +618,11 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny f
 		},
 	}.Create()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	noFocusOnShow(mw, allowBtn, denyBtn)
-	return mw, func(text string) { _ = label.SetText(text) }, nil
+	// 8 pt: walk's default font
+	return mw, func(text string) { _ = label.SetText(text) }, promptParts(shown, texts, [3]int{8, 8, 8}), nil
 }
 
 // consentLook is the service's prompt. UI thread only.
@@ -505,6 +634,11 @@ type consentLook struct {
 	width       int // logical outer width
 	state       viewState
 	styled      bool
+}
+
+// parts are the texts the service's prompt must show.
+func (l *consentLook) parts() []winPart {
+	return promptParts([3]*walk.Label(l.labels[:3]), [3]string(l.texts[:3]), [3]int{12, 10, 10})
 }
 
 // createCompactConsent builds the prompt of the installed service; fit() fills and sizes it. Allow and Deny are

@@ -274,10 +274,11 @@ type testWindow struct {
 	closed chan struct{}
 	once   sync.Once
 	abort  chan struct{}
+	lost   chan error
 }
 
 func newTestWindow(first string) *testWindow {
-	return &testWindow{texts: []string{first}, closed: make(chan struct{}), abort: make(chan struct{}, 1)}
+	return &testWindow{texts: []string{first}, closed: make(chan struct{}), abort: make(chan struct{}, 1), lost: make(chan error, 1)}
 }
 func (w *testWindow) SetText(s string)        { w.mu.Lock(); w.texts = append(w.texts, s); w.mu.Unlock() }
 func (w *testWindow) Closed() <-chan struct{} { return w.closed }
@@ -288,8 +289,9 @@ func (w *testWindow) ShowIndicator(ops []helper.IndicatorOperator) error {
 	w.SetText(helper.IndicatorBody(ops))
 	return nil
 }
-func (w *testWindow) HideIndicator()             {}
-func (w *testWindow) AbortChan() <-chan struct{} { return w.abort }
+func (w *testWindow) HideIndicator()              {}
+func (w *testWindow) AbortChan() <-chan struct{}  { return w.abort }
+func (w *testWindow) IndicatorLost() <-chan error { return w.lost }
 func (w *testWindow) history() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()

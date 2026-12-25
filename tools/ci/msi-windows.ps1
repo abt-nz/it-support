@@ -407,13 +407,21 @@ try {
         $script:newerHash = MakeNewer
     }
 
-    # Modes a and d replace a newer exe: refused, however they reach msiexec, and nothing changes.
+    # Modes a and d replace a newer exe: refused, however they reach msiexec, and nothing changes. REMOVE=ALL is an uninstall
+    # only without the properties that Windows Installer evaluates after REMOVE: with any one of them the run is refused too.
     Step 'refused repairs' {
         $servicePid = Running
         $cases = @("/fa `"$MsiFirst`"", "/fd `"$MsiFirst`"") +
             @('amus', 'AMUS', 'dmus', 'DMUS' | ForEach-Object { "/i `"$MsiFirst`" REINSTALL=ALL REINSTALLMODE=$_" }) +
             @("/i `"$MsiFirst`" REMOVE=ALL REINSTALL=ALL REINSTALLMODE=amus") # REMOVE=ALL does not make it an uninstall
-        Assert ($cases.Count -eq 7) 'seven refused command lines'
+        # A feature for the feature properties, the service's component for COMPADD*, the exe's file key for FILEADD*.
+        $component = $m.msis.first.component
+        $later = @('ADDSOURCE=ALL', 'ADDDEFAULT=ALL', 'ADVERTISE=ALL',
+            "COMPADDLOCAL=$component", "COMPADDSOURCE=$component", "COMPADDDEFAULT=$component",
+            'FILEADDLOCAL=SupportExe', 'FILEADDSOURCE=SupportExe', 'FILEADDDEFAULT=SupportExe')
+        $cases += @($later | ForEach-Object { "/i `"$MsiFirst`" REMOVE=ALL $_ REINSTALLMODE=amus" })
+        $cases += "/i `"$MsiFirst`" REMOVE=ALL $($later[0]) REINSTALLMODE=dmus"
+        Assert ($cases.Count -eq 17) 'seventeen refused command lines'
         $number = 0
         foreach ($case in $cases) {
             $number++
@@ -587,6 +595,14 @@ try {
         $null = Running
         $log = Msi '10-uninstall' "/x $CodeSecond REINSTALLMODE=amus"
         Assert ($log -match 'Property\(S\): REINSTALLMODE = amus') 'the uninstall received the mode'
+        Removal $log 1 0
+        Gone
+        NoRoot
+        # The control for the refused REMOVE=ALL cases: the same command line without another property is an uninstall.
+        $null = Msi '10-install-again' "/i `"$MsiFirst`""
+        $null = Running
+        $log = Msi '10-remove-all' "/i `"$MsiFirst`" REMOVE=ALL REINSTALLMODE=amus"
+        Assert ($log -match 'Property\(S\): REINSTALLMODE = amus') 'the removal received the mode'
         Removal $log 1 0
         Gone
         NoRoot

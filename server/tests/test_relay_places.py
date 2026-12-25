@@ -186,11 +186,12 @@ def test_when_everybody_else_is_in_a_session_the_login_is_refused(env_factory):
 
 
 def test_a_closed_connection_with_a_live_session_is_not_chosen(env_factory):
-    env = relay(env_factory, 2)
+    env = relay(env_factory, 2, heartbeat_s=30.0, dead_after_s=90.0)
 
     async def go():
         first, held, newest = await fleet(env, 3)
         await connect(held, newest)
+        held.stream_allowed = False  # a message on a closed connection ends it: this PC stays silent
         await open_on(env, held)
         await mark_closed(env, held.pc_id)
         await first.connect()

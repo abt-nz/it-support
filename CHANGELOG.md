@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The agent's waits have set limits.** A wait the relay asks for on enrollment is at most 1 hour. After a `capacity` refusal
+  the agent waits at least 30 s and at most 1 minute before it redials. It takes a silent connection for dead after three
+  heartbeats, at least 60 s and at most 10 minutes, so keep `heartbeat_s` at 200 or less.
 - **A window of the agent that goes away can no longer crash it.** It is hidden and kept until its program ends.
   After 200 closed windows in one session a new consent prompt counts as Deny.
 - **The windows on the PC are easier to read and to notice.** The consent prompt of the installed agent shows who asks in

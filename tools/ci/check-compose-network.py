@@ -12,6 +12,12 @@ B. An update: an installation made from the file without its `networks` block, t
    succeed and answer, from an address inside 172.16.0.0/12 (what an older .env trusts). Whether this Compose recreated the
    network or kept it is printed.
 C. After B, `down` (volumes kept) and `up -d`: exactly the pinned gateway.
+D. A network that Compose keeps: made by `docker network create` with the labels of the project and no config-hash, like one
+   of a Compose too old to record it. `up -d` with the shipped file must answer (whether the network was kept is printed),
+   then `down` and `up -d`: exactly the pinned gateway.
+E. A container of no project is attached to the old network, then the shipped file and `up -d`. The exit code and whether the
+   stand-in still answers are printed, not judged. Then the container is disconnected, `down` and `up -d`: exactly the pinned
+   gateway.
 
 Needs docker with the compose plugin on a Linux host, a free port 8130, a free pinned subnet and PyYAML.
 """
@@ -149,6 +155,44 @@ def cleaned_up(installation: Installation) -> Iterator[Installation]:
             print(f"!! cleanup of {installation.name}: {e}", file=sys.stderr)
 
 
+def remove(*command: str) -> None:
+    """Cleanup: a failure is printed only."""
+    try:
+        checked(*command)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"!! cleanup: {e}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def labelled_network(installation: Installation) -> Iterator[str]:
+    """The project's default network as made without Compose: its two labels, no config-hash."""
+    name = f"{installation.name}_default"
+    try:
+        checked("network", "create", "--label", f"com.docker.compose.project={installation.name}",
+                "--label", "com.docker.compose.network=default", name)
+        yield name
+    finally:
+        # `down` of the project normally has removed it already
+        try:
+            left = checked("network", "ls", "-q", "--filter", f"name=^{name}$")
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"!! cleanup: {e}", file=sys.stderr)
+        else:
+            if left:
+                remove("network", "rm", name)
+
+
+@contextlib.contextmanager
+def foreign_container(installation: Installation, network: str) -> Iterator[str]:
+    """A container outside the project, attached to `network`. It ends by itself if the cleanup is never reached."""
+    name = f"{installation.name}-foreign"
+    try:
+        checked("run", "-d", "--name", name, "--network", network, "--entrypoint", "sleep", IMAGE, "900")
+        yield name
+    finally:
+        remove("rm", "-f", name)
+
+
 def expect_gateway(peer: object, gateway: object) -> None:
     if peer != gateway:
         raise RuntimeError(f"the container sees {peer}, not the pinned gateway {gateway}")
@@ -213,6 +257,60 @@ def update(root: Path, shipped: str, old: str, gateway: object, version: str) ->
     return True
 
 
+def kept_network(root: Path, shipped: str, gateway: object) -> bool:
+    scenario = "D (network without config-hash)"
+    try:
+        installation = Installation(root, "kept", shipped)
+        # the network is left after the project is down
+        with labelled_network(installation) as network, cleaned_up(installation):
+            before = checked("network", "inspect", "-f", "{{.Id}}", network)
+            installation.up()
+            peer = installation.peer()
+            kept = installation.network_id() == before
+            if not kept:
+                expect_gateway(peer, gateway)
+            print(f">> {scenario}: up -d {'kept' if kept else 'recreated'} the network; the peer is {peer}", flush=True)
+            installation.down()
+            installation.up()
+            peer = installation.peer()
+            expect_gateway(peer, gateway)
+    except ERRORS as e:
+        failed(scenario, e)
+        return False
+    passed(scenario, f"after down and up -d a request from the host arrives from {peer}, the pinned gateway")
+    return True
+
+
+def attached_container(root: Path, shipped: str, old: str, gateway: object) -> bool:
+    scenario = "E (foreign container on the old network)"
+    try:
+        with cleaned_up(Installation(root, "foreign", old)) as installation:
+            installation.up()
+            installation.peer()
+            network = f"{installation.name}_default"
+            with foreign_container(installation, network) as container:
+                installation.write(shipped)  # git pull
+                result = docker(*installation.args("up", "-d"))
+                try:
+                    answer = f"answers, the peer is {installation.peer()}"
+                except (RuntimeError, ValueError) as e:
+                    answer = f"does not answer: {e}"
+                tail = "\n".join(result.stderr.strip().splitlines()[-4:])
+                print(f">> {scenario}: up -d exited with {result.returncode}; the stand-in {answer}\n{tail}", flush=True)
+                left = docker("network", "disconnect", network, container)
+                if left.returncode != 0:
+                    print(f">> {scenario}: not disconnected: {left.stderr.strip()}", flush=True)
+                installation.down()
+                installation.up()
+                peer = installation.peer()
+                expect_gateway(peer, gateway)
+    except ERRORS as e:
+        failed(scenario, e)
+        return False
+    passed(scenario, f"after disconnect, down and up -d a request from the host arrives from {peer}, the pinned gateway")
+    return True
+
+
 def main() -> int:
     shipped = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
     try:
@@ -228,8 +326,10 @@ def main() -> int:
     try:
         version = checked("compose", "version", "--short")
         with tempfile.TemporaryDirectory() as tmp:
-            # one after the other: both projects take the same subnet and port
-            results = [new_installation(Path(tmp), shipped, gateway), update(Path(tmp), shipped, old, gateway, version)]
+            root = Path(tmp)
+            # one after the other: the projects take the same subnet and port
+            results = [new_installation(root, shipped, gateway), update(root, shipped, old, gateway, version),
+                       kept_network(root, shipped, gateway), attached_container(root, shipped, old, gateway)]
     except ERRORS as e:
         print(f"!! {e}", file=sys.stderr)
         return 1

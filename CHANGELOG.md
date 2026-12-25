@@ -5,15 +5,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 ## [Unreleased]
 
 - **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
-  `172.30.255.0/28` with the gateway `172.30.255.1`, and `deploy/.env.example` trusts `172.30.255.1/32` instead of
-  `172.16.0.0/12,127.0.0.1/32`. An update does not change your `.env`: one with `172.16.0.0/12` keeps working, and you can
-  narrow it to `IT_SUPPORT_TRUSTED_PROXIES=172.30.255.1/32` once the network has the pinned subnet (`docker network inspect
-  deploy_default`). **Upgrade step:** if your `.env` names the old gateway (for example `172.18.0.1/32`) or another range that
-  does not hold the new one, set that value, or every client looks like the proxy once the network is recreated. Some Compose
-  versions keep an existing network: `docker compose down`, then `docker compose up -d` (without `-v`, which deletes the
-  data), creates the pinned one. A container of another project attached to the network can block this: disconnect it first.
-  If the subnet overlaps a network of the host, change it in `docker-compose.yml` and `.env` together. A proxy in a
-  container of the compose project is trusted by its own address, not the gateway's.
+  `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
+  An update does not change your `.env`: one with `172.16.0.0/12` keeps working.
+  **Before you update,** check with `docker network inspect` that no other Docker network overlaps `172.30.255.0/28` and
+  that no container of another project is attached to `deploy_default`. Otherwise `docker compose up` can stop the relay
+  and fail.
+  To narrow your `.env`, or if it names the old gateway, set `IT_SUPPORT_TRUSTED_PROXIES=172.30.255.1/32` for a proxy
+  on the host. For a proxy in a container on this network, set that container's fixed address in the new subnet.
+  With a wrong value every client looks like the proxy, and `IT_SUPPORT_MCP_ALLOWED_NETWORKS`, if set, answers 403.
+  Steps and details: https://abt.nz/it-support/en/docs/deploy/.
 - **A pulled file is checked against its stated size also when that is 0.** If the received bytes do not match the size and
   hash the PC gave, the download fails and no file is kept.
 - **The agent's waits have set limits.** A wait the relay asks for on enrollment is at most 1 hour. After a `capacity` refusal

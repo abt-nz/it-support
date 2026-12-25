@@ -32,6 +32,8 @@ services:
 # Pinned so that the gateway, the address a reverse proxy on this host arrives from, is known in advance: .env.example trusts
 # exactly that address in IT_SUPPORT_TRUSTED_PROXIES. If the subnet overlaps a network of this host (another Docker network
 # included), pick another one and change it here (subnet and gateway) and in .env together.
+# Check this, and that no container of another project is attached to this network, before you update an installation:
+# otherwise `docker compose up` can stop the relay and fail.
 networks:
   default:
     ipam:

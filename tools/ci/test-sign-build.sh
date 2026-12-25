@@ -73,10 +73,10 @@ done
 MARKER=pwmarker${RANDOM}${RANDOM}${RANDOM}
 # a leading dash, a space, both quotes, $, backslash and %
 PASSWORD="-$MARKER a'b\"c \$HOME d\\n %s"
-printf '%s\n' "$PASSWORD" >"$ROOT/password"
+printf '%s\n' "$PASSWORD" >"$ROOT/passphrase"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=throwaway code signing test' \
   -addext 'extendedKeyUsage=codeSigning' -keyout "$ROOT/key.pem" -out "$ROOT/cert.pem" 2>"$ROOT/openssl.log" &&
-  openssl pkcs12 -export -inkey "$ROOT/key.pem" -in "$ROOT/cert.pem" -passout "file:$ROOT/password" \
+  openssl pkcs12 -export -inkey "$ROOT/key.pem" -in "$ROOT/cert.pem" -passout "file:$ROOT/passphrase" \
     -out "$ROOT/cert.pfx" 2>>"$ROOT/openssl.log" &&
   openssl pkcs12 -export -inkey "$ROOT/key.pem" -in "$ROOT/cert.pem" -passout pass: \
     -out "$ROOT/nopass.pfx" 2>>"$ROOT/openssl.log" ||

@@ -6,7 +6,7 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 - **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed
   copy and enrolls with it, also when the relay is reachable only later. A PC that is not yet enrolled takes a new key from a
-  later install or repair.
+  later install or repair. The key is removed at the service start, and within about 15 seconds when a repair writes it again.
 - **The installer link answer advises a key rotation after a rollout.** `support_installer_link` returns one more field,
   `note`: rotate the install key when the rollout with this installer is finished and its PCs are enrolled; enrolled PCs stay
   connected, a PC not yet enrolled then needs a new installer. The relay does not rotate the key by itself.

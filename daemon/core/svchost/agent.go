@@ -104,14 +104,20 @@ func NewAgent(opt Options) (*Agent, error) {
 		}
 	}
 	a := &Agent{opt: opt, restart: make(chan string, 1)}
+	var clearFailure string // the one in the log already; the link never runs two calls at once
 	cfg := link.Config{
 		StateDir:   opt.StateDir,
 		EnrollURL:  opt.EnrollURL,
 		InstallKey: opt.InstallKey,
 		OnInstallKeySealed: func() {
+			failure := ""
 			if err := link.ClearMSIInstallKey(); err != nil {
-				opt.Logf("svchost: clear the MSI install key: %v", err)
+				failure = err.Error()
 			}
+			if failure != "" && failure != clearFailure {
+				opt.Logf("svchost: clear the MSI install key: %s", failure)
+			}
+			clearFailure = failure
 		},
 		Version:       opt.Version,
 		Hello:         helloInfo,

@@ -207,12 +207,14 @@ function EnrollValueNames() {
 # The service removes EnrollKey once it holds its own sealed copy. The relay of these MSIs does not resolve, so
 # no enrollment ever succeeds here: the removal does not wait for one.
 function KeyRemoved() {
-    $limit = (Get-Date).AddSeconds(60)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
+        $late = $watch.Elapsed.TotalSeconds -ge 60 # checked before the read: the assertion sees a fresh value
         $names = @(EnrollValueNames)
         $gone = $names -contains 'EnrollUrl' -and $names -notcontains 'EnrollKey'
-        if (-not $gone) { Start-Sleep -Seconds 1 }
-    } while (-not $gone -and (Get-Date) -lt $limit)
+        if (-not $gone -and -not $late) { Start-Sleep -Seconds 1 }
+    } while (-not $gone -and -not $late)
+    if ($gone) { Write-Host "EnrollKey was gone after $([int]$watch.Elapsed.TotalSeconds) s of waiting" }
     Assert ($names -contains 'EnrollUrl') "EnrollUrl is under HKLM\$($m.registry)"
     Assert ($names -notcontains 'EnrollKey') 'EnrollKey is removed within 60 seconds, without an enrollment'
 }

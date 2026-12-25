@@ -7,7 +7,8 @@
     windows_msis.py <exe dir> <out dir>
 
 <exe dir> holds it-support-windows-amd64.exe and VERSION (daemon/build.sh). <out dir> gets first.msi, second.msi (the same relay,
-a greater ProductVersion), twin.msi (another relay: the version of first.msi, another ProductCode) and msis.json."""
+a greater ProductVersion), twin.msi (another relay: the version of first.msi, another ProductCode) and msis.json (the brand's
+names, and per MSI its file, ProductCode, ProductVersion and the GUID of the service's component)."""
 from __future__ import annotations
 
 import asyncio
@@ -74,7 +75,10 @@ def main(exe_dir: Path, out: Path) -> None:
         msi = out / f"{name}.msi"
         props = {row[0]: row[1] for row in table(msi, "Property")}
         upgrade_codes.add(props["UpgradeCode"])
-        msis[name] = {"file": msi.name, "code": props["ProductCode"], "version": props["ProductVersion"]}
+        components = {row[0]: row[1] for row in table(msi, "Component")}
+        msis[name] = {"file": msi.name, "code": props["ProductCode"], "version": props["ProductVersion"],
+                      "component": components["SupportService"]}
+        require("SupportExe" in {row[0] for row in table(msi, "File")}, f"{name}.msi has the file key SupportExe")
         require("RemoveUploadsFolder" in {row[0] for row in table(msi, "CustomAction")}, f"{name}.msi has RemoveUploadsFolder")
     version = {name: tuple(int(x) for x in m["version"].split(".")) for name, m in msis.items()}
     require(version["second"] > version["first"], "second.msi has a greater ProductVersion than first.msi")

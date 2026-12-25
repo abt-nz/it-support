@@ -9,7 +9,7 @@ import hashlib
 
 import pytest
 
-from conftest import PROJECT_NUM, run
+from conftest import PROJECT_NUM, read_journal, run
 from fake_daemon import FakeDaemon, new_key, pub_b64
 from it_support.auth import Operator
 from it_support.sessions import SessionError
@@ -216,7 +216,7 @@ async def issue_enroll(env, agent):
 
 def journal_of(env, pc_id) -> str:
     pc = env.relay.store.pc(pc_id)
-    return "\n".join(env.relay.journal.read_lines(pc["name"], pc_id))
+    return "\n".join(read_journal(env.relay.journal, pc["name"], pc_id))
 
 
 def test_a_quick_pc_that_comes_up_after_a_suspend_is_finished_as_issuer_revoked(env_factory):

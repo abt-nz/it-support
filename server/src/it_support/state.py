@@ -840,8 +840,9 @@ class Store:
         return pc_id
 
     def quick_active_pcs(self) -> list[dict[str, Any]]:
+        # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
         with self._lock:
-            rows = self._db.execute("SELECT * FROM pcs WHERE machine_id LIKE ? AND state='active'", (QUICK_MACHINE_PREFIX + "%",)).fetchall()
+            rows = self._db.execute("SELECT * FROM pcs WHERE machine_id GLOB ? AND state='active'", (QUICK_MACHINE_PREFIX + "*",)).fetchall()
         return [dict(r) for r in rows]
 
     # -- pools

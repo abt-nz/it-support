@@ -59,7 +59,7 @@ exe = dist / "it-support.exe"; exe.write_bytes(b"MZfake-binary" + "VS_VERSION_IN
     "file": "it-support.exe", "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(), "size": exe.stat().st_size}]}))
 (dist / "manifest.sig").write_text(base64.b64encode(b"\0" * 64).decode())
 ffmpeg = script(tmp / "ffmpeg", 'for a; do last="$a"; done\ncat > "$last"\n')
-wixl = script(tmp / "wixl", 'echo "$@" > ' + str(tmp / "wixl.args") + '\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
+wixl = script(tmp / "wixl", 'for a; do last="$a"; done\ncp "$last" ' + str(tmp / "wixl.source") + '\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
 cfg = Settings(instance_id="1901", storage_dir=storage, data_dir=data, dist_dir=dist, viewer_dir=viewer, wxs_path=wxs,
                public_url="http://127.0.0.1:%d" % port, ffmpeg=ffmpeg, wixl=wixl,
                consent_timeout_s=5.0, open_wait_s=20.0, recorder_interval_s=0.1, recorder_keepalive_s=0.3, stream_start_s=10.0,
@@ -220,7 +220,8 @@ func (e *relayEnv) mcpOK(name string, args jm) jm {
 	return m
 }
 
-// installKey reads the install key the way the relay's own harness does: through the stub wixl's argv.
+// installKey reads the install key the way the relay's own harness does: from the stub wixl's copy of its last argument,
+// the source that defines the key.
 func (e *relayEnv) installKey() string {
 	if e.key != "" {
 		return e.key
@@ -239,18 +240,15 @@ func (e *relayEnv) installKey() string {
 	if resp.StatusCode != 200 {
 		e.t.Skipf("the relay cannot build the (stub) installer here (HTTP %d): no install key to enroll with", resp.StatusCode)
 	}
-	args, err := os.ReadFile(filepath.Join(e.dir, "wixl.args"))
+	source, err := os.ReadFile(filepath.Join(e.dir, "wixl.source"))
 	if err != nil {
 		e.t.Fatalf("stub wixl was not called: %v", err)
 	}
-	for _, tok := range strings.Fields(string(args)) {
-		if strings.HasPrefix(tok, "InstallKey=") {
-			e.key = strings.TrimPrefix(tok, "InstallKey=")
-		}
+	found := regexp.MustCompile(`<\?define InstallKey = "([A-Za-z0-9_-]+)"\?>`).FindSubmatch(source)
+	if found == nil {
+		e.t.Fatalf("no InstallKey definition in the wixl source %q", source)
 	}
-	if e.key == "" {
-		e.t.Fatalf("no InstallKey in wixl args %q", args)
-	}
+	e.key = string(found[1])
 	return e.key
 }
 

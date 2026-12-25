@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
+  unfinished build folders. There is nothing to set.
 - **The notices about support requests are in English.** With no responsible operator set, the `text` of the
   `support_request` webhook event and the `notice` in the answers for agents were in Russian. The event's fields are
   unchanged: a receiver that wants another language can build its own text from them.

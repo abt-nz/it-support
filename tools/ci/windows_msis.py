@@ -78,6 +78,8 @@ def main(exe_dir: Path, out: Path) -> None:
         components = {row[0]: row[1] for row in table(msi, "Component")}
         msis[name] = {"file": msi.name, "code": props["ProductCode"], "version": props["ProductVersion"],
                       "component": components["SupportService"]}
+        enroll_key = [row[4] for row in table(msi, "Registry") if row[3] == "EnrollKey"]
+        require(enroll_key == [f"ci-key-{name}"], f"{name}.msi has its install key in the EnrollKey row")
         require("SupportExe" in {row[0] for row in table(msi, "File")}, f"{name}.msi has the file key SupportExe")
         require("RemoveUploadsFolder" in {row[0] for row in table(msi, "CustomAction")}, f"{name}.msi has RemoveUploadsFolder")
     version = {name: tuple(int(x) for x in m["version"].split(".")) for name, m in msis.items()}

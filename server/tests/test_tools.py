@@ -64,7 +64,7 @@ def test_initialize_tools_list_and_protocol(env):
             # the installer link gives the rotation as advice; a rotation itself only on the operator's request
             link = tools["support_installer_link"]
             desc = link["description"].lower()
-            assert all(word in desc for word in ("rotate_key", "rollout", "connected")), desc
+            assert all(word in desc for word in ("rotate_key", "rollout", "enrolled pcs stay connected", "not yet enrolled", "new installer")), desc
             assert re.search(r"\bonly\b[^.]*\b(ask|asks|asked|request|requests)\b", desc), desc
             assert link["inputSchema"]["properties"]["rotate_key"].get("default") is not True
             for n in ("support_session_open", "support_exec"):
@@ -491,7 +491,7 @@ def test_installer_link_advises_a_rotation_and_does_none(env, monkeypatch, tmp_p
             assert note == note.strip() and note.endswith(".") and "\n" not in note, note
             assert not re.search(r"[.!?]\s", note), note  # one sentence
             low = note.lower()
-            assert all(word in low for word in ("install key", "rotat", "rollout", "connected")), note
+            assert all(word in low for word in ("install key", "rotat", "rollout", "enrolled pcs stay connected", "not yet enrolled", "new installer")), note
             assert "rotate_key" not in low, note  # advice for the operator, not a call to make
             assert not re.search(r"\b(has been|have been|was|were|is now|i have|we have) (rotated|invalidated)", low), note
             assert key not in note

@@ -8,8 +8,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   copy and enrolls with it, also when the relay is reachable only later. A PC that is not yet enrolled takes a new key from a
   later install or repair.
 - **The installer link answer advises a key rotation after a rollout.** `support_installer_link` returns one more field,
-  `note`: rotate the install key when the rollout with this installer is finished; installed PCs stay connected. The relay does
-  not rotate it by itself.
+  `note`: rotate the install key when the rollout with this installer is finished and its PCs are enrolled; enrolled PCs stay
+  connected, a PC not yet enrolled then needs a new installer. The relay does not rotate the key by itself.
 - **A repair of the installed agent no longer replaces it with an older version.** The MSI refuses a repair in the modes
   that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
   An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before. A PC installed with an

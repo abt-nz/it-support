@@ -335,7 +335,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   events only: no keys and no command output.
 - The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). At the first service
   start the install key is sealed into the state directory and then removed from the registry, before enrollment; enrollment uses
-  the sealed copy.
+  the sealed copy. The MSI that Windows keeps in `C:\Windows\Installer` while the product is installed still holds the install
+  key and local users can read it, so rotate the key when the rollout is finished.
 - `Program Files\<product name> Uploads\` is made by the relay when a file is uploaded without a destination (SYSTEM and
   Administrators only). The uninstall of the MSI removes it, an upgrade keeps it.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,

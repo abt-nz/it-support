@@ -343,7 +343,7 @@ def test_a_long_poll_overtaken_by_the_end_returns_no_data(env_factory, monkeypat
         waited = during_the_wait(monkeypatch, target, method, lambda: env.relay.store.principal_end_mark(USER1, ended_agent))
         r = await call(env, tool, args)
         assert waited, "the call did not wait"
-        assert r["isError"] and r["text"].startswith("principal_ended: "), r["text"]
+        assert r["isError"] and r["text"].startswith("Tool Access Error: principal_ended: "), r["text"]
         assert TEXT not in r["text"]
         if rid is not None:
             assert env.relay.requests.store.get(rid)["seen_upto"] == 0

@@ -105,7 +105,7 @@ TOOLS: list[dict[str, Any]] = [
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
     _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
-    _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
+    _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
            "kill_jobs": _s("boolean", "true = close even though background jobs are running: they are killed (default false: refused with jobs_running)")},
           ["session_id"], rw="write", tier="medium"),
@@ -391,6 +391,13 @@ class Ctx:
         """The pool the caller's own data lives in: its pool for a gateway principal, None (the global list / key / tickets) for a bearer."""
         return None if not self.agent else (self.scope or None)
 
+    def find_session(self, session_id: str) -> Session:
+        """The session, when the caller's pool holds its PC; says nothing about the caller's place in it."""
+        s = self.relay.sessions.get(session_id)
+        if s is None or not self.relay.store.pc_in_scope(self.agent, s.pc_id):
+            raise ToolError("unknown_session: no such session (it may have ended long ago); open a new one")
+        return s
+
     def session(self, session_id: str, *, touch: bool = True, allow_joining: bool = False, kind: str | None = None,
                 need_kind: bool = False) -> Session:
         """The session, for a caller that is one of its participants (a left one only while the session is ended).
@@ -401,9 +408,7 @@ class Ctx:
         has no place of that kind). Without it the caller acts as its AI place when it has one, else its manual place;
         with ``need_kind`` (link, close: a choice that must not be guessed) holding both places and omitting ``kind``
         is ``ambiguous_place``."""
-        s = self.relay.sessions.get(session_id)
-        if s is None or not self.relay.store.pc_in_scope(self.agent, s.pc_id):
-            raise ToolError("unknown_session: no such session (it may have ended long ago); open a new one")
+        s = self.find_session(session_id)
         if kind is None and need_kind:
             held = sorted({q.kind for q in s.places_for(self.op) if not q.via_ai_link})
             if len(held) > 1:
@@ -579,9 +584,41 @@ async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return {**s.info(), "target": s.target_public(_login_mark(c.mid)), "you": you}
 
 
+def _admitted_places(c: Ctx, s: Session, kind: str | None) -> list[Participant]:
+    """Every place of the caller, left ones included, that the PC user (or no_prompt) ever admitted."""
+    return [q for q in s.participants.values()
+            if q.operator.same_principal(c.op) and q.consent is not None and (kind is None or q.kind == kind)]
+
+
+def _close_left_links(c: Ctx, s: Session, kind: str | None) -> dict[str, Any] | None:
+    """support_session_close for a place that has already left a running session: its viewer links are all that is left to close.
+    None when there is nothing to close here: the call is then answered as any other."""
+    mgr = c.relay.sessions
+    linked = [(q, n) for q in _admitted_places(c, s, kind) if not q.live and (n := len(mgr.live_links(s, q)))]
+    if kind is None:  # a choice that must not be guessed
+        own = [(q, n) for q, n in linked if not q.via_ai_link]
+        if linked and not own:
+            raise ToolError("not_a_participant: you are not connected to this session; the viewer link left here is of the manual place made "
+                            "by the viewer link of your ai place: pass kind=manual to close it")
+        if len({q.kind for q, _ in own}) > 1:
+            raise ToolError("ambiguous_place: you have viewer links of kind=manual and kind=ai places here; pass kind")
+        linked = own
+    if not linked:
+        return None
+    for q, _ in linked:
+        mgr.revoke_links(s, q)
+    return {"ended": False, "end_reason": "", "links_closed": sum(n for _, n in linked)}
+
+
 async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
-    s = c.session(_str(a, "session_id", max_len=64), allow_joining=True,  # closing cancels a pending join
-                  kind=_kind_arg(a), need_kind=True)
+    session_id, kind = _str(a, "session_id", max_len=64), _kind_arg(a)
+    s = c.find_session(session_id)
+    if s.state != "ended" and s.participant_for(c.op, kind) is None:  # a live place always goes first
+        done = _close_left_links(c, s, kind)
+        if done is not None:
+            return done
+    s = c.session(session_id, allow_joining=True,  # closing cancels a pending join
+                  kind=kind, need_kind=True)
     await c.relay.sessions.settle_own_place(s, c.who)  # a viewer's own place being made keeps the session and takes over the links
     if not _bool(a, "kill_jobs"):
         # the jobs this close would kill: the place's own when others stay, every job of the session when it is the last place out
@@ -591,13 +628,20 @@ async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             ids = ", ".join(j.job_id for j in running)
             raise ToolError(f"jobs_running: closing now would kill the running background job(s) {ids}. Either wait for the job to end "
                             "(the session is not idle while it runs), or call support_job_kill / pass kill_jobs=true to close and kill it")
-    c.relay.sessions.revoke_links(s, c.who)  # an explicit close ends the place's reusable viewer links too
+    # an explicit close ends the place's reusable viewer links too; an ended session: those of every place of this kind the caller had
+    for q in _admitted_places(c, s, c.who.kind) if s.state == "ended" else [c.who]:
+        c.relay.sessions.revoke_links(s, q)
     await c.relay.sessions.leave(s, c.who, "operator", "operator_close")  # the last one out ends the session
     out = {"journal_path": c.relay.journal.rel_path(s.pc_name, s.pc_id), "recording_path": s.recording_rel,
            "ended": s.state == "ended", "end_reason": s.end_reason, "operators_left": [p.operator.name for p in s.live_participants()]}
     if c.who.kind == "ai":  # the human who opened this AI place's viewer link keeps their own manual place (and the screen)
-        v = next((q for q in s.participants.values() if q.operator.same_principal(c.op) and q.via_ai_link and q.kind == "manual" and q.live), None)
-        if v is not None:
+        made = [q for q in _admitted_places(c, s, "manual") if q.via_ai_link]
+        v = next((q for q in made if q.live), None)
+        if out["ended"] and any(c.relay.sessions.live_links(s, q) for q in made):
+            out["viewer_link_alive"] = True
+            out["hint"] = ("the session has ended, but the human who opened your viewer link can still request a new session through it, "
+                           "with the PC user's consent; to end that link, call support_session_close with kind=manual")
+        elif v is not None:
             out["viewer_place_left"] = {"pid": v.pid, "kind": "manual"}
             out["hint"] = ("the human who opened your viewer link keeps their own manual place and still sees the PC screen; "
                            "to end it too, call support_session_close with kind=manual")

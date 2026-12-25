@@ -432,6 +432,8 @@
       linkIp: 'The link can be reopened only from the IP address that first opened it, and your address has changed. Ask the agent for a new link.',
       linkExpired: (s) => 'The time to reopen the link has run out (it works for ' + Math.round((s || 3600) / 60) + ' min after the last disconnect). Ask the agent for a new one.',
       linkGone: 'The link no longer works (it has expired or the server was restarted). Ask the agent for a new one.',
+      linkClosed: 'The link was closed. Ask the agent for a new one.',
+      linkTooOld: (s) => 'The link has expired (it works for ' + Math.round((s || 86400) / 3600) + ' hours after it was first opened). Ask the agent for a new one.',
       linkIdle: 'The page has been waiting for a long time. Reload it to request a new session.',
       linkCheckFailed: 'The server could not check the link. Try again later.',
       linkEnded: (pc, why) => 'The session on PC ' + pc + ' has ended' + (why ? ': ' + why : '') + '. You can request a new session: the PC user will have to allow the connection.',
@@ -563,6 +565,8 @@
       linkIp: 'Повторно открыть ссылку можно только с того же IP-адреса, с которого её открыли впервые, а ваш адрес изменился. Запросите новую ссылку у агента.',
       linkExpired: (s) => 'Срок повторного открытия ссылки истёк (она действует ' + Math.round((s || 3600) / 60) + ' мин после последнего отключения). Запросите новую у агента.',
       linkGone: 'Ссылка больше не действует (истёк срок или сервер перезапускался). Запросите новую у агента.',
+      linkClosed: 'Ссылка закрыта. Запросите новую у агента.',
+      linkTooOld: (s) => 'Срок действия ссылки истёк (она действует ' + Math.round((s || 86400) / 3600) + ' ч с первого открытия). Запросите новую у агента.',
       linkIdle: 'Страница долго ждала. Обновите её, чтобы запросить новый сеанс.',
       linkCheckFailed: 'Сервер не смог проверить ссылку. Попробуйте позже.',
       linkEnded: (pc, why) => 'Сеанс на ПК ' + pc + ' завершён' + (why ? ': ' + why : '') + '. Можно запросить новый сеанс: пользователь ПК должен будет подтвердить подключение.',
@@ -1146,7 +1150,17 @@
     let lastErr = ''
     function onError(m) {
       const reason = String(m.reason || m.error || m.message || '')
+      // the link itself is over, on a reopen and on a fresh attach alike
+      const tooOld = reason === 'link_expired' && m.max_age_s !== undefined
+      if (reason === 'link_closed' || tooOld) {
+        linkStore.drop()
+        return fail(() => (tooOld ? T.linkTooOld(m.max_age_s) : T.linkClosed))
+      }
       if (m.ref === 'reopen') {
+        if (reason === 'bad_ticket') {
+          linkStore.drop()
+          return fail(() => T.linkGone)
+        }
         if (reason === 'pc_gone' || reason === 'operator_revoked') return fail(() => T.reopenErrors[reason])
         // the socket stays open in link_ended: the user may ask again
         awaitingReopen = true

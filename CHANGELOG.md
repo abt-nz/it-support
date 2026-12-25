@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The agent's waits have set limits.** A wait the relay asks for on enrollment is at most 1 hour. After a `capacity` refusal
+  the agent waits at least 30 s and at most 1 minute before it redials. It takes a silent connection for dead after three
+  heartbeats, at least 60 s and at most 10 minutes, so keep `heartbeat_s` at 200 or less.
 - **A repair of the installed agent no longer replaces it with an older version.** The MSI refuses a repair in the modes
   that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
   An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before. A PC installed with an

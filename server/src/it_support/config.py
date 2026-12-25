@@ -183,7 +183,7 @@ class Settings:
     # MSI component GUIDs; empty = derived from brand_upgrade_code.
     brand_service_component_guid: str = Brand.service_component_guid
     brand_enroll_component_guid: str = Brand.enroll_component_guid
-    heartbeat_s: float = 20.0
+    heartbeat_s: float = 20.0  # keep it below dead_after_s and at most 200: the agent takes 10 minutes of silence for a dead connection
     dead_after_s: float = 60.0
     hello_timeout_s: float = 15.0
     proof_timeout_s: float = 5.0

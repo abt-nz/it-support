@@ -6,6 +6,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 - **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
   have `sha256=`. Lines written before are not changed.
+- **A pulled file is checked against its stated size also when that is 0.** If the received bytes do not match the size and
+  hash the PC gave, the download fails and no file is kept.
 - **The agent's waits have set limits.** A wait the relay asks for on enrollment is at most 1 hour. After a `capacity` refusal
   the agent waits at least 30 s and at most 1 minute before it redials. It takes a silent connection for dead after three
   heartbeats, at least 60 s and at most 10 minutes, so keep `heartbeat_s` at 200 or less.

@@ -190,14 +190,15 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         size = int(res.get("size") or 0)
         if size > max_bytes:
             raise OpError(f"file is {size} bytes; the transfer limit is {max_bytes}")
-        if size == 0 and not tr.done.done():
-            return 0, hashlib.sha256(b"").hexdigest()
-        try:
-            got, sha = await asyncio.wait_for(asyncio.shield(tr.done), TRANSFER_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            raise OpError("timeout: the file did not arrive") from None
-        except (ValueError, TunnelClosed) as exc:
-            raise OpError(f"transfer failed: {exc}") from None
+        if size == 0 and not tr.done.done():  # an empty file sends no chunk: check what has arrived, without waiting
+            got, sha = tr.received, tr.sha.hexdigest()
+        else:
+            try:
+                got, sha = await asyncio.wait_for(asyncio.shield(tr.done), TRANSFER_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                raise OpError("timeout: the file did not arrive") from None
+            except (ValueError, TunnelClosed) as exc:
+                raise OpError(f"transfer failed: {exc}") from None
         if got != size:
             raise OpError("size mismatch")
         if res.get("sha256") and str(res["sha256"]).lower() != sha:

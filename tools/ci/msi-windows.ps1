@@ -192,6 +192,111 @@ function Gone() {
     Assert (@(Products).Count -eq 0) 'the product is gone from the product list'
 }
 
+# The names (never the data) of the values of the relay's registry key, in the 64-bit view.
+function EnrollValueNames() {
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $hklm.OpenSubKey($m.registry)
+        if ($null -eq $key) { return @() }
+        try { return @($key.GetValueNames()) } finally { $key.Dispose() }
+    } finally {
+        $hklm.Dispose()
+    }
+}
+
+# The service removes EnrollKey once it holds its own sealed copy. The relay of these MSIs does not resolve, so
+# no enrollment ever succeeds here: the removal does not wait for one.
+function KeyRemoved() {
+    $limit = (Get-Date).AddSeconds(60)
+    do {
+        $names = @(EnrollValueNames)
+        $gone = $names -contains 'EnrollUrl' -and $names -notcontains 'EnrollKey'
+        if (-not $gone) { Start-Sleep -Seconds 1 }
+    } while (-not $gone -and (Get-Date) -lt $limit)
+    Assert ($names -contains 'EnrollUrl') "EnrollUrl is under HKLM\$($m.registry)"
+    Assert ($names -notcontains 'EnrollKey') 'EnrollKey is removed within 60 seconds, without an enrollment'
+}
+
+# Owner, SDDL and which of the broad groups an entry lets read. A record only: nothing is asserted.
+function WriteRights([string]$what, [object]$acl, [int]$readMask) {
+    Write-Host "RIGHTS: $what"
+    Write-Host "RIGHTS:   owner $($acl.Owner)"
+    Write-Host "RIGHTS:   sddl $($acl.Sddl)"
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $groups = [ordered]@{ 'Users' = 'S-1-5-32-545'; 'Authenticated Users' = 'S-1-5-11'; 'Everyone' = 'S-1-1-0'; 'INTERACTIVE' = 'S-1-5-4' }
+    foreach ($name in $groups.Keys) {
+        $found = @{ Allow = $false; Deny = $false }
+        foreach ($rule in $rules) {
+            if ($rule.IdentityReference.Value -ne $groups[$name]) { continue }
+            if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            $rights = if ($rule -is [Security.AccessControl.RegistryAccessRule]) { [int]$rule.RegistryRights } else { [int]$rule.FileSystemRights }
+            if ($rights -band $readMask) { $found[[string]$rule.AccessControlType] = $true }
+        }
+        Write-Host "RIGHTS:   $($name): read allowed $($found.Allow), read denied $($found.Deny)"
+    }
+}
+
+# Opens both as a new local account that is only in Users, with an interactive logon, as a person at the PC would.
+function ProbeRead([string]$package) {
+    Add-Type -Namespace CiProbe -Name Native -MemberDefinition @'
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool LogonUser(string user, string domain, string password, int type, int provider,
+    out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token);
+'@
+    $name = "msiprobe$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $password = "Aa1!$([Guid]::NewGuid().ToString('N'))"
+    $created = $false
+    $token = $null
+    try {
+        $null = New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+        $created = $true
+        Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name
+        if (-not [CiProbe.Native]::LogonUser($name, '.', $password, 2, 0, [ref]$token)) {
+            throw "LogonUser failed with error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+        }
+        $result = [Collections.Generic.List[string]]::new()
+        [Security.Principal.WindowsIdentity]::RunImpersonated($token, [Action] {
+                try {
+                    $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64').OpenSubKey($m.registry)
+                    if ($null -eq $key) { $result.Add('registry key: not found') }
+                    else { $null = $key.GetValueNames(); $key.Dispose(); $result.Add('registry key: readable') }
+                } catch {
+                    $result.Add("registry key: not readable ($($_.Exception.GetBaseException().GetType().Name))")
+                }
+                if (-not $package) { $result.Add('cached MSI: path unknown') }
+                else {
+                    try { [IO.File]::OpenRead($package).Dispose(); $result.Add('cached MSI: readable') }
+                    catch { $result.Add("cached MSI: not readable ($($_.Exception.GetBaseException().GetType().Name))") }
+                }
+            })
+        foreach ($line in $result) { Write-Host "RIGHTS: non-administrator account, $line" }
+    } finally {
+        if ($null -ne $token) { $token.Dispose() }
+        if ($created) { Remove-LocalUser -Name $name }
+    }
+}
+
+# Who can read the relay's registry key and the MSI that Windows Installer keeps. Recorded, never a failure.
+function RecordRights([string]$code) {
+    $package = ''
+    try {
+        $path = "HKLM:\$($m.registry)"
+        WriteRights "registry key HKLM\$($m.registry)" (Get-Acl -LiteralPath $path) ([int][Security.AccessControl.RegistryRights]::QueryValues)
+    } catch {
+        Write-Host "RIGHTS: the rights of the registry key were not recorded: $($_.Exception.Message)"
+    }
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $package = [string]$installer.GetType().InvokeMember('ProductInfo', [Reflection.BindingFlags]::GetProperty, $null,
+            $installer, [object[]]@($code, 'LocalPackage'))
+        # ReadData, or the generic read and all bits of an entry
+        WriteRights "cached MSI $package" (Get-Acl -LiteralPath $package) (1 -bor 0x10000000 -bor [int]::MinValue)
+    } catch {
+        Write-Host "RIGHTS: the rights of the cached MSI were not recorded: $($_.Exception.Message)"
+    }
+    try { ProbeRead $package } catch { Write-Host "RIGHTS: no probe with a non-administrator account: $($_.Exception.Message)" }
+}
+
 function UploadsEntries() {
     Get-ChildItem -LiteralPath $ProgramFiles -Force | Where-Object { $_.Name -eq $m.uploads }
 }
@@ -287,6 +392,8 @@ try {
         $log = Msi '1-install' "/i `"$MsiFirst`""
         Removal $log 0 1
         $null = Running
+        KeyRemoved
+        RecordRights $CodeFirst
         $script:packagedHash = ExeHash
         HasProducts @($CodeFirst)
         $prepared = Prepare
@@ -327,6 +434,7 @@ try {
             Assert ((ExeHash) -ceq $script:newerHash) "the repair $mode keeps the newer exe"
             Intact $script:prepared
             $null = Running
+            KeyRemoved # the repair wrote the value again
             HasProducts @($CodeFirst)
         }
     }
@@ -339,6 +447,7 @@ try {
         $log = Msi '2-rescue' "/fomus `"$MsiFirst`""
         Removal $log 0 1
         $null = Running
+        KeyRemoved
         Assert ((ExeHash) -ceq $script:packagedHash) 'the packaged exe is back'
         Intact $script:prepared
         HasProducts @($CodeFirst)

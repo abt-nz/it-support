@@ -251,7 +251,9 @@ TOOLS: list[dict[str, Any]] = [
           "pass `session_id` (with `date`) to copy that one recording into your tmp storage; the answer has its executor_path.",
           {"pc": _PC, "date": _s(desc="YYYY-MM-DD"), "session_id": _s(desc="Copy this session's recording into your tmp storage (only when the relay keeps recordings outside storage)")},
           ["pc"], rw="read", tier="low"),
-    _tool("support_installer_link", "Single-use download link of this server's MSI (24 h). rotate_key invalidates the old install key.",
+    _tool("support_installer_link", "Single-use download link of this server's MSI (24 h). rotate_key invalidates the old install key. "
+          "Advise the operator to rotate the key once the rollout with this installer is finished (installed PCs stay connected); "
+          "rotate only when the operator asks.",
           {"rotate_key": _s("boolean")}, [], rw="write", tier="high"),
     _tool("support_quick_link",
           "One-time link to a quick-help EXE for a client PC without installing anything (24 h; the client runs it without admin rights). "
@@ -1454,7 +1456,8 @@ async def t_support_installer_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(f"installer_unavailable: {exc}") from None
     ticket = r.store.ticket_issue(r.settings.installer_ticket_ttl_s, pool_id)
     return {"msi_url": f"{r.settings.public_url}/dist/installer?k={ticket}",
-            "silent_install": f"msiexec /i {r.settings.brand.exe_stem}-{r.settings.instance_id}.msi /qn", "key_version": version}
+            "silent_install": f"msiexec /i {r.settings.brand.exe_stem}-{r.settings.instance_id}.msi /qn", "key_version": version,
+            "note": "For the operator: the install key should be rotated when the rollout with this installer is finished; installed PCs stay connected."}
 
 
 async def t_support_quick_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:

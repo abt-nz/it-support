@@ -61,6 +61,12 @@ def test_initialize_tools_list_and_protocol(env):
                 assert t["inputSchema"]["type"] == "object" and t["description"]
             # §H _meta
             assert tools["support_list_pcs"]["_meta"]["tier"] == "low"
+            # the installer link gives the rotation as advice; a rotation itself only on the operator's request
+            link = tools["support_installer_link"]
+            desc = link["description"].lower()
+            assert all(word in desc for word in ("rotate_key", "rollout", "connected")), desc
+            assert re.search(r"\bonly\b[^.]*\b(ask|asks|asked|request|requests)\b", desc), desc
+            assert link["inputSchema"]["properties"]["rotate_key"].get("default") is not True
             for n in ("support_session_open", "support_exec"):
                 assert tools[n]["_meta"]["tier"] == "high" and tools[n]["_meta"]["category"] == "admin"
             for n in ("support_installer_link", "support_pc_remove", "support_pc_remove_bulk"):
@@ -462,6 +468,33 @@ def test_installer_link_single_use_and_rotation(env, monkeypatch, tmp_path):
         bad = await env.enroll(pubkey="A" * 43 + "=", key=old_key)
         assert bad.status_code == 403
         assert built[-1][1] == 2 and built[-1][0] == env.relay.store.install_key() and built[-1][2] == env.base
+    run(go())
+
+
+def test_installer_link_advises_a_rotation_and_does_none(env, monkeypatch, tmp_path):
+    msi = tmp_path / "fake.msi"
+    msi.write_bytes(b"MSI-BYTES")
+
+    async def fake_build(key, ver, url):
+        return msi
+    monkeypatch.setattr(env.relay.msi, "available", lambda: None)
+    monkeypatch.setattr(env.relay.msi, "build", fake_build)
+
+    async def go():
+        key = env.relay.store.install_key()
+        for args in ({}, {"rotate_key": False}, {}):
+            r = await env.tool("support_installer_link", args)
+            assert not r["isError"], r["text"]
+            assert set(r["data"]) == {"msi_url", "silent_install", "key_version", "note"}
+            assert r["data"]["key_version"] == 1 and env.relay.store.key_version() == 1 and env.relay.store.install_key() == key
+            note = r["data"]["note"]
+            assert note == note.strip() and note.endswith(".") and "\n" not in note, note
+            assert not re.search(r"[.!?]\s", note), note  # one sentence
+            low = note.lower()
+            assert all(word in low for word in ("install key", "rotat", "rollout", "connected")), note
+            assert "rotate_key" not in low, note  # advice for the operator, not a call to make
+            assert not re.search(r"\b(has been|have been|was|were|is now|i have|we have) (rotated|invalidated)", low), note
+            assert key not in note
     run(go())
 
 

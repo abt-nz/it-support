@@ -71,17 +71,35 @@ func newStore(dir string) (*store, error) {
 
 func (s *store) path(name string) string { return filepath.Join(s.dir, name) }
 
-// writeAtomic writes via a temp file + rename so a crash never leaves a half-written file.
+// writeAtomic writes via a temp file + rename so a crash never leaves a half-written file. The data is
+// flushed before the rename: after a nil error the caller may remove the only other copy of it.
 func writeAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := writeSynced(tmp, data); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameDurable(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+// writeSynced is os.WriteFile (mode 0600) with a flush to disk before the close.
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // loadOrCreateDeviceKey returns the device key. regenerated is true when a sealed key existed but could

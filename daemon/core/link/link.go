@@ -217,10 +217,11 @@ type Config struct {
 	EnrollURL string
 	// InstallKey returns the install key the MSI wrote ("" when gone). It is polled at New and before
 	// every enrollment; a new value is sealed into the state dir (a reinstall may carry a rotated key, it
-	// does NOT mean the PC is un-enrolled).
+	// does NOT mean the PC is un-enrolled). Enrollment sends the sealed copy.
 	InstallKey func() string
-	// OnInstallKeySealed runs once the install key is sealed AND the PC is enrolled (Windows:
-	// ClearMSIInstallKey, so the key does not stay readable in the registry).
+	// OnInstallKeySealed runs as soon as the value InstallKey returns is sealed and reads back the same,
+	// enrolled or not (Windows: ClearMSIInstallKey, so the key does not stay in the registry). It runs
+	// again while InstallKey keeps returning that value, so it must be harmless to repeat.
 	OnInstallKeySealed func()
 	Version            string
 	Hello              func() HelloInfo
@@ -386,7 +387,7 @@ func (l *Link) Connected() bool {
 	return l.cur != nil
 }
 
-// importInstallKey seals a new install key from the MSI source.
+// importInstallKey seals a new install key from the MSI source, then lets the source be cleared.
 func (l *Link) importInstallKey() error {
 	if l.cfg.InstallKey == nil {
 		return nil
@@ -402,13 +403,24 @@ func (l *Link) importInstallKey() error {
 	if changed {
 		l.cfg.Logf("link: install key sealed into the state dir")
 	}
-	l.mu.Lock()
-	enrolled := l.state.enrolled() && !l.forceEnroll
-	l.mu.Unlock()
-	if enrolled && l.cfg.OnInstallKeySealed != nil {
+	if l.store.installKey() != fresh {
+		l.cfg.Logf("link: the sealed install key does not read back; the source value is kept")
+		return nil
+	}
+	if l.cfg.OnInstallKeySealed != nil {
 		l.cfg.OnInstallKeySealed()
 	}
 	return nil
+}
+
+// retryClearInstallKey runs OnInstallKeySealed again when the source still holds the sealed key.
+func (l *Link) retryClearInstallKey() {
+	if l.cfg.InstallKey == nil || l.cfg.OnInstallKeySealed == nil {
+		return
+	}
+	if v := strings.TrimSpace(l.cfg.InstallKey()); v != "" && v == l.store.installKey() {
+		l.cfg.OnInstallKeySealed()
+	}
 }
 
 func (l *Link) hello() HelloInfo {
@@ -490,9 +502,7 @@ func (l *Link) ensureEnrolled(ctx context.Context) error {
 	} else {
 		l.cfg.Logf("link: enrolled as %s (project %s)", res.PCID, res.ProjectNum)
 	}
-	if l.cfg.OnInstallKeySealed != nil && l.store.installKey() != "" {
-		l.cfg.OnInstallKeySealed()
-	}
+	l.retryClearInstallKey()
 	return nil
 }
 

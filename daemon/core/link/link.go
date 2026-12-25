@@ -32,7 +32,8 @@ const (
 	ProtoVersion = 1
 
 	handshakeTimeout = 30 * time.Second
-	minReadTimeout   = 60 * time.Second // §A: daemon read deadline 60 s
+	minReadTimeout   = 60 * time.Second // §A: the read deadline is three heartbeats, at least this
+	maxReadTimeout   = 10 * time.Minute // and at most this
 	writeTimeout     = 30 * time.Second
 	maxMessageBytes  = 8 << 20 // clip_set carries up to 1 MiB of text; CHUNKs are 28+256 KiB
 )
@@ -46,6 +47,8 @@ const (
 	keyWaitDelay      = 30 * time.Minute // bad_key / revoked: wait for a new install key (reinstall, rotation)
 	noKeyDelay        = 5 * time.Minute  // nothing to enroll with yet
 	pcExistsDelay     = time.Hour        // 409 pc_exists: only an operator can resolve it (never a tight retry)
+	maxRetryAfter     = time.Hour        // a wait the relay asks for with 429 is at most this
+	capacityBackoff   = 30 * time.Second // reject capacity: the shortest wait
 )
 
 // ErrNotConnected is returned by Send/SendBinary while no tunnel is up.
@@ -657,10 +660,9 @@ func (l *Link) handshake(ctx context.Context, c *websocket.Conn, st enrollState)
 }
 
 func readTimeoutFor(w Welcome) time.Duration {
-	if t := 3 * time.Duration(w.HeartbeatS) * time.Second; t > minReadTimeout {
-		return t
-	}
-	return minReadTimeout
+	// Three heartbeats; the interval is bounded before the multiplication, so no value overflows.
+	s := min(max(w.HeartbeatS, 0), int(maxReadTimeout/(3*time.Second)))
+	return max(3*time.Duration(s)*time.Second, minReadTimeout)
 }
 
 // serve runs the read loop of one connection until it drops or ctx ends.
@@ -823,6 +825,11 @@ func (l *Link) retryDelay(err error, backoff *time.Duration) time.Duration {
 				*backoff = replacedBackoff
 			}
 			return next(5 * time.Minute)
+		case "capacity":
+			if *backoff < capacityBackoff {
+				*backoff = capacityBackoff
+			}
+			return next(l.cfg.MaxBackoff)
 		case "auth", "bad_hello", "bad_proto":
 			return next(authMaxBackoff)
 		}
@@ -848,6 +855,9 @@ func (l *Link) logPCExists() {
 
 // jitter is up to 10% of d plus up to 1 s, so many PCs do not redial in lockstep after a relay restart.
 func jitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
 	n := int64(d/10) + int64(time.Second)
 	return time.Duration(rand.Int63n(n))
 }

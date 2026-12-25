@@ -105,7 +105,8 @@ brand_upgrade_code = "5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C"
 # GUID of the MSI component that holds the enrollment registry values. Empty = derived from brand_upgrade_code; see brand_service_component_guid.
 # brand_enroll_component_guid = ""
 
-# Seconds between tunnel heartbeats sent to the daemon.
+# Seconds between tunnel heartbeats sent to the daemon. Keep it below dead_after_s and at 200 or
+# less: the agent drops a connection that is silent for three heartbeats (at least 60 s, at most 10 minutes).
 heartbeat_s = 20.0
 # Seconds of tunnel silence after which the PC is considered gone.
 dead_after_s = 60.0

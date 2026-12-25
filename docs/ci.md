@@ -14,11 +14,11 @@ apt in the job that needs them, through `tools/ci/apt-install.sh` ([below](#apt-
 
 | Job | What it checks |
 |---|---|
-| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt (`tools/ci/apt-install.sh`); `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one, and a slow download with the relay's HTTP class in place of the stub, which must arrive whole; a client that reads nothing is ended |
+| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt (`tools/ci/apt-install.sh`); `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`), `pip install --require-hashes -r server/requirements-build.lock.txt` (the build backend) and `pip install --no-deps --no-build-isolation ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one, and a slow download with the relay's HTTP class in place of the stub, which must arrive whole; a client that reads nothing is ended |
 | `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
 | `windows` | On `windows-latest`: `go test ./core/ops -run '^TestProtectedFolder'` runs the relay's script for the protected upload folder through the agent's own `Exec` in Windows PowerShell 5.1: in full mode, in Constrained Language Mode (machine variable `__PSLockdownPolicy=4`; the test checks the mode) and as SYSTEM through the task scheduler. It checks the folder and its rights, a second run, two runs at once, each refusal, the cleaning, a file uploaded with the agent's upload code, and that an ordinary local user can neither read nor write there. The command and the judgement come from the relay's module (`server/tests/protected_folder_cli.py`). The tests change the machine, so they run only with `IT_SUPPORT_TEST_WINDOWS_FOLDER=1`; a skipped test fails the job. A second step runs `TestJobStatsOfARunningCommand`: the job-object accounting of a real running command, sampled also from fresh goroutines; a test that is skipped or did not run fails the job |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
-| `msi` | wixl and msitools from apt (`tools/ci/apt-install.sh`), `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
+| `msi` | wixl and msitools from apt (`tools/ci/apt-install.sh`), `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests, with the Python packages and `server/` installed as in the job `python`. A skipped test fails the job |
 | `msi-image` | Builds the relay image and in it, with the relay's own `MsiBuilder` (`tools/ci/windows_msis.py`), three MSIs around the exe of the job `go`: two with a growing version and a second product with an equal version |
 | `msi-windows` | Installs them on `windows-latest` (`tools/ci/msi-windows.ps1`): install, upgrade, uninstall, a file in use, links, two products side by side, properties on the command line, and repairs over an exe newer than the packaged one (the modes that would replace it are refused, the ordinary repair and mode `c` keep it, an ordinary repair brings a deleted exe back; a replacing mode on the command line stops no install, upgrade or uninstall). It checks the service, the exe, the product list and the folder for uploaded programs, which the relay's real script prepares. The relay address of these MSIs does not resolve, so the service never enrolls: after the install and after an ordinary repair the job checks that `EnrollKey` leaves the registry within 60 seconds while `EnrollUrl` stays. It also records the access rights of the registry key and of the package that Windows keeps. The installer logs are kept as an artifact when it fails |
 | `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test-apt-install.sh` is the self-test of the [apt install script](#apt-packages-and-slow-mirrors) (stubbed sudo and apt-get, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
@@ -52,6 +52,34 @@ attempts ran out of time: no fault in the code, re-run the failed jobs. `the pac
 that at least one attempt failed for another reason: read the apt output above it (a wrong package name, a broken index
 or signature, no network).
 
+## Pinned build inputs
+
+What goes into the relay image changes only by a commit, Debian packages aside.
+
+| Input | Pinned by | Where |
+|---|---|---|
+| base image `python:3.12-slim` (Debian and Python) | digest of the multi-arch index | `server/Dockerfile` (`AS base`), `installer/build-msi-check.sh` (default of `IMAGE`) |
+| Python packages at run time | version and hashes | `server/uv.lock`, exported to `server/requirements.lock.txt` |
+| build backend (`setuptools`) | version and hashes | group `build` in `server/pyproject.toml`, exported to `server/requirements-build.lock.txt` |
+
+The wheel of `server/` is built in the image's `build` stage without build isolation, so pip fetches nothing beyond the
+two lock files; the backend stays out of the final stage.
+
+Debian packages from apt are not pinned: the mirrors drop old versions, so a version pin breaks the build. apt checks
+Debian's signatures, and the newest version carries the fixes.
+
+**Renew the base digest** when `scan-image` is red for a package that a newer base has fixed, and as a checked step
+before every release: the dependency scan does not cover Python itself.
+
+1. `docker buildx imagetools inspect python:3.12-slim`. Take the `Digest:` at the top. Its `MediaType` must be an image
+   index (`application/vnd.oci.image.index.v1+json`), with `linux/amd64` and `linux/arm64` among the platforms; the
+   digest of a single platform's manifest is the wrong one.
+2. If it differs, replace the old digest in `server/Dockerfile` and in `installer/build-msi-check.sh`.
+3. Open a pull request.
+
+**Renew setuptools** when `scan-python` reports it, or when a newer version is wanted: change the version in the group
+`build` of `server/pyproject.toml`, run `tools/ci/check-lock.sh --write`, and open a pull request.
+
 ## Release
 
 `.github/workflows/release.yml` publishes a version: the relay image `ghcr.io/abt-nz/it-support`, a GitHub release and
@@ -77,11 +105,13 @@ A running release is never cancelled.
 
 **What the owner does.**
 
-1. In a pull request, set the version in `server/pyproject.toml` (and refresh `server/uv.lock` and its exports, see
+1. Check the base image digest and renew it if it moved ([Pinned build inputs](#pinned-build-inputs)); merge that before
+   the version.
+2. In a pull request, set the version in `server/pyproject.toml` (and refresh `server/uv.lock` and its exports, see
    `tools/ci/check-lock.sh`), set `version` and the image tag in `server.json`, and add the `## [X.Y.Z]` section to
    `CHANGELOG.md`. Merge it.
-2. Tag that commit of `main` and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
-3. After the first push of the image only: ghcr.io may create the package as private, and then `registry` fails and says
+3. Tag that commit of `main` and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
+4. After the first push of the image only: ghcr.io may create the package as private, and then `registry` fails and says
    so. Make the package public (the organisation's Packages, `it-support`, Package settings, Change visibility; the
    organisation must allow public packages), then re-run the failed jobs.
 
@@ -106,7 +136,7 @@ read`, uses no secrets and is not a required status check.
 | Job | What it scans | Red when |
 |---|---|---|
 | `scan-go` | `daemon/`, `./...`, GOOS=windows, standard library included (govulncheck) | a vulnerable symbol is called |
-| `scan-python` | `server/requirements.lock.txt`, `server/requirements-test.lock.txt` (osv-scanner) | any hit |
+| `scan-python` | `server/requirements.lock.txt`, `server/requirements-test.lock.txt`, `server/requirements-build.lock.txt` (osv-scanner) | any hit |
 | `scan-image` | the Debian packages of the relay image built from this commit (osv-scanner) | a hit with a fix in the image's Debian release |
 | `scan-published-image` | the Debian packages of `ghcr.io/abt-nz/it-support:latest` (osv-scanner); not on pull requests, and skipped with a notice while the image cannot be pulled anonymously | a hit with a fix in the image's Debian release |
 
@@ -115,8 +145,9 @@ more, look the id up at https://osv.dev, or run the scanner yourself.
 
 **Results.** The error annotation says which one it is:
 
-- `Vulnerability found`: update the dependency, or add an exception when the advisory does not apply. For the image: rebuild
-  when the base image has the fix; for the published image: release a new version.
+- `Vulnerability found`: update the dependency, or add an exception when the advisory does not apply. For the image: renew the
+  base digest once a newer base image has the fix ([Pinned build inputs](#pinned-build-inputs); the apt packages that
+  the Dockerfile installs are fetched anew by each build); for the published image: release a new version.
 - `Exception expired`: check again whether the advisory applies, then renew or remove the entry.
 - `Could not check`: the scanner, its database or a registry did not answer after three attempts, or the output was not
   complete. This is not a clean result. Re-run the failed jobs. A step that fails before the scan (checkout, docker build)

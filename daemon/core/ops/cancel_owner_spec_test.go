@@ -4,6 +4,7 @@
 package ops
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,7 +25,7 @@ func beginOwned(t *testing.T, u *Uploads, owner, path string, data []byte) (uuid
 	t.Helper()
 	tid := uuid.New()
 	done := make(chan upRes, 2)
-	err := u.Begin(PutRequest{TransferID: tid.String(), Path: path, Size: int64(len(data)), SHA256: sum(data), Owner: owner},
+	err := u.Begin(context.Background(), PutRequest{TransferID: tid.String(), Path: path, Size: int64(len(data)), SHA256: sum(data), Owner: owner},
 		func(p string, err error) { done <- upRes{p, err} })
 	if err != nil {
 		t.Fatal(err)

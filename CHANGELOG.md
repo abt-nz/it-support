@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A file transfer and a command end with their session.** When a support session ends, a file transfer to the PC that is
+  not complete leaves no file, and no new command starts.
 - **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
   session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
   is told that the user must unlock first. Quick support is unchanged.

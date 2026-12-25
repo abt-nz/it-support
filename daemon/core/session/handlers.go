@@ -376,12 +376,14 @@ func (m *Manager) fileGet(req request) {
 }
 
 func (m *Manager) filePut(req request) {
-	if _, _, code := m.gate(req.SessionID); code != "" {
+	s, _, code := m.gate(req.SessionID)
+	if code != "" {
 		m.replyErr(req.ID, code)
 		return
 	}
 	id := req.ID
-	err := m.uploads.Begin(ops.PutRequest{TransferID: req.TransferID, Path: req.Path, Size: req.Size,
+	m.beforeUpload()
+	err := m.uploads.Begin(s.ctx, ops.PutRequest{TransferID: req.TransferID, Path: req.Path, Size: req.Size,
 		SHA256: req.SHA256, Overwrite: req.Overwrite, Owner: req.SessionID}, func(path string, err error) {
 		if err != nil {
 			m.replyErr(id, err.Error())

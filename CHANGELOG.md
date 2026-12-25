@@ -10,8 +10,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   **Before you update,** check with `docker network inspect` that no other Docker network overlaps `172.30.255.0/28` and
   that no container of another project is attached to `deploy_default`. Otherwise `docker compose up` can stop the relay
   and fail.
-  To narrow your `.env`, or if it names the old gateway, set `IT_SUPPORT_TRUSTED_PROXIES=172.30.255.1/32` for a proxy
-  on the host. For a proxy in a container on this network, set that container's fixed address in the new subnet.
+  **To narrow your `.env`, or if it names the old gateway:** run `docker compose down` (without `-v`, which deletes the
+  data), set `IT_SUPPORT_TRUSTED_PROXIES=172.30.255.1/32` for a proxy on the host, then run `docker compose up -d`. For
+  a proxy in a container on this network, set that container's fixed address in the new subnet instead.
   With a wrong value every client looks like the proxy, and `IT_SUPPORT_MCP_ALLOWED_NETWORKS`, if set, answers 403.
   Steps and details: https://abt.nz/it-support/en/docs/deploy/.
 - **A pulled file is checked against its stated size also when that is 0.** If the received bytes do not match the size and

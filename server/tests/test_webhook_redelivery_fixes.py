@@ -1263,10 +1263,10 @@ def test_agents_see_a_closed_request_with_a_parked_bot_mode_message_and_the_long
         assert got["cursor"] > c0 and got["responsibles_missing"] is True
         mine = [r for r in got["requests"] if r["request_id"] == ra]
         assert len(mine) == 1 and mine[0]["state"] == "closed" and mine[0]["responsibles_missing"] is True
-        assert "Установите ответственных" in mine[0]["notice"] and "late a" in mine[0]["notice"]
+        assert "Set the responsible operators for support requests" in mine[0]["notice"] and "late a" in mine[0]["notice"]
         assert all(r["request_id"] != rb for r in got["requests"])  # a closed request with nothing parked stays out of the open list
         doc = await ok(env, "support_request_read", {"request_id": ra})
-        assert doc["state"] == "closed" and doc["responsibles_missing"] is True and "Установите ответственных" in doc["notice"]
+        assert doc["state"] == "closed" and doc["responsibles_missing"] is True and "Set the responsible operators for support requests" in doc["notice"]
         plain = await ok(env, "support_request_read", {"request_id": rb})
         assert plain["state"] == "closed" and "notice" not in plain and "responsibles_missing" not in plain
         closed = await ok(env, "support_requests_list", {"state": "closed"})

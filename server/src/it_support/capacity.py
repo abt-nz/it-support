@@ -1,22 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
 """The relay's limits across PCs: who keeps a place when `max_tunnels` connections are registered (PROTOCOL.md "Handshake and tunnel"), and the
-notices about that and about the limit on new PCs (`enroll_new_per_day`): an audit line, a webhook event and the `notice` of support_list_pcs.
+notices about that, about the limit on new PCs (`enroll_new_per_day`) and about disks that run short of space (disk_space.py): an audit line, a
+webhook event and the `notice` of support_list_pcs.
 
-A notice is made at most once in 24 hours (the limit on new PCs: per key and key version). The times are kept in the database; a delivery that
-failed does not use up the day, the next occurrence after a pause sends again. Nothing a PC says about itself is in a text or a field."""
+A notice is made at most once in 24 hours (the limit on new PCs: per key and key version; the disks: per disk). The times are held in memory and
+copied to the database, so that they hold while it cannot be written and, when it can, over a restart. A delivery that failed does not use up
+the day, the next occurrence after a pause sends again. Nothing a PC says about itself is in a text or a field."""
 from __future__ import annotations
 
 import time
 from typing import Any, Callable
 
-from .notify import EVENT_ENROLL_LIMIT, EVENT_TUNNELS_FULL, EVENT_TUNNELS_HIGH, Event
+from .disk_space import MB, Disk, DiskWatch, steps
+from .notify import EVENT_DISK_FULL, EVENT_DISK_LOW, EVENT_ENROLL_LIMIT, EVENT_TUNNELS_FULL, EVENT_TUNNELS_HIGH, Event
+from .recorder import reserve_mb
 from .state import NEW_PC_WINDOW_S, POOL_ACTIVE, is_quick
 
 NOTICE_EVERY_S = 86400.0
 NOTICE_FAILED_PAUSE_S = 600.0
 NOTICE_TEXT_MAX = 2000
 NOTICE_POOLS_NAMED = 5  # agent ids named in the list notice; the rest are counted
+DISK_ROLE_NAMES = {"data": "database and transfers", "journal": "journal", "recordings": "recordings", "storage": "storage"}
+DISK_POOL_TEXT = "The relay is short of disk space: new sessions may fail."  # all that a pool's caller is told, and only of a full disk
 
 
 def _inactive(row: dict[str, Any]) -> bool:
@@ -24,11 +30,39 @@ def _inactive(row: dict[str, Any]) -> bool:
     return row["former_agent_id"] is not None or (row["pool_id"] is not None and row["pool_state"] != POOL_ACTIVE)
 
 
+def _role_names(roles: tuple[str, ...]) -> str:
+    return ", ".join(DISK_ROLE_NAMES[r] for r in roles)
+
+
+def _disk_text(disk: Disk, full: bool, step: int, min_free_mb: int) -> str:
+    """The owner's text about a disk below ``step`` (bytes): what the relay keeps there and what stops."""
+    roles = disk.roles
+    recordings, storage, reserve = "recordings" in roles, "storage" in roles, reserve_mb(min_free_mb)
+    said = [f"A disk of the relay is {'almost out of' if full else 'running short of'} space: {disk.free // MB} MB free of {disk.total // MB} MB, "
+            f"below {step // MB} MB. It holds: {_role_names(roles)}."]
+    stops = (["stall pictures are not saved"] if storage else []) + (["recordings over 1 GiB end"] if recordings else [])
+    if stops:
+        when = "Now" if full else f"Below {reserve} MB free"
+        said.append(f"{when} {' and '.join(stops)}.")
+    if recordings:
+        said.append("New recorded sessions are refused." if full else f"New recorded sessions are refused below {min_free_mb} MB free.")
+    if "journal" in roles:
+        said.append("If the disk fills up, the journal cannot be written: sessions and support messages then stop.")
+    if recordings or storage:
+        said.append(f"These steps follow min_free_mb (IT_SUPPORT_MIN_FREE_MB, now {min_free_mb}): lowering it lowers them.")
+    return " ".join(said)
+
+
 class Capacity:
     def __init__(self, relay: Any) -> None:
         self.relay = relay
         self._sending: set[str] = set()  # notice keys with a delivery under way
         self._not_before: dict[str, float] = {}  # notice key -> monotonic time before which a failed delivery is not tried again
+        self._notices: dict[str, dict[str, Any]] = {}  # notice key -> {"v", "audit_at", "sent_at"}; the database is read only when it is not here
+        self._store_failed: set[str] = set()  # notice keys whose database error is in the log already
+        st = relay.settings
+        self.disks = DiskWatch({"data": st.data_dir, "journal": st.journal_root, "recordings": st.recordings_root, "storage": st.storage_dir},
+                               relay.log)
 
     # -- the order when full
     def choose(self, row: dict[str, Any]) -> Any:
@@ -134,14 +168,50 @@ class Capacity:
         except Exception:  # noqa: BLE001
             self.relay.log.exception("the notice about the number of connections failed")
 
+    def check_disks(self) -> None:
+        """The watchdog's look at the disks: the next measurement is started when it is due, and the last one gives notices to the owner."""
+        try:
+            if self.relay.settings.min_free_mb <= 0:
+                return
+            self.disks.poll()
+            for disk, full, step in self._short_disks():
+                self._disk_notice(disk, full, step)
+        except Exception:  # noqa: BLE001
+            self.relay.log.exception("the notice about disk space failed")
+
+    def _short_disks(self) -> list[tuple[Disk, bool, int]]:
+        """The disks of the last measurement that are below a step: (the disk, whether it is the full step, the step reached in bytes)."""
+        found = []
+        for disk in self.disks.latest():
+            low, full = steps(disk.roles, disk.total, self.relay.settings.min_free_mb)
+            if disk.free < low:
+                found.append((disk, disk.free < full, full if disk.free < full else low))
+        return found
+
+    def _disk_notice(self, disk: Disk, full: bool, step: int) -> None:
+        names = "+".join(disk.roles)
+        low_key = f"disk_low:{names}"
+        min_free_mb = self.relay.settings.min_free_mb
+
+        def make() -> tuple[str, dict[str, Any]]:
+            fields = {"roles": list(disk.roles), "free_mb": disk.free // MB, "total_mb": disk.total // MB, "threshold_mb": step // MB,
+                      "min_free_mb": min_free_mb}
+            return _disk_text(disk, full, step, min_free_mb), fields
+
+        if full:
+            self._raise(f"disk_full:{names}", EVENT_DISK_FULL, None, make, covers=low_key)
+        else:
+            self._raise(low_key, EVENT_DISK_LOW, None, make)
+
     def list_notice(self, pool_id: str | None, agent_id: str) -> str | None:
-        """The `notice` of support_list_pcs, from the counts of this moment; None: nothing to say. A gateway caller (``agent_id``) is told its
-        pool's numbers alone, and of the relay only that it has no free place."""
+        """The `notice` of support_list_pcs, from the counts of this moment and the last measurement of the disks; None: nothing to say. A gateway
+        caller (``agent_id``) is told its pool's numbers alone, and of the relay only that it has no free place or is short of disk space."""
         try:
             relay, store = self.relay, self.relay.store
             limit = relay.settings.enroll_new_per_day
             tunnels, most = relay.registry.count(), relay.settings.max_tunnels
             out = []
+            short = self._short_disks()
             if agent_id:
                 n = store.new_on_key(pool_id) if limit > 0 else 0
                 if limit > 0 and n >= limit:
@@ -149,6 +219,8 @@ class Capacity:
                                "More new PCs wait and try again by themselves.")
                 if tunnels >= most:
                     out.append("The relay has no free place: PCs of this pool that are offline may have to wait.")
+                if any(full for _, full, _ in short):
+                    out.append(DISK_POOL_TEXT)
             else:
                 if tunnels >= most:
                     out.append(f"The relay is full: {tunnels} of {most} places are in use.")
@@ -162,17 +234,22 @@ class Capacity:
                         rest = len(at_limit) - NOTICE_POOLS_NAMED
                         out.append(f"The install keys of these pools have reached their limit of {limit} new PCs in 24 hours: "
                                    f"{', '.join(at_limit[:NOTICE_POOLS_NAMED])}{f' and {rest} more' if rest > 0 else ''}.")
+                for disk, full, step in short:
+                    out.append(f"A disk of the relay is {'almost out of' if full else 'running short of'} space ({_role_names(disk.roles)}): "
+                               f"{disk.free // MB} MB free of {disk.total // MB} MB, below {step // MB} MB.")
             return " ".join(out) or None
         except Exception:  # noqa: BLE001 — the list of PCs is answered without it
             self.relay.log.exception("the notice of the PC list failed")
             return None
 
-    def _raise(self, key: str, event: str, agent_id: str | None, make: Callable[[], tuple[str, dict[str, Any]]], version: int | None = None) -> None:
+    def _raise(self, key: str, event: str, agent_id: str | None, make: Callable[[], tuple[str, dict[str, Any]]], version: int | None = None,
+               covers: str | None = None) -> None:
         """Audit and send the notice ``key`` when it is due; ``make`` -> (text, fields) is called only then. Another ``version`` than the stored
-        one is a new notice. ``agent_id`` None: the notice is the owner's."""
+        one is a new notice. ``agent_id`` None: the notice is the owner's. ``covers``: the key of a lesser notice of the same matter, whose day
+        starts whenever this one is raised, delivered or not, without a line or a call of its own."""
         relay = self.relay
         now = time.time()
-        state = relay.store.notice_state(key)
+        state = self._notice_state(key)
         if state.get("v") != version:
             state = {}
         state["v"] = version
@@ -185,25 +262,51 @@ class Capacity:
         if audit:
             relay.audit(event, **fields, **({"agent_id": agent_id} if agent_id else {}))
             state["audit_at"] = now
-            relay.store.notice_mark(key, state)
+            self._keep(key, state)
+        if covers:
+            self._keep(covers, {"v": version, "audit_at": now, "sent_at": now})
         if send:
             self._sending.add(key)
             notice = Event(event, "-", "-", text[:NOTICE_TEXT_MAX], fields, agent_id=agent_id)  # agent_id given: no PC decides it
             relay.sessions.spawn(self._send(key, version, notice))
 
+    def _notice_state(self, key: str) -> dict[str, Any]:
+        """A copy of the times of the notice ``key``: from memory, else from the database; {} when neither has them or it cannot be read."""
+        state = self._notices.get(key)
+        if state is None:
+            try:
+                state = self._notices[key] = self.relay.store.notice_state(key)
+            except Exception as exc:  # noqa: BLE001 — a full disk, a closed store: the notice goes on without it
+                self._store_error(key, exc)
+                return {}
+        return dict(state)
+
+    def _keep(self, key: str, state: dict[str, Any]) -> None:
+        """The times of the notice ``key``, into memory first and then into the database."""
+        self._notices[key] = state
+        try:
+            self.relay.store.notice_mark(key, state)
+        except Exception as exc:  # noqa: BLE001 — memory holds them; a restart may repeat the notice
+            self._store_error(key, exc)
+        else:
+            self._store_failed.discard(key)
+
+    def _store_error(self, key: str, exc: Exception) -> None:
+        """One line per notice key, not one at every check, until a write of it succeeds again."""
+        if key not in self._store_failed:
+            self._store_failed.add(key)
+            self.relay.log.warning("notice %s: the database cannot be used, its times are kept in memory: %r", key, exc)
+
     async def _send(self, key: str, version: int | None, notice: Event) -> None:
         def done(result: str, attempts: int = 0) -> None:
             self._sending.discard(key)
-            try:
-                if result != "ok":
-                    self._not_before[key] = time.monotonic() + NOTICE_FAILED_PAUSE_S
-                    return
-                state = self.relay.store.notice_state(key)
-                if state.get("v") == version:
-                    state["sent_at"] = time.time()
-                    self.relay.store.notice_mark(key, state)
-            except Exception:  # noqa: BLE001 — the store may be closed (relay stop)
-                self.relay.log.exception("notice %s: the time of its delivery was not stored", notice.name)
+            if result != "ok":
+                self._not_before[key] = time.monotonic() + NOTICE_FAILED_PAUSE_S
+                return
+            state = self._notice_state(key)
+            if state.get("v") == version:
+                state["sent_at"] = time.time()
+                self._keep(key, state)
 
         result = await self.relay.notifier.notify(notice, on_done=done)
         if result not in ("retrying", "dropped"):  # those two are reported by `done` itself

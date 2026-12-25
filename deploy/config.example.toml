@@ -161,6 +161,7 @@ handshake_per_min = 120
 # Wrong install keys / quick tickets per 10 minutes per client address (an IPv6 /64 counts as one) before enroll is blocked.
 enroll_bad_key_per_10min = 5
 # Free disk space (MB) required where recordings are written (recordings_dir, else storage_dir) to start a recorded session.
+# It also sets when the disk notices (disk_low, disk_full) warn the owner that a disk of the relay is short of space; 0 switches them off.
 min_free_mb = 200
 # Seconds between recorded frames.
 recorder_interval_s = 0.5

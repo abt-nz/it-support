@@ -9,6 +9,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   accepted and waits at most 50 s. The agent instructions and tool descriptions say what to do when the client itself
   times out on `support_session_open`, send commands over 50 s to the background, and name the journal tools' `busy` as
   one to repeat.
+- **The relay warns before a disk runs out of space.** The audit log and the notify webhook get `disk_low` and
+  `disk_full` for the disks of the journal, the storage, the recordings and the database, and `support_list_pcs` says so
+  in its `notice`. The steps follow `min_free_mb`: with the default 200 MB, a disk with recordings or storage is
+  reported below 4000 MB free and again below 200 MB; 0 switches these notices off. It is a warning in advance, not a
+  guarantee. Also, the notices about limits and disks no longer repeat or stay away when the relay's database cannot be
+  written.
 - **The relay can check the signed release before it hands out installers.** With `release_pubkeys` set, the MSI, the
   quick-support download and the update offered to a PC need a `manifest.sig` made with one of these keys and an exe that
   matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set

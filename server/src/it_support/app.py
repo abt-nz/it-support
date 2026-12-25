@@ -275,7 +275,7 @@ class Relay:
             self.notifier.agent_of = self.store.agent_id_of_pc  # every event is stamped with its PC's pool at send time
         self.recorder_factory = recorder_factory  # tests inject a fake; None = the ffmpeg Recorder
         self.sessions = SessionManager(self)
-        self.capacity = Capacity(self)  # who keeps a place when full, and the notices about the limits (capacity.py)
+        self.capacity = Capacity(self)  # who keeps a place when full, the notices about limits and disks (capacity.py)
         self.pools = PoolManager(self)  # pool life cycle on the live relay (pools.py), driven by the admin API
         # connections logging in (wsguard); the limiters below count by clientip.rate_key
         self.tunnel_slots = loginslots.LoginSlots(settings.max_preauth, per_key=loginslots.TUNNEL_LOGINS_PER_ADDRESS,

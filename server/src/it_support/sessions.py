@@ -2324,6 +2324,10 @@ class SessionManager:
                     self.relay.capacity.check()
                 except Exception as exc:  # noqa: BLE001
                     self.relay.log.warning("capacity check error: %r", exc)
+                try:
+                    self.relay.capacity.check_disks()
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("disk space check error: %r", exc)
             try:
                 self.relay.jobs.check_deadlines()
             except Exception as exc:  # noqa: BLE001 — the watchdog must survive

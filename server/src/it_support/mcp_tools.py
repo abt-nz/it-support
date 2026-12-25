@@ -98,8 +98,9 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_session_open",
           "Open a remote-support session on a PC, or JOIN the one already running (up to 3 places at once; joined=true in the answer). You may hold one manual and one ai place in the same session: open again with the other kind to join with a second place (the PC user is asked again in ask mode): blocks up to 90 s for the user's consent in `ask` mode (the PC's helper start, the prompt, the on-screen indicator). Returns link_markdown: put it in your reply verbatim. "
           "Your MCP client's own timeout (\"The operation timed out\", no answer from the relay; Claude Code gives up after 60 s by default) is not the relay's `timeout`: "
-          "look at support_list_pcs; when the session is running, call support_session_open again with the same pc and kind: it returns your own place with no new prompt; "
-          "`busy` then means the PC user has not answered yet. "
+          "look at support_list_pcs: when a session there lists you in `operators`, call support_session_open again with the same pc and kind (and the same user/request_id, if you passed one): "
+          "it returns your own place with no new prompt; `busy` then means the PC user has not answered yet. Not listed: refused or not answered, report it. "
+          "(If you also hold a place of the other kind, being listed proves nothing: call again only if `you` in support_session_status has this kind.) "
           "On a PC with several logged-on users (RDS) pass user or request_id: it JOINS that user's running session or opens one beside the others (one session per Windows user, in parallel). "
           "Without user/request_id it joins the only running session; with several running, or several users active, target_required lists the sessions and users: pick, don't guess. "
           "busy_other_user: that Windows session already has a session, or the PC's old program runs one session per PC. "

@@ -83,7 +83,7 @@ INSTRUCTIONS = """\
 - RDS: pass user (SID best) or request_id; target_required/target_ambiguous/user_not_active/busy_other_user list users: pick, don't guess.
 - screen=logon|locked (nobody signed in, mode=no_prompt): sign in via support_click/type with the operator's credentials; ctrl+alt+del first if asked; never a password through support_keys.
 - Relay answers busy*/pc_offline/denied/timeout/no_user/user_not_active/daemon_outdated/nobody_logged_in/someone_present/journal_unavailable/recorder_unavailable: report, don't retry. Except support_journal_read, support_journal_export `busy`: repeat in seconds.
-- Your client's own "The operation timed out" is no relay answer. On support_session_open: check support_list_pcs; if running, open again (same pc, kind): your place, no new prompt; `busy` = user not answered yet.
+- Your client's own "The operation timed out" is no relay answer. On support_session_open: check support_list_pcs; if it lists you, open again (same pc, kind): your place, no new prompt; `busy` = user not answered yet.
 - One session per PC (RDS: per Windows user), 3 places; opening JOINS (consent again), either kind (manual+ai places: link/close need `kind`). Close = leave; last out ends. Echo no secrets.
 - No install: support_quick_link -> URL to the operator; viewer link follows. quick:true PC: one-shot, run_as=user only; never remove it.
 """

@@ -153,7 +153,7 @@ def test_the_instructions_keep_the_client_timeout_apart_and_except_the_journal_b
         client = line_with(ins, "The operation timed out")
         assert client != relay
         assert "client" in client and re.search(r"\b(no|not)\b[^.]*\brelay\b", client), client
-        for word in ("support_session_open", "support_list_pcs", "again", "same pc", "kind", "no new prompt"):
+        for word in ("support_session_open", "support_list_pcs", "lists you", "again", "same pc", "kind", "no new prompt"):
             assert word in client, word
         assert re.search(r"busy`?[^.]*not answered", client), client
     run(go())
@@ -169,7 +169,8 @@ def test_session_open_and_exec_descriptions_say_what_to_do_about_the_client_limi
         opener = tools["support_session_open"]["description"]
         low = opener.lower()
         for word in ("client", "the operation timed out", "no answer from the relay", "60 s", "support_list_pcs",
-                     "support_session_open again", "same pc and kind", "no new prompt"):
+                     "support_session_open again", "lists you in `operators`",
+                     "same pc and kind", "user/request_id", "no new prompt", "not listed"):
             assert word in low, word
         assert re.search(r"`busy`[^.]*not answered", opener), opener
         exe = tools["support_exec"]

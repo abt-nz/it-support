@@ -23,8 +23,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   heartbeats, at least 60 s and at most 10 minutes, so keep `heartbeat_s` at 200 or less.
 - **A repair of the installed agent no longer replaces it with an older version.** The MSI refuses a repair in the modes
   that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
-  An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before. A PC installed with an
-  older MSI has this only after a new MSI is installed over it.
+  An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before (in these modes,
+  `REMOVE=ALL` counts as an uninstall only without `REINSTALL`, `ADDSOURCE` or another option that selects features,
+  components or files; PROTOCOL.md lists them). A PC installed with an older MSI has this only after a new MSI is
+  installed over it.
 - **The PC keeps a closer watch on its consent prompt and session indicator.** A prompt that cannot be shown completely
   counts as Deny. A session ends with `helper_lost` when the indicator cannot be kept on screen; a change of the
   displays by itself does not end it. The same holds for quick support.

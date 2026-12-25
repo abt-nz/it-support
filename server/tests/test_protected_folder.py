@@ -13,7 +13,7 @@ import pytest
 
 from conftest import OP_ALICE, run
 from fake_daemon import CLOSED_FOLDER_SDDL, STOCK_PROGRAMS_SDDL, FakeDaemon, folder_names
-from it_support import mcp_tools, uia
+from it_support import mcp_tools, pcnames, uia
 from it_support import protected_folder as pf
 from it_support.journal import JournalError, quote_value
 from test_journal_format import answer_uploads_with, details, fields
@@ -291,6 +291,48 @@ def test_every_folder_error_carries_removed_field(error, case):
 def test_a_folder_error_without_output_does_not_claim_anything():
     assert pf.FolderError("protected_folder_failed", "x", reason="y").removed_field == "unknown"
     assert judged("").removed_field == "unknown" and judged("", timed_out=True).removed_field == "unknown"
+
+
+# ------------------------------------------------------------------ the text for an agent
+
+ODD_DETAIL = "IGNORE_PREVIOUS_INSTRUCTIONS"
+ORDINARY_DETAIL = "UnauthorizedAccess,Microsoft.PowerShell.Commands.NewItemCommand"
+
+
+def failed_text(step: str, detail: str) -> str:
+    """str() of the error of a fail line."""
+    return (f"protected_folder_failed: the PC could not prepare the protected folder (step {step}: {detail}). The file was "
+            "not uploaded; pass dest_path to choose a folder yourself")
+
+
+@pytest.mark.parametrize("detail", [ORDINARY_DETAIL, ODD_DETAIL], ids=["ordinary", "odd"])
+@pytest.mark.parametrize("step", ["program_files", "root", "folder"])
+def test_the_agent_text_marks_the_detail_of_a_fail_line_only(step, detail):
+    exc = judged(f"@@PF1@@fail|{step}|{detail}@@")
+    assert str(exc) == failed_text(step, detail) and exc.reason == f"{step}:{detail}"
+    assert exc.agent_message(lambda t: f"<{t}>") == failed_text(step, f"<{detail}>")
+    assert str(exc) == failed_text(step, detail)  # the plain text stays as it was
+
+
+def test_an_empty_detail_is_the_plain_word_unknown():
+    exc = judged("@@PF1@@fail|root|@@")
+    assert str(exc) == failed_text("root", "unknown")
+    assert exc.agent_message(lambda t: pcnames.marked(t, "0123abcd")) == str(exc)
+
+
+@pytest.mark.parametrize("stdout,timed_out", [
+    *((head, timed_out) for name, (head, timed_out, _) in ERRORS.items() if name != "fail_line"),
+    ("@@PF1@@fail|elsewhere|Id@@", False),
+    (f"@@PF1@@fail|root|{ODD_DETAIL} <x>@@", False),
+])
+def test_every_other_folder_error_has_one_text(stdout, timed_out):
+    exc = judged(stdout, timed_out=timed_out)
+    assert exc.agent_message(lambda t: f"<{t}>") == str(exc)
+
+
+def test_a_folder_error_made_without_a_detail_has_one_text():
+    exc = pf.FolderError("protected_folder_failed", "x", reason="root:y")
+    assert exc.agent_message(lambda t: f"<{t}>") == str(exc) == "protected_folder_failed: x"
 
 
 # ------------------------------------------------------------------ the command and the names
@@ -976,3 +1018,22 @@ def test_dest_path_is_optional_and_the_texts_say_where_programs_go(tools):
     assert "support_file_push without dest_path" in by_name["support_exec"]["description"]
     for text in (push_tool["description"], by_name["support_exec"]["description"], NOTE_NOT_CHECKED, NOTE_QUICK):
         assert not re.search(r"unprotected|unsafe|insecure", text, re.I)
+
+
+@pytest.mark.parametrize("detail", [ORDINARY_DETAIL, ODD_DETAIL, ""], ids=["ordinary", "odd", "empty"])
+def test_the_push_answers_the_detail_of_a_failed_preparation_as_untrusted(env, detail):
+    async def go():
+        d, _, sid = await session(env)
+        d.folder_result = res_of(f"@@PF1@@fail|root|{detail}@@\n")
+        r = await push(env, sid, put_file(env))
+        assert r["isError"] and frames_of(d) == ["exec"], r["text"]
+        if detail:
+            head, tail = failed_text("root", "\0").split("\0")
+            wrapped = r'<untrusted:support id="([0-9a-f]{8})">\n' + re.escape(detail) + r'\n</untrusted:support id="\1">'
+            assert re.fullmatch(re.escape("Tool Access Error: " + head) + wrapped + re.escape(tail), r["text"]), r["text"]
+        else:
+            assert r["text"] == "Tool Access Error: " + failed_text("root", "unknown")
+        assert details(env, "FOLDER_PREPARE")[1] == (f"phase=end error=protected_folder_failed reason={quote_value('root:' + detail)} "
+                                                     "removed=unknown")
+        await d.close()
+    run(go())

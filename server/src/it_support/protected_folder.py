@@ -11,7 +11,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from . import uia
 
@@ -46,13 +46,20 @@ _LINE2_RE = re.compile(r"@@PF2@@([0-9a-fu_,\r\n]*?)@@")
 
 class FolderError(Exception):
     """``code``: protected_folder_refused | protected_folder_failed | protected_folder_timeout. ``path`` and ``sddl``: what was refused (journal).
-    ``removed_field``: the journal's ``removed=`` value (``removed_field``)."""
+    ``removed_field``: the journal's ``removed=`` value (``removed_field``).
+    ``detail``: the PC's words in the text, between ``message`` and ``tail`` (``agent_message``)."""
 
     removed_field = "unknown"  # judge sets it from the script's output
 
-    def __init__(self, code: str, message: str, *, reason: str, path: str = "", sddl: str = "") -> None:
-        super().__init__(f"{code}: {message}")
+    def __init__(self, code: str, message: str, *, reason: str, path: str = "", sddl: str = "", detail: str = "", tail: str = "") -> None:
+        super().__init__(f"{code}: {message}{detail}{tail}")
         self.code, self.reason, self.path, self.sddl = code, reason, path, sddl
+        self._around = (f"{code}: {message}", detail, tail)
+
+    def agent_message(self, mark: Callable[[str], str]) -> str:
+        """The text for an agent: ``str(self)`` with ``mark(detail)`` in place of the detail."""
+        head, detail, tail = self._around
+        return head + (mark(detail) if detail else "") + tail
 
 
 @dataclass(frozen=True)
@@ -219,8 +226,8 @@ def _judge(stdout: str, stderr: str, timed_out: bool, names: Names) -> Folder:
                           "choose a folder yourself", reason="no_result")
     parts = m.group(1).replace("\r", "").replace("\n", "").split("|")
     if len(parts) == 3 and parts[0] == "fail" and re.fullmatch(r"program_files|root|folder", parts[1]) and re.fullmatch(r"[A-Za-z0-9_.,]{0,200}", parts[2]):
-        raise FolderError("protected_folder_failed", f"the PC could not prepare the protected folder (step {parts[1]}: {parts[2] or 'unknown'}). The file was "
-                          "not uploaded; pass dest_path to choose a folder yourself", reason=f"{parts[1]}:{parts[2]}")
+        raise FolderError("protected_folder_failed", f"the PC could not prepare the protected folder (step {parts[1]}: {'' if parts[2] else 'unknown'}",
+                          reason=f"{parts[1]}:{parts[2]}", detail=parts[2], tail="). The file was not uploaded; pass dest_path to choose a folder yourself")
     bad = FolderError("protected_folder_failed", "the PC sent an unreadable result for the protected folder. The file was not uploaded; pass dest_path to "
                       "choose a folder yourself", reason="bad_result")
     if len(parts) != 9 or parts[0] != "ok" or not re.fullmatch(r"[A-Za-z]{1,32}", parts[1]) or not PROGRAMS_RE.fullmatch(parts[2]):

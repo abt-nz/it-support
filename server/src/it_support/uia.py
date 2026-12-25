@@ -38,6 +38,16 @@ CAP_ELEMENTS = 100
 CAP_LIST = 50  # any other list (titles, candidates, near, patterns)
 CAP_STRING = 256
 
+# The words of System.Windows.Automation that uia.ps1 can print: an agent gets these as they are, any other word as "?".
+CONTROL_TYPES = frozenset((
+    "Button Calendar CheckBox ComboBox Custom DataGrid DataItem Document Edit Group Header HeaderItem Hyperlink Image List ListItem Menu MenuBar "
+    "MenuItem Pane ProgressBar RadioButton ScrollBar Separator Slider Spinner SplitButton StatusBar Tab TabItem Table Text Thumb TitleBar ToolBar "
+    "ToolTip Tree TreeItem Window").split())
+WINDOW_STATES = frozenset(("normal", "maximized", "minimized"))
+PATTERN_NAMES = frozenset((
+    "Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem SynchronizedInput "
+    "Table TableItem Text Toggle Transform Value VirtualizedItem Window").split())
+
 _B64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
 

@@ -41,7 +41,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   not complete leaves no file, and no new command starts.
 - **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
   is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
-  `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.
+  `output_error` of a background job and `last_error.detail` of a session, and for the error detail of a failed
+  protected upload folder. `support_ui_find` and `support_ui_act` give an error code, control type, window state and
+  pattern name only from the relay's fixed lists: another code is `uia_failed`, another word is `?`. The viewer and the
+  journal are unchanged.
 - **Result fields from a PC are checked.** `support_file_push` answers `path` with the path that was asked for and adds
   `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
   Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a

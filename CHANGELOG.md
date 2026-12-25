@@ -8,6 +8,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   and the allowance comes back by one a minute; the per-minute limit (`request_rate_per_min`) stays. A message over the
   limit is not delivered. At most `request_max_open_per_pc` users of one PC can have a partly used allowance at a time;
   another user waits until one is full again. A PC's journal grows more slowly this way; the relay still never deletes one.
+- **A cut journal line no longer swallows the next one.** After a crash or a full disk in the middle of a line, the next
+  event starts on its own line, and the cut one ends with `…[line interrupted]`, so a read with `date` finds the new event.
+  This applies to new lines only: lines glued together earlier stay as they are.
+- **Long calls fit the client's time limit.** `wait_s` of `support_job_status`, `support_requests_list` and
+  `support_request_read` is now 0..50: Claude Code gives up on a call after 60 s by default. A value of 51..120 is still
+  accepted and waits at most 50 s. The agent instructions and tool descriptions say what to do when the client itself
+  times out on `support_session_open`, send commands over 50 s to the background, and name the journal tools' `busy` as
+  one to repeat.
 - **The relay can check the signed release before it hands out installers.** With `release_pubkeys` set, the MSI, the
   quick-support download and the update offered to a PC need a `manifest.sig` made with one of these keys and an exe that
   matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set

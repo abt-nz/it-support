@@ -23,10 +23,10 @@ Handshake:
 
 Rejection:
 - R→D `reject {reason}`, then a close code: 4401 auth, 4403 revoked, 4404 unknown_pc, 4409 replaced, 1013 `busy`/`capacity`.
-- `capacity` may also come after the `welcome`, with 1013: the relay was full and the place went to another PC ("Handshake and tunnel"). The PC redials with backoff.
+- `capacity` may also come after the `welcome`, with 1013: the relay was full and the place went to another PC ("Handshake and tunnel"). The PC redials with backoff: after a `capacity` each wait is at least 30 s and at most 1 min (plus jitter).
 - Close code 1009: a message over the size limit or in too many fragments ("Limits before login" and "Limits after login" under "Handshake and tunnel"; no `reject` precedes it).
 
-Heartbeat: R→D `ping {ts}` every 20 s; D→R `pong {ts}`. Daemon read deadline 60 s.
+Heartbeat: R→D `ping {ts}` every 20 s; D→R `pong {ts}`. Daemon read deadline: three heartbeats (`welcome.heartbeat_s`), at least 60 s, at most 10 min.
 
 Session control:
 - R→D `session_start {id, session_id, mode:"ask"|"no_prompt", kind:"manual"|"ai", operator:{name}, purpose, consent_timeout_s:60, target?:{sid?, win_session?}, stream?:1..255, logon?:true}` (`target`: only to a daemon whose hello listed `"target_user"`, see "Target user (multi-user PCs)"; `stream`: only to a daemon that listed `"multi_session"`, see "Parallel sessions (feature `multi_session`)"; `logon`: only to a daemon that listed `"logon_screen"`, only with `mode:"no_prompt"`; without `target` (the console's logon or lock screen) or with the `target` of an ACTIVE but locked user, see "Logon screen (feature `logon_screen`)")
@@ -104,7 +104,7 @@ R→D job_shot   {id, session_id, job_id, stall_seq, index, transfer_id} → res
 Files:
 - R→D `file_list {id, session_id, path}` → `res {entries:[{name, dir, size, mtime}]}`.
 - R→D `file_put {id, session_id, transfer_id, path, size, sha256, overwrite}` followed by R→D CHUNKs → `res {path}`.
-- R→D `file_get {id, session_id, transfer_id, path, max_bytes:104857600}` → `res {size, sha256}`, then D→R CHUNKs.
+- R→D `file_get {id, session_id, transfer_id, path, max_bytes:104857600}` → `res {size, sha256}`, then D→R CHUNKs. The relay keeps the file only if the received bytes match `size` (0 included) and `sha256`, when the `res` has one. With `size` 0 no CHUNK is needed: the relay checks what has arrived by then, does not wait and ignores later chunks.
 
 Clipboard:
 - R→D `clip_get {id, session_id}` → `res {text}` (`text` of at most 1 MiB in UTF-8; the relay refuses a longer one with an error `too_large`).
@@ -141,7 +141,7 @@ R→D request_state {user:{sid}, request_id, state:"open"|"closed", seen_upto?, 
 
 ### §C Relay HTTP (port 8130)
 Public, reached through the reverse proxy at `public_url` (the relay serves these at its root; a proxy may mount them under a path prefix, https://abt.nz/it-support/en/docs/deploy/):
-- `POST /enroll {install_key, machine_id, hostname, os, daemon_pubkey(b64 32B), daemon_version}` → `{pc_id:"pc_<26 base32>", project_num, ws_url, heartbeat_s}`. The body is at most 64 KiB (`413 too_large`) and has 30 s to arrive (`408 request_timeout`; see "Request bodies"). The body of both forms of `/enroll` is read by the rules of "JSON from a PC" (a refused one is `400 bad_request`); `os` and `daemon_version` are cleaned in both forms ("Names a PC reports"): no PC is refused for them. Rate-limited per client address (an IPv6 /64 counts as one): `429 rate_limited` with `Retry-After: 60`. `403 bad_key`; `409 pc_exists` (see Enrollment below); `429 enroll_limit` with `Retry-After` 60..3600: the install key has no room for a new PC (the limit on new PCs, "Handshake and tunnel").
+- `POST /enroll {install_key, machine_id, hostname, os, daemon_pubkey(b64 32B), daemon_version}` → `{pc_id:"pc_<26 base32>", project_num, ws_url, heartbeat_s}`. The body is at most 64 KiB (`413 too_large`) and has 30 s to arrive (`408 request_timeout`; see "Request bodies"). The body of both forms of `/enroll` is read by the rules of "JSON from a PC" (a refused one is `400 bad_request`); `os` and `daemon_version` are cleaned in both forms ("Names a PC reports"): no PC is refused for them. Rate-limited per client address (an IPv6 /64 counts as one): `429 rate_limited` with `Retry-After: 60`. `403 bad_key`; `409 pc_exists` (see Enrollment below); `429 enroll_limit` with `Retry-After` 60..3600: the install key has no room for a new PC (the limit on new PCs, "Handshake and tunnel"). After a `429` the PC waits what `Retry-After` says (whole seconds), at most 1 hour; without a usable value, 1 minute (plus jitter in both cases).
 - `POST /enroll {quick_ticket, hostname, os, daemon_pubkey(b64 32B), daemon_version}` (no `install_key`, no `machine_id`) → the same reply plus `quick:true`; `403 bad_ticket` (unknown, spent or expired; counts toward the bad-key limiter). The body is validated before the ticket is spent. See "Quick support".
 - `GET /dist/manifest.json`, `GET /dist/manifest.sig` (b64 ed25519 over the exact manifest bytes), `GET /dist/file?name=<basename>&v=<sha256>` (allowlisted against the manifest). No auth.
   - `manifest.json`: `{version, artifacts:[{os:"windows", arch:"amd64", file, sha256, size}]}`.

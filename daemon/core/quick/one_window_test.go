@@ -132,6 +132,30 @@ func TestAbortFromWindowEndsSessionAndReturns(t *testing.T) {
 	}
 }
 
+// An indicator that cannot be kept on screen ends the session: the relay is told helper_lost, the window shows
+// the end text and the run returns.
+func TestLostIndicatorEndsTheRun(t *testing.T) {
+	r := newFakeRelay(t)
+	h, rc := activeSession(t, r, nil) // the start is answered only once the indicator is confirmed
+	w := h.win(t)
+	w.lost <- errors.New("window is gone")
+	ended := rc.wait(t, 10*time.Second, "session_ended", func(m map[string]any) bool { return m["t"] == "session_ended" })
+	if ended["by"] != "helper_lost" || ended["session_id"] != sid {
+		t.Fatalf("session_ended = %v", ended)
+	}
+	if code := h.result(t, 10*time.Second); code != 0 {
+		t.Fatalf("exit %d\n%s", code, strings.Join(h.log.Lines(), "\n"))
+	}
+	if got := w.last(); got != helper.Current().QuickEndedText {
+		t.Fatalf("final text %q", got)
+	}
+	select {
+	case <-w.Closed():
+	default:
+		t.Fatal("the window stayed after the run returned")
+	}
+}
+
 // Every way a run can end returns within a bound and leaves no window behind.
 func TestRunReturnsWithinBoundOnEveryEnd(t *testing.T) {
 	const bound = 5 * time.Second // EndGrace 400ms + EndLinger/Linger 300ms + slack
@@ -190,7 +214,7 @@ func TestRunReturnsWithinBoundOnEveryEnd(t *testing.T) {
 	}
 }
 
-// failWindow cannot show the indicator (fail closed: the helper aborts the session start).
+// failWindow cannot show the indicator (fail closed: the session start is refused).
 type failWindow struct{ *testWindow }
 
 func (w *failWindow) ShowIndicator([]helper.IndicatorOperator) error { return errors.New("no window") }

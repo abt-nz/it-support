@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+//go:build windows
+
+package helper
+
+import (
+	"errors"
+	"fmt"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/lxn/walk"
+	"github.com/lxn/win"
+)
+
+// What the check of the helper's windows reads from Windows (wincheck.go judges it). Everything here runs on the
+// UI thread, except awaitShown, and makes no USER or GDI object. A call that fails gives no text, false or an
+// empty rectangle, and each of these fails the check.
+
+// procSendMessageW is for WM_GETTEXT: the window writes into a Go buffer while the message runs, and the message
+// may run Go code on this goroutine. LazyProc.Call with the pointer conversion in its argument list keeps the
+// buffer in place for the whole call.
+var procSendMessageW = modUser32.NewProc("SendMessageW")
+
+// readDrawn is what Windows says about the text window h inside the top-level window root.
+func readDrawn(h, root win.HWND) drawn {
+	d := drawn{visible: win.IsWindowVisible(h)}
+	if n := int(win.SendMessage(h, win.WM_GETTEXTLENGTH, 0, 0)); n > 0 {
+		buf := make([]uint16, n+1)
+		procSendMessageW.Call(uintptr(h), win.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+		d.text = syscall.UTF16ToString(buf)
+	}
+	var r win.RECT
+	if !win.GetWindowRect(h, &r) {
+		return d
+	}
+	place := pxRect{int(r.Left), int(r.Top), int(r.Right), int(r.Bottom)}
+	for p := h; p != root; {
+		p = win.GetParent(p)
+		var client win.RECT
+		var at win.POINT
+		if p == 0 || !win.GetClientRect(p, &client) || !win.ClientToScreen(p, &at) {
+			return d
+		}
+		x, y := int(at.X), int(at.Y)
+		place = place.intersect(pxRect{x, y, x + int(client.Right), y + int(client.Bottom)})
+	}
+	d.place = place
+	return d
+}
+
+// labelInner is the static control inside walk's label: it has the font and it is the one that draws.
+func labelInner(l *walk.Label) win.HWND { return win.GetWindow(l.Handle(), win.GW_CHILD) }
+
+// readStanding is the state of the top-level window h.
+func readStanding(h win.HWND) standing {
+	s := standing{
+		visible:   win.IsWindowVisible(h),
+		iconic:    win.IsIconic(h),
+		topmost:   uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST != 0,
+		monitors:  int(win.GetSystemMetrics(win.SM_CMONITORS)),
+		onMonitor: win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONULL) != 0,
+	}
+	var r win.RECT
+	var mi win.MONITORINFO
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	if win.GetWindowRect(h, &r) && win.GetMonitorInfo(win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONEAREST), &mi) {
+		s.inside = r.Left >= mi.RcMonitor.Left && r.Top >= mi.RcMonitor.Top &&
+			r.Right <= mi.RcMonitor.Right && r.Bottom <= mi.RcMonitor.Bottom
+	}
+	return s
+}
+
+// readDisplays is what the screens look like to mw.
+func readDisplays(mw *walk.MainWindow) displays {
+	metric := func(i int32) int { return int(win.GetSystemMetrics(i)) }
+	return displays{
+		n: metric(win.SM_CMONITORS),
+		x: metric(win.SM_XVIRTUALSCREEN), y: metric(win.SM_YVIRTUALSCREEN),
+		w: metric(win.SM_CXVIRTUALSCREEN), h: metric(win.SM_CYVIRTUALSCREEN),
+		dpi: mw.DPI(),
+	}
+}
+
+// winPart is a part and the window that draws it.
+type winPart struct {
+	part
+	h func() win.HWND
+}
+
+// checkParts reports the first part of mw that is not shown.
+func checkParts(mw *walk.MainWindow, ps []winPart) error {
+	for _, p := range ps {
+		if err := p.check(readDrawn(p.h(), mw.Handle()), mw.DPI()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// raise shows the window again when it is minimized or hidden, and puts it on top, without taking the focus.
+// restored reports that it had to be shown.
+func raise(h win.HWND) (restored bool) {
+	restored = win.IsIconic(h) || !win.IsWindowVisible(h)
+	if restored {
+		win.ShowWindow(h, win.SW_SHOWNOACTIVATE)
+	}
+	if uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST == 0 {
+		win.SetWindowPos(h, win.HWND_TOPMOST, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
+	}
+	return restored
+}
+
+// errSuperseded: the window was given another content, or was closed, while it was being checked.
+var errSuperseded = errors.New("helper: indicator window changed while it was being shown")
+
+// awaitShown runs check on mw's UI thread until it passes or limit is up, and returns the last error. After a
+// check that did not pass, put restores the window's state and place. errSuperseded ends the wait at once. It
+// must not be called on the UI thread.
+func awaitShown(mw *walk.MainWindow, limit time.Duration, check func() error, put func()) error {
+	quit := make(chan struct{})
+	defer close(quit)
+	timeout := time.NewTimer(limit)
+	defer timeout.Stop()
+	result := make(chan error, 1) // one run is asked for at a time: its answer never blocks the UI thread
+	last := fmt.Errorf("helper: indicator update timed out")
+	for {
+		// The layout is applied by a later message: the wait comes first.
+		select {
+		case <-time.After(checkEvery):
+		case <-timeout.C:
+			return last
+		}
+		mw.Synchronize(func() {
+			select {
+			case <-quit:
+				return
+			default:
+			}
+			if !retiredWindows.live(mw) {
+				result <- errSuperseded
+				return
+			}
+			err := check()
+			if err != nil && !errors.Is(err, errSuperseded) {
+				put()
+			}
+			result <- err
+		})
+		select {
+		case err := <-result:
+			if err == nil || errors.Is(err, errSuperseded) {
+				return err
+			}
+			last = err
+		case <-timeout.C:
+			return last
+		}
+	}
+}

@@ -25,6 +25,8 @@ from websockets import __version__ as websockets_version
 from websockets.exceptions import PayloadTooBig
 from websockets.protocol import State
 
+from . import logquery
+
 if TYPE_CHECKING:
     from .loginslots import Slot
 
@@ -251,7 +253,8 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
     def handle_connect(self, event: Any) -> None:
         super().handle_connect(event)
         if self.response.status_code == 101:  # the app's task is created but has not run yet
-            self.scope[SCOPE_KEY] = self.guard
+            self.scope[SCOPE_KEY] = self.guard  # first: the application gets this very scope
+            self.app, self.scope = logquery.without_query(self.app, self.scope)  # uvicorn writes its lines from self.scope
 
     def data_received(self, data: bytes) -> None:
         guard = self.guard

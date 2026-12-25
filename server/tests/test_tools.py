@@ -78,7 +78,7 @@ def test_initialize_tools_list_and_protocol(env):
                 assert tools[n]["annotations"]["readOnlyHint"] is True and tools[n]["annotations"]["destructiveHint"] is False
             assert tools["support_job_kill"]["annotations"]["readOnlyHint"] is False and tools["support_job_kill"]["annotations"]["destructiveHint"] is True
             wait = tools["support_job_status"]["inputSchema"]["properties"]["wait_s"]
-            assert (wait["minimum"], wait["maximum"]) == (0, 120)
+            assert (wait["minimum"], wait["maximum"]) == (0, 50)
             assert tools["support_exec"]["inputSchema"]["properties"]["background"]["type"] == "boolean"
             bad = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 3, "method": "nope"})).json()
             assert bad["error"]["code"] == -32601

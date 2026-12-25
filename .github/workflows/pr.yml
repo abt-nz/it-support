@@ -67,7 +67,8 @@ jobs:
       - name: Install the server with its test dependencies (exactly the versions of server/uv.lock)
         run: |
           python -m pip install --require-hashes -r server/requirements-test.lock.txt
-          python -m pip install --no-deps ./server
+          python -m pip install --require-hashes -r server/requirements-build.lock.txt
+          python -m pip install --no-deps --no-build-isolation ./server
       - name: pytest (preflight, and a skipped test fails the job unless allow-listed)
         run: |
           args=()
@@ -198,7 +199,8 @@ jobs:
       - name: Test dependencies (cryptography for the signer, pytest; exactly the versions of server/uv.lock)
         run: |
           python -m pip install --require-hashes -r server/requirements-test.lock.txt
-          python -m pip install --no-deps ./server
+          python -m pip install --require-hashes -r server/requirements-build.lock.txt
+          python -m pip install --no-deps --no-build-isolation ./server
       - name: MSI tables against the contract (direct mode, wixl and msiinfo from PATH)
         run: installer/build-msi-check.sh --direct
       - name: Release chain, MSI builder tests (none may be skipped)

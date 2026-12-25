@@ -16,7 +16,7 @@
 #          --docker  force the container mode
 #        Without a flag: direct when CI=true or docker is absent, else docker.
 # Env:   SUPPORT_MSI_CHECK_MODE    direct | docker    (same as the flags; the flag wins)
-#        SUPPORT_MSI_CHECK_IMAGE   base image          (default python:3.12-slim = the relay's FROM, Debian 13,
+#        SUPPORT_MSI_CHECK_IMAGE   base image          (default python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 = the relay's FROM, Debian 13,
 #                                                      wixl 0.106; bookworm's wixl 0.101 ignores File/@DefaultVersion
 #                                                      and misplaces RemoveExistingProducts, and fails here)
 #        SUPPORT_MSI_CHECK_RMI=1   remove the image afterwards when THIS run pulled it
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="${SUPPORT_MSI_CHECK_IMAGE:-python:3.12-slim}"  # keep = server/Dockerfile FROM
+IMAGE="${SUPPORT_MSI_CHECK_IMAGE:-python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76}"  # keep = server/Dockerfile FROM
 OUT=""
 MODE="${SUPPORT_MSI_CHECK_MODE:-}"
 while [[ $# -gt 0 ]]; do
@@ -135,6 +135,9 @@ other_component_guids = dict(kv.split("=", 1) for kv in sys.argv[5].split(","))
 fails = []
 # the uninstall of the folder for uploaded programs, as the MSI must carry it (support.wxs writes `$$` for this `$`)
 CONDITION = 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $SupportService=2'
+# the refusal of a repair that could put the packaged exe over a newer one, and its message ({} is the product)
+REPAIR_CONDITION = 'NOT Installed OR (REMOVE="ALL" AND NOT REINSTALL) OR NOT (REINSTALLMODE ~>< "a" OR REINSTALLMODE ~>< "d")'
+REPAIR_MESSAGE = "This repair mode can replace a newer {} with an older one. Run an ordinary repair instead (msiexec /fomus)."
 
 
 def check(cond, msg):
@@ -230,6 +233,9 @@ for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, gui
     check(any("64-bit" in d for d in lc), p + "64-bit Windows launch condition")
     cond = [r["Condition"] for r in table(which, "LaunchCondition")]
     check("Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD >= 10240" in cond, p + "Windows 10 / Server 2016 launch condition")
+    refusals = [(r["Condition"], r["Description"]) for r in table(which, "LaunchCondition") if "REINSTALLMODE" in r["Condition"]]
+    check(refusals == [(REPAIR_CONDITION, REPAIR_MESSAGE.format(product))],
+          p + f"the launch condition of the repair modes and its message ({refusals})")
     found = {r["Property"]: r["Signature_"] for r in table(which, "AppSearch")}
     loc = {r["Signature_"]: r for r in table(which, "RegLocator")}.get(found.get("WINDOWSBUILD"), {})
     check(loc.get("Root") == "2" and loc.get("Key") == "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"

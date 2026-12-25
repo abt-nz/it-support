@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 EXCEPTIONS = HERE / "vuln-exceptions.toml"
 CHECK_PUBLIC = HERE / "check-public-image.sh"
-LOCKS = ("server/requirements.lock.txt", "server/requirements-test.lock.txt")
+LOCKS = ("server/requirements.lock.txt", "server/requirements-test.lock.txt", "server/requirements-build.lock.txt")
 
 # seconds: the pauses before the second and the third attempt, then the limit of one attempt
 PAUSES = (20, 60)

@@ -72,10 +72,17 @@ def test_serve_defaults_match_the_image(monkeypatch):
 def test_dockerfile():
     d = read("server/Dockerfile")
     assert 'CMD ["it-support", "serve"]' in d
-    # the image installs exactly what uv.lock pins (hash-checked), then the package without dependencies
-    assert "pip install --no-cache-dir --require-hashes -r /app/server/requirements.lock.txt" in d
-    assert "pip install --no-cache-dir --no-deps /app/server" in d
-    assert d.index("requirements.lock.txt") < d.index("--no-deps /app/server")
+    # the build stage makes the wheel with the hash-checked build requirements; the relay stage installs exactly what uv.lock
+    # pins (hash-checked, its own layer before the source), then that wheel without dependencies and without an index
+    stages = {s.name: "\n".join(s.lines) for s in dockerfile_stages(d)}
+    build, relay = stages["build"], stages["relay"]
+    assert "pip install --no-cache-dir --require-hashes -r /app/server/requirements-build.lock.txt" in build
+    assert "pip wheel --no-cache-dir --no-deps --no-build-isolation" in build
+    assert "apt-get" not in build and "apt-get" not in stages["base"]
+    runtime = "pip install --no-cache-dir --require-hashes -r /app/server/requirements.lock.txt"
+    wheel = re.search(r"pip install --no-cache-dir --no-deps --no-index \S+\.whl", relay)
+    assert runtime in relay and wheel and relay.index(runtime) < relay.index("COPY --from=build") < wheel.start()
+    assert "server/src" not in relay
     assert re.search(r"^USER itsupport$", d, re.M) and "useradd" in d and "--uid 10001" in d
     assert re.search(r"^HEALTHCHECK .*\\\n\s+CMD .*/healthz", d, re.M)
     assert 'VOLUME ["/var/lib/it-support/data", "/var/lib/it-support/storage", "/var/lib/it-support/dist"]' in d
@@ -198,3 +205,316 @@ def test_readme_quickstart():
     for page in re.findall(re.escape(DOCS_URL) + r"([a-z-]+)/", "\n".join(read(rel) for rel in PUBLIC_DOCS)):
         assert page in DOC_PAGES, page
     assert "it-support operators add" in r and "tools/publish.sh" in r and "docker compose up" in r
+
+
+# ---- pinned build inputs ------------------------------------------------------------------------------------------
+# Static checks over text: each function returns the list of what is wrong, so a mutated text proves that it can fail.
+
+PINNED_REF = re.compile(r"[^\s@$]+@sha256:[0-9a-f]{64}")
+BUILD_LOCK = "server/requirements-build.lock.txt"
+
+
+class Stage:
+    def __init__(self, ref: str, name: str):
+        self.ref, self.name, self.lines = ref, name, []
+
+
+def logical_lines(text: str) -> list[str]:
+    """Without comment and blank lines, backslash continuations joined."""
+    kept = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", "\n".join(kept))
+    return [line.strip() for line in joined.split("\n")]
+
+
+def dockerfile_stages(text: str) -> list[Stage]:
+    stages: list[Stage] = []
+    for line in logical_lines(text):
+        m = re.match(r"(?i)FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?$", line)
+        if m:
+            stages.append(Stage(m.group(1), m.group(2) or ""))
+        elif stages:
+            stages[-1].lines.append(line)
+    return stages
+
+
+def base_reference(text: str) -> str:
+    stages = dockerfile_stages(text)
+    return stages[0].ref if stages else ""
+
+
+def base_problems(text: str) -> list[str]:
+    stages = dockerfile_stages(text)
+    if not stages:
+        return ["no FROM"]
+    bad = []
+    if not logical_lines(text)[0].upper().startswith("FROM "):
+        bad.append("an instruction before the first FROM")
+    first = stages[0]
+    if first.name != "base" or not PINNED_REF.fullmatch(first.ref) or not first.ref.startswith("python:3.12-slim@"):
+        bad.append(f"the first stage is not the pinned base: {first.ref} AS {first.name}")
+    bad += [f"stage {s.name or s.ref} is not based on the pinned base: {s.ref}" for s in stages[1:] if s.ref != "base"]
+    names: list[str] = []
+    for stage in stages:
+        for line in stage.lines:
+            for source in re.findall(r"(?:--from=|[ ,]from=)([^\s,]+)", line):
+                if source not in names:
+                    bad.append(f"--from={source} is not an earlier stage")
+        names.append(stage.name)
+    return bad
+
+
+def relay_problems(text: str) -> list[str]:
+    stages = dockerfile_stages(text)
+    by_name = {s.name: s for s in stages}
+    if "relay" not in by_name:
+        return ["no relay stage"]
+    bad = [] if stages[-1].name == "relay" else ["the relay stage is not the last one"]
+    chain, stage = [], by_name["relay"]
+    while stage is not None and stage not in chain:
+        chain.append(stage)
+        stage = by_name.get(stage.ref)
+    for line in (line for s in chain for line in s.lines):
+        if "setuptools" in line or "requirements-build" in line:
+            bad.append(f"setuptools reaches the relay stage: {line}")
+        words = line.split()
+        if words[0].upper() == "COPY" and any(w.startswith("--from=") for w in words):
+            sources = [w for w in words[1:] if not w.startswith("--")][:-1]
+            if any(not re.fullmatch(r"/app/wheels(/[^/.][^/]*)?/?", w) for w in sources):
+                bad.append(f"the relay stage takes more than the wheel from another stage: {line}")
+    return bad
+
+
+def project_commands(command: str) -> tuple[bool, bool, str]:
+    """(installs the hashed build requirements, builds or installs the project, the command) for one shell command."""
+    words = [w.strip("\"'[],") for w in command.split()]
+    pip = next((i for i, w in enumerate(words) if re.fullmatch(r"(.*/)?pip[0-9.]*", w)), None)
+    if pip is None:
+        return False, False, command
+    verb = next((i for i in range(pip + 1, len(words)) if words[i] in ("install", "wheel")), None)
+    if verb is None:
+        return False, False, command
+    requirements, targets, args = [], [], iter(words[verb + 1:])
+    for word in args:
+        if word in ("-r", "--requirement"):
+            requirements.append(next(args, ""))
+        elif word.startswith("--requirement="):
+            requirements.append(word.partition("=")[2])
+        elif word in ("-w", "--wheel-dir", "-c", "--constraint", "-t", "--target"):
+            next(args, "")
+        elif word in ("-e", "--editable"):
+            continue
+        elif not word.startswith("-"):
+            targets.append(word)
+    hashed = words[verb] == "install" and "--require-hashes" in words and any(r.endswith("requirements-build.lock.txt") for r in requirements)
+    project = any(re.fullmatch(r"(\.|(.*/)?server/?)(\[[^\]]*)?", t.rstrip("]")) for t in targets)
+    return hashed, project, command
+
+
+def isolation_problems(commands: list[str], where: str, ready: bool = False) -> tuple[list[str], bool]:
+    bad = []
+    for command in (c for line in commands for c in re.split(r"&&|\|\||;|\|", line)):
+        hashed, project, shown = project_commands(command)
+        if project and "--no-build-isolation" not in shown.split():
+            bad.append(f"{where}: the project is built with build isolation: {shown.strip()}")
+        if project and not ready:
+            bad.append(f"{where}: the project is built before the hashed build requirements: {shown.strip()}")
+        ready = ready or hashed
+    return bad, ready
+
+
+def dockerfile_isolation_problems(text: str) -> list[str]:
+    bad: list[str] = []
+    ready: dict[str, bool] = {}
+    seen = 0
+    for stage in dockerfile_stages(text):
+        runs = [line[4:] for line in stage.lines if line.upper().startswith("RUN ")]
+        found, ready[stage.name] = isolation_problems(runs, f"stage {stage.name}", ready.get(stage.ref, False))
+        bad += found
+        seen += sum(project_commands(c)[1] for line in runs for c in re.split(r"&&|;", line))
+    return bad if seen else bad + ["the project is not built in any stage"]
+
+
+def workflow_jobs(text: str) -> dict[str, list[str]]:
+    """The shell commands of the `run:` keys of every job, in order (enough YAML for this workflow)."""
+    lines = text.partition("\njobs:\n")[2].split("\n")
+    jobs: dict[str, list[str]] = {}
+    job, i = "", 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        head = re.match(r"  ([A-Za-z0-9_-]+):\s*(#.*)?$", line)
+        if head:
+            job = head.group(1)
+            jobs[job] = []
+            continue
+        run = re.match(r"(\s*(?:- )?)run:\s*(.*)$", line)
+        if not run:
+            continue
+        value, block = run.group(2), []
+        if not re.fullmatch(r"[|>][+-]?", value):
+            jobs[job] += logical_lines(value)
+            continue
+        while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > len(run.group(1))):
+            block.append(lines[i].strip())
+            i += 1
+        jobs[job] += logical_lines(" ".join(block) if value.startswith(">") else "\n".join(block))
+    return jobs
+
+
+def workflow_isolation_problems(text: str) -> list[str]:
+    jobs = workflow_jobs(text)
+    bad = [p for name, commands in jobs.items() for p in isolation_problems(commands, f"job {name}")[0]]
+    for name in ("python", "msi"):
+        if not any(project_commands(c)[1] for c in jobs.get(name, [])):
+            bad.append(f"job {name}: the project install was not found")
+    return bad
+
+
+def build_lock_problems(text: str) -> list[str]:
+    bad, names = [], []
+    for line in logical_lines(text):
+        m = re.fullmatch(r"([A-Za-z0-9._-]+)==[0-9][A-Za-z0-9.+!-]*(?:\s*;[^-]*?)?((?:\s+--hash=sha256:[0-9a-f]{64})*)", line)
+        if not m:
+            bad.append(f"not an exact version: {line}")
+            continue
+        names.append(m.group(1).lower())
+        if not m.group(2):
+            bad.append(f"no hash: {line}")
+    if "setuptools" not in names:
+        bad.append("no setuptools")
+    return bad
+
+
+def msi_image_problems(script: str, dockerfile: str) -> list[str]:
+    base = base_reference(dockerfile)
+    default = re.findall(r'^IMAGE="\$\{SUPPORT_MSI_CHECK_IMAGE:-([^}"]*)\}"', script, re.M)
+    comment = re.findall(r"^#\s+SUPPORT_MSI_CHECK_IMAGE\s.*\(default (\S+)", script, re.M)
+    bad = []
+    if default != [base]:
+        bad.append(f"the default IMAGE {default} is not the base of the Dockerfile ({base})")
+    if comment != [base]:
+        bad.append(f"the comment names another default: {comment}")
+    return bad
+
+
+def mutated(text: str, old: str, new: str) -> str:
+    assert old in text, f"the sample no longer applies: {old!r}"
+    return text.replace(old, new, 1)
+
+
+def test_every_stage_is_on_the_pinned_base():
+    assert base_problems(read("server/Dockerfile")) == []
+
+
+def test_the_relay_stage_is_last_and_has_no_setuptools():
+    assert relay_problems(read("server/Dockerfile")) == []
+    assert "setuptools" not in read("server/requirements.lock.txt")
+
+
+def test_the_project_is_built_without_isolation_after_the_hashed_build_requirements():
+    assert dockerfile_isolation_problems(read("server/Dockerfile")) == []
+    assert workflow_isolation_problems(read(".github/workflows/pr.yml")) == []
+
+
+def test_the_build_lock_is_exact_and_hashed():
+    assert build_lock_problems(read(BUILD_LOCK)) == []
+
+
+def test_the_msi_check_uses_the_base_of_the_dockerfile():
+    assert msi_image_problems(read("installer/build-msi-check.sh"), read("server/Dockerfile")) == []
+
+
+DIGEST = "@sha256:"
+BUILD_INSTALL = "RUN pip install --no-cache-dir --require-hashes -r /app/server/requirements-build.lock.txt\n"
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: re.sub(r"@sha256:[0-9a-f]{64}", "", d),
+    lambda d: re.sub(r"(@sha256:[0-9a-f]{63})[0-9a-f]", r"\1", d),
+    lambda d: mutated(d, DIGEST, "@sha1:"),
+    lambda d: mutated(d, "FROM base AS build", "FROM python:3.12-slim AS build"),
+    lambda d: mutated(d, "FROM base AS relay", f"FROM python:3.12-slim{DIGEST}{'0' * 64} AS relay"),
+    lambda d: mutated(d, "FROM base AS relay", "FROM build AS relay"),
+    lambda d: mutated(d, "FROM python:", "ARG BASE=python:3.12-slim\nFROM python:"),
+    lambda d: mutated(d, "COPY --from=build", "COPY --from=python:3.12-slim"),
+], ids=["no-digest", "short-digest", "other-hash", "unpinned-stage", "second-base", "on-build", "arg", "external-copy"])
+def test_the_base_check_fails_on(change):
+    assert base_problems(change(read("server/Dockerfile")))
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d + "\nFROM base AS extra\n",
+    lambda d: mutated(d, "FROM base AS relay", "FROM base AS other"),
+    lambda d: mutated(d, "FROM base AS relay", "FROM build AS relay"),
+    lambda d: mutated(d, "WORKDIR /app\n\n# ffmpeg", "WORKDIR /app\nRUN pip install setuptools\n\n# ffmpeg"),
+    lambda d: mutated(d, "COPY installer /app/installer", "COPY --from=build /usr/local/lib /usr/local/lib"),
+    lambda d: mutated(d, "/app/wheels /app/wheels", "/ /"),
+], ids=["not-last", "renamed", "on-build", "installs-setuptools", "copies-site-packages", "copies-all"])
+def test_the_relay_check_fails_on(change):
+    assert relay_problems(change(read("server/Dockerfile")))
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: mutated(d, " --no-build-isolation", ""),
+    lambda d: mutated(d, BUILD_INSTALL, ""),
+    lambda d: mutated(mutated(d, BUILD_INSTALL, ""), "/app/wheels /app/server\n", "/app/wheels /app/server\n" + BUILD_INSTALL),
+    lambda d: mutated(d, "--require-hashes -r /app/server/requirements-build", "-r /app/server/requirements-build"),
+    lambda d: mutated(d, "USER itsupport", "RUN pip install --no-deps /app/server\nUSER itsupport"),
+    lambda d: mutated(d, "USER itsupport", "RUN cd /app/server && \\\n    python -m pip install .\nUSER itsupport"),
+], ids=["isolation", "no-requirements", "requirements-too-late", "no-hashes", "second-install", "dot-install"])
+def test_the_dockerfile_isolation_check_fails_on(change):
+    assert dockerfile_isolation_problems(change(read("server/Dockerfile")))
+
+
+PR_BUILD_INSTALL = "          python -m pip install --require-hashes -r server/requirements-build.lock.txt\n"
+PR_PROJECT_INSTALL = "          python -m pip install --no-deps --no-build-isolation ./server\n"
+
+
+def in_job(text: str, job: str, old: str, new: str) -> str:
+    before, sep, after = text.partition(f"\n  {job}:\n")
+    assert sep, job
+    return before + sep + mutated(after, old, new)
+
+
+@pytest.mark.parametrize("job", ["python", "msi"])
+@pytest.mark.parametrize("old,new", [
+    (" --no-build-isolation", ""),
+    (PR_BUILD_INSTALL, ""),
+    (PR_BUILD_INSTALL + PR_PROJECT_INSTALL, PR_PROJECT_INSTALL + PR_BUILD_INSTALL),
+    ("--require-hashes -r server/requirements-build", "-r server/requirements-build"),
+    (PR_PROJECT_INSTALL, PR_PROJECT_INSTALL + "          pip wheel ./server\n"),
+    (PR_PROJECT_INSTALL, ""),
+], ids=["isolation", "no-requirements", "wrong-order", "no-hashes", "pip-wheel", "no-install"])
+def test_the_workflow_isolation_check_fails_on(job, old, new):
+    assert workflow_isolation_problems(in_job(read(".github/workflows/pr.yml"), job, old, new))
+
+
+@pytest.mark.parametrize("run", ["run: pip install ./server", "run: >-\n          python -m pip install\n          './server[test]'"])
+def test_the_workflow_isolation_check_reads_every_form_of_run(run):
+    text = f"on: push\njobs:\n  other:\n    steps:\n      - {run}\n"
+    assert any(p.startswith("job other: ") for p in workflow_isolation_problems(text))
+
+
+@pytest.mark.parametrize("change", [
+    lambda t: re.sub(r"\s*\\\n\s*--hash=sha256:[0-9a-f]+", "", t),
+    lambda t: t + "wheel==1.0\n",
+    lambda t: t + "wheel>=1.0 --hash=sha256:" + "0" * 64 + "\n",
+    lambda t: t + "wheel==1.* --hash=sha256:" + "0" * 64 + "\n",
+    lambda t: t + "wheel --hash=sha256:" + "0" * 64 + "\n",
+    lambda t: re.sub(r"(?m)^setuptools==", "other==", t),
+    lambda t: "",
+], ids=["no-hashes", "one-without-hash", "range", "wildcard", "no-version", "no-setuptools", "empty"])
+def test_the_build_lock_check_fails_on(change):
+    text = read(BUILD_LOCK)
+    assert change(text) != text
+    assert build_lock_problems(change(text))
+
+
+def test_the_msi_image_check_fails_on_a_difference():
+    script, dockerfile = read("installer/build-msi-check.sh"), read("server/Dockerfile")
+    base = base_reference(dockerfile)
+    other = base[:-64] + "0" * 64
+    assert msi_image_problems(mutated(script, f":-{base}}}", f":-{other}}}"), dockerfile)
+    assert msi_image_problems(mutated(script, f":-{base}}}", ":-python:3.12-slim}"), dockerfile)
+    assert msi_image_problems(mutated(script, f"(default {base}", f"(default {other}"), dockerfile)
+    assert msi_image_problems(script, mutated(dockerfile, base, other))

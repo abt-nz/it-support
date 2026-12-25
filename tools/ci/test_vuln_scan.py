@@ -223,6 +223,7 @@ PY_LOCK = (
     "    --hash=sha256:1111\n"
 )
 PY_TEST_LOCK = "pytest==8.0.0 \\\n    --hash=sha256:2222\n"
+PY_BUILD_LOCK = "setuptools==1.0.0 \\\n    --hash=sha256:3333\n"
 PY_PATH = "/repo/server/requirements.lock.txt"
 PY_TEST_PATH = "/repo/server/requirements-test.lock.txt"
 
@@ -249,7 +250,7 @@ class LockFiles(unittest.TestCase):
         )
 
     def test_the_lock_files_of_the_repository_are_read_completely(self):
-        for name in ("requirements.lock.txt", "requirements-test.lock.txt"):
+        for name in ("requirements.lock.txt", "requirements-test.lock.txt", "requirements-build.lock.txt"):
             with open(os.path.join(ROOT, "server", name), encoding="utf-8") as handle:
                 text = handle.read()
             lines = re.findall(r"^([A-Za-z0-9._-]+)==([^ ;\\\n]+)", text, re.MULTILINE)
@@ -890,6 +891,7 @@ class Running(unittest.TestCase):
         write(os.path.join(self.repo, "daemon", "go.mod"), "module example.org/app\n\ngo 1.24\n")
         write(os.path.join(self.repo, "server", "requirements.lock.txt"), PY_LOCK)
         write(os.path.join(self.repo, "server", "requirements-test.lock.txt"), PY_TEST_LOCK)
+        write(os.path.join(self.repo, "server", "requirements-build.lock.txt"), PY_BUILD_LOCK)
         self.exceptions("")
         for name in ("govulncheck", "osv-scanner", "docker", "curl"):
             install_stub(self.bin, name)
@@ -997,9 +999,13 @@ class RunningPython(Running):
             sorted(argv[i + 1] for i, arg in enumerate(argv) if arg == "-L"),
             sorted(
                 "requirements.txt:" + os.path.join(self.repo, "server", name)
-                for name in ("requirements.lock.txt", "requirements-test.lock.txt")
+                for name in ("requirements.lock.txt", "requirements-test.lock.txt", "requirements-build.lock.txt")
             ),
         )
+
+    def test_a_hit_in_the_build_requirements(self):
+        self.scenario["vulns"] = {"setuptools==1.0.0": [py_record("GHSA-aaaa-bbbb-cccc", ["CVE-2000-0001"])]}
+        self.assert_vulnerable(self.scan("python"), "VULNERABLE GHSA-aaaa-bbbb-cccc setuptools 1.0.0")
 
     def test_only_the_exceptions_file_can_hide_a_hit(self):
         self.scan("python")

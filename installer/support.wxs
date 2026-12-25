@@ -47,6 +47,14 @@
   file version (build.sh stamps yy.m.d.HHMM). wixl does not read it from the PE, an empty File.Version
   makes the package entry unversioned, and an unversioned file never replaces a versioned one.
   An older or equal packaged exe leaves a newer self-updated exe in place (no rollback by reinstall).
+  That holds for the ordinary repair (omus) but not for two values of REINSTALLMODE: a (all files) and d (a different version)
+  put the packaged exe over a newer one. The third launch condition refuses a repair of the installed product when
+  REINSTALLMODE holds either letter, in either case, for administrators too; it does not depend on REINSTALL being set.
+  Never refused: a first install and an upgrade by a newer MSI (NOT Installed) and an uninstall (REMOVE="ALL" without
+  REINSTALL: Windows Installer evaluates REINSTALL after REMOVE, so REMOVE="ALL" with REINSTALL is not exempt). The other
+  modes stay allowed; c (checksum) only acts on a file with msidbFileAttributesChecksum, which wixl does not set on a File row.
+  A PC has this protection once an MSI with the condition is installed on it. Keep the condition one line of plain text:
+  wixl does not check it, and a lost condition is no build error.
   Uninstall stops and deletes the service, then removes the folder of support_file_push without dest_path,
   <Program Files>\<UploadsFolder>, with everything in it (PROTOCOL.md "Protected upload folder"). The result is ignored: what is
   in use stays and the uninstall succeeds. The condition of RemoveUploadsFolder must never lose REMOVE="ALL": without it a
@@ -100,6 +108,8 @@
       <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" />
     </Property>
     <Condition Message="$(var.ProductName) needs Windows 10, Windows Server 2016 or newer.">Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD &gt;= 10240</Condition>
+    <!-- A repair that can put the packaged exe over a newer one is refused (header, "REINSTALLMODE"). -->
+    <Condition Message="This repair mode can replace a newer $(var.ProductName) with an older one. Run an ordinary repair instead (msiexec /fomus).">NOT Installed OR (REMOVE="ALL" AND NOT REINSTALL) OR NOT (REINSTALLMODE ~&gt;&lt; "a" OR REINSTALLMODE ~&gt;&lt; "d")</Condition>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">

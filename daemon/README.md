@@ -42,7 +42,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
   screens; it stays on the user's desktop.
 - **Abort ends the session at once.** The relay is told (`session_ended client_abort`). Nothing
-  leaves the PC after that.
+  leaves the PC after that. A file transfer to the PC that is not complete leaves no file, and no new
+  command starts.
 - **Every session is journaled and recorded on the server.** The relay owns the journal and the
   video recording. If the tunnel to the relay drops, the session ends on the PC too.
 - **Updates are signed.** A self-update installs only a manifest that carries a valid ed25519

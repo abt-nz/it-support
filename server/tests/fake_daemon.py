@@ -27,6 +27,9 @@ Output: ``stdout`` / ``stderr`` of the script are str or bytes. ``job_output`` p
 bytes, pages cut at rune boundaries, one U+FFFD per byte that is not UTF-8 (``to_text``). ``job_output_hook(request, fields)`` returns the answer
 fields to send instead (None: no answer; may be async). ``mute_kill``: ``job_kill`` is only recorded.
 
+File download: ``file_get_script`` changes how a ``file_get`` of a known path is answered. ``{"res": {...}}`` overrides ``size`` / ``sha256`` of the res (None: the field is
+omitted); ``{"chunks": [(offset, data, last), ...]}`` sends exactly these chunks, all BEFORE the res, instead of the file's own ones after it ([]: none).
+
 Support requests (feature ``support_requests``, NOT in the default features: pass ``features=DEFAULT_FEATURES + ["support_requests"]``): the fake plays
 the service side of the tray chat. ``await request_msg(sid, text, ...)`` sends a ``request_msg`` and returns the ``request_ack``; ``await request_sync(sid)``
 returns the ``request_thread``; ``await request_shown(sid, request_id, upto)`` sends ``request_shown``. An R->D ``request_reply`` is answered
@@ -206,6 +209,7 @@ class FakeDaemon:
         self.clipboard = "clip-from-pc"
         self.files: dict[str, bytes] = {"C:\\data\\report.txt": b"hello report"}
         self.uploads: dict[str, dict] = {}
+        self.file_get_script: dict = {}
         self.jobs: dict[str, dict] = {}
         self.job_requests: list[dict] = []
         self.job_script: Any = {}
@@ -464,8 +468,13 @@ class FakeDaemon:
             if data is None:
                 await self._res(m, ok=False, error="not_found: no such file")
             else:
-                await self._res(m, size=len(data), sha256=hashlib.sha256(data).hexdigest())
-                await self._send_chunks(m["transfer_id"], data)
+                fields = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(), **self.file_get_script.get("res", {})}
+                chunks = self.file_get_script.get("chunks")
+                for offset, part, last in chunks or []:
+                    await self.ws.send(frames.encode_chunk(m["transfer_id"], offset, part, last))
+                await self._res(m, **{k: v for k, v in fields.items() if v is not None})
+                if chunks is None:
+                    await self._send_chunks(m["transfer_id"], data)
         elif t == "clip_get":
             await self._res(m, text=self.clipboard)
         elif t == "clip_set":

@@ -9,6 +9,7 @@ This module holds the pieces that are not routes or tools: the release gate, the
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import struct
@@ -193,6 +194,9 @@ async def _notify(relay: Any, pc: dict[str, Any], session: Any | None, event: st
         try:
             if result == "failed":
                 relay.log.warning("quick notice %s for %s failed after %d attempts", event, pc["pc_id"], attempts)
+            if session is not None and session.state != "ended":
+                with contextlib.suppress(JournalError):  # the session's waiting lines go first; a failed one ends it
+                    session.write_waiting_events()
             _journal(relay, pc, "QUICK_NOTIFY", f"result={result} attempts={attempts}", issuer_name, sid)
             relay.audit("quick_notify", pc_id=pc["pc_id"], notice=event, result=result, attempts=attempts)
         except Exception:  # noqa: BLE001 — runs from the notifier's task

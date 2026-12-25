@@ -9,6 +9,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set
   `IT_SUPPORT_RELEASE_PUBKEYS` to the public key of your release signature (two keys, comma-separated, while you rotate).
   Without it nothing changes, and the relay log warns at start that releases are not checked.
+- **A PC journal is readable at any size.** The limit of 64 MiB per journal file is gone. `support_journal_read` returns at
+  most 256 KiB of lines per call and `support_journal_export` at most 64 MiB, the newest ones; both take `before` and answer
+  `omitted` and `next_before` to go on with older lines. At most two journals are read at once, a further call may answer
+  `busy`. An unfinished last line is no longer shown.
+- **Repeated events of a PC share journal lines.** `SAS_FAILED` and `TARGET_CHANGE` have at most 20 lines in a row per
+  session and kind, then one per 30 seconds; a collapsed line starts with `event_at=` and `skipped=`.
 - **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
   unfinished build folders. There is nothing to set.
 - **The notices about support requests are in English.** With no responsible operator set, the `text` of the

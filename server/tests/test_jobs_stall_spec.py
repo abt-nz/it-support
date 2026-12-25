@@ -354,7 +354,7 @@ def test_wait_s_zero_default_is_immediate_and_bounds_enforced(env):
             r = await post(env, rpc("tools/list"))
             tl = {t["name"]: t for t in r.json()["result"]["tools"]}
             p = tl["support_job_status"]["inputSchema"]["properties"]["wait_s"]
-            assert p["minimum"] == 0 and p["maximum"] == 120
+            assert p["minimum"] == 0 and p["maximum"] == 50
         finally:
             await s.close()
             await d.close()

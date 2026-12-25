@@ -30,7 +30,7 @@ CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 
 FEATURES = {"exec", "screen", "input", "files", "clipboard"}
 HELLO_LIMIT = 256 * 1024  # a hello may carry up to 200 win_users (a 256-rune login each)
 PROOF_LIMIT = 64 * 1024
-PUSH_OFF_ABORT_S = 5.0  # a tunnel the relay ends on its own side (pushed off, revoked, replaced) is aborted when its close takes longer
+PUSH_OFF_ABORT_S = 5.0  # a tunnel the relay ends on its own side (pushed off, revoked, replaced, send failed) is aborted when its close takes longer
 BAD_ANSWER = "bad_answer"  # the `error` of a request whose `res` the input step refused (the PC may have acted)
 SUPPORT_REQUESTS = "support_requests"  # hello feature (installed service) and welcome feature (PROTOCOL.md "Support requests")
 
@@ -107,6 +107,8 @@ class Tunnel:
         self.closed = False
         self.dropping = False  # its removal is under way (drop_revoked)
         self._send_lock = asyncio.Lock()
+        self.close_done = asyncio.Event()  # clear while close() is writing its close frame
+        self.close_done.set()
         self._pending: dict[str, asyncio.Future] = {}
         self.transfers: dict[str, Transfer] = {}
         # Bound sessions (sessions.Session): by session id, and by stream number (tile header byte 3). A legacy tunnel has at most one,
@@ -157,21 +159,25 @@ class Tunnel:
             raise TunnelClosed("PC is offline (tunnel closed)")
         data = json.dumps(obj, ensure_ascii=False)
         data.encode("utf-8")  # a message that cannot be encoded is an error of this call, not of the tunnel
-        async with self._send_lock:
-            try:
-                await self.ws.send_text(data)
-            except Exception:  # noqa: BLE001 — peer gone
-                self.closed = True
-                raise TunnelClosed("PC is offline (tunnel closed)") from None
+        await self._send(lambda: self.ws.send_text(data))
 
     async def send_bytes(self, data: bytes) -> None:
         if self.closed:
             raise TunnelClosed("PC is offline (tunnel closed)")
+        await self._send(lambda: self.ws.send_bytes(data))
+
+    async def _send(self, write: Callable[[], Any]) -> None:
         async with self._send_lock:
+            if self.closed:  # closed while this send waited for its turn
+                raise TunnelClosed("PC is offline (tunnel closed)")
             try:
-                await self.ws.send_bytes(data)
-            except Exception:  # noqa: BLE001
-                self.closed = True
+                await write()
+            except Exception:  # noqa: BLE001 — peer gone
+                self.closed = True  # close() does nothing from here on: the abort below is what ends the connection
+                try:
+                    wsguard.of(self.ws).abort_in(PUSH_OFF_ABORT_S)
+                except KeyError:  # a socket without a guard has no abort to arm
+                    pass
                 raise TunnelClosed("PC is offline (tunnel closed)") from None
 
     async def request(self, t: str, timeout: float, **fields: Any) -> dict[str, Any]:
@@ -223,10 +229,13 @@ class Tunnel:
         if self.closed:
             return
         self.closed = True
+        self.close_done.clear()
         try:
             await self.ws.close(code=code, reason=reason[:100])
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            self.close_done.set()
 
 
 class Registry:
@@ -399,8 +408,6 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         await _recv_loop(relay, tunnel)
     finally:
         tunnel.closed = True
-        if tunnel.hb_task:
-            tunnel.hb_task.cancel()
         tunnel.fail_all("PC went offline")
         relay.registry.drop(tunnel)
         try:
@@ -409,6 +416,10 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             pass
         await relay.sessions.on_tunnel_closed(tunnel, "tunnel_lost")
         relay.log.info("tunnel down %s", pc_id)
+        # Returning closes the connection, so a close() still writing its code is waited for; the guard's abort bounds the wait.
+        await tunnel.close_done.wait()
+        if tunnel.hb_task:  # not earlier: the close being waited for may be the heartbeat's own
+            tunnel.hb_task.cancel()
 
 
 async def kick_revoked(relay: Any, pc_id: str) -> bool:
@@ -489,12 +500,12 @@ async def _heartbeat(relay: Any, t: Tunnel) -> None:
 
 
 async def _recv_loop(relay: Any, t: Tunnel) -> None:
-    while True:
+    while not t.closed:
         try:
             msg = await t.ws.receive()
         except (WebSocketDisconnect, RuntimeError):
             return
-        if msg.get("type") == "websocket.disconnect":
+        if t.closed or msg.get("type") == "websocket.disconnect":  # nothing received on a closed tunnel is handled
             return
         data = msg.get("bytes")
         if data is not None:

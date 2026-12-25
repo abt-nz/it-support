@@ -369,6 +369,9 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
     prompt.
   - Without a session the relay can still send text to the tray chat, see the PC name and the logged-on users, end
     sessions, trigger a re-enrollment at the same address and trigger an update check. Updates must still be signed.
+- **The relay is identified by its TLS certificate alone** (TLS 1.2 or newer, the trusted roots of Windows, no
+  pinning). The device key proves the PC to the relay; nothing else proves the relay to the PC. Plain `http` and `ws`
+  are accepted only for a loopback host or with `--allow-insecure` (development and tests).
 - `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.

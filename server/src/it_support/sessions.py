@@ -34,7 +34,7 @@ from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
 from .journal import MAX_DETAIL, JournalError, quote_value
 from .auth import Operator
-from .pcnames import shown_name
+from .pcnames import marked, shown_name
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
                        ffmpeg_available, reserve_mb)
 from .state import is_quick, pcid8, safe_name
@@ -946,8 +946,10 @@ class Session:
         """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters."""
         return {"session_id": self.id, "tiles": self.tiles, "viewers": [v.stats() for v in list(self.viewers)]}
 
-    def info(self) -> dict[str, Any]:
+    def info(self, mid: str | None = None) -> dict[str, Any]:
+        """The session for an agent: the `detail` of `last_error`, which the PC wrote, is marked (under ``mid`` when given)."""
         lead = self.lead()
+        last_error = self.last_error and {**self.last_error, "detail": marked(self.last_error["detail"], mid)}
         return {
             "session_id": self.id, "state": self.state, "pc_id": self.pc_id, "pc": self.pc_name,
             "operator": lead.operator.name, "mode": lead.mode, "kind": lead.kind, "purpose": self.purpose,
@@ -957,7 +959,7 @@ class Session:
             "expires_at": _iso(self.expires_at), "idle_s": int(time.monotonic() - self.last_activity),
             "viewers": len(self.viewers), "monitor": self.monitor,
             "end_reason": self.end_reason, "recording_path": self.recording_rel, "target": self.target_public(),
-            "screen": self.screen, "last_error": self.last_error, "recorder_code": self.recorder_code,
+            "screen": self.screen, "last_error": last_error, "recorder_code": self.recorder_code,
         }
 
     def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:

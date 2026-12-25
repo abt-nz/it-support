@@ -271,16 +271,25 @@ class ViewerLink:
     viewers: int = 0  # sockets connected through this link (incl. ones waiting in link_ended / reopening)
     reopening: "asyncio.Task | None" = None
     reopen_waiters: int = 0
+    making: tuple[str, str] | None = None  # (session id, pid) of the place the reopen under way has reserved: it is named above only on success
     reopen_failed_at: float = -1e9
     target_sid: str | None = None  # the Windows user the session was pinned to: a reopen is for the same user
     target_login: str | None = None  # for messages only
     created: float = field(default_factory=time.monotonic)
     issued_at: float = field(default_factory=time.time)  # wall clock: compared with the principals/end marks
-    revoked: str = ""  # a pool suspension / close or principals/end took the link: why. Set before anything is awaited; no reopen after it
+    revoked: str = ""  # an explicit close, a pool suspension / close or principals/end took the link: why. Set before anything is awaited; no reopen after it
     seats: set[ViewerSeat] = field(default_factory=set)  # connections through this link that are not gone yet (VIEWERS_PER_PLACE)
 
+    @property
+    def asking(self) -> bool:
+        """A reopen of the link is under way."""
+        return self.reopening is not None and not self.reopening.done()
+
+    def too_old(self, now: float) -> bool:
+        return now - self.created > LINK_MAX_AGE_S
+
     def expired(self, now: float, window: float) -> bool:
-        if now - self.created > LINK_MAX_AGE_S:
+        if self.too_old(now):
             return True  # absolute lifetime, even while connected or parked in link_ended
         return self.viewers == 0 and now - self.idle_since > window
 
@@ -1049,12 +1058,14 @@ class SessionManager:
         return (await self.open_participant(op, pc, purpose, mode, kind))[0]
 
     async def open_participant(self, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str,
-                               target: Target | None = None) -> tuple[Session, Participant, bool]:
+                               target: Target | None = None,
+                               reserved: Callable[[Session, Participant], None] | None = None) -> tuple[Session, Participant, bool]:
         """Open a session on the PC, or join the live one. Returns (session, the caller's participant, joined).
 
         ``target`` names the Windows user on a multi-user PC. The running session of the same user is joined (without a target the only
         running one is; with several, target_required). A user without a running session gets a NEW parallel session on a multi_session
-        daemon (busy_other_user on an older one). A new session without a target on a PC with several active users is refused."""
+        daemon (busy_other_user on an older one). A new session without a target on a PC with several active users is refused.
+        ``reserved`` is told the new place as soon as it exists, before anything is asked of the PC."""
         # the tools check this first; a gateway principal opens only a PC of its own ACTIVE pool. A quick PC whose run is over is as revoked.
         if quick.run_over(self.relay, pc["pc_id"]) or not self.relay.store.pc_open_allowed(op.agent_id, pc["pc_id"]):
             raise SessionError("unknown_pc", f"no PC {pc['pc_id']!r}")
@@ -1075,7 +1086,7 @@ class SessionManager:
             raise refusal(exc.code, exc.reason, who, pc["name"], tunnel.win_users if tunnel else None, note=note,
                           session=live[0] if live else None, sessions=live) from None
         if idx is not None:
-            return await self._join(live[idx], op, pc, purpose, mode, kind)
+            return await self._join(live[idx], op, pc, purpose, mode, kind, reserved=reserved)
         chosen: dict[str, Any] | None = None
         if tunnel is None:
             raise SessionError("pc_offline", f"PC {pc['name']} is offline")
@@ -1108,7 +1119,7 @@ class SessionManager:
             clash = next((x for x in live if x.target is not None and x.target.get("win_session") == chosen["win_session"]), None)
             if clash is not None:  # the helper of that Windows session is already serving a session: nothing is sent to the PC
                 raise refusal("busy_other_user", None, who, pc["name"], tunnel.win_users, note=note, session=clash, same_win=True)
-        s = await self._open_new(op, pc, purpose, mode, kind, chosen, who, note, logon=logon)
+        s = await self._open_new(op, pc, purpose, mode, kind, chosen, who, note, logon=logon, reserved=reserved)
         return s, s.opener, False
 
     def _forced_mode(self, op: Operator, pc: dict[str, Any], mode: str) -> str:
@@ -1131,7 +1142,8 @@ class SessionManager:
         names = ", ".join(p.operator.name for p in s.live_participants())
         return SessionError("busy", f"PC {pc['name']} is busy: a session of {names} is running" + (f" ({why})" if why else ""))
 
-    async def _join(self, s: Session, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str, via: str = "") -> tuple[Session, Participant, bool]:
+    async def _join(self, s: Session, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str, via: str = "",
+                    reserved: Callable[[Session, Participant], None] | None = None) -> tuple[Session, Participant, bool]:
         self._check_consent_mode(pc, mode)  # the backstop for the caller that does not come through open_participant
         mine = s.places_for(op)
         same = [p for p in mine if p.kind == kind]
@@ -1165,6 +1177,8 @@ class SessionManager:
         st = self.settings
         p = Participant(op, kind, mode, purpose)
         s.participants[p.pid] = p  # reserve the place before any await: concurrent joins never exceed MAX_OPERATORS
+        if reserved is not None:
+            reserved(s, p)
         need_leave = False  # session_join was sent and the daemon may still add (or have added) this operator
         try:
             try:
@@ -1286,7 +1300,8 @@ class SessionManager:
             await s.push_screen_config()
 
     async def _open_new(self, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str,
-                        chosen: dict[str, Any] | None = None, who: str = "", note: str = "", logon: bool = False) -> Session:
+                        chosen: dict[str, Any] | None = None, who: str = "", note: str = "", logon: bool = False,
+                        reserved: Callable[[Session, Participant], None] | None = None) -> Session:
         st = self.settings
         tunnel = self.relay.registry.get(pc["pc_id"])
         if tunnel is None:
@@ -1301,6 +1316,8 @@ class SessionManager:
         tunnel.sessions[s.id] = s
         s.stream = tunnel.alloc_stream() if tunnel.multi_session else 0
         tunnel.streams[s.stream] = s
+        if reserved is not None:
+            reserved(s, s.opener)
         try:
             try:
                 self.relay.journal.check_writable(s.pc_name, s.pc_id)
@@ -1396,9 +1413,11 @@ class SessionManager:
             if s.state != "ended":
                 await self.end(s, "relay", "journal_failed")
             raise SessionError("journal_unavailable", "journal not writable: session ended (fail closed)") from None
-        except BaseException:
+        except BaseException as exc:
             if s.state != "ended":
-                await self.end(s, "relay", "open_failed")
+                # support_session_close withdrew the reopen after the user had allowed it: the session ends by that close
+                closed = isinstance(exc, asyncio.CancelledError) and exc.args == ("link_closed",) and s.state == "active"
+                await self.end(s, "relay", "operator_close" if closed else "open_failed")
             raise
 
     @staticmethod
@@ -1521,8 +1540,8 @@ class SessionManager:
                 continue
             self.links.pop(k, None)
             link.revoked = why
-            if link.reopening is not None and not link.reopening.done():
-                link.reopening.cancel()
+            if link.asking:
+                link.reopening.cancel(why)
             n += 1
         return n
 
@@ -1864,8 +1883,8 @@ class SessionManager:
     def sweep_links(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
         window = self.settings.link_reuse_window_s
-        for k in [k for k, l in self.links.items() if l.expired(now, window)]:
-            self.links.pop(k, None)
+        for link in [l for l in self.links.values() if l.expired(now, window)]:
+            self._drop_expired(link)
         for k in [k for k, (_, _, exp) in self.tickets.items() if exp < now]:
             self.tickets.pop(k, None)
 
@@ -1907,7 +1926,7 @@ class SessionManager:
         if not same_ip(link.ip, ip):
             return "link_ip_mismatch"
         if link.expired(time.monotonic(), self.settings.link_reuse_window_s):
-            self.links.pop(link.key, None)
+            self._drop_expired(link)
             return "link_expired"
         if link.revoked:
             self.links.pop(link.key, None)
@@ -1916,14 +1935,30 @@ class SessionManager:
         if c is None:
             return "link_check_failed"
         if c is False:
-            self.links.pop(link.key, None)
+            self._forget_link(link, "operator_revoked")
             return "operator_revoked"
         return ""
 
+    def _forget_link(self, link: ViewerLink, why: str) -> None:
+        """A check found the link dead: out of the table, and the other connections that hold it get the same reason."""
+        link.revoked = why
+        self.links.pop(link.key, None)
+
+    def _drop_expired(self, link: ViewerLink) -> None:
+        """An expired link leaves the table; while its reopen is under way it stays, so that an explicit close still finds it."""
+        if not link.asking:
+            self.links.pop(link.key, None)
+
+    def live_links(self, s: Session, p: Participant) -> list[ViewerLink]:
+        """The links of this place that a close still has to kill: in the table, not revoked, and not expired (or with a reopen under way)."""
+        now, window = time.monotonic(), self.settings.link_reuse_window_s
+        return [l for l in self.links.values()
+                if l.session_id == s.id and l.pid == p.pid and not l.revoked and (l.asking or not l.expired(now, window))]
+
     def revoke_links(self, s: Session, p: Participant) -> None:
-        """An explicit close by the operator kills the reusable links of that place (they would otherwise reopen it)."""
-        for k in [k for k, l in self.links.items() if l.session_id == s.id and l.pid == p.pid]:
-            self.links.pop(k, None)
+        """An explicit close by the operator kills the reusable links of that place (they would otherwise reopen it), and the link
+        whose reopen under way is making that place: it names the old one until the reopen succeeds."""
+        self.revoke_links_where(lambda l: (s.id, p.pid) in ((l.session_id, l.pid), l.making), "link_closed")
 
     async def settle_own_place(self, s: Session, p: Participant) -> None:
         """Wait for the manual place being made for the viewer of this AI place (if any), so a close does not race it."""
@@ -2031,27 +2066,41 @@ class SessionManager:
     def link_place(self, link: ViewerLink) -> tuple[Session, Participant] | None:
         return self._live(link.session_id, link.pid)
 
-    def reopen_precheck(self, link: ViewerLink) -> SessionError | None:
+    def _link_gone(self, link: ViewerLink, under_way: bool = False) -> SessionError | None:
+        """The check every reopen path shares, for a connection that holds the object: revoked, too old or no longer in the table.
+        A request ``under_way`` was made while the link was young enough: its age is not judged again."""
         if link.revoked:
             self.links.pop(link.key, None)
             return SessionError(link.revoked, "the link was revoked")
+        if not under_way and link.too_old(time.monotonic()):
+            self._drop_expired(link)
+            return SessionError("link_expired", "the link has expired")
+        if self.links.get(link.key) is not link:
+            return SessionError("bad_ticket", "the link no longer works")
+        return None
+
+    def reopen_precheck(self, link: ViewerLink, under_way: bool = False) -> SessionError | None:
+        gone = self._link_gone(link, under_way)
+        if gone is not None:
+            return gone
         c = self._credential_state(link.operator, link.issued_at)
         if c is False:
-            self.links.pop(link.key, None)
+            self._forget_link(link, "operator_revoked")
             return SessionError("operator_revoked", "the operator's access was revoked")
         if c is None:
             return SessionError("link_check_failed", "the server could not check the link")
         pc = self.relay.store.pc(link.pc_id)
         if pc is None or pc["state"] == "revoked" or is_quick(pc):
-            self.links.pop(link.key, None)
+            self._forget_link(link, "pc_gone")
             return SessionError("pc_gone", "the PC was removed (or it was a one-shot quick-support PC)")
         return None
 
     def start_reopen(self, link: ViewerLink) -> asyncio.Task:
         """One reopen at a time per link: tabs share the task."""
-        if link.revoked:
-            raise SessionError(link.revoked, "the link was revoked")
-        if link.reopening is not None and not link.reopening.done():
+        gone = self._link_gone(link)
+        if gone is not None:
+            raise gone
+        if link.asking:
             return link.reopening
         if time.monotonic() - link.reopen_failed_at < LINK_REOPEN_COOLDOWN_S:
             raise SessionError("rate_limited", "wait a few seconds before asking again")
@@ -2059,7 +2108,7 @@ class SessionManager:
 
         def _done(t: asyncio.Task) -> None:
             if link.reopening is t:
-                link.reopening = None
+                link.reopening = link.making = None
             if t.cancelled() or t.exception() is not None:
                 link.reopen_failed_at = time.monotonic()
 
@@ -2072,7 +2121,7 @@ class SessionManager:
         found = self.link_place(link)
         if found is not None:
             return found
-        err = self.reopen_precheck(link)
+        err = self.reopen_precheck(link, under_way=True)
         if err is not None:
             raise err
         pc = self.relay.store.pc(link.pc_id)
@@ -2089,10 +2138,14 @@ class SessionManager:
         if joined is not None and joined.state == "active" and any(q.kind == kind and q.state == "active" for q in joined.places_for(link.operator)):
             # This link was not issued for that session: never rebind it to a place consented elsewhere (no PC-side confirmation).
             raise SessionError("busy", f"PC {pc['name']}: you already hold a place in the running session; use that place's own link")
-        s, p, _ = await self.open_participant(link.operator, pc, link.purpose, "ask", kind, target)
+
+        def making(s: Session, p: Participant) -> None:
+            link.making = (s.id, p.pid)
+
+        s, p, _ = await self.open_participant(link.operator, pc, link.purpose, "ask", kind, target, reserved=making)
         if link.revoked or (link.operator.agent_id and not self._principal_live(link.operator, link.issued_at)):  # revoked while the PC user was asked: the place made for it must not outlive that
             if s.state != "ended" and p.state != "left":
-                await self.leave(s, p, "relay", link.revoked or "access_revoked")
+                await self.leave(s, p, "relay", "operator_close" if link.revoked == "link_closed" else link.revoked or "access_revoked")
             raise SessionError(link.revoked or "operator_revoked", "the link was revoked")
         prev = (link.session_id, link.pid)
         link.session_id, link.pid, link.pc_name, link.kind = s.id, p.pid, s.pc_name, p.kind

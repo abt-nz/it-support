@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import socket
 import stat
 import struct
@@ -81,7 +82,7 @@ class Relay:
         (self.viewer / "index.html").write_text("<html>viewer</html>")
         self.wxs = tmp / "support.wxs"
         self.wxs.write_text("<Wix/>")
-        self.wixl_log = tmp / "wixl.args"
+        self.wixl_source = tmp / "wixl.source"
         exe = self.dist / "it-support.exe"
         # a VERSIONINFO header: the MSI builder refuses an exe without a file version (msi.pe_file_version)
         exe.write_bytes(b"MZfake-binary" + "VS_VERSION_INFO\0".encode("utf-16-le") + b"\0\0"
@@ -93,7 +94,7 @@ class Relay:
         self.manifest = manifest
         self.port = free_port()
         ffmpeg = _script(tmp / "ffmpeg", 'for a; do last="$a"; done\ncat > "$last"\n')
-        wixl = _script(tmp / "wixl", f'echo "$@" > {self.wixl_log}\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n'
+        wixl = _script(tmp / "wixl", f'for a; do last="$a"; done\ncp "$last" {self.wixl_source}\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n'
                                      '[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
         kw = dict(instance_id=PROJECT, storage_dir=self.root / "storage", data_dir=self.data, dist_dir=self.dist,
                   viewer_dir=self.viewer, wxs_path=self.wxs, public_url=f"http://127.0.0.1:{self.port}/support",
@@ -154,11 +155,10 @@ class Relay:
         url = link["msi_url"]
         r = self.http.get(url.replace(self.settings.public_url, "", 1) if url.startswith(self.settings.public_url) else url)
         assert r.status_code == 200, (r.status_code, r.text)
-        args = self.wixl_log.read_text()
-        for tok in args.split():
-            if tok.startswith("InstallKey="):
-                self.install_key = tok.split("=", 1)[1]
-        assert self.install_key, args
+        source = self.wixl_source.read_text()  # wixl's last argument: the key is defined there
+        found = re.search(r'<\?define InstallKey = "([A-Za-z0-9_-]+)"\?>', source)
+        assert found, source
+        self.install_key = found.group(1)
         return self.install_key
 
     def close(self):

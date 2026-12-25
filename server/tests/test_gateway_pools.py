@@ -16,7 +16,7 @@ import time
 import httpx
 import pytest
 
-from conftest import OP_ALICE, OP_BOB, PROJECT_NUM, new_daemon, run
+from conftest import OP_ALICE, OP_BOB, PROJECT_NUM, new_daemon, read_journal, run
 from fake_daemon import DEFAULT_FEATURES
 from gw_helpers import Gateway
 from it_support import app as srv
@@ -774,14 +774,14 @@ def test_journal_lines_of_a_pool_pc_carry_the_pool(env_factory):
         await dl.connect()
         await gok(env, "a", "support_session_open", {"pc": pa, "purpose": "tag the journal", "kind": "ai", "mode": "no_prompt"})
         pc = env.relay.store.pc(pa)
-        lines = env.relay.journal.read_lines(pc["name"], pa)
+        lines = read_journal(env.relay.journal, pc["name"], pa)
         assert lines and all(" | pool=a " in ln or ln.split(" | ", 4)[4].startswith("pool=a") for ln in lines if " | PARTICIPANT_JOIN | " in ln or " | SESSION_START | " in ln)
         assert any(ln.split(" | ", 4)[4].startswith("pool=a ") for ln in lines)
         read = await gok(env, "a", "support_journal_read", {"pc": pa})
         assert "pool=a" in read["journal"]
         # a PC without a pool has no tag
         await env.tool("support_session_open", {"pc": pl, "purpose": "no pool here", "mode": "no_prompt"})
-        assert "pool=" not in "\n".join(env.relay.journal.read_lines(env.relay.store.pc(pl)["name"], pl))
+        assert "pool=" not in "\n".join(read_journal(env.relay.journal, env.relay.store.pc(pl)["name"], pl))
         await da.close(); await dl.close()
     run(go())
 

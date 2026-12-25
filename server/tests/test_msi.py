@@ -41,7 +41,9 @@ def test_msi_is_built_per_server_and_served_once(env_factory):
         assert key.encode() in msi.read_bytes() or shutil.which("msiinfo")  # the install key is baked in
         if shutil.which("msiinfo"):
             out = subprocess.run(["msiinfo", "export", str(msi), "Registry"], capture_output=True, text=True).stdout
-            assert "EnrollUrl" in out and "EnrollKey" in out and env.base in out and key in out
+            assert "EnrollUrl" in out and env.base in out
+            rows = [c for c in (ln.split("\t") for ln in out.splitlines()[3:]) if len(c) == 6 and c[3] == "EnrollKey"]
+            assert [c[4] for c in rows] == [key], out  # the Value column holds exactly the key
             svc = subprocess.run(["msiinfo", "export", str(msi), "ServiceInstall"], capture_output=True, text=True).stdout
             assert "ItSupport" in svc
             files = subprocess.run(["msiinfo", "export", str(msi), "File"], capture_output=True, text=True).stdout

@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from conftest import OP_ALICE, OP_BOB, new_daemon, read_journal, run
 from it_support import frames
 from it_support import journal as journalmod
 from it_support.journal import MAX_DETAIL, MAX_VALUE, Journal, escape_text, quote_value
@@ -96,7 +96,7 @@ def test_one_append_is_one_line_and_one_entry(tmp_path, sep):
     path = j.abs_path(PC_NAME, PC_ID)
     lines = raw_lines(path)
     assert len(lines) == 2 and path.read_bytes().decode().splitlines() == lines
-    assert j.read_lines(PC_NAME, PC_ID) == lines
+    assert read_journal(j, PC_NAME, PC_ID) == lines
     assert fields(lines[0])[4] == f"first{SEPARATORS[sep]}second"
 
 
@@ -105,7 +105,7 @@ def test_detail_at_the_limit_is_whole_and_longer_is_cut_with_the_count(tmp_path)
     j = Journal(tmp_path)
     j.append(PC_NAME, PC_ID, "s", "o", "EV", "a" * 8192)
     j.append(PC_NAME, PC_ID, "s", "o", "EV", "a" * 8200)
-    whole, cut = j.read_lines(PC_NAME, PC_ID)
+    whole, cut = read_journal(j, PC_NAME, PC_ID)
     assert fields(whole)[4] == "a" * 8192
     assert fields(cut)[4] == "a" * 8192 + "…[+8 chars]"
 
@@ -114,14 +114,14 @@ def test_detail_at_the_limit_is_whole_and_longer_is_cut_with_the_count(tmp_path)
 def test_limit_counts_source_characters_and_never_splits_a_code(tmp_path, char, code):
     j = Journal(tmp_path)
     j.append(PC_NAME, PC_ID, "s", "o", "EV", char * 9000)
-    (line,) = j.read_lines(PC_NAME, PC_ID)
+    (line,) = read_journal(j, PC_NAME, PC_ID)
     assert fields(line)[4] == code * 8192 + "…[+808 chars]"
 
 
 def test_crlf_across_the_cut(tmp_path):
     j = Journal(tmp_path)
     j.append(PC_NAME, PC_ID, "s", "o", "EV", "a" * 8191 + "\r\nb")
-    (line,) = j.read_lines(PC_NAME, PC_ID)
+    (line,) = read_journal(j, PC_NAME, PC_ID)
     assert fields(line)[4] == "a" * 8191 + "\\n…[+2 chars]"
 
 
@@ -133,11 +133,11 @@ def test_detail_takes_a_limit():
 def test_pool_tag_is_escaped_once(tmp_path):
     j = Journal(tmp_path, agent_of=lambda pc_id: "ag\u2028|\\1")
     j.append(PC_NAME, PC_ID, "s", "o", "EV", "x\ty")
-    (line,) = j.read_lines(PC_NAME, PC_ID)
+    (line,) = read_journal(j, PC_NAME, PC_ID)
     assert fields(line)[4] == "pool=ag\\u2028¦\\1 x\\ty"
 
 
-# ------------------------------------------------------------------ Journal.read_lines on files already on disk
+# ------------------------------------------------------------------ Journal.open_page on files already on disk
 
 OLD = ("2026-01-02T00:00:00.000Z | s | op | EV | a\u2028b\x0bc\x0cd\x85e\u2029f\x1cg\rh\n"
        "2026-01-03T00:00:00.000Z | s | op | EV | tail\u20282026-01-04T00:00:00.000Z | more text\n").encode()
@@ -148,22 +148,22 @@ OLD_SHOWN = ["2026-01-02T00:00:00.000Z | s | op | EV | a\\u2028b\\x0bc\\x0cd\\x8
 def test_old_file_is_shown_escaped_and_not_rewritten(tmp_path):
     j = Journal(tmp_path)
     path = put(j, OLD)
-    assert j.read_lines(PC_NAME, PC_ID) == OLD_SHOWN
+    assert read_journal(j, PC_NAME, PC_ID) == OLD_SHOWN
     assert path.read_bytes() == OLD
 
 
 def test_date_filter_keeps_the_whole_line(tmp_path):
     j = Journal(tmp_path)
     put(j, OLD)
-    assert j.read_lines(PC_NAME, PC_ID, date="2026-01-03") == [OLD_SHOWN[1]]
-    assert j.read_lines(PC_NAME, PC_ID, date="2026-01-04") == []
+    assert read_journal(j, PC_NAME, PC_ID, date="2026-01-03") == [OLD_SHOWN[1]]
+    assert read_journal(j, PC_NAME, PC_ID, date="2026-01-04") == []
 
 
-@pytest.mark.parametrize("content, expected", [(b"", []), (b"one\ntwo", ["one", "two"]), (b"one\n\ntwo\n", ["one", "", "two"])])
+@pytest.mark.parametrize("content, expected", [(b"", []), (b"one", []), (b"one\ntwo", ["one"]), (b"one\n\ntwo\n", ["one", "", "two"])])
 def test_end_of_file(tmp_path, content, expected):
     j = Journal(tmp_path)
     put(j, content)
-    assert j.read_lines(PC_NAME, PC_ID) == expected
+    assert read_journal(j, PC_NAME, PC_ID) == expected
 
 
 # ------------------------------------------------------------------ MCP tools
@@ -179,7 +179,7 @@ def test_journal_read_and_export_count_one_entry_per_line(env):
         env.relay.journal.append(pc["name"], pc_id, "s", "op", "NEW", "x\u2028y\x85z")
         stored = path.read_bytes()
         total = len(raw_lines(path))
-        shown = env.relay.journal.read_lines(pc["name"], pc_id)
+        shown = read_journal(env.relay.journal, pc["name"], pc_id)
         assert len(shown) == total and shown[-3:-1] == OLD_SHOWN and shown[-1].endswith(" | NEW | x\\u2028y\\x85z")
 
         r = await env.tool("support_journal_read", {"pc": pc_id, "tail": 2})

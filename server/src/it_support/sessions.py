@@ -32,7 +32,7 @@ from . import quick
 from . import targets
 from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
-from .journal import MAX_DETAIL, JournalError, quote_value
+from .journal import MAX_DETAIL, JournalError, now_iso, quote_value
 from .auth import Operator
 from .pcnames import marked, shown_name
 from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
@@ -656,6 +656,40 @@ class Viewer:
                 self._log_error(exc)
 
 
+PC_EVENT_BURST = 20  # journal lines of one PC event kind of a session in a row ...
+PC_EVENT_EVERY_S = 30.0  # ... then one per this many seconds (PROTOCOL.md §I)
+pc_event_clock = time.monotonic  # the clock of this limit
+
+
+@dataclass
+class PCEventLimit:
+    """The limit on the journal lines of one PC event kind of a session."""
+
+    full_at: float = 0.0  # when all PC_EVENT_BURST lines are free again
+    timer: asyncio.TimerHandle | None = None
+
+    def wait_s(self, now: float) -> float:
+        """How long until the next line is allowed (0: now)."""
+        return max(0.0, self.full_at - (PC_EVENT_BURST - 1) * PC_EVENT_EVERY_S - now)
+
+    def take(self, now: float) -> None:
+        self.full_at = max(self.full_at, now) + PC_EVENT_EVERY_S
+
+
+@dataclass(frozen=True)
+class WaitingEvent:
+    """A PC event over the limit that has no journal line yet."""
+
+    detail: str
+    at: str  # journal.now_iso() at its arrival
+    skipped: int  # events of this kind before it, since the previous line, that get no line
+
+
+def _late_detail(w: WaitingEvent) -> str:
+    """The detail of a line that is written late or stands for several events: the relay's own keys first."""
+    return f"event_at={w.at} skipped={w.skipped}" + (f" {w.detail}" if w.detail else "")
+
+
 class Session:
     def __init__(self, mgr: "SessionManager", pc: dict[str, Any], tunnel: Tunnel, op: Operator, mode: str, kind: str, purpose: str,
                  target: dict[str, Any] | None = None) -> None:
@@ -670,6 +704,10 @@ class Session:
         # The last asynchronous error the PC reported for this session (D->R `error`, today only `sas_failed`): {error, detail, at}. The agent reads it
         # in support_session_status (and in the support_keys answer); cleared when a new Ctrl+Alt+Del is sent.
         self.last_error: dict[str, str] | None = None
+        # The journal lines of PC events (pc_event): the limit of each kind, and the newest event of a kind that waits for it, in
+        # the order of those events' arrival, oldest first.
+        self.event_limits: dict[str, PCEventLimit] = {}
+        self.events_waiting: dict[str, WaitingEvent] = {}
         self.id = "s_" + uuid.uuid4().hex[:20]
         self.pc_id, self.pc_name = pc["pc_id"], pc["name"]
         self.tunnel, self.operator = tunnel, op  # operator = the opener (the first participant)
@@ -800,14 +838,67 @@ class Session:
 
     def log(self, event: str, detail: str = "", who: Participant | None = None, *, detail_limit: int = MAX_DETAIL) -> None:
         """Journal line (the acting participant's name; the lead participant's when none is given). A failing journal ends the
-        session (fail closed) and raises JournalError to the caller."""
+        session (fail closed) and raises JournalError to the caller. The PC events that wait for the limit are written before it."""
+        self.write_waiting_events()
+        self._write_line(event, detail, (who or self.lead()).operator.name, detail_limit)
+
+    def _write_line(self, event: str, detail: str, name: str, detail_limit: int = MAX_DETAIL) -> None:
         try:
-            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, (who or self.lead()).operator.name, event, detail,
-                                          detail_limit=detail_limit)
+            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, name, event, detail, detail_limit=detail_limit)
         except JournalError:
             if self.state != "ended":
                 self.mgr.spawn(self.mgr.end(self, "relay", "journal_failed"))
             raise
+
+    def write_waiting_events(self) -> None:
+        """Every PC event that waits, oldest first, under the lead's name. JournalError as log()."""
+        for event in list(self.events_waiting):
+            self.write_waiting_event(event, self.lead().operator.name)
+
+    def write_waiting_event(self, event: str, name: str) -> None:
+        """The waiting line of one kind, if there is one. JournalError as log()."""
+        w = self.events_waiting.pop(event, None)  # taken out first: a line is not tried twice
+        if w is not None:
+            self._write_line(event, _late_detail(w), name)
+
+    def pc_event(self, event: str, detail: str) -> None:
+        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE), at most PC_EVENT_BURST in a row and then one per
+        PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
+        JournalError as log()."""
+        limit = self.event_limits.setdefault(event, PCEventLimit())
+        before = self.events_waiting.pop(event, None)
+        skipped = before.skipped + 1 if before else 0
+        now = pc_event_clock()
+        if limit.wait_s(now) > 0:
+            self.events_waiting[event] = WaitingEvent(detail, now_iso(), skipped)
+            self._arm_event(event, limit, now)
+            return
+        limit.take(now)
+        self.log(event, _late_detail(WaitingEvent(detail, now_iso(), skipped)) if skipped else detail)
+
+    def _arm_event(self, event: str, limit: PCEventLimit, now: float) -> None:
+        if limit.timer is None:
+            limit.timer = asyncio.get_running_loop().call_later(limit.wait_s(now), self._event_due, event)
+
+    def _event_due(self, event: str) -> None:
+        """The timer: writes what waits once the limit allows a line of this kind."""
+        limit = self.event_limits[event]
+        limit.timer = None
+        if self.state == "ended" or event not in self.events_waiting:
+            return
+        now = pc_event_clock()
+        if limit.wait_s(now) > 0:
+            self._arm_event(event, limit, now)
+            return
+        limit.take(now)
+        with contextlib.suppress(JournalError):  # a line that fails ends the session (_write_line)
+            self.write_waiting_events()
+
+    def stop_event_timers(self) -> None:
+        for limit in self.event_limits.values():
+            if limit.timer is not None:
+                limit.timer.cancel()
+                limit.timer = None
 
     def control_period(self, p: Participant) -> ControlPeriod:
         """The place's period for a control input that is about to be forwarded: the running one, or a new one with its start line
@@ -1567,6 +1658,8 @@ class SessionManager:
         if s.state == "ended":
             return None
         try:
+            with self._step(s, "PC event timers"):
+                s.stop_event_timers()
             name = s.operator.name
             with self._step(s, "lead lookup"):  # before the places leave: without a named leaver, who led the session at its end
                 name = (who or s.lead()).operator.name
@@ -1580,6 +1673,9 @@ class SessionManager:
             if s.recorder is not None:
                 with self._step(s, "recorder signal_stop"):
                     s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer
+            for event in list(s.events_waiting):
+                with self._step(s, f"{event} journal line"):
+                    s.write_waiting_event(event, name)  # before the JOB_END, VIEWER_CONTROL and SESSION_END lines, with the name of SESSION_END
             if s.tiles_refused:
                 self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
             if s.cursors_refused:
@@ -1693,9 +1789,9 @@ class SessionManager:
             return
         detail = _clean_detail(m.get("detail"))
         try:
-            s.log("SAS_FAILED", f"detail={quote_value(detail)}" if detail else "")
+            s.pc_event("SAS_FAILED", f"detail={quote_value(detail)}" if detail else "")
         except JournalError:
-            return  # s.log already ended the session (fail closed)
+            return  # the journal write already ended the session (fail closed)
         s.last_error = {"error": "sas_failed", "detail": detail, "at": _iso(time.time())}
         s.broadcast({"t": "error", "reason": "sas_failed", "detail": detail})
 
@@ -1718,7 +1814,7 @@ class SessionManager:
         try:
             self._apply_target(s, placed, screen)
         except JournalError:
-            pass  # s.log already ended the session (fail closed)
+            pass  # the journal write already ended the session (fail closed)
 
     def _apply_target(self, s: Session, placed: dict[str, Any] | None, screen: str) -> None:
         """Move the session to `placed` (None keeps the target) and `screen`; nothing happens when neither changes."""
@@ -1726,8 +1822,8 @@ class SessionManager:
         if placed == s.target and screen == s.screen:
             return
         win = placed["win_session"] if placed else "none"
-        s.log("TARGET_CHANGE", f"win_session={win} target_sid={(placed or {}).get('sid') or 'none'} "
-                               f"login={_plain_value((placed or {}).get('login') or '')} screen={screen}")
+        s.pc_event("TARGET_CHANGE", f"win_session={win} target_sid={(placed or {}).get('sid') or 'none'} "
+                                    f"login={_plain_value((placed or {}).get('login') or '')} screen={screen}")
         s.target, s.screen = placed, screen
         s.broadcast({"t": "screen", "screen": screen, "login": (placed or {}).get("login")})
 

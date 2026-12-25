@@ -5,7 +5,9 @@
   Support daemon MSI (wixl dialect, msitools). Contract: PROTOCOL.md §F, repo copy
   PROTOCOL.md.
 
-  Built on demand by the relay (the brand values are the relay's brand_* settings, https://abt.nz/it-support/en/docs/branding/):
+  Built on demand by the relay (the brand values are the relay's brand_* settings, https://abt.nz/it-support/en/docs/branding/).
+  The relay defines InstallKey in a private copy of this file, not on the command line. A build by hand, with a test key only,
+  passes it with -D:
     wixl -a x64 -D InstallKey=<install key> -D EnrollUrl=<https://.../support> \
          -D ProductVersion=<a.b.c> -D FileVersion=<exe VERSIONINFO a.b.c.d> \
          -D BinDir=<dir holding the exe> \

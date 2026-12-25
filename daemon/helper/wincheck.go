@@ -24,24 +24,36 @@ const (
 	// lostTicks is how many guard ticks in a row span lostAfter.
 	lostTicks = int(lostAfter/guardEvery) + 1
 	minPlace  = 8 // logical px: least width of a drawn text
+	// sideSlack is more than a window's frame and margins take of its width, in logical px.
+	sideSlack = 64
 )
 
-// part is one text a window must show. name is its role, for error texts: never an operator's name.
+// layoutDue reports whether the window gets a new layout after this many failed checks in a row, checkEvery apart:
+// after the first, the second, the fourth and so on, so that each request has twice the time of the one before.
+func layoutDue(fails int) bool { return fails > 0 && fails&(fails-1) == 0 }
+
+// part is one text a window must show. name is its role, for error texts: never an operator's name. A part is a
+// label unless button is set.
 type part struct {
 	name, text string
 	pointSize  int
+	button     bool
 }
 
 // drawn is what Windows says about a part: read back, never what was asked for. place is the part of it that
-// lies inside all its parents.
+// lies inside all its parents. textW and workW are read for a label only.
 type drawn struct {
 	text    string
 	visible bool
 	place   pxRect
+	textW   int // px: the width of the widest line of text in the control's font; 0: not measured
+	workW   int // px: the width of the work area of the window's monitor; 0: not known
 }
 
 // check reports why the part is not shown: its text is there (white space aside, so that wrapping does not
-// matter), visible, and has room for every line of it. An empty expected text is not a part.
+// matter), visible, and has room for every line of it. A label is also as wide as the widest of these lines, or,
+// for a line wider than the screen, as the work area less sideSlack; one whose text was not measured fails. An
+// empty expected text is not a part.
 func (p part) check(d drawn, dpi int) error {
 	if p.text == "" {
 		return nil
@@ -49,17 +61,45 @@ func (p part) check(d drawn, dpi int) error {
 	if dpi <= 0 {
 		dpi = 96
 	}
-	// A line is always higher than the font's em, so no measuring is needed.
+	// A line is always higher than the font's em, so the height needs no measuring.
 	lines := strings.Count(d.text, "\n") + 1
+	width := minPlace * dpi / 96
+	if !p.button {
+		text := d.textW
+		if d.workW > 0 {
+			text = min(text, d.workW-sideSlack*dpi/96)
+		}
+		width = max(width, text)
+	}
 	switch {
 	case !sameText(p.text, d.text):
 		return fmt.Errorf("helper: %s: text missing", p.name)
 	case !d.visible:
 		return fmt.Errorf("helper: %s: not visible", p.name)
-	case d.place.R-d.place.L < minPlace*dpi/96 || d.place.B-d.place.T < lines*(p.pointSize*dpi/72):
+	case !p.button && d.textW <= 0:
+		return fmt.Errorf("helper: %s: text not measured", p.name)
+	case d.place.R-d.place.L < width || d.place.B-d.place.T < lines*(p.pointSize*dpi/72):
 		return fmt.Errorf("helper: %s: no room", p.name)
 	}
 	return nil
+}
+
+// shownLines are the lines of a label's text as they are drawn: without the white space that ends a line and,
+// unless the control takes '&' literally (noPrefix), without the '&' that marks a mnemonic ("&&" draws one).
+func shownLines(text string, noPrefix bool) []string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r ")
+		if !noPrefix {
+			parts := strings.Split(line, "&&")
+			for j := range parts {
+				parts[j] = strings.ReplaceAll(parts[j], "&", "")
+			}
+			line = strings.Join(parts, "&")
+		}
+		lines[i] = line
+	}
+	return lines
 }
 
 // sameText reports whether want and got are equal when all white space is left out of both.

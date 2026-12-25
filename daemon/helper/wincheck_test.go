@@ -5,6 +5,7 @@ package helper
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 // roomy is what Windows reports of a text that is drawn in full.
 func roomy(text string) drawn {
-	return drawn{text: text, visible: true, place: pxRect{10, 10, 2010, 510}}
+	return drawn{text: text, visible: true, place: pxRect{10, 10, 2010, 510}, textW: 100}
 }
 
 func TestPartCheck(t *testing.T) {
@@ -41,13 +42,15 @@ func TestPartCheck(t *testing.T) {
 		{"the names of before", "Operator Bob is connected", roomy("Operator Ann is connected"), false},
 		{"one of two names", "Operator Ann is connected\nOperator Bob is connected", roomy("Operator Ann is connected"), false},
 		{"cut short", "Operator Ann is connected", roomy("Operator Ann is"), false},
-		{"hidden", "Ann", drawn{text: "Ann", place: pxRect{0, 0, 200, 50}}, false},
-		{"empty place", "Ann", drawn{text: "Ann", visible: true}, false},
-		{"no width", "Ann", drawn{text: "Ann", visible: true, place: pxRect{5, 0, 5, 50}}, false},
-		{"no height", "Ann", drawn{text: "Ann", visible: true, place: pxRect{0, 5, 200, 5}}, false},
-		{"width 7", "Ann", drawn{text: "Ann", visible: true, place: pxRect{0, 0, 7, 50}}, false},
-		{"one line high for two lines of text", "Ann Bob", drawn{text: "Ann\nBob", visible: true, place: pxRect{0, 0, 200, 20}}, false},
-		{"two lines high for two lines of text", "Ann Bob", drawn{text: "Ann\nBob", visible: true, place: pxRect{0, 0, 200, 32}}, true},
+		{"hidden", "Ann", drawn{text: "Ann", textW: 1, place: pxRect{0, 0, 200, 50}}, false},
+		{"empty place", "Ann", drawn{text: "Ann", textW: 1, visible: true}, false},
+		{"no width", "Ann", drawn{text: "Ann", textW: 1, visible: true, place: pxRect{5, 0, 5, 50}}, false},
+		{"no height", "Ann", drawn{text: "Ann", textW: 1, visible: true, place: pxRect{0, 5, 200, 5}}, false},
+		{"width 7", "Ann", drawn{text: "Ann", textW: 1, visible: true, place: pxRect{0, 0, 7, 50}}, false},
+		{"one line high for two lines of text", "Ann Bob",
+			drawn{text: "Ann\nBob", visible: true, place: pxRect{0, 0, 200, 20}, textW: 30}, false},
+		{"two lines high for two lines of text", "Ann Bob",
+			drawn{text: "Ann\nBob", visible: true, place: pxRect{0, 0, 200, 32}, textW: 30}, true},
 		// An expected text that is empty is not a part of the window.
 		{"no expected text", "", drawn{}, true},
 	}
@@ -65,7 +68,7 @@ func TestPartCheckLeastPlace(t *testing.T) {
 		for lines, text := range map[int]string{1: "Ann", 2: "Ann\nBob", 3: "Ann\nBob\nEve"} {
 			p := part{name: "headline", text: text, pointSize: 12}
 			at := func(w, h int) error {
-				return p.check(drawn{text: text, visible: true, place: pxRect{100, 100, 100 + w, 100 + h}}, c.dpi)
+				return p.check(drawn{text: text, visible: true, place: pxRect{100, 100, 100 + w, 100 + h}, textW: 1}, c.dpi)
 			}
 			if err := at(c.w, c.h*lines); err != nil {
 				t.Errorf("%d dpi, %d lines: the least place refused: %v", c.dpi, lines, err)
@@ -76,6 +79,59 @@ func TestPartCheckLeastPlace(t *testing.T) {
 			if at(c.w, c.h*lines-1) == nil {
 				t.Errorf("%d dpi, %d lines: height %d accepted", c.dpi, lines, c.h*lines-1)
 			}
+		}
+	}
+}
+
+// A label is as wide as the widest line of the text it holds, measured; a line wider than the screen asks for the
+// width of the work area less the slack. A button sizes itself.
+func TestPartCheckTextWidth(t *testing.T) {
+	const old, now = "Operator Ann is connected", "Operator Maximilian is connected"
+	label := part{name: "operator 1", text: now, pointSize: 8}
+	button := part{name: "Abort button", text: now, pointSize: 8, button: true}
+	at := func(w, textW, workW int) drawn {
+		return drawn{text: now, visible: true, place: pxRect{50, 0, 50 + w, 40}, textW: textW, workW: workW}
+	}
+	oldW, nowW := 7*len(old), 7*len(now)
+	cases := []struct {
+		name string
+		p    part
+		d    drawn
+		dpi  int
+		ok   bool
+	}{
+		{"wide enough for the old name, not for the new one", label, at(oldW, nowW, 1920), 96, false},
+		{"one px short", label, at(nowW-1, nowW, 1920), 96, false},
+		{"as wide as the text", label, at(nowW, nowW, 1920), 96, true},
+		{"not measured", label, at(2000, 0, 1920), 96, false},
+		{"work area not known", label, at(959, 3000, 0), 96, false},
+		{"longer than the screen, as wide as it can be", label, at(960, 3000, 1024), 96, true},
+		{"longer than the screen, narrower than it can be", label, at(959, 3000, 1024), 96, false},
+		{"longer than the screen at 144 dpi", label, at(928, 3000, 1024), 144, true},
+		{"longer than the screen at 144 dpi, narrower", label, at(927, 3000, 1024), 144, false},
+		{"a button", button, at(20, 0, 0), 96, true},
+	}
+	for _, c := range cases {
+		if err := c.p.check(c.d, c.dpi); (err == nil) != c.ok {
+			t.Errorf("%s: check = %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+}
+
+func TestShownLines(t *testing.T) {
+	for _, c := range []struct {
+		text     string
+		noPrefix bool
+		want     []string
+	}{
+		{"Ann", false, []string{"Ann"}},
+		{"Ann \r\nBob  ", false, []string{"Ann", "Bob"}},
+		{"Tom & Jerry && Co", false, []string{"Tom  Jerry & Co"}},
+		{"&&& R&D &", false, []string{"& RD "}},
+		{"Tom & Jerry && Co", true, []string{"Tom & Jerry && Co"}},
+	} {
+		if got := shownLines(c.text, c.noPrefix); !slices.Equal(got, c.want) {
+			t.Errorf("shownLines(%q, %v) = %q, want %q", c.text, c.noPrefix, got, c.want)
 		}
 	}
 }
@@ -221,6 +277,32 @@ func TestWindowCheckTimes(t *testing.T) {
 	// the report comes after at least lostAfter of bad ticks, guardEvery apart
 	if span := time.Duration(lostTicks-1) * guardEvery; span != lostAfter {
 		t.Fatalf("%d ticks of %v span %v", lostTicks, guardEvery, span)
+	}
+}
+
+// A window that stays incomplete gets a new layout at once, then ever more rarely: often enough to be complete
+// well inside the limits, and with more and more time for the layout in work to end.
+func TestLayoutDue(t *testing.T) {
+	due := func(checks int) (at []int) {
+		for n := 0; n < checks; n++ {
+			if layoutDue(n) {
+				at = append(at, n)
+			}
+		}
+		return at
+	}
+	prompt := due(int(promptCheckWait / checkEvery)) // the last failed check refuses the prompt
+	if want := []int{1, 2, 4, 8, 16, 32}; !slices.Equal(prompt, want) {
+		t.Fatalf("a prompt gets layouts after the failed checks %v, want %v", prompt, want)
+	}
+	indicator := due(int(5 * time.Second / checkEvery))
+	if want := []int{1, 2, 4, 8, 16, 32, 64}; !slices.Equal(indicator, want) {
+		t.Fatalf("an indicator gets layouts after the failed checks %v, want %v", indicator, want)
+	}
+	for _, n := range []int{-4, -1, 0} {
+		if layoutDue(n) {
+			t.Errorf("layoutDue(%d)", n)
+		}
 	}
 }
 

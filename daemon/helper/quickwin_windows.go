@@ -35,7 +35,8 @@ type walkQuickWindow struct {
 	once    sync.Once
 	abortCh chan struct{}
 	lostCh  chan error
-	// guarded is true while the window is an indicator that was found complete.
+	// guarded is true while the window is an indicator that was found complete; not while a new content is being
+	// shown, so that only the content ShowIndicator wrote can pass its check.
 	guarded atomic.Bool
 	grown   bool   // UI thread only: the window was resized for the session text, plain states restore the size
 	want    string // UI thread only: the indicator text
@@ -130,7 +131,8 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		place:  func() { clampToWorkArea(mw) },
 		after: func(_, incomplete bool) {
 			if incomplete {
-				w.repair(mw, label, btn)
+				_ = writeIndicator(w.want, label, btn)
+				mw.RequestLayout()
 			}
 		},
 		lost: func(err error) { offerLost(w.lostCh, err) },
@@ -145,20 +147,22 @@ func (w *walkQuickWindow) check(mw *walk.MainWindow, label *walk.Label, btn *wal
 	}
 	// 8 pt: walk's default font
 	return checkParts(mw, []winPart{
-		{part{"operator names", w.want, 8}, func() win.HWND { return labelInner(label) }},
-		{part{"Abort button", Current().IndicatorAbortBtn, 8}, func() win.HWND { return btn.Handle() }},
+		{part{name: "operator names", text: w.want, pointSize: 8},
+			func() win.HWND { return labelInner(label) }},
+		{part{name: "Abort button", text: Current().IndicatorAbortBtn, pointSize: 8, button: true},
+			func() win.HWND { return btn.Handle() }},
 	})
 }
 
-// repair writes the indicator's texts again and asks for a new layout. UI thread only.
-func (w *walkQuickWindow) repair(mw *walk.MainWindow, label *walk.Label, btn *walk.PushButton) {
-	_ = label.SetText("") // an unchanged text is not written by walk
-	_ = label.SetText(w.want)
-	_ = btn.SetText("")
-	_ = btn.SetText(Current().IndicatorAbortBtn)
+// writeIndicator puts text and the Abort button into the window, also what is gone from it. UI thread only.
+func writeIndicator(text string, label *walk.Label, btn *walk.PushButton) error {
+	clearStale(label)
+	if err := label.SetText(text); err != nil {
+		return err
+	}
 	label.SetVisible(true)
 	btn.SetVisible(true)
-	mw.RequestLayout()
+	return btn.SetText(Current().IndicatorAbortBtn)
 }
 
 // clampToWorkArea moves mw, keeping its size, into the work area of the tray's monitor. UI thread only.
@@ -278,15 +282,15 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 			result <- err
 			return
 		}
-		old := label.Text()
-		if err := label.SetText(text); err != nil {
+		w.guarded.Store(false) // until the new content is found complete
+		// Counted as this call's content before it is written: a failure from here on puts the plain window back.
+		before, w.want = label.Text(), text
+		w.gen++
+		gen = w.gen
+		if err := writeIndicator(text, label, btn); err != nil {
 			result <- fmt.Errorf("helper: quick window text: %w", err)
 			return
 		}
-		before, w.want = old, text
-		w.gen++
-		gen = w.gen
-		_ = btn.SetText(Current().IndicatorAbortBtn)
 		w.grown = true
 		_ = mw.SetSize(walk.Size{Width: IndicatorWidth, Height: height}) // one more name, one more line
 		w.session.Store(true)                                            // from here a click is an Abort: the button says so
@@ -323,6 +327,7 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 			}
 			w.unguard()
 			w.session.Store(false)
+			clearStale(label)
 			_ = label.SetText(before)
 			w.restorePlain(mw, btn)
 		})

@@ -92,6 +92,8 @@ type indicatorLook struct {
 	lines  []string // one paragraph per operator
 	state  viewState
 	styled bool
+	// showing is true while show() waits for a relabel to be complete: the guard leaves the window alone.
+	showing bool
 }
 
 // fit colours the window, wraps the lines to its width and makes it as high as its content.
@@ -140,10 +142,10 @@ func (l *indicatorLook) parts() []winPart {
 	var ps []winPart
 	for i := 0; i < len(l.lines) && i < len(l.labels); i++ {
 		label := l.labels[i]
-		ps = append(ps, winPart{part{fmt.Sprintf("operator %d", i+1), l.lines[i], 8},
+		ps = append(ps, winPart{part{name: fmt.Sprintf("operator %d", i+1), text: l.lines[i], pointSize: 8},
 			func() win.HWND { return labelInner(label) }})
 	}
-	return append(ps, winPart{part{"Abort button", Current().IndicatorAbortBtn, 8},
+	return append(ps, winPart{part{name: "Abort button", text: Current().IndicatorAbortBtn, pointSize: 8, button: true},
 		func() win.HWND { return l.abort.Handle() }})
 }
 
@@ -161,15 +163,19 @@ func (l *indicatorLook) put() {
 	helperWins.layout()
 }
 
-// repair writes the texts again and asks for a new layout.
-func (l *indicatorLook) repair() {
+// write puts the whole content into the window, also what is gone from it.
+func (l *indicatorLook) write() {
 	for _, label := range l.labels {
-		_ = label.SetText("") // an unchanged text is not written by walk
+		clearStale(label)
 	}
-	_ = l.abort.SetText("")
 	_ = l.abort.SetText(Current().IndicatorAbortBtn)
 	l.abort.SetVisible(true)
 	l.fit()
+}
+
+// repair writes the content again and asks for a new layout.
+func (l *indicatorLook) repair() {
+	l.write()
 	l.mw.RequestLayout()
 }
 
@@ -217,8 +223,9 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			if win.IsIconic(h) || !win.IsWindowVisible(h) {
 				win.ShowWindow(h, win.SW_SHOWNOACTIVATE) // a size set on a minimized window is lost
 			}
+			look.showing = true
 			look.lines = lines
-			look.fit()
+			look.write()
 			done <- nil
 		})
 		select {
@@ -229,7 +236,14 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		case <-time.After(time.Until(deadline)):
 			return fmt.Errorf("helper: indicator update timed out")
 		}
-		return awaitShown(look.mw, time.Until(deadline), func() error { return look.check(false) }, look.put)
+		// After a failure the guard stays off: the session ends and the window is closed.
+		return awaitShown(look.mw, time.Until(deadline), func() error {
+			err := look.check(false)
+			if err == nil {
+				look.showing = false
+			}
+			return err
+		}, look.put)
 	}
 
 	// Claimed once, by whoever is first: the closure to publish its window, or show() to give up. After show()
@@ -364,8 +378,9 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	}
 	// Only an indicator that was found complete is guarded and can be reported as lost.
 	go keepVisible(look.mw, stop, guard{
-		check: func() error { return look.check(false) },
-		place: helperWins.layout,
+		active: func() bool { return !look.showing },
+		check:  func() error { return look.check(false) },
+		place:  helperWins.layout,
 		after: func(restored, incomplete bool) {
 			if restored || viewStateOf(look.mw) != look.state {
 				look.fit()
@@ -529,6 +544,9 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 				return false
 			}
 			if runs++; runs < int(promptCheckWait/checkEvery) {
+				if layoutDue(runs) {
+					mw.RequestLayout()
+				}
 				return true
 			}
 			countdown.Deny()
@@ -567,7 +585,8 @@ func promptParts(labels [3]*walk.Label, texts [3]string, pointSizes [3]int) []wi
 	ps := make([]winPart, len(labels))
 	for i := range ps {
 		label := labels[i]
-		ps[i] = winPart{part{names[i], texts[i], pointSizes[i]}, func() win.HWND { return labelInner(label) }}
+		ps[i] = winPart{part{name: names[i], text: texts[i], pointSize: pointSizes[i]},
+			func() win.HWND { return labelInner(label) }}
 	}
 	return ps
 }

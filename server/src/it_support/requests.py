@@ -62,6 +62,9 @@ CMID_TTL_S = 24 * 3600.0
 THREAD_MESSAGES = 50
 THREAD_CLOSED_WINDOW_S = 24 * 3600.0
 LIST_MAX = 200
+# the long-run limit of one user's messages, next to `request_rate_per_min`: an allowance per (PC, SID), refilled continuously
+LONG_RUN_MESSAGES = 200
+LONG_RUN_REFILL_S = 60.0  # seconds that give one message back
 REPLY_TIMEOUT_S = 10.0
 WAITING_NOTICE_EVERY_S = 3600.0
 SWEEP_EVERY_S = 30.0
@@ -630,6 +633,7 @@ class RequestManager:
         self.cursor = self.store.cursor()
         self._ev = asyncio.Event()
         self._hits: dict[tuple[str, str], collections.deque] = {}
+        self._long_run: dict[str, dict[str, float]] = {}  # pc_id -> sid -> monotonic time at which that user's allowance is full again
         self._notified: dict[str, float] = {}
         self._pool_notices: dict[str, collections.deque] = {}  # agent id of the pool ("" = none) -> times of the agents-mode notices of the last hour
         self._replies: dict[tuple[str, ...], collections.deque] = {}
@@ -833,11 +837,14 @@ class RequestManager:
         if stored is not None:
             return stored, None  # a retry after a lost ack: the same ack, nothing stored, nothing journaled
         mono = time.monotonic()
-        q = self._hits.setdefault((pc_id, sid), collections.deque())
-        while q and q[0] <= mono - 60:
+        q = self._hits.get((pc_id, sid), collections.deque())  # stored only when the message is accepted
+        while q and q[0] + 60 <= mono:
             q.popleft()
+        wait = self._long_run_wait(pc_id, sid, mono)
         if len(q) >= self.relay.settings.request_rate_per_min:
-            return fail("rate_limited", retry_after_s=max(1, math.ceil(q[0] + 60 - mono)))
+            wait = max(wait, q[0] + 60 - mono)
+        if wait > 0:
+            return fail("rate_limited", retry_after_s=math.ceil(wait))
         req = self.store.open_for(pc_id, sid)
         opened = req is None
         if opened and self.store.count_open(pc_id) >= self.relay.settings.request_max_open_per_pc:
@@ -846,7 +853,10 @@ class RequestManager:
         msg_id = 1 if opened else req["last_msg_id"] + 1
         open_detail = f"request_id={request_id} sid={sid} login={quote_value(login)} full_name={quote_value(name)} company={quote_value(company)}"
         msg_detail = f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)}"
-        q.append(mono)  # before the journal: the message counts also when the journal or the store then fails
+        # before the journal: the message counts also when the journal or the store then fails
+        q.append(mono)
+        self._hits[(pc_id, sid)] = q
+        self._long_run_count(pc_id, sid, mono)
         try:
             if opened:
                 self._journal(pc["name"], pc_id, "-", "REQUEST_OPEN", open_detail)
@@ -865,6 +875,25 @@ class RequestManager:
                 pass
             return fail("store_failed")
         return ack, (self.store.get(request_id), msg_id, opened, stored["bot_state"])
+
+    def _long_run_wait(self, pc_id: str, sid: str, mono: float) -> float:
+        """Seconds until the long-run limit lets a message of this user pass; 0 or less: it may pass now. A PC has at most
+        `request_max_open_per_pc` counters: a user without one waits until one of them is free."""
+        counters = self._long_run.get(pc_id, {})
+        full_at = counters.get(sid)
+        if full_at is not None:
+            return full_at - (LONG_RUN_MESSAGES - 1) * LONG_RUN_REFILL_S - mono
+        if len(counters) < self.relay.settings.request_max_open_per_pc:
+            return 0.0
+        return min(counters.values()) - mono
+
+    def _long_run_count(self, pc_id: str, sid: str, mono: float) -> None:
+        """Count one accepted message (`_long_run_wait` let it pass)."""
+        counters = self._long_run.setdefault(pc_id, {})
+        if sid not in counters and len(counters) >= self.relay.settings.request_max_open_per_pc:
+            for other in [k for k, full_at in counters.items() if full_at <= mono]:
+                del counters[other]
+        counters[sid] = max(counters.get(sid, mono), mono) + LONG_RUN_REFILL_S
 
     def _notice(self, req: dict[str, Any], opened: bool, pushed: int) -> None:
         """The webhook: always when a request opens; for a later message only when no MCP session got the push (once per request per hour)."""
@@ -1231,6 +1260,12 @@ class RequestManager:
             self._replies.pop(key, None)
         for key in [k for k, q in self._hits.items() if not q or q[-1] <= time.monotonic() - 60]:
             self._hits.pop(key, None)
+        mono = time.monotonic()
+        for pc_id, counters in list(self._long_run.items()):
+            for sid in [k for k, full_at in counters.items() if full_at <= mono]:
+                del counters[sid]
+            if not counters:
+                del self._long_run[pc_id]
 
     # ------------------------------------------------------------------ documents (tools and resources)
     def _notice_for(self, req: dict[str, Any], mid: str) -> str:

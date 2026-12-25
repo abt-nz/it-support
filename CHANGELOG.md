@@ -10,6 +10,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `busy`. An unfinished last line is no longer shown.
 - **Repeated events of a PC share journal lines.** `SAS_FAILED` and `TARGET_CHANGE` have at most 20 lines in a row per
   session and kind, then one per 30 seconds; a collapsed line starts with `event_at=` and `skipped=`.
+- **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
+  unfinished build folders. There is nothing to set.
 - **The notices about support requests are in English.** With no responsible operator set, the `text` of the
   `support_request` webhook event and the `notice` in the answers for agents were in Russian. The event's fields are
   unchanged: a receiver that wants another language can build its own text from them.

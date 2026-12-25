@@ -403,6 +403,61 @@ def test_the_audit_line_keeps_the_length_of_a_field(env, audit_stream):
     assert row["pc"] == "x" * 5000 + "\ufffd" and row["note"] == "C:\\udata \U0001F600"
 
 
+LINE_BREAKS = ["\u2028", "\u2029", "\u0085"]
+LINE_BREAK_IDS = ["u2028", "u2029", "u0085"]
+KEPT = "\u041f\u0440\u0438\u0432\u0435\u0442 \U0001F600"  # Cyrillic and an emoji
+
+
+def the_line(stream, char) -> tuple[str, dict]:
+    """The one line written, checked to hold the character only as its escape, and its decoded value."""
+    assert not stream.failed, "an audit line could not be written"
+    lines = stream.raw.getvalue().decode("utf-8").splitlines()
+    assert len(lines) == 1, lines
+    assert char not in lines[0] and f"\\u{ord(char):04x}" in lines[0], lines[0]
+    assert KEPT in lines[0], lines[0]
+    return lines[0], json.loads(lines[0])
+
+
+@pytest.mark.parametrize("char", LINE_BREAKS, ids=LINE_BREAK_IDS)
+def test_a_line_break_character_in_a_value_is_escaped(env, audit_stream, char):
+    text = f"a{char}b"
+    env.relay.audit("tool", note=text, nested=[{"inner": text}], kept=KEPT)
+    _, row = the_line(audit_stream, char)
+    assert row["note"] == text and row["nested"] == [{"inner": text}] and row["kept"] == KEPT
+
+
+@pytest.mark.parametrize("char", LINE_BREAKS, ids=LINE_BREAK_IDS)
+def test_a_line_break_character_in_a_key_is_escaped(env, audit_stream, char):
+    key = f"a{char}b"
+    env.relay.audit("tool", nested={"inner": [{key: 2}]}, kept=KEPT, **{key: 1})
+    _, row = the_line(audit_stream, char)
+    assert row[key] == 1 and row["nested"] == {"inner": [{key: 2}]}
+
+
+@pytest.mark.parametrize("char", LINE_BREAKS, ids=LINE_BREAK_IDS)
+def test_a_line_break_character_in_text_made_from_a_value_is_escaped(env, audit_stream, char):
+    text = f"a{char}b"
+    env.relay.audit("tool", error=ValueError(text), errors=[RuntimeError(text)], kept=KEPT)
+    _, row = the_line(audit_stream, char)
+    assert row["error"] == text and row["errors"] == [text]
+
+
+@pytest.mark.parametrize("char", LINE_BREAKS, ids=LINE_BREAK_IDS)
+def test_a_line_break_character_in_the_event_name_is_escaped(env, audit_stream, char):
+    event = f"a{char}b"
+    env.relay.audit(event, kept=KEPT)
+    _, row = the_line(audit_stream, char)
+    assert row["event"] == event
+
+
+def test_other_characters_of_the_audit_line_stay_literal(env, audit_stream):
+    text = KEPT + " \x7f\x84\x86\xa0\u200b\u2027\u202a\ufeff"
+    env.relay.audit("tool", note=text, typed="\\u2028 \\u0085")
+    (row,) = audit_stream.rows()
+    assert row["note"] == text and row["typed"] == "\\u2028 \\u0085"
+    assert text in audit_stream.raw.getvalue().decode("utf-8")
+
+
 # ------------------------------------------------------------------ the UI Automation line
 
 def ui_line(obj, *, ascii_only: bool) -> str:

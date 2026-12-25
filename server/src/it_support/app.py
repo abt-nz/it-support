@@ -103,6 +103,8 @@ _NOT_DESTRUCTIVE = {"support_session_link", "support_scroll", "support_request_r
                     "support_responsible_add", "support_delivery_resend", "support_quick_link"}
 
 _AUDIT = logging.getLogger("support.audit")
+# str.splitlines ends a line at these and json.dumps(ensure_ascii=False) keeps them: written as JSON escapes, one event stays one line
+_LINE_SEPARATORS = str.maketrans({"\u2028": "\\u2028", "\u2029": "\\u2029", "\u0085": "\\u0085"})
 
 
 class _StdoutHandler(logging.StreamHandler):
@@ -302,7 +304,7 @@ class Relay:
 
     def audit(self, event: str, **fields: Any) -> None:
         line = json.dumps({"ts": time.time(), "event": event, **fields}, ensure_ascii=False, default=str)
-        _AUDIT.info(replace_surrogates(line))  # on the finished line: also the text that default=str made
+        _AUDIT.info(replace_surrogates(line).translate(_LINE_SEPARATORS))  # on the finished line: also the text that default=str made
 
     async def startup(self) -> None:
         st = self.settings

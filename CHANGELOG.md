@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
+  session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
+  is told that the user must unlock first. Quick support is unchanged.
 - **Ending a gateway user's access also ends the tokens issued before.** After `POST /admin/principals/end` a delegated or
   operator identity token issued up to that second is refused with `401` and reason `principal_ended`, on every request that
   takes one; a token issued later works. When the relay cannot check this it answers `503`. A `support_requests_list`,

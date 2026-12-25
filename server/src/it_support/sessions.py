@@ -63,10 +63,14 @@ def error_text(code: str, brand: Brand) -> str:
 
 
 def daemon_error_text(code: str, detail: str, brand: Brand) -> str:
-    """error_text, except for a refusal the PC made because it requires its user's consent (`detail` itself is never shown to the agent)."""
+    """error_text, except for a refusal the PC made because it requires its user's consent, or because that user locked the screen
+    (`detail` itself is never shown to the agent)."""
     if code in ("no_user", "denied") and detail.startswith(targets.CONSENT_REQUIRED):
         return ("this PC requires its user's consent (set by the PC's administrator), and no user allowed this request: a user must be signed in "
                 "and unlocked at the PC; then call support_session_open again with mode=ask, and that user must press Allow")
+    if code == "no_user" and detail.startswith(targets.USER_LOCKED):
+        return ("the user at the PC locked the screen, so nobody can answer the consent prompt: the user must unlock it first, then call "
+                "support_session_open again with mode=ask")
     return error_text(code, brand)
 
 
@@ -96,6 +100,8 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     if code == "user_not_active":
         why = ("its Windows session is disconnected: it has no screen to show and nobody to ask, the user must reconnect"
                if reason == "disconnected" else "nobody with that name is logged on")
+        if reason == "locked":
+            why = "this user locked the screen, so nobody can answer the consent prompt: the user must unlock it first, then use mode=ask"
         return f"{label} is not usable on PC {pc_name} (reason={reason or 'not_logged_on'}; {why})." + ul
     if code == "nobody_logged_in":
         head = (f"nobody is logged in on PC {pc_name}: no Windows user is signed in and unlocked, so the PC shows the logon or lock screen "
@@ -1119,6 +1125,10 @@ class SessionManager:
             clash = next((x for x in live if x.target is not None and x.target.get("win_session") == chosen["win_session"]), None)
             if clash is not None:  # the helper of that Windows session is already serving a session: nothing is sent to the PC
                 raise refusal("busy_other_user", None, who, pc["name"], tunnel.win_users, note=note, session=clash, same_win=True)
+            if (not logon and not is_quick(pc) and chosen["state"] == "active" and chosen["locked"]
+                    and (mode != "no_prompt" or tunnel.consent_required)):
+                # Somebody else is at the PC, but the user who would be asked is behind the lock screen. Nothing is sent to the PC.
+                raise refusal("user_not_active", "locked", who, pc["name"], tunnel.win_users, note=note)
         s = await self._open_new(op, pc, purpose, mode, kind, chosen, who, note, logon=logon, reserved=reserved)
         return s, s.opener, False
 
@@ -1167,13 +1177,16 @@ class SessionManager:
                           consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
         if mode == "ask" and s.target and targets.FEATURE in tunnel.features:
             # The pinned user's Windows session is disconnected (the relay's current list): nobody there could answer the consent
-            # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session).
+            # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session). Nor can a
+            # user behind the lock screen answer (not on a quick PC).
             t = s.target
             users = tunnel.win_users or []
             pinned = next((u for u in users if u["win_session"] == t["win_session"]
                            and (t["sid"] is None or u["sid"].casefold() == t["sid"].casefold())), None)
             if pinned is not None and pinned["state"] == "disconnected":
                 raise refusal("user_not_active", "disconnected", t.get("raw_login", t["login"]) or "", pc["name"], users)
+            if pinned is not None and pinned["state"] == "active" and pinned["locked"] and not is_quick(pc):
+                raise refusal("user_not_active", "locked", t.get("raw_login", t["login"]) or "", pc["name"], users)
         st = self.settings
         p = Participant(op, kind, mode, purpose)
         s.participants[p.pid] = p  # reserve the place before any await: concurrent joins never exceed MAX_OPERATORS

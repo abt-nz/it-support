@@ -21,6 +21,10 @@ journal_dir = ""
 recordings_dir = ""
 # Signed daemon release (manifest.json, manifest.sig, EXE) that installers are built from.
 dist_dir = "/var/lib/it-support/dist"
+# Public keys of the release signature (manifest.sig): standard base64 of each raw 32-byte ed25519 key, comma-separated, one or two (two while
+# the key is rotated). Set = the relay hands out installers only while the signature and the sha256 of the exe in dist_dir pass the check.
+# Empty = the release is not checked. A malformed value stops the relay at start.
+release_pubkeys = ""
 # Web viewer assets; unset = the copy packaged with the relay.
 # viewer_dir = "/app/viewer"
 # wixl source of the MSI installer.

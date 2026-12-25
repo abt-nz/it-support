@@ -16,6 +16,7 @@ import struct
 from typing import Any, Callable
 
 from .config import QUICK_MIN_RELEASE
+from .dist import ReleaseRefused
 from .journal import JournalError, quote_value
 from .notify import Event
 from .auth.store import Credential, Operator
@@ -39,13 +40,26 @@ def release_stamp(version: str) -> str | None:
 
 def release_gate(dist: Any) -> str | None:
     """None when the published release can run quick mode, else the reason. An older exe ignores the trailer and would fall
-    into the service path on the client; a rollback to such a release closes the gate again by itself."""
-    m = dist.manifest()
-    if not m or dist.artifact() is None:
-        return "no release is published"
-    stamp = release_stamp(m.get("version", ""))
+    into the service path on the client; a rollback to such a release closes the gate again by itself. A release that the
+    signature check refuses (dist.py) cannot run it either."""
+    if dist.release_keys:
+        try:
+            version = dist.release().version
+        except ReleaseRefused as exc:
+            return str(exc)
+    else:
+        m = dist.manifest()
+        if not m or dist.artifact() is None:
+            return "no release is published"
+        version = m.get("version", "")
+    return version_gate(version)
+
+
+def version_gate(version: str) -> str | None:
+    """The version half of release_gate."""
+    stamp = release_stamp(version)
     if stamp is None or stamp < QUICK_MIN_RELEASE:
-        return f"the published release {m.get('version')!r} predates quick support (needs a build stamped {QUICK_MIN_RELEASE} or later)"
+        return f"the published release {version!r} predates quick support (needs a build stamped {QUICK_MIN_RELEASE} or later)"
     return None
 
 

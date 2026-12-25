@@ -45,14 +45,14 @@ var helperWins helperWindows
 func (s *helperWindows) layout() {
 	wa, mon := trayWorkArea()
 	var base *pxRect
-	if s.ind != nil && !s.ind.IsDisposed() {
+	if s.ind != nil && retiredWindows.live(s.ind) {
 		b := s.ind.BoundsPixels()
 		w, h := int(b.Width), int(b.Height)
 		x, y := anchorPoint(wa, mon, w, h, s.ind.DPI())
 		placeAt(s.ind, x, y, w, h)
 		base = &pxRect{x, y, x + w, y + h}
 	}
-	if s.consent != nil && !s.consent.IsDisposed() {
+	if s.consent != nil && retiredWindows.live(s.consent) {
 		b := s.consent.BoundsPixels()
 		w, h := int(b.Width), int(b.Height)
 		var x, y int

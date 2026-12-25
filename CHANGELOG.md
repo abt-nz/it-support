@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A window of the agent that goes away can no longer crash it.** It is hidden and kept until its program ends.
+  After 200 closed windows in one session a new consent prompt counts as Deny.
 - **The windows on the PC are easier to read and to notice.** The consent prompt of the installed agent shows who asks in
   large bold text, has a check mark on Allow and a cross on Deny, has no Minimize and Maximize buttons and comes back if
   something minimizes or hides it. The session indicator is dark blue, has no [X] and says that the operator "is connected to

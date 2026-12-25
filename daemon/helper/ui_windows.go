@@ -143,10 +143,10 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	defer ind.mu.Unlock()
 	lines := ServiceIndicatorLines(operators)
 	if look := ind.look; look != nil {
-		done := make(chan struct{})
+		done := make(chan error, 1)
 		look.mw.Synchronize(func() {
-			defer close(done)
-			if look.mw.IsDisposed() {
+			if !retiredWindows.live(look.mw) {
+				done <- fmt.Errorf("helper: indicator window is gone") // fail closed: nothing is shown
 				return
 			}
 			h := look.mw.Handle()
@@ -155,25 +155,33 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			}
 			look.lines = lines
 			look.fit()
+			done <- nil
 		})
 		select {
-		case <-done:
-			return nil
+		case err := <-done:
+			return err
 		case <-time.After(indicatorShowTimeout):
 			return fmt.Errorf("helper: indicator update timed out")
 		}
 	}
 
-	var abandoned atomic.Bool // set when show() gave up waiting: a late closure must not create the window
+	// Claimed once, by whoever is first: the closure to publish its window, or show() to give up. After show()
+	// gave up, a closure creates nothing, or retires the window it was still making.
+	var claimed atomic.Bool
 	result := make(chan error, 1)
 	u.root.Synchronize(func() {
-		if abandoned.Load() {
+		if claimed.Load() {
+			return
+		}
+		if retiredWindows.full() {
+			result <- fmt.Errorf("helper: indicator window: %w", errRetiredFull)
 			return
 		}
 		var mw *walk.MainWindow
 		var strip *walk.Composite
 		var abort *walk.PushButton
 		look := &indicatorLook{lines: lines}
+		guard := make(chan struct{}) // closed by hide(): the window is done
 		texts := make([]Widget, len(look.labels))
 		for i := range texts {
 			texts[i] = Label{AssignTo: &look.labels[i], NoPrefix: true, Visible: i < len(lines), Alignment: AlignHNearVNear,
@@ -206,6 +214,9 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 				Composite{Layout: HBox{MarginsZero: true, Spacing: indicatorRowGap}, Children: row},
 				Composite{AssignTo: &strip, Layout: HBox{MarginsZero: true}, Children: []Widget{
 					PushButton{AssignTo: &abort, Text: Current().IndicatorAbortBtn, OnClicked: func() {
+						if !retiredWindows.counts(mw, guard) {
+							return // abortCh serves the next indicator too
+						}
 						select {
 						case ind.abortCh <- struct{}{}:
 						default:
@@ -236,7 +247,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		helperWins.layout() // bottom-right of the work area of the tray's monitor
 		fail := func(msg string) {
 			helperWins.ind = nil
-			retire(u, mw)
+			retire(mw)
 			helperWins.layout()
 			result <- fmt.Errorf("helper: indicator %s", msg)
 		}
@@ -276,9 +287,13 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			fail("window off screen")
 			return
 		}
-		ind.look = look
-		ind.guard = make(chan struct{})
-		go keepVisible(mw, ind.guard, nil, func(restored bool) {
+		if !claimed.CompareAndSwap(false, true) {
+			fail("creation timed out")
+			return
+		}
+		ind.look = look // show() holds ind.mu and waits for result
+		ind.guard = guard
+		go keepVisible(mw, guard, nil, func(restored bool) {
 			if restored || viewStateOf(mw) != look.state {
 				look.fit()
 			}
@@ -289,8 +304,10 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	case err := <-result:
 		return err
 	case <-time.After(indicatorShowTimeout):
-		abandoned.Store(true)
-		return fmt.Errorf("helper: indicator creation timed out")
+		if claimed.CompareAndSwap(false, true) {
+			return fmt.Errorf("helper: indicator creation timed out")
+		}
+		return <-result // published just now: the closure sends at once
 	}
 }
 
@@ -308,7 +325,7 @@ func (ind *indicatorWindow) hide(u *uiThread) {
 	}
 	u.root.Synchronize(func() {
 		helperWins.ind = nil
-		retire(u, look.mw)
+		retire(look.mw)
 		helperWins.layout()
 	})
 }
@@ -349,40 +366,55 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 			return // closed before the window was made
 		default:
 		}
+		if retiredWindows.full() {
+			countdown.Deny() // no window is made: fail closed
+			return
+		}
 		var mw *walk.MainWindow
 		var setCountdown func(string)
 		var look *consentLook
 		var err error
+		// A button, [X], Alt+F4 or Esc answers only while the window is in use: see retiredSet.counts.
+		grant := func() {
+			if retiredWindows.counts(mw, stop) {
+				countdown.Grant()
+			}
+		}
+		deny := func() {
+			if retiredWindows.counts(mw, stop) {
+				countdown.Deny()
+			}
+		}
 		if cd.compact {
 			if look, err = createCompactConsent(req, deadline); err == nil {
 				mw, setCountdown = look.mw, look.setCountdown
 			}
 		} else {
-			mw, setCountdown, err = createQuickConsent(req, deadline, countdown)
+			mw, setCountdown, err = createQuickConsent(req, deadline, grant, deny)
 		}
 		if err != nil {
 			countdown.Deny() // can't show the dialog: fail closed, not open
 			return
 		}
 		if look != nil {
-			look.allow.Clicked().Attach(func() { countdown.Grant() })
-			look.deny.Clicked().Attach(func() { countdown.Deny() })
+			look.allow.Clicked().Attach(grant)
+			look.deny.Clicked().Attach(deny)
 		}
-		// [X], Alt+F4 and Esc count as Deny (fail closed; README "What the PC user can rely on"). The window
-		// itself is disposed only by close(), which the runner calls once the answer is in.
+		// [X], Alt+F4 and Esc count as Deny (fail closed; README "What the PC user can rely on"). The close
+		// itself is always cancelled: close(), which the runner calls once the answer is in, hides the window.
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 			*canceled = true
-			countdown.Deny()
+			deny()
 		})
 		if esc := walk.NewAction(); esc.SetShortcut(walk.Shortcut{Key: walk.KeyEscape}) == nil {
-			esc.Triggered().Attach(func() { countdown.Deny() })
+			esc.Triggered().Attach(deny)
 			_ = mw.ShortcutActions().Add(esc)
 		}
 		cd.mu.Lock()
 		defer cd.mu.Unlock()
 		select {
 		case <-stop:
-			retire(u, mw) // closed while it was being made
+			retire(mw) // closed while it was being made
 			return
 		default:
 		}
@@ -423,7 +455,7 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 							return // the window is being retired
 						default:
 						}
-						if !mw.IsDisposed() {
+						if retiredWindows.live(mw) {
 							setCountdown(text)
 						}
 					})
@@ -434,10 +466,10 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 }
 
 // createQuickConsent builds the quick exe's prompt in its original look.
-func createQuickConsent(req ConsentRequestMsg, deadline time.Time, countdown *ConsentCountdown) (*walk.MainWindow, func(string), error) {
+func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny func()) (*walk.MainWindow, func(string), error) {
 	var mw *walk.MainWindow
 	var label *walk.Label
-	var allow, deny *walk.PushButton
+	var allowBtn, denyBtn *walk.PushButton
 	err := MainWindow{
 		AssignTo: &mw,
 		Title:    Current().ConsentWindowTitle(),
@@ -451,8 +483,8 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, countdown *Co
 			Composite{
 				Layout: HBox{},
 				Children: []Widget{
-					PushButton{AssignTo: &allow, Text: Current().ConsentAllowLabel, OnClicked: func() { countdown.Grant() }},
-					PushButton{AssignTo: &deny, Text: Current().ConsentDenyLabel, OnClicked: func() { countdown.Deny() }},
+					PushButton{AssignTo: &allowBtn, Text: Current().ConsentAllowLabel, OnClicked: grant},
+					PushButton{AssignTo: &denyBtn, Text: Current().ConsentDenyLabel, OnClicked: deny},
 				},
 			},
 		},
@@ -460,7 +492,7 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, countdown *Co
 	if err != nil {
 		return nil, nil, err
 	}
-	noFocusOnShow(mw, allow, deny)
+	noFocusOnShow(mw, allowBtn, denyBtn)
 	return mw, func(text string) { _ = label.SetText(text) }, nil
 }
 
@@ -544,7 +576,7 @@ func (l *consentLook) fit() {
 	work, _ := trayWorkArea()
 	logical := func(px int) int { return px * 96 / state.dpi }
 	workW, workH := logical(work.R-work.L), logical(work.B-work.T)-2*windowGap
-	if ind := helperWins.ind; ind != nil && !ind.IsDisposed() {
+	if ind := helperWins.ind; ind != nil && retiredWindows.live(ind) {
 		workH -= logical(ind.BoundsPixels().Height) + windowGap // the prompt is stacked on the indicator
 	}
 	width := fitWidth([]int{consentWidth, consentWidth * 3 / 2, consentWidth * 2}, workW, workH,
@@ -595,7 +627,7 @@ func (cd *consentDialog) close(u *uiThread) {
 		if compact {
 			helperWins.consent = nil
 		}
-		retire(u, mw)
+		retire(mw)
 		if compact {
 			helperWins.layout()
 		}

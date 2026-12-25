@@ -59,8 +59,16 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		return nil, err
 	}
 	w := &walkQuickWindow{u: u, closed: make(chan struct{}), abortCh: make(chan struct{}, 1)}
+	var claimed atomic.Bool // as in indicatorWindow.show: the closure publishes, or this call gives up
 	result := make(chan error, 1)
 	u.root.Synchronize(func() {
+		if claimed.Load() {
+			return
+		}
+		if retiredWindows.full() {
+			result <- fmt.Errorf("helper: quick window: %w", errRetiredFull)
+			return
+		}
 		var mw *walk.MainWindow
 		var label *walk.Label
 		var btn *walk.PushButton
@@ -80,36 +88,46 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		}
 		noFocusOnShow(mw, btn)
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
-			// The user closed it ([X], Alt+F4). The close itself is always cancelled: the window is disposed
-			// by Close (the one path the indicator and consent windows already use), which the quick run
-			// calls when it is over. What the user's close MEANS depends on the state, see userClose.
+			// The user closed it ([X], Alt+F4). The close itself is always cancelled: Close, which the quick
+			// run calls when it is over, hides the window for good (retire, as for the indicator and consent
+			// windows). What the user's close MEANS depends on the state, see userClose.
 			*canceled = true
 			w.userClose()
 		})
 		win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
 		mw.SetVisible(true)
+		if !claimed.CompareAndSwap(false, true) {
+			retire(mw) // the caller gave up: nobody would close this window
+			return
+		}
 		w.mu.Lock()
 		w.mw, w.label, w.btn = mw, label, btn
 		w.mu.Unlock()
 		result <- nil
 	})
 	select {
-	case err := <-result:
-		if err != nil {
-			return nil, err
-		}
-		// Only while a session runs: before one the user may minimize the window.
-		mw, _, _ := w.parts()
-		go keepVisible(mw, w.closed, w.session.Load, func(bool) {})
-		return w, nil
+	case err = <-result:
 	case <-time.After(quickWindowTimeout):
-		return nil, fmt.Errorf("helper: quick window creation timed out")
+		if claimed.CompareAndSwap(false, true) {
+			return nil, fmt.Errorf("helper: quick window creation timed out")
+		}
+		err = <-result // published just now: the closure sends at once
 	}
+	if err != nil {
+		return nil, err
+	}
+	// Only while a session runs: before one the user may minimize the window.
+	mw, _, _ := w.parts()
+	go keepVisible(mw, w.closed, w.session.Load, func(bool) {})
+	return w, nil
 }
 
 // userClose is the button and [X]: in a session an Abort (the helper relays it to the session manager,
-// which ends the session as client_abort), otherwise the end of the quick run.
+// which ends the session as client_abort), otherwise the end of the quick run. After Close it is nothing.
 func (w *walkQuickWindow) userClose() {
+	if mw, _, _ := w.parts(); mw == nil {
+		return // Close took the window: it is done
+	}
 	if w.session.Load() {
 		select {
 		case w.abortCh <- struct{}{}:
@@ -128,6 +146,12 @@ func (w *walkQuickWindow) parts() (*walk.MainWindow, *walk.Label, *walk.PushButt
 	return w.mw, w.label, w.btn
 }
 
+// holds reports whether mw is still the run's window: Close takes it away and only then retires it.
+func (w *walkQuickWindow) holds(mw *walk.MainWindow) bool {
+	cur, _, _ := w.parts()
+	return cur == mw
+}
+
 // SetText writes a plain status or final text. It ends the session state (a final text is only set once the
 // run is over), so the button becomes "Закрыть" again.
 func (w *walkQuickWindow) SetText(text string) {
@@ -136,7 +160,7 @@ func (w *walkQuickWindow) SetText(text string) {
 		return
 	}
 	mw.Synchronize(func() {
-		if mw.IsDisposed() {
+		if !w.holds(mw) {
 			return
 		}
 		_ = label.SetText(text)
@@ -168,7 +192,7 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 		if abandoned.Load() {
 			return
 		}
-		if mw.IsDisposed() {
+		if !w.holds(mw) {
 			result <- errQuickWindowClosed
 			return
 		}
@@ -239,7 +263,7 @@ func (w *walkQuickWindow) HideIndicator() {
 		return
 	}
 	mw.Synchronize(func() {
-		if mw.IsDisposed() {
+		if !w.holds(mw) {
 			return
 		}
 		if w.session.Swap(false) {
@@ -260,6 +284,6 @@ func (w *walkQuickWindow) Close() {
 	w.mw, w.label, w.btn = nil, nil, nil
 	w.mu.Unlock()
 	if mw != nil {
-		w.u.root.Synchronize(func() { retire(w.u, mw) })
+		w.u.root.Synchronize(func() { retire(mw) })
 	}
 }

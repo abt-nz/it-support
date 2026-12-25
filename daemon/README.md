@@ -62,7 +62,9 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   purposes wrap and the window grows with them. When a join prompt and the indicator are up together, the prompt sits directly above the
   indicator, or beside it when there is no room above, without overlap. The prompt has no Minimize and no
   Maximize button and is shown again if something minimizes or hides it (Win+D); [X], Esc and Alt+F4 count
-  as Deny. Allow (green check) and Deny (red cross) are equal in size and neither is the default. The
+  as Deny. Once a helper process (the installed service's or the quick exe) keeps 200 closed windows, a new
+  consent prompt is not shown and counts as Deny. Allow (green check) and Deny (red cross) are equal in size
+  and neither is the default. The
   indicator has no [X]: Abort is the only way to end the session from it, and Alt+F4 does nothing. It cannot
   be minimized or hidden for good, stays on top, and is shown again if something hides it. It reports "shown"
   only once it is visible, not minimized, entirely on screen and on top, with the

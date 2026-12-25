@@ -420,7 +420,7 @@ def _gateway_gate(request: Request) -> JSONResponse | None:
                 code = "pool_closed" if pool["state"] == "closed" else "pool_suspended"
                 r.audit("gateway_refused", reason=code, ip=r.client_ip(request), agent_id=auth.token.agent_id)
                 return gate.refusal(code, error=code)
-            return None
+            return gate.ended_principal_refusal(request, auth.token)  # like the pool's refusal, not a failed attempt
         failed = auth
     if failed.status_code >= 500:  # the relay's own trouble (a full replay store), not a failed attempt of the caller's address
         return failed

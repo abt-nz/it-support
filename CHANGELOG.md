@@ -15,6 +15,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   a proxy in a container on this network, set that container's fixed address in the new subnet instead.
   With a wrong value every client looks like the proxy, and `IT_SUPPORT_MCP_ALLOWED_NETWORKS`, if set, answers 403.
   Steps and details: https://abt.nz/it-support/en/docs/deploy/.
+- **Ending a gateway user's access also ends the tokens issued before.** After `POST /admin/principals/end` a delegated or
+  operator identity token issued up to that second is refused with `401` and reason `principal_ended`, on every request that
+  takes one; a token issued later works. When the relay cannot check this it answers `503`. A `support_requests_list`,
+  `support_request_read` or `support_job_status` call that was waiting (`wait_s`) at that moment fails with `principal_ended`.
 - **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
   have `sha256=`. Lines written before are not changed.
 - **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed

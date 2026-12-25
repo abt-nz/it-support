@@ -26,7 +26,7 @@ from uvicorn.protocols.http.flow_control import FlowControl
 from uvicorn.protocols.http.httptools_impl import STATUS_LINE, HttpToolsProtocol
 from uvicorn.server import ServerState
 
-from . import clientip, wsguard
+from . import clientip, logquery, wsguard
 
 try:
     import fcntl
@@ -331,6 +331,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
         super().on_message_complete()
 
     def _start_asgi_task(self, cycle: Any, app: Any) -> None:  # every answer starts here, those of waiting requests too
+        app, cycle.scope = logquery.without_query(app, cycle.scope)  # uvicorn writes its lines from cycle.scope
         self._serving = cycle
         super()._start_asgi_task(cycle, app)
         self._start_looking()

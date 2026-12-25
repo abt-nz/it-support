@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The relay log leaves out the part of a request address after `?`.** This covers request and WebSocket lines,
+  warnings, errors and tracebacks, on all paths. A request line keeps the client address, method, path and status,
+  with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.
+  If your reverse proxy writes a request log, leave the query of `/dist/` out of it too: it holds one-time download
+  tickets. See https://abt.nz/it-support/en/docs/deploy/.
 - **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
   `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
   An update does not change your `.env`: one with `172.16.0.0/12` keeps working.

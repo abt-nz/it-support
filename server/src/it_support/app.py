@@ -29,6 +29,7 @@ from starlette.background import BackgroundTask
 from . import argcheck
 from . import bodies
 from . import loginslots
+from . import logquery
 from . import mcp_push
 from . import mcp_tools
 from . import ops
@@ -118,6 +119,7 @@ def _configure_logging() -> None:
         return
     h = _StdoutHandler()
     h.setFormatter(logging.Formatter("%(message)s"))
+    logquery.protect(h)  # here too: `serve` imports this module after server_config()
     h._support = True  # type: ignore[attr-defined]
     _AUDIT.addHandler(h)
     _AUDIT.setLevel(logging.INFO)
@@ -125,6 +127,7 @@ def _configure_logging() -> None:
     if not log.handlers:
         lh = _StdoutHandler()
         lh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        logquery.protect(lh)
         log.addHandler(lh)
         log.setLevel(logging.INFO)
 

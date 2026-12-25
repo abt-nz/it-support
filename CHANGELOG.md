@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The agent puts the Ctrl+Alt+Del policy back.** The Windows service changes `SoftwareSASGeneration` while it runs. It now
+  records the old value and restores it, or removes the value if it was not set, at every orderly stop, shutdown, update
+  restart and uninstall. A value that somebody else changed meanwhile stays. On a PC where an older agent already changed
+  it, it stays. After a crash or kill followed by an uninstall before the next start it stays too.
 - **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
   is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
   `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.

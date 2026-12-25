@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A closed viewer link stays closed.** After `support_session_close` or 24 hours since its first open a link cannot be
+  used to request a new session, also from a page that was already waiting; the page says which of the two it was. The
+  same tool now closes the links of a place that has already left a running session, and reports when a link of your own
+  manual place is still alive after the session ended.
 - **A pulled file is checked against its stated size also when that is 0.** If the received bytes do not match the size and
   hash the PC gave, the download fails and no file is kept.
 - **The agent's waits have set limits.** A wait the relay asks for on enrollment is at most 1 hour. After a `capacity` refusal

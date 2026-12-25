@@ -8,6 +8,7 @@
 //   - consent: `ask` is the default mode (a missing or unknown mode asks).
 //     Only an explicit consent_result "granted" grants; "timeout", our own
 //     timer, a lost helper, an Abort, or ANY other value refuses the session.
+//     A prompt goes only to a signed-in, unlocked user (consent.go).
 //   - indicator: after consent the helper must confirm the on-screen
 //     indicator (operator name + Abort) with `indicator_state {shown:true}`
 //     within IndicatorTimeout. Until it does, the relay gets no `res ok`, no

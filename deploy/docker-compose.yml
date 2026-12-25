@@ -29,6 +29,16 @@ services:
       # The signed daemon release. A host directory: tools/publish.sh writes into ./dist on the host, the relay only reads it.
       - ./dist:/var/lib/it-support/dist:ro
 
+# Pinned so that the gateway, the address a reverse proxy on this host arrives from, is known in advance: .env.example trusts
+# exactly that address in IT_SUPPORT_TRUSTED_PROXIES. If the subnet overlaps a network of this host (another Docker network
+# included), pick another one and change it here (subnet and gateway) and in .env together.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.255.0/28
+          gateway: 172.30.255.1
+
 volumes:
   data:
   storage:

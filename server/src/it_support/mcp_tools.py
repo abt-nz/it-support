@@ -620,16 +620,16 @@ async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(session_id, allow_joining=True,  # closing cancels a pending join
                   kind=kind, need_kind=True)
     await c.relay.sessions.settle_own_place(s, c.who)  # a viewer's own place being made keeps the session and takes over the links
+    others = [q for q in s.active_participants() if q is not c.who]  # none: this close ends the session, or it has ended already
     if not _bool(a, "kill_jobs"):
         # the jobs this close would kill: the place's own when others stay, every job of the session when it is the last place out
-        others = [q for q in s.active_participants() if q is not c.who]
         running = [j for j in c.relay.jobs.running_in(s.id) if not others or j.owner_pid == c.who.pid]
         if running:
             ids = ", ".join(j.job_id for j in running)
             raise ToolError(f"jobs_running: closing now would kill the running background job(s) {ids}. Either wait for the job to end "
                             "(the session is not idle while it runs), or call support_job_kill / pass kill_jobs=true to close and kill it")
-    # an explicit close ends the place's reusable viewer links too; an ended session: those of every place of this kind the caller had
-    for q in _admitted_places(c, s, c.who.kind) if s.state == "ended" else [c.who]:
+    # an explicit close ends the place's reusable viewer links too; with the session, those of every place of this kind the caller had
+    for q in [c.who] if others else [c.who, *_admitted_places(c, s, c.who.kind)]:
         c.relay.sessions.revoke_links(s, q)
     await c.relay.sessions.leave(s, c.who, "operator", "operator_close")  # the last one out ends the session
     out = {"journal_path": c.relay.journal.rel_path(s.pc_name, s.pc_id), "recording_path": s.recording_rel,

@@ -192,7 +192,8 @@ def test_a_link_that_left_the_table_cannot_be_reopened_from_a_waiting_browser(en
 
 # ------------------------------------------------------------------ C: a close while the PC user is being asked
 
-def test_a_close_during_the_request_withdraws_it_and_tells_every_waiting_browser(env_factory):
+@pytest.mark.parametrize("by", ["ended_session", "session_asked_for"])
+def test_a_close_during_the_request_withdraws_it_and_tells_every_waiting_browser(env_factory, by):
     env = env_factory(settings=SLOW_USER)
 
     async def go():
@@ -205,7 +206,7 @@ def test_a_close_during_the_request_withdraws_it_and_tells_every_waiting_browser
             await w.wait(lambda w=w: w.of("reopening"))
         await until(lambda: len(d.starts) == 2)
         new_sid = d.starts[-1]["session_id"]
-        await closed_ok(env, data["session_id"])
+        await closed_ok(env, data["session_id"] if by == "ended_session" else new_sid)
         for w in (w1, w2):
             await link_refused(w)
         await d.wait_for(lambda: any(m.get("session_id") == new_sid for m in d.stopped_by_relay))
@@ -237,7 +238,8 @@ def test_a_close_during_a_join_request_withdraws_it(env_factory):
     run(go())
 
 
-def test_a_close_after_allow_ends_the_new_session_as_an_operator_close(env, monkeypatch):
+@pytest.mark.parametrize("by", ["ended_session", "new_session"])
+def test_a_close_after_allow_ends_the_new_session_as_an_operator_close(env, monkeypatch, by):
     async def go():
         d, _pc, data, _secret, w = await waiting_after_pc_end(env)
         old = data["session_id"]
@@ -255,7 +257,7 @@ def test_a_close_after_allow_ends_the_new_session_as_an_operator_close(env, monk
         await until(lambda: held)
         new = sess(env, held[0])
         assert new.state == "active"
-        await closed_ok(env, old)
+        await closed_ok(env, old if by == "ended_session" else new.id)
         await link_refused(w)
         await until(lambda: new.state == "ended")
         assert new.end_reason == "operator_close" and not new.live_participants()
@@ -267,6 +269,29 @@ def test_a_close_after_allow_ends_the_new_session_as_an_operator_close(env, monk
         (end,) = [r[4] for r in rows() if r[3] == "SESSION_END"]
         assert "reason=operator_close" in end
         assert not any("link_closed" in field for r in rows() for field in r[3:]), rows()
+        await d.close()
+    run(go())
+
+
+def test_a_close_of_the_place_being_joined_in_another_session_withdraws_the_request(env_factory):
+    env = env_factory(settings=SLOW_USER)
+
+    async def go():
+        d, pc_id, _data, _secret, w = await waiting_after_pc_end(env)
+        bob = await open_as(env, OP_BOB, pc_id)
+        assert not bob["isError"], bob["text"]
+        sid = bob["data"]["session_id"]
+        d.join_consent = "timeout"
+        joins = len(d.joins)
+        await w.send({"t": "reopen"})
+        await w.wait(lambda: w.of("reopening"))
+        await until(lambda: len(d.joins) == joins + 1)
+        pid = d.joins[-1]["participant_id"]
+        await closed_ok(env, sid)
+        await link_refused(w)
+        await d.wait_for(lambda: any(m.get("participant_id") == pid for m in d.leaves))
+        await until(lambda: live(env, sid) == [(OP_BOB, "manual")])
+        assert sess(env, sid).state == "active" and not env.relay.sessions.links
         await d.close()
     run(go())
 
@@ -328,6 +353,22 @@ def test_a_request_on_screen_when_the_total_age_runs_out_is_carried_through(env_
         sid = w.of("attached")[0]["session_id"]
         assert sid != data["session_id"] and sess(env, sid).state == "active"
         await w.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_a_request_made_in_time_is_carried_through_when_the_age_runs_out_before_it_starts(env, monkeypatch):
+    async def go():
+        d, _pc, data, _secret, _w = await waiting_after_pc_end(env)
+        link = the_link(env)
+        monkeypatch.setattr(sessions, "LINK_MAX_AGE_S", 7.0)
+
+        async def ask():
+            task = env.relay.sessions.start_reopen(link)
+            link.created -= 10.0  # the task has not taken its first step yet
+            return await task
+        s, _p = await env.on_relay_loop(ask)
+        assert s.id != data["session_id"] and s.state == "active"
         await d.close()
     run(go())
 
@@ -467,6 +508,25 @@ def test_closing_a_place_that_has_left_kills_its_links_and_says_nothing_else(env
         stranger = await close(env, sid, OP_CAROL)
         assert again["isError"] and "not_a_participant" in again["text"], again["text"]
         assert again["text"] == stranger["text"]
+        await d.close()
+    run(go())
+
+
+def test_the_close_that_ends_the_session_kills_the_links_of_a_place_left_earlier(env):
+    async def go():
+        d, data, (secret,) = await bob_left(env)
+        sid = data["session_id"]
+        w = await reopened_page(env, data, secret)
+        again = await open_as(env, OP_BOB, sess(env, sid).pc_id)
+        assert not again["isError"], again["text"]
+        await closed_ok(env, sid)
+        assert len(env.relay.sessions.links) == 1  # Bob's, not the closer's
+        assert (await closed_ok(env, sid, OP_BOB))["ended"] is True
+        assert not env.relay.sessions.links
+        before = asked(d)
+        await w.send({"t": "reopen"})
+        await link_refused(w)
+        assert asked(d) == before
         await d.close()
     run(go())
 

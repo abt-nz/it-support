@@ -26,6 +26,7 @@ from . import grid as gridmod
 from . import keys as keysmod
 from . import ops
 from . import pcjson
+from . import pcnames
 from . import protected_folder
 from . import quick
 from . import storage
@@ -987,9 +988,9 @@ _UIA_TIMEOUT_HINT = {
 }
 
 
-def _tok(v: Any) -> str:
-    """A UI Automation vocabulary word (control type, pattern, state): kept only when it is a plain identifier, else wrapped."""
-    return v if isinstance(v, str) and _TOKEN.match(v) else "?"
+def _tok(v: Any, words: frozenset[str]) -> str:
+    """A UI Automation word (control type, pattern, state) the PC sent: kept only when it is one of ``words``, else "?"."""
+    return v if isinstance(v, str) and v in words else "?"
 
 
 def _uia_geo(s: Session, out: dict[str, Any]) -> tuple[list[dict[str, Any]], float]:
@@ -1009,7 +1010,7 @@ def _uia_win(c: Ctx, w: Any, mons: list[dict[str, Any]], scale: float) -> dict[s
     w = w if isinstance(w, dict) else {}
     pid = w.get("pid")
     v: dict[str, Any] = {"title": _wrap(str(w.get("title") or ""), c.mid), "process": _wrap(str(w.get("process") or ""), c.mid),
-                         "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None, "state": _tok(w.get("state")),
+                         "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None, "state": _tok(w.get("state"), uia.WINDOW_STATES),
                          "offscreen": bool(w.get("offscreen"))}
     v.update(_uia_geo_of(w.get("rect"), mons, scale))
     return v
@@ -1018,10 +1019,10 @@ def _uia_win(c: Ctx, w: Any, mons: list[dict[str, Any]], scale: float) -> dict[s
 def _uia_el(c: Ctx, e: Any, mons: list[dict[str, Any]], scale: float) -> dict[str, Any]:
     e = e if isinstance(e, dict) else {}
     pats = e.get("patterns")
-    v: dict[str, Any] = {"name": _wrap(str(e.get("name") or ""), c.mid), "type": _tok(e.get("type")),
+    v: dict[str, Any] = {"name": _wrap(str(e.get("name") or ""), c.mid), "type": _tok(e.get("type"), uia.CONTROL_TYPES),
                          "automation_id": _wrap(str(e.get("automation_id") or ""), c.mid), "class": _wrap(str(e.get("class") or ""), c.mid),
                          "enabled": bool(e.get("enabled")), "offscreen": bool(e.get("offscreen")),
-                         "patterns": [_tok(x) for x in pats] if isinstance(pats, list) else []}
+                         "patterns": [_tok(x, uia.PATTERN_NAMES) for x in pats] if isinstance(pats, list) else []}
     if e.get("toggle") in ("on", "off", "indeterminate"):
         v["toggle"] = e["toggle"]
     if e.get("selected") is True:
@@ -1041,7 +1042,7 @@ def _uia_el(c: Ctx, e: Any, mons: list[dict[str, Any]], scale: float) -> dict[st
 
 def _uia_error(c: Ctx, out: dict[str, Any], mons: list[dict[str, Any]], scale: float, wanted: str) -> ToolError:
     code = out.get("error")
-    code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,32}", code) else "uia_failed"
+    code = code if isinstance(code, str) and code in _UIA_HINTS else "uia_failed"  # any other word is the PC's: the journal keeps it
     extra: dict[str, Any] = {}
     if isinstance(out.get("window"), dict):
         extra["window"] = _uia_win(c, out["window"], mons, scale)
@@ -1073,7 +1074,7 @@ def _uia_error(c: Ctx, out: dict[str, Any], mons: list[dict[str, Any]], scale: f
         extra["detail"] = _wrap(out["detail"], c.mid)
     if out.get("truncated"):
         extra["truncated"] = True
-    msg = f"{code}: {_UIA_HINTS.get(code, 'the PC script reported an error')}"
+    msg = f"{code}: {_UIA_HINTS[code]}"
     return ToolError(msg + ("; " + json.dumps(extra, ensure_ascii=False) if extra else ""))
 
 
@@ -1351,7 +1352,7 @@ async def _protected_folder(c: Ctx, s: Session) -> str:
             except protected_folder.FolderError as exc:
                 what = f" path={quote_value(exc.path)} rights={quote_value(exc.sddl)}" if exc.path else ""
                 _quiet_log(c, s, "FOLDER_PREPARE", f"phase=end error={quote_value(exc.code)} reason={quote_value(exc.reason)}{what} removed={exc.removed_field}")
-                raise ToolError(str(exc)) from None
+                raise ToolError(exc.agent_message(lambda t: pcnames.marked(t, c.mid))) from None
             except asyncio.CancelledError:  # the script may still run on the PC and make the folder
                 _quiet_log(c, s, "FOLDER_PREPARE", "phase=end error=cancelled")
                 raise

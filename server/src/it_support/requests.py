@@ -899,8 +899,13 @@ class RequestManager:
     async def _webhook(self, req: dict[str, Any], reason: str) -> None:
         """Agents mode only (never sent in bot mode): the `support_request` event whose text is the notice."""
         pc, login = req["pc_name"], _plain(req["windows_login"], 80)
-        cur = self.store.get(req["request_id"]) or req
-        preview = preview_text(self.store.last_user_text(req["request_id"]))
+        try:
+            cur = self.store.get(req["request_id"]) or req
+            preview = preview_text(self.store.last_user_text(req["request_id"]))
+        except sqlite3.Error:
+            self.relay.failure_log.exception(req["pc_id"], "support request notice failed for %s", req["pc_id"])
+            self.relay.audit("support_request_notice", request_id=req["request_id"], reason=reason, result="store_failed")
+            return
         full_name, company = _plain(cur["full_name"], MAX_NAME), _plain(cur.get("company") or "", MAX_COMPANY)
         text = notice_text(company, full_name, preview)
         result = await self.relay.notifier.notify(Event(EVENT_SUPPORT_REQUEST, "-", "-", text, {

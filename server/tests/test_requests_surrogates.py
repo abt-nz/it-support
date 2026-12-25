@@ -5,6 +5,8 @@ delivered with U+FFFD, the rate limit counts a message before its first journal 
 bounded per PC. Real uvicorn through `env`, the fake daemon playing the service side of the tray chat."""
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
 import logging
 import re
@@ -21,6 +23,7 @@ from it_support import requests as requests_mod
 from it_support import tunnel as tunnel_mod
 from it_support import wsguard
 from it_support.journal import JournalError
+from test_capacity_notices import audits
 from test_jobs import journal_lines, until
 from test_requests import FEATS, LOGIN, NAME, SID, SID2, msg, ok, rdaemon
 from test_quick import add_notify_route
@@ -654,9 +657,12 @@ def test_all_the_failure_sites_share_the_budget_of_a_pc(env_factory, caplog, mon
 @pytest.mark.parametrize("site,text", [("store", "support request store failed for {}"), ("accept", "support request store failed for {}"),
                                        ("sync", "support request sync failed for {}"), ("shown", "support request shown failed for {}")])
 def test_each_request_failure_site_keeps_its_wording(env, caplog, site, text):
+    caplog.set_level(logging.INFO, logger="support.audit")
+
     async def go():
         d, pc_id = await rdaemon(env)
         a = await msg(d)
+        await until(lambda: audits(caplog, "support_request_notice"))  # the first message's notice task has read the store
         st = env.relay.requests.store
         caplog.clear()
         boom = raiser(sqlite3.OperationalError("disk I/O error"))
@@ -675,6 +681,64 @@ def test_each_request_failure_site_keeps_its_wording(env, caplog, site, text):
         await until(lambda: traces(caplog))
         delattr(st, name)
         assert [r.getMessage() for r in traces(caplog)] == [text.format(pc_id)]
+        await d.close()
+    run(go())
+
+
+async def notice_tasks_over(env):
+    """Every notice task the relay has started is over, and one that ended with an exception nobody read has been reported."""
+    async def drain():
+        while any(not t.done() and t.get_coro().__qualname__ == "RequestManager._webhook" for t in list(env.relay.sessions._tasks)):
+            await asyncio.sleep(0.01)
+        gc.collect()
+    await env.on_relay_loop(lambda: asyncio.wait_for(drain(), 30))
+
+
+@pytest.mark.parametrize("read", ["last_user_text", "get"])
+def test_a_store_failure_in_the_notice_task_is_audited_and_logged(env, caplog, read):
+    caplog.set_level(logging.INFO, logger="support.audit")
+    env.notes = add_notify_route(env)
+
+    def webhooks(request_id):
+        return [c["body"] for c in env.notes if c["body"].get("request_id") == request_id]
+
+    def audited(request_id):
+        return [x for x in audits(caplog, "support_request_notice") if x["request_id"] == request_id]
+
+    async def go():
+        d, pc_id = await rdaemon(env)
+        st = env.relay.requests.store
+        real = getattr(st, read)
+
+        def fail_in_the_notice_task(*args):
+            # `get` is also read while the message is accepted: only the read of the notice task fails
+            if asyncio.current_task().get_coro().__qualname__ == "RequestManager._webhook":
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(*args)
+        setattr(st, read, fail_in_the_notice_task)
+        gc.collect()  # unread task exceptions left by earlier tests are reported now, not into the capture below
+        caplog.clear()
+        a = await msg(d, "one")
+        assert a["ok"] is True and a["opened"] is True, a
+        rid = a["request_id"]
+        await until(lambda: audited(rid))
+        await notice_tasks_over(env)
+        delattr(st, read)
+        line, = audited(rid)
+        assert set(line) == {"ts", "event", "request_id", "reason", "result"}
+        assert line["reason"] == "opened" and line["result"] == "store_failed"
+        assert [(r.getMessage(), r.exc_info[0]) for r in traces(caplog)] == [(f"support request notice failed for {pc_id}", sqlite3.OperationalError)]
+        assert not [r for r in caplog.records if "never retrieved" in r.getMessage()]
+        assert webhooks(rid) == []
+        # the store works again: a later message of the request is taken (the hourly limit holds: no second notice), a new request is notified
+        later = await msg(d, "two")
+        assert later["ok"] is True and later["request_id"] == rid and later["opened"] is False, later
+        b = await msg(d, "three", sid=SID2)
+        assert b["ok"] is True and b["opened"] is True, b
+        await until(lambda: audited(b["request_id"]))
+        await notice_tasks_over(env)
+        assert [x["result"] for x in audited(b["request_id"])] == ["ok"] and len(webhooks(b["request_id"])) == 1
+        assert len(audited(rid)) == 1 and webhooks(rid) == [] and len(traces(caplog)) == 1
         await d.close()
     run(go())
 

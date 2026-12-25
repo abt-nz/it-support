@@ -80,7 +80,8 @@ jobs:
 
   go:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # room for both download attempts of tools/ci/apt-install.sh (3 + 8 min) on top of the tests
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -116,6 +117,12 @@ jobs:
             daemon/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+      # after the upload: the signing test rebuilds daemon/dist
+      - name: osslsigncode (for the signing test)
+        # a slow mirror is cut off and archive.ubuntu.com is tried instead (docs/ci.md)
+        run: ../tools/ci/apt-install.sh osslsigncode
+      - name: build.sh signs the exe and keeps the certificate password to itself (throwaway certificate)
+        run: ../tools/ci/test-sign-build.sh
 
   windows:
     runs-on: windows-latest

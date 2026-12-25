@@ -41,6 +41,12 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def read_journal(journal, pc_name: str, pc_id: str, *, max_bytes: int = 64 << 20, **kw) -> list[str]:
+    """The lines of one page of a PC's journal (``Journal.open_page``)."""
+    with journal.open_page(pc_name, pc_id, max_bytes=max_bytes, **kw) as page:
+        return list(page.lines)
+
+
 def fake_exe(file_version: str = "26.11.10.1718", body: bytes = b"") -> bytes:
     """A stand-in exe with just the VERSIONINFO header the MSI builder reads (msi.pe_file_version)."""
     a, b, c, d = (int(x) for x in file_version.split("."))

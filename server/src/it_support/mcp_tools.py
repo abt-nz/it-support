@@ -15,6 +15,7 @@ import hmac
 import json
 import re
 import secrets
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,7 +32,7 @@ from . import storage
 from . import targets
 from . import uia
 from .config import MAX_OPERATORS
-from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, JournalError, file_stem, quote_value
+from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, Journal, JournalError, JournalPage, file_stem, quote_value
 from .msi import MsiError
 from .auth import Operator
 from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id, request_uri
@@ -44,6 +45,11 @@ from .tunnel import kick_revoked
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 
 CAPABILITY = "support"
+JOURNAL_READ_MAX = 256 << 10  # line bytes in one answer of support_journal_read
+JOURNAL_EXPORT_MAX = 64 << 20  # line bytes in one file of support_journal_export
+JOURNAL_WAIT_S = 10.0  # the longest wait for one of the relay's journal reads
+JOURNAL_PIECE = 1 << 20  # an export is written in pieces of about this size
+JOURNAL_BUSY = "busy: the relay is reading other journals; repeat this call in a few seconds"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 
@@ -74,6 +80,7 @@ _JOB = _s(desc="job_id from support_exec background=true (j_...)")
 _SID = _s(desc="session_id from support_session_open")
 _KIND_PLACE = _s(enum=["manual", "ai"], desc="Which of your places here: needed only when you hold both a manual and an ai place (else ambiguous_place)")
 _MON = _s("integer", "Monitor index (default: the streamed one)", minimum=0)
+_BEFORE = _s("integer", "Only lines older than this position: next_before of an earlier answer, unchanged", minimum=1)
 
 TOOLS: list[dict[str, Any]] = [
     _tool("support_list_pcs", "List enrolled PCs with online state, active session, connected operators and free places (slots_free). "
@@ -246,8 +253,12 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
     _tool("support_clipboard_get", "Read the PC clipboard text. kind=ai sessions only.", {"session_id": _SID}, ["session_id"], rw="read", tier="medium"),
     _tool("support_clipboard_set", "Set the PC clipboard text (<=1 MiB). kind=ai sessions only.", {"session_id": _SID, "text": _s()}, ["session_id", "text"], rw="write", tier="medium"),
-    _tool("support_journal_read", "Read the forced journal of a PC (newest lines last).", {"pc": _PC, "date": _s(desc="YYYY-MM-DD"), "tail": _s("integer", minimum=1, maximum=2000)}, ["pc"], rw="read", tier="low"),
-    _tool("support_journal_export", "Copy a PC journal into your tmp storage; returns executor_path.", {"pc": _PC, "date": _s(desc="YYYY-MM-DD")}, ["pc"], rw="read", tier="low"),
+    _tool("support_journal_read", "Read the forced journal of a PC (newest lines last): the newest `tail` lines, at most 256 KiB of lines per call. "
+          "total: all lines of the PC (of the date); omitted: older ones that are not in the answer. For those call again with before=next_before.",
+          {"pc": _PC, "date": _s(desc="YYYY-MM-DD"), "tail": _s("integer", minimum=1, maximum=2000), "before": _BEFORE}, ["pc"], rw="read", tier="low"),
+    _tool("support_journal_export", "Copy a PC journal into your tmp storage; returns executor_path. At most the newest 64 MiB of lines per call; omitted > 0: "
+          "call again with before=next_before for the older lines (a file of its own).",
+          {"pc": _PC, "date": _s(desc="YYYY-MM-DD"), "before": _BEFORE}, ["pc"], rw="read", tier="low"),
     _tool("support_recordings", "List session recordings of a PC. When the relay keeps recordings outside its storage tree (recordings_dir) the entries carry no path: "
           "pass `session_id` (with `date`) to copy that one recording into your tmp storage; the answer has its executor_path.",
           {"pc": _PC, "date": _s(desc="YYYY-MM-DD"), "session_id": _s(desc="Copy this session's recording into your tmp storage (only when the relay keeps recordings outside storage)")},
@@ -359,7 +370,7 @@ def _date(args: dict[str, Any]) -> str | None:
     v = args.get("date")
     if v is None or v == "":
         return None
-    if not isinstance(v, str) or not DATE_RE.match(v):
+    if not isinstance(v, str) or not DATE_RE.fullmatch(v):
         raise ToolError("date must be YYYY-MM-DD")
     return v
 
@@ -861,10 +872,9 @@ def _float(args: dict[str, Any], key: str, default: float, lo: float, hi: float)
     return float(v)
 
 
-async def _ocr(slots: asyncio.Semaphore, fn, *args, **kwargs):
-    """Run ``fn`` in a worker thread holding one of the OCR slots until the WORKER ends: when the calling task is cancelled the
-    thread (and its tesseract process, bounded by the search timeout) keeps running, so the slot is not given back before it ends."""
-    await slots.acquire()
+async def _thread_in_slot(slots: asyncio.Semaphore, fn, *args, **kwargs):
+    """Run ``fn`` in a worker thread. The caller has acquired one of ``slots``; it is given back when the THREAD ends, also when the
+    calling task was cancelled meanwhile."""
     try:
         fut = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
     except BaseException:
@@ -878,6 +888,13 @@ async def _ocr(slots: asyncio.Semaphore, fn, *args, **kwargs):
 
     fut.add_done_callback(_done)
     return await asyncio.shield(fut)
+
+
+async def _ocr(slots: asyncio.Semaphore, fn, *args, **kwargs):
+    """Run ``fn`` in a worker thread holding one of the OCR slots until the WORKER ends: a cancelled caller leaves the thread (and
+    its tesseract process, bounded by the search timeout) running, with its slot taken."""
+    await slots.acquire()
+    return await _thread_in_slot(slots, fn, *args, **kwargs)
 
 
 async def t_support_find_text(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
@@ -1416,29 +1433,85 @@ async def t_support_clipboard_set(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "length": len(text)}
 
 
+async def _journal_worker(c: Ctx, fn, *args):
+    """``fn(*args, stop)`` in a worker thread that holds one of the relay's journal slots (``_thread_in_slot``). ``stop`` is set once
+    nobody waits for the result. No free slot within JOURNAL_WAIT_S: ``busy``."""
+    slots = c.relay.journal_slots
+    try:
+        async with asyncio.timeout(JOURNAL_WAIT_S):
+            await slots.acquire()
+    except TimeoutError:
+        raise ToolError(JOURNAL_BUSY) from None
+    try:
+        c.check_not_ended()  # the rule of every call that waited
+    except BaseException:
+        slots.release()
+        raise
+    stop = threading.Event()
+    try:
+        return await _thread_in_slot(slots, fn, *args, stop)
+    finally:
+        stop.set()
+
+
+def _journal_text(journal: Journal, pc, date: str | None, tail: int, before: int | None, stop: threading.Event) -> tuple[JournalPage, str]:
+    """The page of support_journal_read and its text. Runs in a worker thread."""
+    with journal.open_page(pc["name"], pc["pc_id"], max_bytes=JOURNAL_READ_MAX, date=date, tail=tail, before=before, stop=stop) as page:
+        return page, "\n".join(page.lines)
+
+
+def _journal_file(c: Ctx, pc, date: str | None, before: int | None, stop: threading.Event) -> tuple[JournalPage, str]:
+    """Write the page into the caller's tmp slot, piece by piece; a failed or stopped export leaves no file. Runs in a worker thread."""
+    name = f"{file_stem(pc['name'], pc['pc_id'])}{'_' + date if date else ''}{f'_before_{before}' if before else ''}.log"
+    with c.relay.journal.open_page(pc["name"], pc["pc_id"], max_bytes=JOURNAL_EXPORT_MAX, date=date, before=before, stop=stop) as page:
+        if not page.returned:
+            raise ToolError("the journal is empty for this PC/date" if before is None else "the journal has no older lines for this PC/date")
+        writer = storage.TmpWriter(c.relay.settings.storage_dir, c.op.user_id, "export", name, c.agent)
+        try:
+            piece = bytearray()
+            for line in page.lines:
+                piece += line.encode("utf-8") + b"\n"
+                if len(piece) >= JOURNAL_PIECE:
+                    writer.write(bytes(piece))
+                    piece.clear()
+            if piece:
+                writer.write(bytes(piece))
+            if stop.is_set():
+                raise JournalError("journal read stopped")
+            return page, writer.commit()
+        except BaseException:
+            writer.abort()
+            raise
+
+
+def _before(args: dict[str, Any]) -> int | None:
+    return None if args.get("before") is None else _int(args, "before", lo=1)
+
+
 async def t_support_journal_read(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     pc = c.pc(_str(a, "pc", max_len=200), include_revoked=True)
-    date, tail = _date(a), _int(a, "tail", 200, 1, 2000)
+    date, tail, before = _date(a), _int(a, "tail", 200, 1, 2000), _before(a)
     try:
-        lines = c.relay.journal.read_lines(pc["name"], pc["pc_id"], date=date)
+        page, text = await _journal_worker(c, _journal_text, c.relay.journal, pc, date, tail, before)
     except JournalError as exc:
         raise ToolError(str(exc)) from None
-    return {"path": c.relay.journal.rel_path(pc["name"], pc["pc_id"]), "total": len(lines), "returned": len(lines[-tail:]),
-            "journal": _wrap("\n".join(lines[-tail:]), c.mid)}
+    out = {"path": c.relay.journal.rel_path(pc["name"], pc["pc_id"]), "total": page.total, "returned": page.returned,
+           "omitted": page.omitted, "next_before": page.next_before, "limited_by": page.limited_by}
+    if page.omitted:
+        limit = f"tail={tail}" if page.limited_by == "tail" else f"{JOURNAL_READ_MAX >> 10} KiB of lines per call"
+        out["note"] = (f"{page.omitted} older matching lines are not in this answer (limit: {limit}). Call again with before={page.next_before} "
+                       "and the same pc and date for the lines before these, or use support_journal_export for a file.")
+    return {**out, "journal": _wrap(text, c.mid)}
 
 
 async def t_support_journal_export(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     pc = c.pc(_str(a, "pc", max_len=200), include_revoked=True)
-    date = _date(a)
+    date, before = _date(a), _before(a)
     try:
-        lines = c.relay.journal.read_lines(pc["name"], pc["pc_id"], date=date)
-        if not lines:
-            raise ToolError("the journal is empty for this PC/date")
-        name = f"{file_stem(pc['name'], pc['pc_id'])}{'_' + date if date else ''}.log"
-        path = storage.write_tmp(c.relay.settings.storage_dir, c.op.user_id, "export", name, ("\n".join(lines) + "\n").encode("utf-8"), c.agent)
+        page, path = await _journal_worker(c, _journal_file, c, pc, date, before)
     except (JournalError, storage.StorageError) as exc:
         raise ToolError(str(exc)) from None
-    return {"executor_path": path, "lines": len(lines)}
+    return {"executor_path": path, "lines": page.returned, "omitted": page.omitted, "next_before": page.next_before}
 
 
 async def t_support_recordings(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:

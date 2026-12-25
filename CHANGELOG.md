@@ -6,6 +6,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 - **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
   unfinished build folders. There is nothing to set.
+- **The notices about support requests are in English.** With no responsible operator set, the `text` of the
+  `support_request` webhook event and the `notice` in the answers for agents were in Russian. The event's fields are
+  unchanged: a receiver that wants another language can build its own text from them.
 - **A PC is no longer found by its hostname.** The `pc` argument of the tools takes a `pc_id` or the enrolled PC name,
   compared without letter case; when several PCs match, also if one is spelled exactly so, the answer is `ambiguous_pc`
   with their `pc_id`s. A hostname is answered with `unknown_pc`.
@@ -25,6 +28,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
   Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
   usable size fails at once with `bad answer from the PC`.
+- **The agent puts the Ctrl+Alt+Del policy back.** The Windows service changes `SoftwareSASGeneration` while it runs. It now
+  records the old value and restores it, or removes the value if it was not set, at every orderly stop, shutdown, update
+  restart and uninstall. A value that somebody else changed meanwhile stays. On a PC where an older agent already changed
+  it, it stays. After a crash or kill followed by an uninstall before the next start it stays too.
 - **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
   `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
   An update does not change your `.env`: one with `172.16.0.0/12` keeps working.

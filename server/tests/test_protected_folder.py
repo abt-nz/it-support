@@ -1037,3 +1037,128 @@ def test_the_push_answers_the_detail_of_a_failed_preparation_as_untrusted(env, d
                                                      "removed=unknown")
         await d.close()
     run(go())
+
+
+# ------------------------------------------------------------------ the Program Files path in the answers
+
+# plain: the whole value is a drive and one of the two ordinary folders
+ORDINARY_PROGRAMS = ["C:\\Program Files", "D:\\Program Files (x86)", "c:\\Program Files"]
+# any other path of the accepted shape is the PC's word and is marked
+OTHER_PROGRAMS = ["D:\\Programme", "C:\\Program Files\\Some words", "C:\\program files", "C:\\Program Files (X86)", "D:\\Apps\\Program Files"]
+ALL_PROGRAMS = [*ORDINARY_PROGRAMS, *OTHER_PROGRAMS]
+
+
+def shown(path: str, programs: str) -> str:
+    """The pattern of ``path`` as an agent reads it when the PC reports ``programs``: plain, or marked whole."""
+    if programs in ORDINARY_PROGRAMS:
+        return re.escape(path)
+    return r'<untrusted:support id="([0-9a-f]{8})">\n' + re.escape(path) + r'\n</untrusted:support id="\1">'
+
+
+@pytest.mark.parametrize("programs", ALL_PROGRAMS)
+def test_the_path_of_an_upload_is_marked_unless_program_files_is_ordinary(env, programs):
+    async def go():
+        d, _, sid = await session(env)
+        d.folder_programs = programs
+        data = b"MZ tool"
+        for count, name in enumerate(("tool.exe", "helper.dll"), 1):  # the second upload uses the prepared folder
+            out = await ok_push(env, sid, put_file(env, name, data))
+            names = folder_names(d.folder_execs[0])
+            folder = f"{programs}\\{names['rn']}\\{names['sn']}"
+            path = f"{folder}\\{name}"
+            assert set(out) == {"path", "size", "sha256", "folder", "note"}, out
+            assert re.fullmatch(shown(path, programs), out["path"]), out["path"]
+            assert (out["size"], out["sha256"], out["folder"], out["note"]) == (len(data), hashlib.sha256(data).hexdigest(), "protected",
+                                                                                NOTE_PROTECTED)
+            # the PC and the journal have the path as it is
+            assert [m["path"] for m in d.received if m["t"] == "file_put"][-1] == path and d.files[path] == data
+            assert details(env, "FILE_PUT")[-1] == f"path={quote_value(path)} result=ok folder=protected"
+            assert len(details(env, "FILE_PUT")) == 2 * count
+        assert len(d.folder_execs) == 1
+        assert details(env, "FOLDER_PREPARE")[1].startswith(f"phase=end result=ok path={quote_value(folder)} ")
+        assert "<untrusted" not in env.journal()
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("programs", ["C:\\Program Files", "D:\\Program Files (x86)", "D:\\Programme", "C:\\Program Files\\Some words",
+                                      "C:\\program files"])
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["program_files", "root", "folder"])
+def test_the_path_in_a_refusal_is_marked_unless_program_files_is_ordinary(env, index, programs):
+    async def go():
+        d, _, sid = await session(env)
+        d.folder_programs = programs
+        d.folder_attrs[index] = 1040
+        r = await push(env, sid, put_file(env))
+        assert r["isError"] and frames_of(d) == ["exec"], r["text"]
+        n = folder_names(d.folder_execs[0])
+        path = [programs, f"{programs}\\{n['rn']}", f"{programs}\\{n['rn']}\\{n['sn']}"][index]
+        with pytest.raises(pf.FolderError) as e:
+            pf.judge(d.folder_answer()["stdout"], "", False, pf.Names(root=n["rn"], temp=n["tn"], folder=n["sn"]))
+        parts = str(e.value).split(path)  # the text with the path as it is
+        assert e.value.path == path and len(parts) == 2, str(e.value)
+        head, tail = parts
+        assert re.fullmatch(re.escape("Tool Access Error: " + head) + shown(path, programs) + re.escape(tail), r["text"]), r["text"]
+        assert f"path={quote_value(path)} " in details(env, "FOLDER_PREPARE")[1]
+        assert "<untrusted" not in env.journal()
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("programs", ALL_PROGRAMS)
+def test_the_path_of_a_gone_folder_is_marked_unless_program_files_is_ordinary(env, programs):
+    async def go():
+        d, _, sid = await session(env)
+        d.folder_programs = programs
+        src = put_file(env)
+        await ok_push(env, sid, src)
+        await ok_push(env, sid, put_file(env, "helper.dll"))
+        original = d._res
+
+        async def gone(req, ok=True, **extra):
+            if req["t"] == "file_put":
+                await original(req, ok=False, error="not_found: no such file or folder")
+            else:
+                await original(req, ok, **extra)
+        d._res = gone
+        r = await push(env, sid, put_file(env, "second.exe"))
+        n = folder_names(d.folder_execs[0])
+        folder = f"{programs}\\{n['rn']}\\{n['sn']}"
+        assert r["isError"] and len(d.folder_execs) == 1, r["text"]
+        assert re.fullmatch(re.escape("Tool Access Error: protected_folder_gone: ") + shown(folder, programs)
+                            + re.escape(" is no longer on the PC. The file was not uploaded; call again: a new folder is prepared"), r["text"]), r["text"]
+        await d.close()
+    run(go())
+
+
+def test_a_dest_path_of_the_caller_stays_plain_below_another_program_files(env):
+    programs = "D:\\Programme"
+
+    async def go():
+        d, _, sid = await session(env)
+        d.folder_programs = programs
+        src = put_file(env)
+        await ok_push(env, sid, src)
+        n = folder_names(d.folder_execs[0])
+        folder = f"{programs}\\{n['rn']}\\{n['sn']}"
+        for dest, expected in ((f"{folder}\\a.exe", "protected"), (f"{programs}\\a.exe", "not_checked")):
+            out = await ok_push(env, sid, src, dest_path=dest)
+            assert (out["path"], out["folder"]) == (dest, expected) and "pc_path" not in out, out
+        await d.close()
+    run(go())
+
+
+def test_another_path_answered_for_a_marked_folder_leaves_both_paths_marked(env):
+    programs, answered = "D:\\Programme", "C:\\elsewhere\\tool.exe"
+
+    async def go():
+        d, _, sid = await session(env)
+        d.folder_programs = programs
+        answer_uploads_with(d, answered)
+        out = await ok_push(env, sid, put_file(env))
+        n = folder_names(d.folder_execs[0])
+        assert re.fullmatch(shown(f"{programs}\\{n['rn']}\\{n['sn']}\\tool.exe", programs), out["path"]), out["path"]
+        assert re.fullmatch(shown(answered, programs), out["pc_path"]), out["pc_path"]
+        assert out["folder"] == "not_checked"
+        await d.close()
+    run(go())

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import math
 import re
 import secrets
@@ -18,6 +19,8 @@ from typing import Any
 
 from .conversation import conversation_id, old_conversation_id
 from .private_files import prepare_sqlite_file, secure_sqlite_files
+
+_LOG = logging.getLogger("support")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -876,7 +879,7 @@ class Store:
             row = self._db.execute("SELECT state FROM pools WHERE agent_id=?", (agent_id,)).fetchone()
         return row is not None and row["state"] == POOL_ACTIVE
 
-    # -- principals/end as a state: every later check reads it (places, links and quick tickets made before it are void)
+    # -- principals/end as a state: every later check reads it (places, links, quick tickets and gateway tokens made before it are void)
     PRINCIPAL_END_KEEP_S = 2 * 86400.0  # longer than any link (24 h) or quick ticket lives
 
     def principal_end_mark(self, user_id: str, agent_id: str | None, at: float | None = None) -> None:
@@ -893,6 +896,17 @@ class Store:
             row = self._db.execute("SELECT 1 FROM principal_ends WHERE user_id=? AND ended_at>=? AND (agent_id='' OR agent_id=?)",
                                    (user_id, since, agent_id)).fetchone()
         return row is not None
+
+    def principal_end_refusal(self, user_id: str, agent_id: str, since: float) -> str | None:
+        """Why the gateway principal (user, agent) may not be served on what was made at ``since`` (a token's iat, the start of a waiting call):
+        "principal_ended", "store_unavailable" when the marks cannot be read (never a pass), else None. A bearer operator (agent "") has no marks."""
+        if not agent_id:
+            return None
+        try:
+            return "principal_ended" if self.principal_ended_since(user_id, agent_id, since) else None
+        except Exception:  # noqa: BLE001 — whatever failed, the caller refuses
+            _LOG.exception("cannot read the principals/end marks")
+            return "store_unavailable"
 
     def quick_issuer_agent(self, quick_row: dict[str, Any]) -> str:
         """The agent of the principal that issued a quick ticket, as recorded at issue time ("" for a bearer-issued one, whatever pool the ticket

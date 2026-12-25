@@ -29,7 +29,7 @@ from .gateway_identity import (
 from .principal import Principal
 
 _NOSTORE = {"Cache-Control": "no-store"}
-_STATUS = {"pool_closed": 403, "pool_suspended": 403, "mode_disabled": 403, "mixed_credentials": 400, "token_not_allowed": 403, "store_full": 503}
+_STATUS = {"pool_closed": 403, "pool_suspended": 403, "mode_disabled": 403, "mixed_credentials": 400, "token_not_allowed": 403, "store_full": 503, "store_unavailable": 503}
 # The largest body a gateway request may carry before its credentials are checked. A tools/call is small (file content travels by
 # path, never in the body); GET and DELETE carry none.
 GATEWAY_BODY_MAX = 1 << 20
@@ -70,6 +70,18 @@ def refusal(reason: str, *, rpc: bool = False, rpc_id: Any = None, error: str | 
     if error is None:
         error = "gateway_identity_refused"
     return RpcResponse(_body(error, reason, rpc=rpc, rpc_id=rpc_id), status_code=status, headers=headers)
+
+
+def ended_principal_refusal(request: Request, token: VerifiedToken, *, rpc: bool = False, rpc_id: Any = None,
+                            error: str | None = None) -> JSONResponse | None:
+    """The refusal of a verified token whose principal `principals/end` ended at or after its ``iat`` (whole seconds, so a token of the mark's own
+    second is refused too, with no clock-skew margin), or None. The token stays valid until ``exp``: only this check takes it back."""
+    r = request.app.state.relay
+    reason = r.store.principal_end_refusal(token.user, token.agent_id, token.iat)
+    if reason is None:
+        return None
+    r.audit("gateway_refused", reason=reason, ip=r.client_ip(request), agent_id=token.agent_id)
+    return refusal(reason, rpc=rpc, rpc_id=rpc_id, error=error)
 
 
 def has_bearer_header(request: Request) -> bool:

@@ -11,6 +11,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
   Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
   usable size fails at once with `bad answer from the PC`.
+- **Ending a gateway user's access also ends the tokens issued before.** After `POST /admin/principals/end` a delegated or
+  operator identity token issued up to that second is refused with `401` and reason `principal_ended`, on every request that
+  takes one; a token issued later works. When the relay cannot check this it answers `503`. A `support_requests_list`,
+  `support_request_read` or `support_job_status` call that was waiting (`wait_s`) at that moment fails with `principal_ended`.
 - **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
   have `sha256=`. Lines written before are not changed.
 - **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed

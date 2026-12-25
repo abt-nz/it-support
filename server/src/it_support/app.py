@@ -845,8 +845,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         return _jsonrpc_error(raw, -32601, f"method not found: {method}")
 
     def _token_operator(r: Relay, request: Request, auth: gate.GatewayAuth, *, rpc: bool, rpc_id: Any = None) -> Operator | Response:
-        """The principal of an operator identity token (push, /bot/reply): (user, agent). A closed or suspended pool refuses it; an agent with no pool
-        yet may connect (only a verified `tools/call` creates a pool) and sees nothing."""
+        """The principal of an operator identity token (push): (user, agent). A closed or suspended pool refuses it, and so does a `principals/end` not older than the
+        token; an agent with no pool yet may connect (only a verified `tools/call` creates a pool) and sees nothing."""
         t = auth.token
         assert t is not None
         pool = r.store.pool_by_agent(t.agent_id)
@@ -854,6 +854,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             code = "pool_closed" if pool["state"] == "closed" else "pool_suspended"
             r.audit("gateway_refused", reason=code, ip=r.client_ip(request), agent_id=t.agent_id)
             return gate.refusal(code, rpc=rpc, rpc_id=rpc_id, error=code)
+        if (ended := gate.ended_principal_refusal(request, t, rpc=rpc, rpc_id=rpc_id)) is not None:
+            return ended
         return Operator(t.user, r.auth.display_name(t.user), None, t.agent_id)
 
     async def _mcp_signed(r: Relay, request: Request, raw: dict[str, Any], method: str, auth: gate.GatewayAuth) -> Any:
@@ -873,6 +875,9 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             token = gate.delegated(request, auth, rpc_id=rid)
             if isinstance(token, Response):
                 return token
+            # before the pool: an ended principal's token must not create one
+            if (ended := gate.ended_principal_refusal(request, token, rpc=True, rpc_id=rid, error="identity_required")) is not None:
+                return ended
             try:  # the pool of the agent: created on its first verified call; a tombstone or a suspended pool is refused here
                 pool, created = r.store.pool_for_call(token.agent_id)
             except PoolError as exc:

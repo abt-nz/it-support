@@ -175,7 +175,9 @@ class Job:
         self.stdout, self.stderr = Captured(), Captured()
         self.truncated = False
         self.output_available = False
-        self.fetch_error: str | None = None
+        self.fetch_error: str | None = None  # why the final output is not whole, for the journal
+        self.output_error: str | None = None  # the same for agents: what the PC supplied is marked (pcnames)
+        self.live_totals = (0, 0)  # the last usable stdout_total, stderr_total a job_status of the running job gave
         self.finalizing = False
         # stall detection (PROTOCOL.md §A job_event stalled / job_report / job_shot)
         self.stall_detection = "job_stall" in s.tunnel.features
@@ -236,6 +238,11 @@ def _hex64(v: Any) -> str:
 
 def _int(v: Any, default: int = 0, lo: int = -(2 ** 31), hi: int = 2 ** 31) -> int:
     return max(lo, min(hi, v)) if isinstance(v, int) and not isinstance(v, bool) else default
+
+
+def _count(v: Any, default: int | None) -> int | None:
+    """A count or a duration from the PC: a non-negative integer (a bool is not one), else ``default``."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else default
 
 
 def _page(res: dict[str, Any], max_bytes: int) -> dict[str, Any]:
@@ -514,7 +521,7 @@ class JobManager:
         answered = time.time()
         job.starting = False
         job.deadline = time.monotonic() + job.timeout_s + JOB_DEADLINE_SLACK_S
-        job.pid = res.get("pid") if isinstance(res.get("pid"), int) else None
+        job.pid = res.get("pid") if type(res.get("pid")) is int else None
         at = res.get("started_at")  # the PC's clock: taken only when it falls between the request and its answer by the relay's
         job.started_at = float(at) if (isinstance(at, (int, float)) and not isinstance(at, bool)
                                        and sent - STARTED_SLACK_S <= at <= answered + STARTED_SLACK_S) else answered
@@ -563,9 +570,11 @@ class JobManager:
             await self._fetch_output(s, job, m)
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError) as exc:
             job.fetch_error = (str(exc) or "timeout")[:200]  # never empty: that would read as a whole output
+            agent = getattr(exc, "agent_message", "")  # where it differs it holds a wrapper, already bounded: not cut again
+            job.output_error = agent if agent and agent != str(exc) else job.fetch_error
         except Exception as exc:  # noqa: BLE001
             self.relay.log.warning("job %s: final output fetch failed: %r", job.job_id, exc)
-            job.fetch_error = "internal error"
+            job.fetch_error = job.output_error = "internal error"
         if not job.running:
             return  # the session ended (or the PC never answered a kill) meanwhile: settled by kill_session
         code = m.get("exit_code")
@@ -573,9 +582,8 @@ class JobManager:
         job.exit_code = code if isinstance(code, int) and not isinstance(code, bool) else None
         if event == "timed_out":
             job.end_reason = "timeout"
-        elif event == "killed":
-            reason = m.get("reason") if isinstance(m.get("reason"), str) else ""
-            job.end_reason = job.kill_requested or reason or "killed"
+        elif event == "killed":  # the relay's own reason when it asked for the kill; of the PC's only session_ended is taken
+            job.end_reason = job.kill_requested or ("session_ended" if m.get("reason") == "session_ended" else "killed")
         dur = m.get("duration_ms")
         job.duration_ms = dur if isinstance(dur, int) and not isinstance(dur, bool) else max(0, int((time.time() - (job.started_at or job.created)) * 1000))
         job.truncated = bool(m.get("truncated")) or job.truncated
@@ -893,11 +901,14 @@ class JobManager:
         stdout_total, stderr_total, duration_ms, truncated = job.stdout.total, job.stderr.total, job.duration_ms, job.truncated
         idle_s: int | None = None
         probe_error = ""
+        if job.running:
+            stdout_total, stderr_total = stdout_total or job.live_totals[0], stderr_total or job.live_totals[1]
         if job.running and live and s is not None and s.state == "active" and not job.starting:
             try:
                 res = await asyncio.wait_for(ops.job_status(s, job.job_id), 10)
-                stdout_total, stderr_total = int(res.get("stdout_total") or 0), int(res.get("stderr_total") or 0)
-                duration_ms, truncated = res.get("duration_ms"), bool(res.get("truncated"))
+                stdout_total, stderr_total = _count(res.get("stdout_total"), stdout_total), _count(res.get("stderr_total"), stderr_total)
+                job.live_totals = (stdout_total, stderr_total)
+                duration_ms, truncated = _count(res.get("duration_ms"), None), bool(res.get("truncated"))
                 if isinstance(res.get("idle_s"), int) and not isinstance(res.get("idle_s"), bool):
                     idle_s = res["idle_s"]
                 probe_error = _plain(res.get("probe_error"), 300)
@@ -914,8 +925,8 @@ class JobManager:
         }
         if job.session_end_reason:
             doc["session_end_reason"] = job.session_end_reason
-        if job.fetch_error:
-            doc["output_error"] = job.fetch_error
+        if job.output_error:
+            doc["output_error"] = job.output_error
         doc["stall_detection"] = job.stall_detection
         if job.stall_detection:
             doc["stalled"] = job.stalled and job.running

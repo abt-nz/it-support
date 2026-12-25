@@ -136,7 +136,9 @@ fails = []
 # the uninstall of the folder for uploaded programs, as the MSI must carry it (support.wxs writes `$$` for this `$`)
 CONDITION = 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $SupportService=2'
 # the refusal of a repair that could put the packaged exe over a newer one, and its message ({} is the product)
-REPAIR_CONDITION = 'NOT Installed OR (REMOVE="ALL" AND NOT REINSTALL) OR NOT (REINSTALLMODE ~>< "a" OR REINSTALLMODE ~>< "d")'
+REPAIR_CONDITION = ('NOT Installed OR (REMOVE="ALL" AND NOT (REINSTALL OR ADDSOURCE OR ADDDEFAULT OR ADVERTISE '
+                    'OR COMPADDLOCAL OR COMPADDSOURCE OR COMPADDDEFAULT OR FILEADDLOCAL OR FILEADDSOURCE OR FILEADDDEFAULT)) '
+                    'OR NOT (REINSTALLMODE ~>< "a" OR REINSTALLMODE ~>< "d")')
 REPAIR_MESSAGE = "This repair mode can replace a newer {} with an older one. Run an ordinary repair instead (msiexec /fomus)."
 
 

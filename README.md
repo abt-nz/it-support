@@ -177,8 +177,9 @@ prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_
 
 Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data. So do a
 host name, user name or login that does not have the shape of a name (in PC lists, session targets, support requests and
-refusal texts). The host name, user, logins and the enrolled PC name are reported by the PC also when shown plain: the
-relay does not vouch for them. Error texts and some result fields of session tools are not covered.
+refusal texts). In the text of an error a PC sends, a known error code stays plain and what follows it is wrapped; a text
+without one is wrapped whole. The host name, user, logins and the enrolled PC name are reported by the PC also when shown
+plain: the relay does not vouch for them.
 
 ## Development
 

@@ -9,6 +9,7 @@ viewer `screen` frame, later placement); Ctrl+Alt+Del is `{k: "sas"}` only with 
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
@@ -430,7 +431,9 @@ def test_sas_failed_is_journaled_shown_to_viewers_and_read_by_the_agent(env):
         await v.wait(lambda: v.of("error"))
         assert v.of("error")[0] == {"t": "error", "reason": "sas_failed", "detail": detail}
         st = (await env.tool("support_session_status", {"session_id": sid_}))["data"]
-        assert st["last_error"]["error"] == "sas_failed" and st["last_error"]["detail"] == detail and st["last_error"]["at"]
+        assert st["last_error"]["error"] == "sas_failed" and st["last_error"]["at"]
+        wrapped = rf'<untrusted:support id="([0-9a-f]+)">\n{re.escape(detail)}\n</untrusted:support id="\1">'  # the PC's words, marked for the agent
+        assert re.fullmatch(wrapped, st["last_error"]["detail"]), st["last_error"]["detail"]
         assert f'SAS_FAILED | detail="{detail}"' in env.journal()
         r = await env.tool("support_keys", {"session_id": sid_, "keys": "ctrl+alt+del"})  # a new attempt clears the old error
         assert not r["isError"] and "support_session_status" in r["data"]["sas"]

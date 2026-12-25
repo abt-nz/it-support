@@ -9,6 +9,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.
   If your reverse proxy writes a request log, leave the query of `/dist/` out of it too: it holds one-time download
   tickets. See https://abt.nz/it-support/en/docs/deploy/.
+- **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
+  is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
+  `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.
+- **Result fields from a PC are checked.** `support_file_push` answers `path` with the path that was asked for and adds
+  `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
+  Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
+  usable size fails at once with `bad answer from the PC`.
 - **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
   `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
   An update does not change your `.env`: one with `172.16.0.0/12` keeps working.
@@ -43,8 +50,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   heartbeats, at least 60 s and at most 10 minutes, so keep `heartbeat_s` at 200 or less.
 - **A repair of the installed agent no longer replaces it with an older version.** The MSI refuses a repair in the modes
   that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
-  An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before. A PC installed with an
-  older MSI has this only after a new MSI is installed over it.
+  An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before (in these modes,
+  `REMOVE=ALL` counts as an uninstall only without `REINSTALL`, `ADDSOURCE` or another option that selects features,
+  components or files; PROTOCOL.md lists them). A PC installed with an older MSI has this only after a new MSI is
+  installed over it.
 - **The PC keeps a closer watch on its consent prompt and session indicator.** A prompt that cannot be shown completely
   counts as Deny. A session ends with `helper_lost` when the indicator cannot be kept on screen; a change of the
   displays by itself does not end it. The same holds for quick support.

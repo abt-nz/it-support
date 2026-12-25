@@ -281,3 +281,20 @@ func TestTargetSessionOnlyEndsWithTheTargetsOwnLogoff(t *testing.T) {
 		t.Fatalf("by = %v, want user_logoff", end["by"])
 	}
 }
+
+func TestTargetLockedUserIsRefusedInsteadOfAsked(t *testing.T) {
+	r, tl := newTargetRig(t)
+	tl.mu.Lock()
+	for i := range tl.users {
+		tl.users[i].Locked = tl.users[i].WinSession == 18
+	}
+	tl.mu.Unlock()
+	r.start("r1", "s1", jm{"target": target("1002", 18)})
+	res := r.waitRes("r1")
+	if d, _ := res["detail"].(string); isOK(res) || res["error"] != "no_user" || !strings.HasPrefix(d, "user_locked") {
+		t.Fatalf("res = %v", res)
+	}
+	if got := tl.wins(); len(got) != 0 {
+		t.Fatalf("a helper was started in %v", got)
+	}
+}

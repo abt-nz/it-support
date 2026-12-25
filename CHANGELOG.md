@@ -8,6 +8,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   records the old value and restores it, or removes the value if it was not set, at every orderly stop, shutdown, update
   restart and uninstall. A value that somebody else changed meanwhile stays. On a PC where an older agent already changed
   it, it stays. After a crash or kill followed by an uninstall before the next start it stays too.
+- **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
+  session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
+  is told that the user must unlock first. Quick support is unchanged.
 - **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
   is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
   `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.

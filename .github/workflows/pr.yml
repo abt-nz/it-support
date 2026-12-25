@@ -96,15 +96,32 @@ jobs:
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: go vet
         run: go vet ./...
       - name: go vet (windows)
         run: GOOS=windows go vet ./...
+      - name: Python packages of the relay (the versions of server/uv.lock; contracttest runs the relay from server/src)
+        run: python -m pip install --require-hashes -r ../server/requirements-test.lock.txt
       - name: go test
         # the runner image has pwsh: without it the PowerShell wrapper tests must fail, not skip
         env:
           IT_SUPPORT_TEST_REQUIRE_PWSH: "1"
-        run: go test ./...
+        # contracttest runs in the next step; a failing `go list` fails the assignment and so the step
+        run: |
+          pkgs="$(go list ./... | grep -v '/daemon/contracttest$')"
+          go test $pkgs
+      - name: go test contracttest (the agent against the real relay)
+        env:
+          IT_SUPPORT_TEST_REQUIRE_RELAY: "1"
+        # no result cache: Go does not track the relay's Python code, so a change of the relay alone could show an
+        # old green result
+        run: |
+          IT_SUPPORT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          export IT_SUPPORT_TEST_PYTHON
+          go test ./contracttest -count=1 -v
       - name: go build (windows)
         run: GOOS=windows go build ./...
       - name: Build the Windows daemon (keyless dev build, never self-updates)

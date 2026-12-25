@@ -69,7 +69,7 @@ def _tool(name: str, desc: str, props: dict[str, Any], required: list[str], *, r
     }
 
 
-_PC = _s(desc="pc_id or the exact PC name")
+_PC = _s(desc="pc_id or the enrolled PC name")
 _JOB = _s(desc="job_id from support_exec background=true (j_...)")
 _SID = _s(desc="session_id from support_session_open")
 _KIND_PLACE = _s(enum=["manual", "ai"], desc="Which of your places here: needed only when you hold both a manual and an ai place (else ambiguous_place)")
@@ -448,7 +448,7 @@ class Ctx:
         if not found and include_revoked:
             found = [p for p in store.pcs(include_revoked=True, pool_id=self.scope) if p["pc_id"] == ref or p["name"] == ref]
         if not found:
-            raise ToolError(f"unknown_pc: no PC {ref!r}; call support_list_pcs")
+            raise ToolError(f"unknown_pc: no PC {ref!r}; a hostname is not accepted: find the PC with support_list_pcs and pass its pc_id")
         if len(found) > 1:
             ids = ", ".join(f"{p['pc_id']} ({p['name']})" for p in found[:10])
             raise ToolError(f"ambiguous_pc: several PCs are named {ref!r}: {ids}; pass a pc_id")

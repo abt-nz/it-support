@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A PC is no longer found by its hostname.** The `pc` argument of the tools takes a `pc_id` or the enrolled PC name,
+  compared without letter case; when several PCs match, also if one is spelled exactly so, the answer is `ambiguous_pc`
+  with their `pc_id`s. A hostname is answered with `unknown_pc`.
+  If you passed hostnames, find the PC with `support_list_pcs` (its `query` still searches hostnames) and pass its `pc_id`.
 - **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
   is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
   `output_error` of a background job and `last_error.detail` of a session. The viewer and the journal are unchanged.

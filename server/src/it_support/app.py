@@ -279,6 +279,7 @@ class Relay:
         self.viewer_slots = loginslots.LoginSlots(loginslots.VIEWER_LOGINS_MAX, drop_after_s=loginslots.VIEWER_LOGIN_DROP_AFTER_S)
         self.gateway_bodies = loginslots.LoginSlots(gate.GATEWAY_BODIES_MAX, drop_after_s=gate.GATEWAY_BODY_DROP_AFTER_S)  # unverified, being read
         self.ocr_slots = asyncio.Semaphore(2)  # support_find_text: Tesseract runs at once (CPU bound, one process each)
+        self.journal_slots = asyncio.Semaphore(2)  # support_journal_read and support_journal_export together: reads at once (one thread each)
         self.handshake_limiter = Limiter(settings.handshake_per_min, 60)
         self.viewer_limiter = Limiter(60, 60)
         self.enroll_limiter = Limiter(settings.enroll_per_min, 60)

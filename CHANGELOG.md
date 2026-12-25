@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A PC journal is readable at any size.** The limit of 64 MiB per journal file is gone. `support_journal_read` returns at
+  most 256 KiB of lines per call and `support_journal_export` at most 64 MiB, the newest ones; both take `before` and answer
+  `omitted` and `next_before` to go on with older lines. At most two journals are read at once, a further call may answer
+  `busy`. An unfinished last line is no longer shown.
+- **Repeated events of a PC share journal lines.** `SAS_FAILED` and `TARGET_CHANGE` have at most 20 lines in a row per
+  session and kind, then one per 30 seconds; a collapsed line starts with `event_at=` and `skipped=`.
 - **A PC is no longer found by its hostname.** The `pc` argument of the tools takes a `pc_id` or the enrolled PC name,
   compared without letter case; when several PCs match, also if one is spelled exactly so, the answer is `ambiguous_pc`
   with their `pc_id`s. A hostname is answered with `unknown_pc`.

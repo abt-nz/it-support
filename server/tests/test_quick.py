@@ -28,7 +28,7 @@ from it_support import notify as notify_mod
 from it_support import quick
 from it_support.notify import Notifier, sign
 from it_support.config import QUICK_MIN_RELEASE
-from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, fake_exe, run
+from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, fake_exe, read_journal, run
 from fake_daemon import FakeDaemon, Rejected, new_key, pub_b64
 from it_support.state import is_quick
 
@@ -120,7 +120,7 @@ def row(env, pc_id):
 
 def journal_of(env, pc_id) -> str:
     pc = row(env, pc_id)
-    return "\n".join(env.relay.journal.read_lines(pc["name"], pc_id))
+    return "\n".join(read_journal(env.relay.journal, pc["name"], pc_id))
 
 
 async def live_session(env, pc_id):

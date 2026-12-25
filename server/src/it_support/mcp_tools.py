@@ -1579,10 +1579,11 @@ async def t_support_installer_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             r.store.rotate_key(pool_id)
             r.audit("install_key_rotated", user=c.op.user_id, key_version=r.store.key_version(pool_id), **({"agent_id": c.agent} if c.agent else {}))
         key, version = r.store.install_key(pool_id), r.store.key_version(pool_id)
+        snapshot = {"checked": checked} if checked else {}  # nothing extra to pass when releases are not checked
         if pool_id is None:
-            await r.msi.build(key, version, r.settings.public_url, checked=checked)
+            await r.msi.build(key, version, r.settings.public_url, **snapshot)
         else:
-            await r.msi.build(key, version, r.settings.public_url, pool_id=pool_id, checked=checked)
+            await r.msi.build(key, version, r.settings.public_url, pool_id=pool_id, **snapshot)
     except PoolError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
     except MsiError as exc:

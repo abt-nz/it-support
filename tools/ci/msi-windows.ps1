@@ -383,6 +383,69 @@ function Target([string]$name) {
     return [pscustomobject]@{ Dir = $dir; Text = $text }
 }
 
+# Ctrl+Alt+Del: the policy value the service changes, and its record of the old value in the product's key (64-bit view).
+$SasPolicyPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$SasPolicyName = 'SoftwareSASGeneration'
+$SasRecordName = 'SASPolicyBefore'
+
+# The data of a value; $null when the key or the value is not there.
+function HklmValue([string]$path, [string]$name) {
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $hklm.OpenSubKey($path)
+        if ($null -eq $key) { return $null }
+        try { return $key.GetValue($name, $null) } finally { $key.Dispose() }
+    } finally {
+        $hklm.Dispose()
+    }
+}
+
+# $null deletes the value; a number is written as a DWORD.
+function SetSasPolicy([object]$value) {
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $hklm.CreateSubKey($SasPolicyPath)
+        try {
+            if ($null -eq $value) { $key.DeleteValue($SasPolicyName, $false) }
+            else { $key.SetValue($SasPolicyName, [int]$value, [Microsoft.Win32.RegistryValueKind]::DWord) }
+        } finally { $key.Dispose() }
+    } finally {
+        $hklm.Dispose()
+    }
+}
+
+function SasPolicy() { return HklmValue $SasPolicyPath $SasPolicyName }
+
+function SasRecord() { return HklmValue $m.registry $SasRecordName }
+
+function SasText([object]$value) { if ($null -eq $value) { return 'not set' } else { return "$value" } }
+
+# Installs with the policy at $before and waits until the service has set $during and written $record ($null: none).
+function SasInstall([string]$name, [object]$before, [int]$during, [object]$record) {
+    SetSasPolicy $before
+    Assert ($null -eq (SasRecord)) "$name, no record before the install"
+    $null = Msi "11-sas-install-$name" "/i `"$MsiFirst`""
+    $null = Running # the service reports it only after it has dealt with the policy
+    KeyRemoved
+    $limit = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $limit -and (SasPolicy) -ne $during) { Start-Sleep -Seconds 1 }
+    SasHolds "$name, the service runs" $during $record
+}
+
+function SasHolds([string]$when, [object]$value, [object]$record) {
+    $have = SasPolicy
+    Assert ((SasText $have) -ceq (SasText $value)) "$when, $SasPolicyName is $(SasText $value) (found $(SasText $have))"
+    $kept = SasRecord
+    Assert ((SasText $kept) -ceq (SasText $record)) "$when, the record is $(SasText $record) (found $(SasText $kept))"
+}
+
+# Uninstalls; right after it the policy is $after and the record is gone.
+function SasUninstall([string]$name, [object]$after) {
+    $null = Msi "11-sas-uninstall-$name" "/x $CodeFirst"
+    Gone
+    SasHolds "$name, after the uninstall" $after $null
+}
+
 try {
     $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     Assert ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'the script runs elevated'
@@ -581,6 +644,43 @@ try {
         Gone
     }
 
+    Step 'the Ctrl+Alt+Del policy' {
+        $original = SasPolicy
+        try {
+            $cases = @(
+                @{ name = 'absent'; before = $null; during = 1; record = 'old=absent wrote=1' },
+                @{ name = 'zero'; before = 0; during = 1; record = 'old=0 wrote=1' },
+                @{ name = 'two'; before = 2; during = 3; record = 'old=2 wrote=3' },
+                @{ name = 'one'; before = 1; during = 1; record = $null })
+            foreach ($c in $cases) {
+                SasInstall $c.name $c.before $c.during $c.record
+                SasUninstall $c.name $c.before
+            }
+
+            # Somebody else changes the value while the service runs: it stays.
+            SasInstall 'changed' 2 3 'old=2 wrote=3'
+            SetSasPolicy 0
+            SasUninstall 'changed' 0
+
+            # A killed service restores nothing; the process of the recovery action keeps the record of the first start.
+            SasInstall 'killed' 0 1 'old=0 wrote=1'
+            $first = Running
+            Stop-Process -Id $first -Force
+            $limit = (Get-Date).AddSeconds(90)
+            do {
+                Start-Sleep -Seconds 1
+                $s = Service
+                $back = $null -ne $s -and $s.State -eq 'Running' -and $s.ProcessId -gt 0 -and $s.ProcessId -ne $first
+            } while (-not $back -and (Get-Date) -lt $limit)
+            Assert $back 'the recovery action started a new process within 90 seconds'
+            $null = Running
+            SasHolds 'killed, the service runs again' 1 'old=0 wrote=1'
+            SasUninstall 'killed' 0
+        } finally {
+            SetSasPolicy $original # the runner's own value
+        }
+    }
+
     # The refusal is only for a repair: these runs go through with a replacing mode on the command line.
     Step 'a replacing mode at install, upgrade and uninstall' {
         $log = Msi '10-install' "/i `"$MsiFirst`" REINSTALLMODE=amus"
@@ -611,7 +711,8 @@ try {
     $script:step = 'end'
     $expected = @('install', 'a newer exe', 'refused repairs', 'repair', 'rescue', 'upgrade', 'uninstall',
         'uninstall with a file in use', 'link inside the folder', 'the folder is a link', 'two products side by side',
-        'properties on the command line change nothing', 'a replacing mode at install, upgrade and uninstall')
+        'properties on the command line change nothing', 'the Ctrl+Alt+Del policy',
+        'a replacing mode at install, upgrade and uninstall')
     Assert (($script:done -join '|') -ceq ($expected -join '|')) "all $($expected.Count) steps ran"
     Write-Host "$($script:checks) checks passed"
 } finally {

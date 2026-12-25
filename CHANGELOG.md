@@ -26,6 +26,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
   Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
   usable size fails at once with `bad answer from the PC`.
+- **The agent puts the Ctrl+Alt+Del policy back.** The Windows service changes `SoftwareSASGeneration` while it runs. It now
+  records the old value and restores it, or removes the value if it was not set, at every orderly stop, shutdown, update
+  restart and uninstall. A value that somebody else changed meanwhile stays. On a PC where an older agent already changed
+  it, it stays. After a crash or kill followed by an uninstall before the next start it stays too.
 - **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
   `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
   An update does not change your `.env`: one with `172.16.0.0/12` keeps working.

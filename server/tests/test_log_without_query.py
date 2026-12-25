@@ -464,8 +464,11 @@ def test_tracebacks_and_error_lines_of_the_server(capture):
     ("first /a?k={v}\nsecond line", ["first /a?***\nsecond line"]),
     ("Started scope={{'path': '/p', 'query_string': b'k={v}'}}", ["'path': '/p'", "'query_string': b'***'"]),
     ('{{"query_string": "k={v}", "path": "/p"}}', ['"query_string": "***"', '"path": "/p"']),
+    ("{{'query_string': b'k={v}', 'headers': [(b'host', b'h')]}}", ["'query_string': b'***', 'headers': [(b'host', b'h')]}"]),
+    ("query_string='k={v} and more", ["query_string='*** and more"]),
+    ("query_string='k={v}\\ and more", ["and more"]),
 ], ids=["quoted", "bytes-repr", "url-repr", "path-with-space", "tab", "quote-inside", "two-question-marks", "two-addresses",
-        "two-lines", "scope-repr", "scope-json"])
+        "two-lines", "scope-repr", "scope-json", "scope-repr-with-more-fields", "value-ends-at-space", "backslash-before-space"])
 def test_a_line_of_the_server_or_a_library_is_cleaned(line, kept):
     from it_support import logquery
 
@@ -475,6 +478,22 @@ def test_a_line_of_the_server_or_a_library_is_cleaned(line, kept):
     for part in kept:
         assert part in cleaned
     assert logquery.clean(cleaned) == cleaned
+
+
+@pytest.mark.parametrize("message, args, kept", [
+    ("peer=%s, path=%r, %d more not logged since the last line", ("203.0.113.7", '/query_string="x', 3),
+     """path='/query_string="*** 3 more not logged since the last line"""),
+    ("admin API %r refused: client %r is outside admin_allowed_networks", ('/query_string="x', "203.0.113.7"),
+     "refused: client '203.0.113.7' is outside admin_allowed_networks"),
+    ("tunnel up %s host=%r v=%r", ("pc1", 'query_string="x', "1.2.3"), """host='query_string="*** v='1.2.3'"""),
+], ids=["count", "address", "version"])
+def test_quoted_text_in_a_relay_line_keeps_the_fields_after_it(message, args, kept):
+    from it_support import logquery
+
+    assert kept in logquery.clean(message % args, addresses_only=True)
+    # the same text as values of an audit line
+    told = {"first": args[0], "second": args[1], "last": "203.0.113.7"}
+    assert json.loads(logquery.clean(json.dumps(told), addresses_only=True))["last"] == told["last"]
 
 
 def test_ordinary_relay_text_with_a_question_mark_is_kept_and_an_address_is_not(capture):

@@ -18,8 +18,9 @@ from typing import Any
 
 MARK = "***"  # ASCII: uvicorn decodes it; a line reads "GET /dist/quick?*** HTTP/1.1"
 
-# The value of a scope's query_string. It also ends where a string of a JSON line ends, so such a line stays valid.
-_SCOPE = re.compile(r"""(query_string['"]?\s*[:=]\s*b?(['"]))(?:\\.|(?!\2|"[\]}]*+(?:, |(?![^\r\n])))[^\\\r\n])*+""")
+# The value of a scope's query_string. It also ends at a space, which a request's query cannot hold: where a text that a line
+# quotes opens such a value, the fields after it stay. And it ends where a string of a JSON line ends, so such a line stays valid.
+_SCOPE = re.compile(r"""(query_string['"]?\s*[:=]\s*b?(['"]))(?:\\[^ \r\n]|(?!\2|"[\]}]*+(?:, |(?![^\r\n])))[^\\ \r\n])*+""")
 # A word with a "?": only spaces and line ends end it, as neither can be in a request's address. The look-behind starts one
 # attempt for each word, which keeps the search linear.
 _WORD = re.compile(r"(?<![^ \r\n])([^ \r\n?]*+)\?([^ \r\n]+)")

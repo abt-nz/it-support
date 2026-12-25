@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import types
 
 import httpx
@@ -69,11 +70,15 @@ def sign(env, sk=RELEASE_KEY) -> None:
     put(env.dist / "manifest.sig", signature(env, sk))
 
 
+def put_manifest(env, version: str, exe: bytes) -> None:
+    put(env.dist / "manifest.json", json.dumps({"version": version, "artifacts": [
+        {"os": "windows", "arch": "amd64", "file": NAME, "sha256": hashlib.sha256(exe).hexdigest(), "size": len(exe)}]}).encode())
+
+
 def publish(env, version: str = VERSION, exe: bytes = EXE, sk=RELEASE_KEY) -> None:
     """The exe, then manifest.json, then manifest.sig. `sk=None` leaves manifest.sig as it is."""
     put(env.dist / NAME, exe)
-    put(env.dist / "manifest.json", json.dumps({"version": version, "artifacts": [
-        {"os": "windows", "arch": "amd64", "file": NAME, "sha256": hashlib.sha256(exe).hexdigest(), "size": len(exe)}]}).encode())
+    put_manifest(env, version, exe)
     if sk is not None:
         sign(env, sk)
 
@@ -231,6 +236,67 @@ def test_the_exe_is_not_hashed_again_while_it_is_the_same_file(release, monkeypa
     for _ in range(20):
         assert dist.refusal() is None and dist.update_for("261101-test") == expected
     assert sum(fed) - first < len(big)
+
+
+def test_an_exe_over_the_size_limit_is_refused(release, monkeypatch):
+    monkeypatch.setattr(dist_module, "MAX_EXE_BYTES", len(EXE))
+    assert checking(release).refusal() is None
+    monkeypatch.setattr(dist_module, "MAX_EXE_BYTES", len(EXE) - 1)
+    dist = checking(release)
+    assert dist.refusal() == "the published exe is too large"
+    assert_refused(dist, release)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs here")
+def test_a_fifo_at_the_exe_name_is_refused_without_blocking(release):
+    missing_exe(release)
+    os.mkfifo(release.dist / NAME)
+    dist, answers = checking(release), []
+    worker = threading.Thread(target=lambda: answers.append((dist.refusal(), dist.update_for("261101-test"))), daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert answers and answers[0][0] and answers[0][1] is None
+
+
+@pytest.mark.parametrize("error", [OSError, MemoryError, RuntimeError])
+def test_an_unexpected_error_means_no_update(release, monkeypatch, caplog, error):
+    dist = checking(release)
+
+    def broken(*args):
+        raise error(str(release.dist / NAME))
+
+    monkeypatch.setattr(dist, "_read_exe", broken)
+    with caplog.at_level(logging.WARNING):
+        assert dist.update_for("261101-test") is None
+    texts = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(texts) == 1 and error.__name__ in texts[0] and str(release.tmp) not in texts[0], texts
+    assert_refused(dist, release)
+
+
+def test_a_cancellation_is_not_swallowed(release, monkeypatch):
+    dist = checking(release)
+
+    def cancelled(*args):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(dist, "_read_exe", cancelled)
+    for call in (dist.refusal, lambda: dist.update_for("261101-test")):
+        with pytest.raises(asyncio.CancelledError):
+            call()
+
+
+def test_bytes_that_do_not_match_are_not_kept(release):
+    """The new exe is there before its manifest."""
+    dist = checking(release)
+    assert dist.refusal() is None
+    put(release.dist / NAME, NEW_EXE)
+    assert_refused(dist, release)
+    assert dist._exe[1:] == (hashlib.sha256(NEW_EXE).hexdigest(), None)
+    put_manifest(release, NEW_VERSION, NEW_EXE)  # the exe is the same file as before
+    sign(release)
+    assert dist.update_for("261101-test") == offer(NEW_VERSION, NEW_EXE)
+    assert dist._exe[2] == NEW_EXE
 
 
 def test_without_keys_nothing_is_checked(release):

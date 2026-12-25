@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -23,6 +24,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_EXE_BYTES = 256 * 1024 * 1024  # a checked exe is held in memory
+_LOG = logging.getLogger("it_support.dist")
 
 
 class ReleaseRefused(Exception):
@@ -47,8 +50,8 @@ def _parse(raw: bytes) -> dict[str, Any] | None:
         return None
     arts = []
     for a in doc["artifacts"]:
-        if (isinstance(a, dict) and NAME_RE.match(str(a.get("file", ""))) and SHA_RE.match(str(a.get("sha256", "")))
-                and isinstance(a.get("os"), str) and isinstance(a.get("arch"), str)):
+        if (isinstance(a, dict) and all(isinstance(a.get(k), str) for k in ("file", "sha256", "os", "arch"))
+                and NAME_RE.fullmatch(a["file"]) and SHA_RE.fullmatch(a["sha256"])):
             arts.append(a)
     return {**doc, "artifacts": arts}
 
@@ -62,14 +65,17 @@ def _find(doc: dict[str, Any] | None, os_name: str, arch: str) -> dict[str, Any]
 
 def _open_regular(p: Path) -> int | None:
     """A read descriptor of a regular file that is not a symlink, else None."""
-    try:
-        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:  # O_NONBLOCK: opening a FIFO must not wait for a writer
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         return None
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        return None
-    return fd
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
 
 
 class Dist:
@@ -77,7 +83,7 @@ class Dist:
         self.dir = Path(dist_dir)
         self.release_keys = tuple(release_keys)  # empty = releases are not checked
         self._cache: tuple[float, bytes, dict[str, Any]] | None = None
-        self._exe: tuple[tuple[int, ...], str, bytes] | None = None  # file identity, sha256, the bytes that have it
+        self._exe: tuple[tuple[int, ...], str, bytes | None] | None = None  # file identity, sha256, the bytes if they matched
         self._exe_lock = threading.Lock()
 
     def _read_manifest(self) -> tuple[bytes, dict[str, Any]] | None:
@@ -129,10 +135,7 @@ class Dist:
         art = _find(doc, "windows", "amd64")
         if doc is None or art is None:
             raise ReleaseRefused("the release manifest has no windows/amd64 artifact")
-        sha, data = self._read_exe(art["file"])
-        if sha != art["sha256"]:
-            raise ReleaseRefused("the published exe does not match the release manifest")
-        return Release(doc["version"], art, data)
+        return Release(doc["version"], art, self._read_exe(art["file"], art["sha256"]))
 
     @staticmethod
     def _signed_by(key: Ed25519PublicKey, signature: bytes, raw: bytes) -> bool:
@@ -142,8 +145,9 @@ class Dist:
             return False
         return True
 
-    def _read_exe(self, name: str) -> tuple[str, bytes]:
-        """sha256 and bytes of the exe, read again only when the file is another one or was changed."""
+    def _read_exe(self, name: str, want: str) -> bytes:
+        """The bytes of the exe that have the sha256 `want`, else ReleaseRefused. The file is hashed again only when it is
+        another one or was changed, or when it matches now and its bytes were not kept."""
         with self._exe_lock:
             fd = _open_regular(self.dir / name)
             if fd is None:
@@ -152,12 +156,20 @@ class Dist:
                 with os.fdopen(fd, "rb") as f:
                     st = os.fstat(f.fileno())
                     identity = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-                    if self._exe is None or self._exe[0] != identity:
-                        data = f.read()
-                        self._exe = (identity, hashlib.sha256(data).hexdigest(), data)
+                    cached = self._exe
+                    if cached and cached[0] == identity and (cached[1] != want or cached[2] is not None):
+                        _, sha, data = cached
+                    else:
+                        data = f.read(MAX_EXE_BYTES + 1) if st.st_size <= MAX_EXE_BYTES else None
+                        if data is None or len(data) > MAX_EXE_BYTES:  # the file may grow during the read
+                            raise ReleaseRefused("the published exe is too large")
+                        sha = hashlib.sha256(data).hexdigest()
             except OSError:
                 raise ReleaseRefused("the published exe cannot be read") from None
-            return self._exe[1], self._exe[2]
+            self._exe = (identity, sha, data if sha == want else None)
+            if sha != want or data is None:
+                raise ReleaseRefused("the published exe does not match the release manifest")
+            return data
 
     def refusal(self) -> str | None:
         """None when releases are not checked or the current one passes, else the reason."""
@@ -167,6 +179,8 @@ class Dist:
             self.release()
         except ReleaseRefused as exc:
             return str(exc)
+        except Exception:
+            return "the published release cannot be checked"
         return None
 
     def update_for(self, daemon_version: str) -> dict[str, str] | None:
@@ -174,6 +188,9 @@ class Dist:
             try:
                 checked = self.release()
             except ReleaseRefused:
+                return None
+            except Exception as exc:  # a broken dist dir means "no update offered", never "no logins"
+                _LOG.warning("no update offered, the release check failed: %s", type(exc).__name__)
                 return None
             version, a = checked.version, checked.artifact
         else:

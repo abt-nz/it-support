@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The notices about support requests are in English.** With no responsible operator set, the `text` of the
+  `support_request` webhook event and the `notice` in the answers for agents were in Russian. The event's fields are
+  unchanged: a receiver that wants another language can build its own text from them.
 - **A PC is no longer found by its hostname.** The `pc` argument of the tools takes a `pc_id` or the enrolled PC name,
   compared without letter case; when several PCs match, also if one is spelled exactly so, the answer is `ambiguous_pc`
   with their `pc_id`s. A hostname is answered with `unknown_pc`.

@@ -1035,7 +1035,7 @@ def test_the_agents_mode_notice_is_cleaned_and_its_fields_are_exact(env_factory)
         await cmsg(d, "[a](b) *c*", full_name=BAD_NAME, company=BAD_COMPANY, login=BAD_LOGIN)
         await until(lambda: len(ev(notes, "support_request")) == 1)
         b = ev(notes, "support_request")[0]
-        want = f"Новая заявка от клиента {SHOWN_COMPANY} ({SHOWN_NAME}): ·a··b· ·c·. {NOTICE_TAIL}"
+        want = f"New request from client {SHOWN_COMPANY} ({SHOWN_NAME}): ·a··b· ·c·. {NOTICE_TAIL}"
         assert b["text"] == want
         assert (b["full_name"], b["company"], b["login"], b["message_preview"]) == (BAD_NAME, BAD_COMPANY, BAD_LOGIN, "[a](b) *c*")
         entry = (await ok(env, "support_requests_list", {}))["requests"][0]  # the same notice, for agents
@@ -1046,7 +1046,7 @@ def test_the_agents_mode_notice_is_cleaned_and_its_fields_are_exact(env_factory)
             b = ev(notes, "support_request")[n]
             shown = text[:300].replace("*", "·") + "…"
             assert b["message_preview"] == text[:300] + "…"
-            assert b["text"] == f"Новая заявка от клиента {COMPANY} ({NAME}): {shown}. {NOTICE_TAIL}"
+            assert b["text"] == f"New request from client {COMPANY} ({NAME}): {shown}. {NOTICE_TAIL}"
         await d.close()
     run(go())
 

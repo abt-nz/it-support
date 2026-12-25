@@ -682,8 +682,8 @@ def test_webhook_opened_and_waiting_carry_the_notice_of_agents_mode(env):
         body = notes[0]["body"]
         assert body["event"] == "support_request" and body["reason"] == "opened" and body["request_id"] == a["request_id"]
         assert body["pc_id"] == pc_id and body["login"] == LOGIN and body["pc"] == env.relay.store.pc(pc_id)["name"] and body["v"] == 1
-        # agents mode (no responsible operators): the text is the Russian notice with the client and a preview of the message
-        assert body["text"] == f"Новая заявка от клиента ООО Ромашка ({NAME}): {SECRET}. Установите ответственных за исполнение заявок"
+        # agents mode (no responsible operators): the text is the notice with the client and a preview of the message
+        assert body["text"] == f"New request from client ООО Ромашка ({NAME}): {SECRET}. Set the responsible operators for support requests"
         assert body["full_name"] == NAME and body["company"] == "ООО Ромашка" and body["message_preview"] == SECRET and body["responsibles_missing"] is True
         assert re.fullmatch(r"cv_[0-9a-f]{20}", body["conversation_id"])
         # a later message with no MCP session reached: `waiting`, at most once per request per hour

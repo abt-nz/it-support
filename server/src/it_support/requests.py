@@ -66,7 +66,7 @@ REPLY_TIMEOUT_S = 10.0
 WAITING_NOTICE_EVERY_S = 3600.0
 SWEEP_EVERY_S = 30.0
 PREVIEW_CHARS = 120
-RESPONSIBLES_NOTICE = "Установите ответственных за исполнение заявок (support_responsible_add): пока их нет, заявки только накапливаются"
+RESPONSIBLES_NOTICE = "Set the responsible operators for support requests (support_responsible_add): until then requests only accumulate"
 BOT_PENDING = ("queued", "sending", "retrying")  # delivery states of an event that still has to reach the operator bot
 RESPONSIBLES_MISSING_META = "it-support/responsibles_missing"
 EVENTS = {"opened": "request_opened", "message": "request_message", "reply": "request_reply", "closed": "request_closed"}
@@ -117,7 +117,7 @@ def client_label(company: str, full_name: str) -> str:
 def notice_text(company: str, full_name: str, preview: str) -> str:
     """The notice of agents mode (no responsible operators set), https://abt.nz/it-support/en/docs/notifications/ "Support bot"."""
     quoted = display_text(preview, NOTICE_PREVIEW_CHARS + 1)  # + 1: the ellipsis of `preview_text`
-    return f"Новая заявка от клиента {client_label(company, full_name)}: {quoted}. Установите ответственных за исполнение заявок"
+    return f"New request from client {client_label(company, full_name)}: {quoted}. Set the responsible operators for support requests"
 
 
 def request_uri(request_id: str) -> str:
@@ -897,7 +897,7 @@ class RequestManager:
         return True
 
     async def _webhook(self, req: dict[str, Any], reason: str) -> None:
-        """Agents mode only (never sent in bot mode): the `support_request` event whose text is the Russian notice."""
+        """Agents mode only (never sent in bot mode): the `support_request` event whose text is the notice."""
         pc, login = req["pc_name"], _plain(req["windows_login"], 80)
         cur = self.store.get(req["request_id"]) or req
         preview = preview_text(self.store.last_user_text(req["request_id"]))

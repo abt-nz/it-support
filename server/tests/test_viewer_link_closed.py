@@ -531,6 +531,30 @@ def test_the_close_that_ends_the_session_kills_the_links_of_a_place_left_earlier
     run(go())
 
 
+def test_a_session_that_ends_during_the_close_loses_the_links_of_a_place_left_earlier(env, monkeypatch):
+    async def go():
+        d, data, (secret,) = await bob_left(env)
+        sid = data["session_id"]
+        w = await reopened_page(env, data, secret)
+        again = await open_as(env, OP_BOB, sess(env, sid).pc_id)
+        assert not again["isError"], again["text"]
+        mgr = env.relay.sessions
+
+        async def the_other_leaves_meanwhile(s, p, reason) -> None:
+            (other,) = s.active_participants()
+            await mgr.leave(s, other, "operator", "operator_close")  # the last one out: no further notify
+        monkeypatch.setattr(mgr, "_notify_leave", the_other_leaves_meanwhile)
+        answer = await asyncio.wait_for(closed_ok(env, sid, OP_BOB), 15)
+        assert answer["ended"] is True
+        assert not mgr.links
+        before = asked(d)
+        await w.send({"t": "reopen"})
+        await link_refused(w)
+        assert asked(d) == before
+        await d.close()
+    run(go())
+
+
 def test_another_operator_cannot_close_the_links_of_a_place_that_left(env):
     async def go():
         d, data, (secret,) = await bob_left(env)

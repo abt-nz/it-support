@@ -632,6 +632,9 @@ async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     for q in [c.who] if others else [c.who, *_admitted_places(c, s, c.who.kind)]:
         c.relay.sessions.revoke_links(s, q)
     await c.relay.sessions.leave(s, c.who, "operator", "operator_close")  # the last one out ends the session
+    if others and s.state == "ended":  # it ended within this call all the same
+        for q in _admitted_places(c, s, c.who.kind):
+            c.relay.sessions.revoke_links(s, q)
     out = {"journal_path": c.relay.journal.rel_path(s.pc_name, s.pc_id), "recording_path": s.recording_rel,
            "ended": s.state == "ended", "end_reason": s.end_reason, "operators_left": [p.operator.name for p in s.live_participants()]}
     if c.who.kind == "ai":  # the human who opened this AI place's viewer link keeps their own manual place (and the screen)

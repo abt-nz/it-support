@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A repair of the installed agent no longer replaces it with an older version.** The MSI refuses a repair in the modes
+  that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
+  An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before. A PC installed with an
+  older MSI has this only after a new MSI is installed over it.
 - **A window of the agent that goes away can no longer crash it.** It is hidden and kept until its program ends.
   After 200 closed windows in one session a new consent prompt counts as Deny.
 - **The windows on the PC are easier to read and to notice.** The consent prompt of the installed agent shows who asks in

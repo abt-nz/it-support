@@ -9,6 +9,8 @@ URLs:
 - Public: `wss://<relay host>[/<prefix>]/tunnel` (the relay's `public_url` with `/tunnel`; the optional prefix is stripped by the reverse proxy).
 - Relay path: `/tunnel`.
 
+Relay identity: the daemon identifies the relay by its TLS certificate alone (TLS 1.2 or newer, the trusted roots of Windows, no pinning). The handshake below proves the PC to the relay, not the relay to the PC. Plain `http` and `ws` are accepted only for a loopback host or with `--allow-insecure` (development and tests).
+
 Text frame rules:
 - Text frames are JSON `{"t":<type>,...}`.
 - Requests carry `"id"` (uuid4).

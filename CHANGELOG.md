@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed
+  copy and enrolls with it, also when the relay is reachable only later. A PC that is not yet enrolled takes a new key from a
+  later install or repair. The key is removed at the service start, and within about 15 seconds when a repair writes it again.
+- **The installer link answer advises a key rotation after a rollout.** `support_installer_link` returns one more field,
+  `note`: rotate the install key when the rollout with this installer is finished and its PCs are enrolled; enrolled PCs stay
+  connected, a PC not yet enrolled then needs a new installer. The relay does not rotate the key by itself.
 - **A closed viewer link stays closed.** After `support_session_close` or 24 hours since its first open a link cannot be
   used to request a new session, also from a page that was already waiting; the page says which of the two it was. The
   same tool now closes the links of a place that has already left a running session, and reports when a link of your own

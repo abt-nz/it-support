@@ -62,6 +62,23 @@ func unseal(sealed []byte) ([]byte, error) {
 // stateDirSDDL: protected DACL, full control for SYSTEM and Administrators only, inherited by children.
 const stateDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
+// renameDurable replaces newPath with oldPath and returns only once the move is on disk
+// (MOVEFILE_WRITE_THROUGH, which os.Rename does not set).
+func renameDurable(oldPath, newPath string) error {
+	from, err := windows.UTF16PtrFromString(oldPath)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(newPath)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: err}
+	}
+	return nil
+}
+
 // EnsureStateDir creates dir and applies the protected SYSTEM+Administrators DACL.
 func EnsureStateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {

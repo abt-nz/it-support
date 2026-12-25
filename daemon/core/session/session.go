@@ -208,6 +208,8 @@ type Manager struct {
 	logf     func(string, ...any)
 	now      func() time.Time
 	uploads  *ops.Uploads
+	// beforeUpload runs in filePut after the gate, before the upload begins. Set by New; tests replace it.
+	beforeUpload func()
 
 	mu       sync.Mutex
 	sessions map[string]*sess // live sessions by support session id
@@ -249,7 +251,7 @@ func New(up Uplink, l Launcher, t Timeouts, logf func(string, ...any)) *Manager 
 	}
 	m := &Manager{
 		up: up, launcher: l, t: t, logf: logf, now: time.Now,
-		uploads:  ops.NewUploads(),
+		uploads: ops.NewUploads(), beforeUpload: func() {},
 		sessions: map[string]*sess{},
 		tiles:    make(chan queued, tileQueueCap),
 		closed:   make(chan struct{}),

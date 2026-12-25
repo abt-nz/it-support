@@ -239,7 +239,7 @@ func uploadFile(t *testing.T, dest string, data []byte) string {
 		err  error
 	}
 	done := make(chan end, 1)
-	if err := u.Begin(PutRequest{TransferID: id.String(), Path: dest, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])},
+	if err := u.Begin(context.Background(), PutRequest{TransferID: id.String(), Path: dest, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])},
 		func(p string, err error) { done <- end{p, err} }); err != nil {
 		t.Fatal(err)
 	}

@@ -197,7 +197,7 @@ Notices (outbound): the relay POSTs events to the optional `notify_webhook_url`;
 - Version stamp: `-X github.com/abt-nz/it-support/daemon/core.Version=<snap>-<date>-<sha>`.
 
 ### §H MCP tools
-Every call requires `Authorization: Bearer <token>` (see "`/mcp` authentication"). `pc` means a pc_id or an exact name.
+Every call requires `Authorization: Bearer <token>` (see "`/mcp` authentication"). `pc` means a pc_id (exact) or the enrolled PC name (compared without letter case; several matches: `ambiguous_pc`). A hostname is not matched.
 
 **Argument check (`invalid_arguments`).** Before any handler runs, `tools/call` checks `arguments` against the tool's own `inputSchema` (the one `tools/list` shows). A violation is a tool result with `isError:true` and the text `Tool Access Error: invalid_arguments: <path>: <reason>` (not a JSON-RPC error); the handler is not called, so nothing reaches a PC and no session or job is created. `<path>` is the dotted argument name (`region.w`, `items[0].x`); `<reason>` carries the limit or the allowed values: `required`, `unknown argument`, `must be of type integer`, `must be >= 1`, `must be <= 7200`, `must be one of: manual, ai`, `must be at least N characters`. The first failure is reported. This check comes BEFORE every handler-specific code below (`invalid_target`, `ambiguous_place`, `manual_session`, ...). A `null` for a declared optional property reads as absent (nested objects and the objects inside arrays too), so a client that sends unset optionals as `null` works; a `null` for a required property, or for an undeclared one, is rejected. A call without `arguments` is `{}`.
 
@@ -391,7 +391,7 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 - The enrolled PC name (`name`, `pc_name`) is made of `[A-Za-z0-9._-]`, so it is always plain.
 - `os`: only `name` and `build`, each a string of at most 64 characters from `[A-Za-z0-9._-]`; another value is empty. `daemon_version`: the same, with `+` allowed. Applied when received (`hello`, both forms of `/enroll`) and when shown, so rows stored earlier are covered. No PC is refused for it. The update check of `welcome` compares the version as received.
 - `support_session_open` `user`: an argument that is exactly one wrapper pair, as text or as it reads inside a JSON string (`\"` and `\n` written out), is taken as its body before the other checks. A wrapper tag still in the value is `invalid_target`: `pass the SID, or the login without the wrapper`. Prefer the SID (checked, plain), and `pc_id` for `pc`.
-- Matching (`user`, `request_id`, a pinned session, `pc` by `hostname`) uses the value itself. The viewer, the journal, the webhook and the tray carry it without marks: a receiver that hands it to a model marks it itself.
+- Matching (`user`, `request_id`, a pinned session, `pc` by the enrolled name) uses the value itself. The viewer, the journal, the webhook and the tray carry it without marks: a receiver that hands it to a model marks it itself.
 - Error texts and result fields of session tools: the next section.
 
 ### Errors and result fields of session tools

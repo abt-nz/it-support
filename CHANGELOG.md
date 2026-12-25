@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A PC is no longer found by its hostname.** The `pc` argument of the tools takes a `pc_id` or the enrolled PC name,
+  compared without letter case; when several PCs match, also if one is spelled exactly so, the answer is `ambiguous_pc`
+  with their `pc_id`s. A hostname is answered with `unknown_pc`.
+  If you passed hostnames, find the PC with `support_list_pcs` (its `query` still searches hostnames) and pass its `pc_id`.
 - **The relay log leaves out the part of a request address after `?`.** This covers request and WebSocket lines,
   warnings, errors and tracebacks, on all paths. A request line keeps the client address, method, path and status,
   with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.

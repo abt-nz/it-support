@@ -7,7 +7,7 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **Messages to support from the tray also have a long-run limit.** Each Windows user of a PC may send 200 messages,
   and the allowance comes back by one a minute; the per-minute limit (`request_rate_per_min`) stays. A message over the
   limit is not delivered. At most `request_max_open_per_pc` users of one PC can have a partly used allowance at a time;
-  another user waits until one is full again.
+  another user waits until one is full again. A PC's journal grows more slowly this way; the relay still never deletes one.
 - **The relay can check the signed release before it hands out installers.** With `release_pubkeys` set, the MSI, the
   quick-support download and the update offered to a PC need a `manifest.sig` made with one of these keys and an exe that
   matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set

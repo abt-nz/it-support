@@ -27,6 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 from . import frames
 from . import ops
 from . import private_files
+from . import sessions
 from . import wsguard
 from .clientip import rate_key
 from .journal import JournalError, quote_value
@@ -57,6 +58,11 @@ def _err(v: Viewer, reason: str, ref: str | None = None, **extra: Any) -> None:
         msg["ref"] = ref
     msg.update(extra)
     v.send_json(msg)
+
+
+def _age_cap(reason: str) -> dict[str, int]:
+    """What a ``link_expired`` caused by the link's total age says besides: that cap."""
+    return {"max_age_s": int(sessions.LINK_MAX_AGE_S)} if reason == "link_expired" else {}
 
 
 def _sas_reachable(s: Any) -> bool:
@@ -107,6 +113,8 @@ async def serve_viewer(relay: Any, ws: WebSocket) -> None:
             if why:
                 relay.audit("viewer_link_refused", reason=why, link=link.key[:12], ip=ip)
                 extra = {"window_s": int(window)} if why == "link_expired" else {}
+                if link.too_old(time.monotonic()):
+                    extra.update(_age_cap(why))
                 await _close(ws, {"t": "error", "reason": why, **extra}, CLOSE_BAD_TICKET)
                 return
             if not seat.take_link(link):
@@ -269,7 +277,7 @@ async def _serve_link(relay: Any, ws: WebSocket, ip: str, link: ViewerLink, seat
         seat.leave_place()  # a parked connection counts toward its link only
         err = mgr.reopen_precheck(link)
         if err is not None:
-            await _close(ws, {"t": "error", "reason": err.code, "ref": "reopen", "message": err.message}, CLOSE_BAD_TICKET)
+            await _close(ws, {"t": "error", "reason": err.code, "ref": "reopen", "message": err.message, **_age_cap(err.code)}, CLOSE_BAD_TICKET)
             return
         found = await _await_reopen(relay, ws, link)
         if found is not None and await _seated(relay, ws, found[0], found[1], found[1], seat, again):
@@ -318,8 +326,8 @@ async def _await_reopen(relay: Any, ws: WebSocket, link: ViewerLink) -> tuple[Se
         try:
             task = mgr.start_reopen(link)
         except SessionError as exc:
-            if link.revoked:  # the link was taken (a suspended pool, an ended principal): nothing to wait for
-                await _close(ws, {"t": "error", "reason": exc.code, "ref": "reopen"}, CLOSE_BAD_TICKET)
+            if exc.code != "rate_limited":  # the link is gone (closed, too old, a suspended pool, an ended principal): nothing to wait for
+                await _close(ws, {"t": "error", "reason": exc.code, "ref": "reopen", **_age_cap(exc.code)}, CLOSE_BAD_TICKET)
                 return None
             await _send(ws, {"t": "error", "reason": exc.code, "ref": "reopen", "message": exc.message,
                              "retry_after_s": int(LINK_REOPEN_COOLDOWN_S)})
@@ -332,6 +340,9 @@ async def _await_reopen(relay: Any, ws: WebSocket, link: ViewerLink) -> tuple[Se
             link.reopen_waiters -= 1
             if link.reopen_waiters == 0 and not task.done():
                 task.cancel()  # the last waiting tab closed: the pending consent request is withdrawn
+        if link.revoked == "link_closed":  # closed while the PC user was being asked
+            await _close(ws, {"t": "error", "reason": "link_closed", "ref": "reopen"}, CLOSE_BAD_TICKET)
+            return None
         if res is _GONE:
             return None
         if isinstance(res, SessionError):

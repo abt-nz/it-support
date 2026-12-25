@@ -1068,6 +1068,33 @@ def test_sweep_unit_respects_the_grace_period(qenv):
     run(go())
 
 
+def test_sweep_spares_an_installed_pc_whose_machine_id_is_quick_in_another_case(qenv):
+    """Only the exact lower-case `quick:` prefix marks a quick-support PC."""
+    async def go():
+        reg = await qenv.enroll(machine_id="QUICK:1", pubkey=pub_b64(new_key()))
+        assert reg.status_code == 200, reg.text
+        reg_id = reg.json()["pc_id"]
+        r = await enroll_quick(qenv, ticket_of((await issue(qenv))["download_url"]))
+        quick_id_ = r.json()["pc_id"]
+        later = row(qenv, quick_id_)["created_at"] + qenv.settings.quick_orphan_s + 1     # past the grace of both rows
+        swept = quick.sweep(qenv.relay, later)
+        assert [p["pc_id"] for p in swept] == [quick_id_]
+        assert row(qenv, quick_id_)["state"] == "revoked" and row(qenv, reg_id)["state"] == "active"
+    run(go())
+
+
+def test_recover_spares_an_installed_pc_whose_machine_id_is_quick_in_another_case(qenv):
+    async def go():
+        reg = await qenv.enroll(machine_id="QUICK:1", pubkey=pub_b64(new_key()))
+        assert reg.status_code == 200, reg.text
+        reg_id = reg.json()["pc_id"]
+        r = await enroll_quick(qenv, ticket_of((await issue(qenv))["download_url"]))
+        quick_id_ = r.json()["pc_id"]
+        await qenv.on_relay_loop(lambda: _call(qenv.relay.sessions.recover))     # relay start: runs quick.recover
+        assert row(qenv, quick_id_)["state"] == "revoked" and row(qenv, reg_id)["state"] == "active"
+    run(go())
+
+
 # ------------------------------------------------------------------ store
 
 def test_store_quick_ticket_atomic_consume_and_expiry(qenv):

@@ -601,16 +601,14 @@ class Store:
         return [dict(r) for r in rows if include_revoked or r["state"] != "revoked"]
 
     def find_pcs(self, ref: str, *, pool_id: Any = ANY_POOL) -> list[dict[str, Any]]:
-        """pc_id (exact) or name (exact, then case-insensitive) among non-revoked PCs (of ``pool_id``, see `pcs`)."""
+        """pc_id (exact), else the enrolled name without letter case, among non-revoked PCs (of ``pool_id``, see `pcs`).
+        The hostname is not matched. Several results: the reference is ambiguous."""
         ref = (ref or "").strip()
         pcs = self.pcs(pool_id=pool_id)
         by_id = [p for p in pcs if p["pc_id"] == ref]
         if by_id:
             return by_id
-        exact = [p for p in pcs if p["name"] == ref or p["hostname"] == ref]
-        if exact:
-            return exact
-        return [p for p in pcs if p["name"].casefold() == ref.casefold() or p["hostname"].casefold() == ref.casefold()]
+        return [p for p in pcs if p["name"].casefold() == ref.casefold()]
 
     def pc_pool_id(self, pc_id: str) -> str | None:
         """The pool a PC is in (None: an orphan, or a PC without a pool, or an unknown PC)."""

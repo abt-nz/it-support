@@ -6,8 +6,10 @@
 package svchost
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/abt-nz/it-support/daemon/brand"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -18,12 +20,12 @@ import (
 // console session only.
 const (
 	sasPolicyKey   = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
-	sasPolicyValue = "SoftwareSASGeneration"
+	sasRecordValue = "SASPolicyBefore" // REG_SZ in the product's own key, brand.RegistryKey()
 )
 
 // readSASPolicy returns the policy value; ok is false when it is not set.
 func readSASPolicy() (v uint32, ok bool) {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.QUERY_VALUE)
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.QUERY_VALUE|registry.WOW64_64KEY)
 	if err != nil {
 		return 0, false
 	}
@@ -35,34 +37,100 @@ func readSASPolicy() (v uint32, ok bool) {
 	return uint32(n), true
 }
 
-// ensureSASPolicy is called once when the service starts: it makes SoftwareSASGeneration allow services (1; 3 when
-// applications were already allowed, 2) and logs the old value. A value of 1 or 3 stays. A domain policy may put
-// the old value back at its next refresh: SendSAS then fails with `sas_failed: policy`.
-func ensureSASPolicy(logf func(string, ...any)) {
-	old, set := readSASPolicy()
-	if set && (old == 1 || old == 3) {
-		logf("svchost: %s is %d: services may send Ctrl+Alt+Del", sasPolicyValue, old)
-		return
+// registrySASStore is the sasStore of the service: the 64-bit view of HKLM for the policy and for the record.
+type registrySASStore struct{}
+
+func (registrySASStore) Policy() (uint32, bool, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if errors.Is(err, registry.ErrNotExist) {
+		return 0, false, nil
 	}
-	want := uint32(1)
-	if set && old == 2 {
-		want = 3
-	}
-	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.SET_VALUE)
 	if err != nil {
-		logf("svchost: %s: cannot open the policy key: %v", sasPolicyValue, err)
-		return
+		return 0, false, err
 	}
 	defer k.Close()
-	if err := k.SetDWordValue(sasPolicyValue, want); err != nil {
-		logf("svchost: %s: cannot set %d: %v", sasPolicyValue, want, err)
-		return
+	// The type first: GetIntegerValue would take a QWORD, and fails otherwise on a long value of another type.
+	_, typ, err := k.GetValue(sasPolicyValue, nil)
+	if errors.Is(err, registry.ErrNotExist) {
+		return 0, false, nil
 	}
-	if set {
-		logf("svchost: %s was %d, now %d", sasPolicyValue, old, want)
-	} else {
-		logf("svchost: %s was not set, now %d", sasPolicyValue, want)
+	if err != nil {
+		return 0, false, err
 	}
+	if typ != registry.DWORD {
+		return 0, false, errSASPolicyType
+	}
+	n, _, err := k.GetIntegerValue(sasPolicyValue)
+	if err != nil {
+		return 0, false, err
+	}
+	return uint32(n), true, nil
+}
+
+func (registrySASStore) SetPolicy(v uint32) error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, sasPolicyKey, registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	return k.SetDWordValue(sasPolicyValue, v)
+}
+
+func (registrySASStore) DeletePolicy() error { return deleteHKLMValue(sasPolicyKey, sasPolicyValue) }
+
+func (registrySASStore) Record() (sasRecord, bool, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, brand.RegistryKey(), registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if errors.Is(err, registry.ErrNotExist) {
+		return sasRecord{}, false, nil
+	}
+	if err != nil {
+		return sasRecord{}, false, err
+	}
+	defer k.Close()
+	s, typ, err := k.GetStringValue(sasRecordValue)
+	if errors.Is(err, registry.ErrNotExist) {
+		return sasRecord{}, false, nil
+	}
+	if errors.Is(err, registry.ErrUnexpectedType) || (err == nil && typ != registry.SZ) {
+		return sasRecord{}, false, fmt.Errorf("%w: not a REG_SZ value", errSASRecordFormat)
+	}
+	if err != nil {
+		return sasRecord{}, false, err
+	}
+	r, err := parseSASRecord(s)
+	if err != nil {
+		return sasRecord{}, false, err
+	}
+	return r, true, nil
+}
+
+func (registrySASStore) SetRecord(r sasRecord) error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, brand.RegistryKey(), registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	return k.SetStringValue(sasRecordValue, formatSASRecord(r))
+}
+
+func (registrySASStore) DeleteRecord() error {
+	return deleteHKLMValue(brand.RegistryKey(), sasRecordValue)
+}
+
+// deleteHKLMValue deletes a value in the 64-bit view; an absent key or value is no error.
+func deleteHKLMValue(key, value string) error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, key, registry.SET_VALUE|registry.WOW64_64KEY)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if err := k.DeleteValue(value); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 var (

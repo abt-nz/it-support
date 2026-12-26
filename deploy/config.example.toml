@@ -21,6 +21,10 @@ journal_dir = ""
 recordings_dir = ""
 # Signed daemon release (manifest.json, manifest.sig, EXE) that installers are built from.
 dist_dir = "/var/lib/it-support/dist"
+# Public keys of the release signature (manifest.sig): standard base64 of each raw 32-byte ed25519 key, comma-separated, one or two (two while
+# the key is rotated). Set = the relay hands out installers only while the signature and the sha256 of the exe in dist_dir pass the check.
+# Empty = the release is not checked. A malformed value stops the relay at start.
+release_pubkeys = ""
 # Web viewer assets; unset = the copy packaged with the relay.
 # viewer_dir = "/app/viewer"
 # wixl source of the MSI installer.
@@ -105,7 +109,8 @@ brand_upgrade_code = "5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C"
 # GUID of the MSI component that holds the enrollment registry values. Empty = derived from brand_upgrade_code; see brand_service_component_guid.
 # brand_enroll_component_guid = ""
 
-# Seconds between tunnel heartbeats sent to the daemon.
+# Seconds between tunnel heartbeats sent to the daemon. Keep it below dead_after_s and at 200 or
+# less: the agent drops a connection that is silent for three heartbeats (at least 60 s, at most 10 minutes).
 heartbeat_s = 20.0
 # Seconds of tunnel silence after which the PC is considered gone.
 dead_after_s = 60.0
@@ -142,17 +147,21 @@ quick_max_downloads = 3
 # Seconds after enroll before a quick PC that never opened a tunnel or session is revoked.
 quick_orphan_s = 120.0
 
-# Maximum simultaneous daemon tunnels.
+# Maximum simultaneous daemon tunnels. When all are in use, a PC that was enrolled earlier takes the place of the newest one without a session.
 max_tunnels = 1000
 # Maximum tunnel logins in progress, all addresses together; one address (an IPv6 /64 counts as one) has at most 20.
 max_preauth = 200
 # Enroll requests per minute per client address (an IPv6 /64 counts as one).
 enroll_per_min = 20
+# New PCs one install key (a pool's, or the relay-wide one) may enroll in 24 hours; more wait and try again by themselves. 0 = no limit.
+# Rotating the key starts the count again. Raise it for a rollout of more PCs a day.
+enroll_new_per_day = 200
 # Tunnel handshakes per minute per client address (an IPv6 /64 counts as one).
 handshake_per_min = 120
 # Wrong install keys / quick tickets per 10 minutes per client address (an IPv6 /64 counts as one) before enroll is blocked.
 enroll_bad_key_per_10min = 5
 # Free disk space (MB) required where recordings are written (recordings_dir, else storage_dir) to start a recorded session.
+# It also sets when the disk notices (disk_low, disk_full) warn the owner that a disk of the relay is short of space; 0 switches them off.
 min_free_mb = 200
 # Seconds between recorded frames.
 recorder_interval_s = 0.5
@@ -188,11 +197,13 @@ job_max_per_session = 4
 
 # Messages kept per support request (the PC user's chat with support); older ones are deleted, message ids keep growing.
 request_ring = 200
-# User messages one Windows user may send per minute from one PC; more get `rate_limited`.
+# User messages one Windows user may send per minute from one PC; more get `rate_limited`. Each user also has an
+# allowance of 200 messages, which comes back by one a minute. A message over a limit is not delivered.
 request_rate_per_min = 10
 # Replies one operator may send per minute to one support request; more get `rate_limited`.
 request_reply_rate_per_min = 10
-# Open support requests one PC may have at once; more get `too_many_requests`.
+# Open support requests one PC may have at once; more get `too_many_requests`. Also the number of Windows users of one
+# PC that can have a partly used message allowance at once; a further one gets `rate_limited` until one is full again.
 request_max_open_per_pc = 20
 # An open support request with no message for this many seconds (7 days) is closed with the reason `idle`.
 request_idle_close_s = 604800.0

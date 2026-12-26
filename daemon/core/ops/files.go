@@ -195,10 +195,12 @@ type PutRequest struct {
 	Self       bool
 }
 
-// uploadFile is one open upload (upload_windows.go, upload_other.go). After Commit or Abort it holds nothing.
+// uploadFile is one open upload (upload_windows.go, upload_other.go). Its calls never overlap. After Commit or Abort it
+// holds nothing.
 type uploadFile interface {
 	Write(p []byte) (int, error)
-	Commit() (path string, err error) // the verified file gets its final name
+	Sync() error
+	Commit() (path string, err error) // the synced file gets its final name; without Overwrite an existing one stays
 	Abort()                           // the partial file is removed
 }
 
@@ -256,31 +258,48 @@ func isLocalAddress(host string, local []net.Addr) bool {
 
 // Uploads receives R→D CHUNKs of file_put transfers. Begin must be called
 // (synchronously, in the reader) before the chunks of that transfer are fed.
+// An upload ends with its session: it can be cancelled until its rename begins.
 type Uploads struct {
 	mu   sync.Mutex
 	byID map[[16]byte]*upload
 	// IdleTimeout aborts a transfer that receives no chunk for this long.
 	IdleTimeout time.Duration
 	open        func(PutRequest) (uploadFile, error)
+
+	// Set by NewUploads; tests wrap them to act at an exact step of an upload.
+	beforeRegister func()
+	write          func(uploadFile, []byte) (int, error)
+	sync           func(uploadFile) error
+	beforeRename   func()
 }
 
 type upload struct {
+	ctx   context.Context // the owner's session
 	req   PutRequest
 	f     uploadFile
 	h     hash.Hash
 	got   int64
 	done  func(path string, err error)
 	timer *time.Timer
+
+	// Guarded by Uploads.mu.
+	busy  bool  // f is being written or synced: only the goroutine doing that closes and removes it
+	cause error // why a busy upload has to end
 }
 
 // NewUploads returns an empty registry.
 func NewUploads() *Uploads {
-	return &Uploads{byID: map[[16]byte]*upload{}, IdleTimeout: 60 * time.Second, open: openUpload}
+	return &Uploads{byID: map[[16]byte]*upload{}, IdleTimeout: 60 * time.Second, open: openUpload,
+		beforeRegister: func() {}, write: uploadFile.Write, sync: uploadFile.Sync, beforeRename: func() {}}
 }
 
+func errSessionEnded() error { return errf("session_ended", "the support session ended") }
+
 // Begin validates req and opens a temporary file next to the destination.
-// done is called exactly once, with the final path or an error.
-func (u *Uploads) Begin(req PutRequest, done func(path string, err error)) error {
+// ctx is the owner's session: when it is done, nothing is registered and the
+// upload gets no final name. When Begin returns nil, done is called exactly
+// once, with the final path or an error.
+func (u *Uploads) Begin(ctx context.Context, req PutRequest, done func(path string, err error)) error {
 	tid, err := uuid.Parse(req.TransferID)
 	if err != nil {
 		return errf("bad_request", "bad transfer_id")
@@ -307,12 +326,20 @@ func (u *Uploads) Begin(req PutRequest, done func(path string, err error)) error
 	if err != nil {
 		return err
 	}
-	up := &upload{req: req, f: f, h: sha256.New(), done: done}
+	up := &upload{ctx: ctx, req: req, f: f, h: sha256.New(), done: done}
+	u.beforeRegister()
 	u.mu.Lock()
-	if _, dup := u.byID[[16]byte(tid)]; dup {
+	// Checked under mu: a session's context is cancelled before CancelOwner takes mu.
+	var refused error
+	if ctx.Err() != nil {
+		refused = errSessionEnded()
+	} else if _, dup := u.byID[[16]byte(tid)]; dup {
+		refused = errf("bad_request", "duplicate transfer_id")
+	}
+	if refused != nil {
 		u.mu.Unlock()
 		f.Abort()
-		return errf("bad_request", "duplicate transfer_id")
+		return refused
 	}
 	u.byID[[16]byte(tid)] = up
 	up.timer = time.AfterFunc(u.IdleTimeout, func() { u.fail([16]byte(tid), errf("timeout", "no data for the file")) })
@@ -337,7 +364,14 @@ func (u *Uploads) Feed(raw []byte) bool {
 		u.fail(ch.TransferID, errf("bad_request", "chunk out of order or over the declared size"))
 		return true
 	}
-	if _, err := up.f.Write(ch.Data); err != nil {
+	alive, err := u.step(ch.TransferID, up, func() error {
+		_, err := u.write(up.f, ch.Data)
+		return err
+	})
+	if !alive {
+		return true
+	}
+	if err != nil {
 		u.fail(ch.TransferID, mapFSErr(err))
 		return true
 	}
@@ -355,33 +389,94 @@ func (u *Uploads) Feed(raw []byte) bool {
 		u.fail(ch.TransferID, errf("sha256_mismatch", "sha256 mismatch"))
 		return true
 	}
-	u.finish(ch.TransferID)
+	u.finish(ch.TransferID, up)
 	return true
 }
 
-func (u *Uploads) take(id [16]byte) *upload {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	up := u.byID[id]
+// removeLocked takes up out of the registry; whoever does so ends the upload. Caller holds u.mu.
+func (u *Uploads) removeLocked(id [16]byte, up *upload) {
 	delete(u.byID, id)
-	if up != nil {
-		up.timer.Stop()
-	}
-	return up
+	up.timer.Stop()
 }
 
-func (u *Uploads) fail(id [16]byte, err error) {
-	up := u.take(id)
-	if up == nil {
-		return
-	}
+// discard removes the partial file of a removed upload and reports err.
+func (up *upload) discard(err error) {
 	up.f.Abort()
 	up.done("", err)
 }
 
-func (u *Uploads) finish(id [16]byte) {
-	up := u.take(id)
+// fail ends the upload with err. It does not wait for a running write or sync: the upload is only marked, and
+// step ends it when the operation returns (on Windows a file in use cannot be removed).
+func (u *Uploads) fail(id [16]byte, err error) {
+	u.mu.Lock()
+	up := u.byID[id]
 	if up == nil {
+		u.mu.Unlock()
+		return
+	}
+	if up.busy {
+		if up.cause == nil {
+			up.cause = err
+		}
+		u.mu.Unlock()
+		return
+	}
+	u.removeLocked(id, up)
+	u.mu.Unlock()
+	up.discard(err)
+}
+
+// step runs op, an operation on the upload's file, unless the session has ended. It reports false when the
+// upload is over (cancelled or the session ended, before or during op); otherwise err is op's result.
+func (u *Uploads) step(id [16]byte, up *upload, op func() error) (alive bool, err error) {
+	u.mu.Lock()
+	if u.byID[id] != up {
+		u.mu.Unlock()
+		return false, nil
+	}
+	up.busy = true
+	u.mu.Unlock()
+	if up.ctx.Err() == nil {
+		err = op()
+	}
+	u.mu.Lock()
+	up.busy = false
+	cause := up.cause
+	if cause == nil && up.ctx.Err() != nil {
+		cause = errSessionEnded()
+	}
+	if cause == nil {
+		u.mu.Unlock()
+		return true, err
+	}
+	u.removeLocked(id, up)
+	u.mu.Unlock()
+	up.discard(cause)
+	return false, nil
+}
+
+// finish syncs the received file and renames it into place. The upload stays registered, so it can be
+// cancelled, until the rename begins.
+func (u *Uploads) finish(id [16]byte, up *upload) {
+	up.timer.Stop() // all data is here
+	alive, err := u.step(id, up, func() error { return u.sync(up.f) })
+	if !alive {
+		return
+	}
+	if err != nil {
+		u.fail(id, mapFSErr(err))
+		return
+	}
+	u.beforeRename()
+	u.mu.Lock()
+	if u.byID[id] != up {
+		u.mu.Unlock()
+		return // cancelled: the canceller has removed the file and answered
+	}
+	u.removeLocked(id, up)
+	u.mu.Unlock()
+	if up.ctx.Err() != nil {
+		up.discard(errSessionEnded())
 		return
 	}
 	up.done(up.f.Commit())
@@ -396,7 +491,7 @@ func (u *Uploads) CancelAll() {
 	}
 	u.mu.Unlock()
 	for _, id := range ids {
-		u.fail(id, errf("session_ended", "the support session ended"))
+		u.fail(id, errSessionEnded())
 	}
 }
 
@@ -411,7 +506,7 @@ func (u *Uploads) CancelOwner(owner string) {
 	}
 	u.mu.Unlock()
 	for _, id := range ids {
-		u.fail(id, errf("session_ended", "the support session ended"))
+		u.fail(id, errSessionEnded())
 	}
 }
 

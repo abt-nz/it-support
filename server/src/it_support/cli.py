@@ -29,16 +29,20 @@ def relay_server(config: "uvicorn.Config") -> "uvicorn.Server":
 
 
 def server_config(app: Any = "it_support.app:app", *, host: str = "127.0.0.1", port: int = 8130, log_level: str | None = None) -> "uvicorn.Config":
-    """The only place that builds the relay's uvicorn configuration (`serve` and the test harnesses). The WebSocket limits are
-    checked first: ``wsguard.LimitCheckError`` when the installed libraries do not apply them."""
+    """The only place that builds the relay's uvicorn configuration (`serve` and the test harnesses). The limits on WebSockets and
+    on HTTP headers and answers are checked first: ``wsguard.LimitCheckError`` when the installed libraries do not apply them."""
     import uvicorn
 
-    from . import wsguard
+    from . import httpguard, logquery, wsguard
 
     wsguard.self_check()
+    httpguard.self_check()
     # proxy_headers off: clientip.client_ip (trusted_proxies) is the only place that believes X-Forwarded-For.
-    return uvicorn.Config(app, host=host, port=port, log_level=log_level, proxy_headers=False,
-                          timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S, **wsguard.ws_options())
+    config = uvicorn.Config(app, host=host, port=port, log_level=log_level, proxy_headers=False,
+                            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
+                            **httpguard.http_options(), **wsguard.ws_options())
+    logquery.protect_output()  # after the constructor, which makes uvicorn's handlers anew
+    return config
 
 
 def serve(host: str, port: int) -> None:

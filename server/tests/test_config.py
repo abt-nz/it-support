@@ -131,6 +131,18 @@ def test_open_wait_validated_for_file_values_too(tmp_path):
         Settings.from_env({"IT_SUPPORT_CONFIG": str(f)})
 
 
+def test_the_limit_on_new_pcs_a_day(tmp_path):
+    assert Settings.from_env({}).enroll_new_per_day == 200
+    for raw, want in (("0", 0), ("1", 1), ("5000", 5000)):  # 0: no limit
+        assert Settings.from_env({"IT_SUPPORT_ENROLL_NEW_PER_DAY": raw}).enroll_new_per_day == want
+    with pytest.raises(ValueError, match="IT_SUPPORT_ENROLL_NEW_PER_DAY"):
+        Settings.from_env({"IT_SUPPORT_ENROLL_NEW_PER_DAY": "-1"})
+    f = tmp_path / "c.toml"
+    f.write_text("enroll_new_per_day = -5\n")
+    with pytest.raises(ValueError, match="enroll_new_per_day"):
+        Settings.from_env({"IT_SUPPORT_CONFIG": str(f)})
+
+
 def test_recording_limit_defaults():
     for s in (Settings(), Settings.from_env({})):
         assert (s.recorder_max_mpixels, s.recording_max_mb, s.quick_recording_max_mb) == (512, 16384, 4096)

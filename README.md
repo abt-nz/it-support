@@ -53,7 +53,8 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 - Click, type, press keys and scroll.
 - List, send and fetch files; read and set the clipboard.
 - Read and export the session journal, and list recordings.
-- Make an installer link or a one-off quick-help link, and remove a PC.
+- Make an installer link or a one-off quick-help link, and remove a PC, or many recently enrolled ones at once
+  after a confirmation.
 - Read, answer and close requests that PC users send from the tray, and manage the responsible operators.
 
 ## Quickstart
@@ -138,6 +139,10 @@ These are rules of the product, enforced by the relay and the daemon, not option
 consent prompt: an operator may ask for the `no_prompt` mode, unless the relay (`require_consent`, off by default) or the PC
 (`RequireConsent`) forbids it. The agent is instructed to ask for it only when the operator says so; the relay does not check that.
 
+[`deploy/.env.example`](deploy/.env.example) switches `require_consent` on, so a relay whose `.env` is copied from it refuses
+`no_prompt`: no session at the Windows logon or lock screen, and the viewer link of an AI session gives no own place without a
+prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_CONSENT=false` in `.env`.
+
 - **Consent.** In the default `ask` mode the PC user sees a dialog and only an explicit "Allow" starts the session. No answer,
   "Deny", a crashed dialog or any unexpected answer refuses it (the relay also treats anything but an explicit grant as a denial).
   In `ask` mode a second or third operator joining a running session is asked again. A PC can also require consent for
@@ -150,16 +155,16 @@ consent prompt: an operator may ask for the `no_prompt` mode, unless the relay (
   One exception: a session opened for the Windows logon or lock screen of the console (`no_prompt` only) is not ended by a
   logoff; it goes on at the logon screen.
 - **Journal.** Every action the agent takes on a PC in a session is written to a per-PC journal *before* it is performed. If the
-  line cannot be written, the action is not performed and the session ends. A viewer's attach is journaled; what the person then
-  does with the mouse and keyboard is not, only the recording shows it. Management calls (issuing links and the like) go to the
-  relay's audit log. Typed text (`support_type`) is logged by length and a hash prefix, on the logon or lock screen by length
-  only. Key chords (`support_keys`) are logged as they are, so passwords go through `support_type`. Clipboard content is logged
-  by length only.
+  line cannot be written, the action is not performed and the session ends. A viewer's attach is journaled, and so are
+  the periods in which a person controls the PC with the mouse and keyboard in the viewer: one line at the start and one at the
+  end, with counts, never the keys or text. Pointer movement alone is forwarded without a journal line. Management calls
+  (issuing links and the like) go to the relay's audit log. Typed text (`support_type`) is logged by length only. Key chords
+  (`support_keys`) are logged as they are, so passwords go through `support_type`. Clipboard content is logged by length only.
 - **Manual and AI places.** `kind` (`ai` when the agent drives, `manual` when the operator does) is a label that the caller
   declares; the relay does not verify it. `support_session_open` uses `ai` unless `manual` is passed; `support_quick_link` uses
-  `manual`, because its viewer link goes to the human operator. A `manual` place refuses commands (`support_exec`), clicks,
-  typing, keys, scrolling, acting on controls (`support_ui_act`) and stopping jobs (`support_job_kill`). It can still take
-  screenshots, find text and controls on the screen, read and set the clipboard, and list, send and fetch files.
+  `manual`, because its viewer link goes to the human operator. A `manual` place gives the agent no tool that acts on or looks
+  at the PC: no commands, clicks, typing, keys, scrolling, screenshots, finding text or controls, acting on controls,
+  clipboard, files or stopping jobs. The agent needs an `ai` place for these.
 - **Recording.** Every session is recorded as video on the relay, with or without a viewer. No ffmpeg, low disk or a failing
   recorder refuses or ends the session.
 - **Signed updates.** The daemon installs a new build only if its manifest carries a valid ed25519 signature from a key
@@ -170,7 +175,11 @@ consent prompt: an operator may ask for the `no_prompt` mode, unless the relay (
   Revoking a token or disabling an operator takes effect on the next call and ends their sessions. See https://abt.nz/it-support/en/docs/operators-and-tokens/.
 - **Removal works normally.** Uninstalling the MSI removes the service. The daemon uses no other persistence and no hiding.
 
-Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data.
+Text that comes from a PC (command output, clipboard, file names) reaches the agent wrapped as untrusted data. So do a
+host name, user name or login that does not have the shape of a name (in PC lists, session targets, support requests and
+refusal texts). In the text of an error a PC sends, a known error code stays plain and what follows it is wrapped; a text
+without one is wrapped whole. The host name, user, logins and the enrolled PC name are reported by the PC also when shown
+plain: the relay does not vouch for them.
 
 ## Development
 

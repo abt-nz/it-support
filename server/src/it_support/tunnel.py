@@ -18,16 +18,20 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, targets, update_report, wsguard
+from . import frames, pcjson, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
+from .pcnames import clean_os, clean_version
+from .surrogates import may_hold_surrogate, replace_surrogates
 
 PROTO_VERSION = 1
 CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 4409
 FEATURES = {"exec", "screen", "input", "files", "clipboard"}
 HELLO_LIMIT = 256 * 1024  # a hello may carry up to 200 win_users (a 256-rune login each)
 PROOF_LIMIT = 64 * 1024
+PUSH_OFF_ABORT_S = 5.0  # a tunnel the relay ends on its own side (pushed off, revoked, replaced, send failed) is aborted when its close takes longer
+BAD_ANSWER = "bad_answer"  # the `error` of a request whose `res` the input step refused (the PC may have acted)
 SUPPORT_REQUESTS = "support_requests"  # hello feature (installed service) and welcome feature (PROTOCOL.md "Support requests")
 
 
@@ -84,14 +88,16 @@ class Transfer:
 
 class Tunnel:
     def __init__(self, ws: WebSocket, pc_id: str, hello: dict[str, Any], ip: str) -> None:
-        self.ws, self.pc_id, self.hello, self.ip = ws, pc_id, hello, ip
+        self.ws, self.pc_id, self.ip = ws, pc_id, ip  # the hello itself is not kept: only what is taken from it below
         self.hostname = str(hello.get("hostname") or "")
-        self.daemon_version = str(hello.get("daemon_version") or "")
-        self.os = hello.get("os") if isinstance(hello.get("os"), dict) else {}
+        self.version_received = str(hello.get("daemon_version") or "")  # what the update check compares
+        self.daemon_version = clean_version(hello.get("daemon_version"))  # what is stored and shown
+        self.os = clean_os(hello.get("os"))
         user = hello.get("user")
         self.user_name = str(user.get("name")) if isinstance(user, dict) and user.get("name") else None
-        self.monitors: list[dict[str, Any]] = [m for m in (hello.get("monitors") or []) if isinstance(m, dict)]
-        self.features = {f for f in (hello.get("features") or []) if isinstance(f, str)}
+        self.monitors: list[dict[str, Any]] = targets.clean_monitors(hello.get("monitors"))
+        features = hello.get("features")
+        self.features = {f for f in features if isinstance(f, str)} if isinstance(features, list) else set()
         # Windows sessions with a logged-on user (feature target_user): None = the daemon does not report them (old / quick / headless)
         self.win_users: list[dict[str, Any]] | None = targets.parse_win_users(hello.get("win_users")) if targets.FEATURE in self.features else None
         self.elevated = hello.get("elevated") is True  # quick mode only: the user started the EXE "as administrator"
@@ -99,7 +105,10 @@ class Tunnel:
         self.connected_at = time.time()
         self.last_pong = time.monotonic()
         self.closed = False
+        self.dropping = False  # its removal is under way (drop_revoked)
         self._send_lock = asyncio.Lock()
+        self.close_done = asyncio.Event()  # clear while close() is writing its close frame
+        self.close_done.set()
         self._pending: dict[str, asyncio.Future] = {}
         self.transfers: dict[str, Transfer] = {}
         # Bound sessions (sessions.Session): by session id, and by stream number (tile header byte 3). A legacy tunnel has at most one,
@@ -153,21 +162,27 @@ class Tunnel:
     async def send_json(self, obj: dict[str, Any]) -> None:
         if self.closed:
             raise TunnelClosed("PC is offline (tunnel closed)")
-        async with self._send_lock:
-            try:
-                await self.ws.send_text(json.dumps(obj, ensure_ascii=False))
-            except Exception:  # noqa: BLE001 — peer gone
-                self.closed = True
-                raise TunnelClosed("PC is offline (tunnel closed)") from None
+        data = json.dumps(obj, ensure_ascii=False)
+        data.encode("utf-8")  # a message that cannot be encoded is an error of this call, not of the tunnel
+        await self._send(lambda: self.ws.send_text(data))
 
     async def send_bytes(self, data: bytes) -> None:
         if self.closed:
             raise TunnelClosed("PC is offline (tunnel closed)")
+        await self._send(lambda: self.ws.send_bytes(data))
+
+    async def _send(self, write: Callable[[], Any]) -> None:
         async with self._send_lock:
+            if self.closed:  # closed while this send waited for its turn
+                raise TunnelClosed("PC is offline (tunnel closed)")
             try:
-                await self.ws.send_bytes(data)
-            except Exception:  # noqa: BLE001
-                self.closed = True
+                await write()
+            except Exception:  # noqa: BLE001 — peer gone
+                self.closed = True  # close() does nothing from here on: the abort below is what ends the connection
+                try:
+                    wsguard.of(self.ws).abort_in(PUSH_OFF_ABORT_S)
+                except KeyError:  # a socket without a guard has no abort to arm
+                    pass
                 raise TunnelClosed("PC is offline (tunnel closed)") from None
 
     async def request(self, t: str, timeout: float, **fields: Any) -> dict[str, Any]:
@@ -219,10 +234,13 @@ class Tunnel:
         if self.closed:
             return
         self.closed = True
+        self.close_done.clear()
         try:
             await self.ws.close(code=code, reason=reason[:100])
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            self.close_done.set()
 
 
 class Registry:
@@ -235,6 +253,10 @@ class Registry:
 
     def count(self) -> int:
         return len(self._by_pc)
+
+    def holds(self, pc_id: str) -> bool:
+        """The PC has a place, also one of a connection that is closed already."""
+        return pc_id in self._by_pc
 
     def put(self, t: Tunnel) -> Tunnel | None:
         old = self._by_pc.get(t.pc_id)
@@ -266,7 +288,7 @@ def _storable(hello: dict[str, Any]) -> bool:
     """The strings the relay takes from a hello can be made and written (a lone surrogate cannot be stored)."""
     user = hello.get("user")
     try:
-        for value in (hello.get("pc_id"), hello.get("hostname"), hello.get("daemon_version"), user.get("name") if isinstance(user, dict) else None):
+        for value in (hello.get("pc_id"), hello.get("hostname"), user.get("name") if isinstance(user, dict) else None):
             str(value or "").encode()
     except (UnicodeEncodeError, RecursionError):
         return False
@@ -279,10 +301,8 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
     ip = relay.client_ip(ws)
     key = rate_key(ip)
     guard.label = f"tunnel ip={ip!r}"
-    slot = relay.tunnel_slots.admit(key, guard.drop)  # the cap first: what it refuses does not count toward handshake_per_min
-    if slot is not None and not relay.handshake_limiter.allow(key):
-        slot.release()
-        slot = None
+    # the cap first: what it refuses does not count toward handshake_per_min; the limiter is asked before an older login is dropped
+    slot = relay.tunnel_slots.admit(key, guard.drop, lambda: relay.handshake_limiter.allow(key))
     if slot is None:
         await ws.accept()
         await _reject(ws, "busy", 1013)
@@ -292,7 +312,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
     tunnel: Tunnel | None = None
     try:
         await ws.accept()
-        hello = await wsguard.recv_json(ws, s.hello_timeout_s, HELLO_LIMIT)
+        hello = await wsguard.recv_json(ws, s.hello_timeout_s, HELLO_LIMIT, pcjson.read)
         pc_id = str(hello.get("pc_id") or "") if hello and _storable(hello) else ""
         if not hello or hello.get("t") != "hello" or not PC_ID_RE.match(pc_id):
             await _reject(ws, "bad_hello", CLOSE_AUTH)
@@ -305,33 +325,61 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             relay.log.info("tunnel reject unknown_pc %s ip=%s", pc_id, ip)
             await _reject(ws, "unknown_pc", CLOSE_UNKNOWN_PC)
             return
+        # With release keys welcome.update is made here, off the loop: it may have to read and hash a new exe, and nothing may be
+        # awaited after the proof. A value one round trip old is good enough: the agent checks the release itself.
+        checked_update = None
+        if relay.dist.release_keys:
+            checked_update = await asyncio.to_thread(relay.dist.update_for, str(hello.get("daemon_version") or ""))
         nonce = secrets.token_bytes(32)
         await ws.send_text(json.dumps({"t": "challenge", "nonce": base64.b64encode(nonce).decode()}))
-        proof = await wsguard.recv_json(ws, s.proof_timeout_s, PROOF_LIMIT)
+        proof = await wsguard.recv_json(ws, s.proof_timeout_s, PROOF_LIMIT, pcjson.read)
         sig = proof.get("sig") if proof else None
         if not proof or proof.get("t") != "proof" or not verify_pop(row["pubkey"], sig if isinstance(sig, str) else "", nonce, pc_id, s.instance_id):
             relay.log.info("tunnel reject auth %s ip=%s", pc_id, ip)
             await _reject(ws, "auth", CLOSE_AUTH)
             return
-        if row["state"] == "revoked":
+        # From the proof to registry.put NOTHING is awaited but on a path that refuses: the row read here, the free place and the PC that is
+        # pushed off stay as they were seen.
+        current = relay.store.pc(pc_id)  # again: the PC may have been removed, or enrolled anew, while the proof was awaited
+        if current is None:
+            relay.log.info("tunnel reject unknown_pc %s ip=%s", pc_id, ip)
+            await _reject(ws, "unknown_pc", CLOSE_UNKNOWN_PC)
+            return
+        from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)
+
+        if current["state"] != "active" or quick.run_over(relay, pc_id):  # a quick run that is over counts before it is stored
             await _reject(ws, "revoked", CLOSE_REVOKED)
             return
-        if relay.registry.count() >= s.max_tunnels and relay.registry.get(pc_id) is None:
+        if current["pubkey"] != row["pubkey"]:  # the proof was checked against a key that is not the PC's any more
+            relay.log.info("tunnel reject auth %s ip=%s", pc_id, ip)
+            await _reject(ws, "auth", CLOSE_AUTH)
+            return
+        row = current
+        made = Tunnel(ws, pc_id, replace_surrogates(hello), ip)  # only after _storable has judged the raw names
+        if is_quick(row):
+            made.features.discard(targets.MULTI_SESSION)  # a quick PC runs one session
+            made.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
+            made.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
+        full = relay.registry.count() >= s.max_tunnels and not relay.registry.holds(pc_id)
+        out = relay.capacity.choose(row) if full else None  # the tunnel that gives up its place
+        if full and out is None:
+            relay.capacity.on_full(pc_id, "refused")
+            if is_quick(row):
+                quick.refused(relay, row, "capacity")
             await _reject(ws, "capacity", 1013)
             return
-        if not guard.logged_in():  # dropped meanwhile: the PC's live tunnel is not replaced by a dead one
+        if not guard.logged_in():  # dropped meanwhile: nobody is replaced or pushed off for a dead connection
             return
         guard.raise_limit(wsguard.LOGGED_IN_MAX_MESSAGE)  # before the welcome: the PC sends nothing until then
-        tunnel = Tunnel(ws, pc_id, hello, ip)
-        if is_quick(row):
-            tunnel.features.discard(targets.MULTI_SESSION)  # a quick PC runs one session
-            tunnel.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
-            tunnel.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
+        if out is not None:
+            relay.registry.drop(out)
+            out.fail_all("tunnel pushed off")
+        tunnel = made
         old = relay.registry.put(tunnel)
-        relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version, user_name=tunnel.user_name,
-                             ip=ip)
-        if not is_quick(row):
-            update_report.on_login(relay, row, tunnel.daemon_version)
+        if out is not None:
+            relay.log.info("tunnel pushed off %s for %s", out.pc_id, pc_id)
+            relay.sessions.spawn(_push_off(out))
+            relay.capacity.on_full(out.pc_id, "pushed_off")
         if old is not None and old is not tunnel:
             old.fail_all("tunnel replaced")
             # The old connection is retired in the background: ending its session can take ~25 s (daemon stop + recorder
@@ -340,8 +388,15 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             # to see the PC as free.
             relay.sessions.spawn(_retire_replaced(relay, old))
             await asyncio.sleep(0)
+        try:
+            relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version,
+                                 user_name=tunnel.user_name, ip=ip)
+            if not is_quick(row):
+                update_report.on_login(relay, row, tunnel.daemon_version)
+        except Exception:  # noqa: BLE001 — the PC's stored row is informational: the login goes on
+            relay.failure_log.exception(pc_id, "tunnel %s: the PC's stored row was not updated", pc_id)
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
-        update = relay.dist.update_for(tunnel.daemon_version)
+        update = checked_update if relay.dist.release_keys else relay.dist.update_for(tunnel.version_received)
         offer = f"{pc_id}:{update['version']}" if update else ""
         if update and relay.update_offer_limiter.blocked(offer):
             update = None  # offered within the last 24 h; the agent's own periodic check goes on
@@ -353,26 +408,24 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         if update:
             relay.update_offer_limiter.hit(offer)  # counted only when the welcome is out
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it
-    except (WebSocketDisconnect, RuntimeError, TunnelClosed):
-        if tunnel is not None:  # welcome failed after registry.put: do not leave a dead tunnel counted and bound
+    except BaseException as exc:
+        if tunnel is not None:  # the login failed after registry.put: do not leave a dead tunnel counted and bound
             tunnel.closed = True
             tunnel.fail_all("PC went offline")
             relay.registry.drop(tunnel)
             await relay.sessions.on_tunnel_closed(tunnel, "tunnel_lost")
+        if not isinstance(exc, (WebSocketDisconnect, RuntimeError, TunnelClosed)):
+            raise
         return
-    tunnel.hb_task = asyncio.create_task(_heartbeat(relay, tunnel))
-    if is_quick(row):
-        from . import quick  # lazy: quick.py reaches back into this module (kick_revoked)
-
-        # spawned, not awaited: the open waits for a `res` that only _recv_loop below resolves
-        relay.sessions.spawn(quick.quick_start(relay, tunnel, row))
-    relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], str(tunnel.daemon_version)[:64])
     try:
+        tunnel.hb_task = asyncio.create_task(_heartbeat(relay, tunnel))
+        if is_quick(row):
+            # spawned, not awaited: the open waits for a `res` that only _recv_loop below resolves
+            relay.sessions.spawn(quick.quick_start(relay, tunnel, row))
+        relay.log.info("tunnel up %s host=%r v=%r", pc_id, str(tunnel.hostname)[:200], tunnel.version_received[:64])
         await _recv_loop(relay, tunnel)
     finally:
         tunnel.closed = True
-        if tunnel.hb_task:
-            tunnel.hb_task.cancel()
         tunnel.fail_all("PC went offline")
         relay.registry.drop(tunnel)
         try:
@@ -381,6 +434,10 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             pass
         await relay.sessions.on_tunnel_closed(tunnel, "tunnel_lost")
         relay.log.info("tunnel down %s", pc_id)
+        # Returning closes the connection, so a close() still writing its code is waited for; the guard's abort bounds the wait.
+        await tunnel.close_done.wait()
+        if tunnel.hb_task:  # not earlier: the close being waited for may be the heartbeat's own
+            tunnel.hb_task.cancel()
 
 
 async def kick_revoked(relay: Any, pc_id: str) -> bool:
@@ -388,12 +445,45 @@ async def kick_revoked(relay: Any, pc_id: str) -> bool:
     tun = relay.registry.get(pc_id)
     if tun is None:
         return False
+    await _kick(tun)
+    return True
+
+
+async def _kick(t: Tunnel) -> None:
+    wsguard.of(t.ws).abort_in(PUSH_OFF_ABORT_S)
     try:
-        await tun.send_json({"t": "reject", "reason": "revoked"})
+        await t.send_json({"t": "reject", "reason": "revoked"})
     except Exception:  # noqa: BLE001
         pass
-    await tun.close(CLOSE_REVOKED, "revoked")
-    return True
+    await t.close(CLOSE_REVOKED, "revoked")
+
+
+def drop_revoked(relay: Any) -> int:
+    """Kick, in the background, every connected PC that is revoked, or is a quick one whose run is over (the watchdog's sweep; it
+    never waits for a PC). Returns how many."""
+    from . import quick  # lazy, as above
+
+    live = {t.pc_id: t for t in relay.registry.all() if not t.closed and not t.dropping}
+    try:
+        revoked = set(relay.store.revoked_among(live))
+    except Exception as exc:  # noqa: BLE001 — the remembered runs are kicked all the same
+        relay.log.warning("revoked PC sweep error: %r", exc)
+        revoked = set()
+    revoked.update(pc_id for pc_id in live if quick.run_over(relay, pc_id))
+    for pc_id in revoked:
+        live[pc_id].dropping = True
+        relay.sessions.spawn(_kick(live[pc_id]))
+    return len(revoked)
+
+
+async def _push_off(t: Tunnel) -> None:
+    """Tell a tunnel that lost its place to another PC, and close it."""
+    wsguard.of(t.ws).abort_in(PUSH_OFF_ABORT_S)  # first: a peer that takes nothing must not keep its connection
+    try:
+        await t.ws.send_text(json.dumps({"t": "reject", "reason": "capacity"}))
+    except Exception:  # noqa: BLE001
+        pass
+    await t.close(1013, "capacity")
 
 
 async def _retire_replaced(relay: Any, old: Tunnel) -> None:
@@ -401,6 +491,7 @@ async def _retire_replaced(relay: Any, old: Tunnel) -> None:
         await relay.sessions.on_tunnel_closed(old, "tunnel_replaced")
     except Exception:  # noqa: BLE001
         relay.log.exception("tunnel %s: ending the replaced tunnel's session failed", old.pc_id)
+    wsguard.of(old.ws).abort_in(PUSH_OFF_ABORT_S)  # not earlier: ending the session above may take long, and the old PC is told after it
     try:
         await old.ws.send_text(json.dumps({"t": "reject", "reason": "replaced"}))
     except Exception:  # noqa: BLE001
@@ -427,32 +518,54 @@ async def _heartbeat(relay: Any, t: Tunnel) -> None:
 
 
 async def _recv_loop(relay: Any, t: Tunnel) -> None:
-    while True:
+    while not t.closed:
         try:
             msg = await t.ws.receive()
         except (WebSocketDisconnect, RuntimeError):
             return
-        if msg.get("type") == "websocket.disconnect":
+        if t.closed or msg.get("type") == "websocket.disconnect":  # nothing received on a closed tunnel is handled
             return
         data = msg.get("bytes")
         if data is not None:
             try:
                 await _on_binary(relay, t, data)
             except Exception:  # noqa: BLE001 — a bad frame must not kill the tunnel
-                relay.log.exception("tunnel %s: binary frame handler failed", t.pc_id)
+                relay.failure_log.exception(t.pc_id, "tunnel %s: binary frame handler failed", t.pc_id)
             continue
         text = msg.get("text")
         if text is None:
             continue
         try:
-            obj = json.loads(text)
-        except ValueError:
+            # over MAX_MESSAGE a text is read only while an answer is awaited, and then taken only as that `res`
+            obj = pcjson.read(text, None if t._pending else pcjson.MAX_MESSAGE)
+        except pcjson.Refused as exc:
+            _refused(relay, t, len(text), exc)
+            continue
+        if len(text) > pcjson.MAX_MESSAGE and not (isinstance(obj, dict) and obj.get("t") == "res"):
+            _log_drop(relay, t, "too_large", len(text))
             continue
         if isinstance(obj, dict):
             try:
+                # request_msg goes on with its surrogates: its own checks refuse such text (requests.py)
+                if may_hold_surrogate(text) and obj.get("t") != "request_msg":
+                    obj = replace_surrogates(obj)
                 await _on_json(relay, t, obj)
             except Exception:  # noqa: BLE001
-                relay.log.exception("tunnel %s: message handler failed", t.pc_id)
+                relay.failure_log.exception(t.pc_id, "tunnel %s: message handler failed", t.pc_id)
+
+
+def _log_drop(relay: Any, t: Tunnel, reason: str, size: int) -> None:
+    """One WARNING a minute per PC; none of the PC's text."""
+    relay.drop_log.warning(t.pc_id, "tunnel %s: message dropped: reason=%s size=%d limit=%d pending=%d",
+                           t.pc_id, reason, size, pcjson.MAX_MESSAGE, len(t._pending))
+
+
+def _refused(relay: Any, t: Tunnel, size: int, exc: pcjson.Refused) -> None:
+    """A message the input step refused is dropped. A too deeply nested `res` still fails its request at once."""
+    _log_drop(relay, t, exc.reason, size)
+    m = exc.message
+    if exc.reason == "too_deep" and m is not None and m.get("t") == "res" and isinstance(m.get("id"), str):
+        t.resolve(m["id"], {"t": "res", "id": m["id"], "ok": False, "error": BAD_ANSWER})
 
 
 async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:

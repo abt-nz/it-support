@@ -133,8 +133,9 @@ def open_dir_beneath(
     try:
         for part in parts:
             child = open_dir_at(fd, part, create=create, mode=mode)
-            os.close(fd)
-            fd = child
+            parent, fd = fd, child
+            # A failed close already released the number: the parent must not be closed again below.
+            os.close(parent)
         return fd
     except BaseException:
         os.close(fd)
@@ -151,14 +152,21 @@ def open_file_beneath(
     if not parts:
         raise ValueError("a file path needs at least one component")
     check_parts(parts)
+    read_only = (flags & os.O_ACCMODE) == os.O_RDONLY
     dir_fd = open_dir_beneath(root, *parts[:-1])
     try:
-        read_only = (flags & os.O_ACCMODE) == os.O_RDONLY
         fd = os.open(
             parts[-1], flags | _O_NOFOLLOW | _O_CLOEXEC | (_O_NONBLOCK if read_only else 0), mode, dir_fd=dir_fd,
         )
-    finally:
+    except BaseException:
         os.close(dir_fd)
+        raise
+    try:
+        # A failed close already released the number: the directory is not closed again, the file is.
+        os.close(dir_fd)
+    except BaseException:
+        os.close(fd)
+        raise
     if read_only:
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):

@@ -39,12 +39,10 @@ func openUpload(req PutRequest) (uploadFile, error) {
 }
 
 func (u *diskUpload) Write(p []byte) (int, error) { return u.f.Write(p) }
+func (u *diskUpload) Sync() error                 { return u.f.Sync() }
 
 func (u *diskUpload) Commit() (string, error) {
-	err := u.f.Sync()
-	if cerr := u.f.Close(); err == nil {
-		err = cerr
-	}
+	err := u.f.Close()
 	if err == nil && !u.over {
 		if _, lerr := os.Lstat(u.dest); lerr == nil {
 			err = errf("exists", "file exists")

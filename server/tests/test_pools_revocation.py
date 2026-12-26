@@ -9,7 +9,7 @@ import hashlib
 
 import pytest
 
-from conftest import PROJECT_NUM, run
+from conftest import PROJECT_NUM, read_journal, run
 from fake_daemon import FakeDaemon, new_key, pub_b64
 from it_support.auth import Operator
 from it_support.sessions import SessionError
@@ -180,7 +180,7 @@ def test_a_link_held_across_principals_end_cannot_reopen(env_factory):
         assert mgr.participant_allowed(p) is False
         assert mgr.reopen_precheck(other) is None
         # access granted again later: a link or a place made AFTER the end counts
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(1.01)  # a token's iat is whole seconds: the next session's must be of a later second than the end
         s2, p2, fresh = await open_link(env, "a", pa)
         assert mgr.participant_allowed(p2) is True and mgr.reopen_precheck(fresh) is None
         await da.close()
@@ -216,7 +216,7 @@ async def issue_enroll(env, agent):
 
 def journal_of(env, pc_id) -> str:
     pc = env.relay.store.pc(pc_id)
-    return "\n".join(env.relay.journal.read_lines(pc["name"], pc_id))
+    return "\n".join(read_journal(env.relay.journal, pc["name"], pc_id))
 
 
 def test_a_quick_pc_that_comes_up_after_a_suspend_is_finished_as_issuer_revoked(env_factory):

@@ -8,9 +8,11 @@ Covers the relay side end to end against the real app (conftest) and the fake da
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import re
+import socket
 import struct
 import time
 from types import SimpleNamespace
@@ -21,11 +23,12 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 import conftest
+from it_support import app as srv
 from it_support import notify as notify_mod
 from it_support import quick
 from it_support.notify import Notifier, sign
 from it_support.config import QUICK_MIN_RELEASE
-from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, fake_exe, run
+from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, fake_exe, read_journal, run
 from fake_daemon import FakeDaemon, Rejected, new_key, pub_b64
 from it_support.state import is_quick
 
@@ -86,7 +89,7 @@ async def issue(env, user=OP_ALICE, **args) -> dict:
 async def enroll_quick(env, ticket: str, *, hostname: str = "WIN-CLIENT", pubkey: str | None = None, **extra) -> httpx.Response:
     async with httpx.AsyncClient() as c:
         return await c.post(f"{env.base}/enroll", json={
-            "quick_ticket": ticket, "hostname": hostname, "os": {"name": "Windows 11", "build": "22631"},
+            "quick_ticket": ticket, "hostname": hostname, "os": {"name": "windows", "build": "22631"},
             "daemon_pubkey": pubkey or pub_b64(new_key()), "daemon_version": "261101-test", **extra})
 
 
@@ -117,7 +120,7 @@ def row(env, pc_id):
 
 def journal_of(env, pc_id) -> str:
     pc = row(env, pc_id)
-    return "\n".join(env.relay.journal.read_lines(pc["name"], pc_id))
+    return "\n".join(read_journal(env.relay.journal, pc["name"], pc_id))
 
 
 async def live_session(env, pc_id):
@@ -316,6 +319,42 @@ def test_download_file_name_follows_the_brand_exe(env_factory):
             r = await c.get(d["download_url"])
         assert r.status_code == 200 and 'filename="acme-help-quick-1901.exe"' in r.headers["content-disposition"]
     run(go())
+
+
+def test_an_interrupted_download_closes_its_file(env_factory, monkeypatch):
+    e = env_factory(settings={"idle_s": 1200.0})
+    publish(e, exe=fake_exe(body=b"quick" * (5 * 1024 * 1024)))  # far more than the socket buffers take
+    e.notes = add_notify_route(e)
+    opened = []
+
+    def noting(path, *args, **kwargs):
+        f = open(path, *args, **kwargs)
+        if str(path).endswith("it-support.exe"):
+            opened.append(f)  # kept here: only a close closes it
+        return f
+
+    monkeypatch.setattr(srv, "open", noting, raising=False)
+
+    async def go():
+        d = await issue(e)
+        target = d["download_url"][len(e.base):]
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            s.settimeout(10)
+            s.connect(("127.0.0.1", e.port))
+            s.sendall(f"GET {target} HTTP/1.1\r\nHost: relay\r\n\r\n".encode())
+            assert s.recv(1000).startswith(b"HTTP/1.1 200")
+            assert len(opened) == 1 and not opened[0].closed, "the download is over already"
+        await until(lambda: opened[0].closed, 10)
+        async with httpx.AsyncClient(timeout=30) as c:  # and after a whole download
+            assert (await c.get(d["download_url"])).status_code == 200
+        await until(lambda: len(opened) == 2 and opened[1].closed, 10)
+
+    gc.disable()  # the file must be closed by the answer's end, not by a collection that happens to run
+    try:
+        run(go())
+    finally:
+        gc.enable()
 
 
 def test_download_is_capped_at_three(qenv):
@@ -1026,6 +1065,33 @@ def test_sweep_unit_respects_the_grace_period(qenv):
         swept = quick.sweep(qenv.relay, created + qenv.settings.quick_orphan_s + 1)
         assert [p["pc_id"] for p in swept] == [pc_id] and row(qenv, pc_id)["state"] == "revoked"
         assert quick.sweep(qenv.relay, created + 10_000) == []
+    run(go())
+
+
+def test_sweep_spares_an_installed_pc_whose_machine_id_is_quick_in_another_case(qenv):
+    """Only the exact lower-case `quick:` prefix marks a quick-support PC."""
+    async def go():
+        reg = await qenv.enroll(machine_id="QUICK:1", pubkey=pub_b64(new_key()))
+        assert reg.status_code == 200, reg.text
+        reg_id = reg.json()["pc_id"]
+        r = await enroll_quick(qenv, ticket_of((await issue(qenv))["download_url"]))
+        quick_id_ = r.json()["pc_id"]
+        later = row(qenv, quick_id_)["created_at"] + qenv.settings.quick_orphan_s + 1     # past the grace of both rows
+        swept = quick.sweep(qenv.relay, later)
+        assert [p["pc_id"] for p in swept] == [quick_id_]
+        assert row(qenv, quick_id_)["state"] == "revoked" and row(qenv, reg_id)["state"] == "active"
+    run(go())
+
+
+def test_recover_spares_an_installed_pc_whose_machine_id_is_quick_in_another_case(qenv):
+    async def go():
+        reg = await qenv.enroll(machine_id="QUICK:1", pubkey=pub_b64(new_key()))
+        assert reg.status_code == 200, reg.text
+        reg_id = reg.json()["pc_id"]
+        r = await enroll_quick(qenv, ticket_of((await issue(qenv))["download_url"]))
+        quick_id_ = r.json()["pc_id"]
+        await qenv.on_relay_loop(lambda: _call(qenv.relay.sessions.recover))     # relay start: runs quick.recover
+        assert row(qenv, quick_id_)["state"] == "revoked" and row(qenv, reg_id)["state"] == "active"
     run(go())
 
 

@@ -27,7 +27,9 @@ import (
 
 // End to end: the real relay (python, uvicorn, server/) and the real linux daemon
 // build (headless: helper stub with auto-consent). The relay is driven the way the agent drives it, through
-// its MCP endpoint, exactly as the relay's own tests do. Skipped when the python venv or its packages are absent.
+// its MCP endpoint, exactly as the relay's own tests do. Skipped when python3, the relay's packages or the go
+// toolchain are absent, or the relay does not give the stub installer; with IT_SUPPORT_TEST_REQUIRE_RELAY=1 (CI)
+// each of these is a failure.
 //
 // ffmpeg and wixl are replaced by tiny shell scripts (the host has neither), like the relay's own harness does.
 
@@ -59,7 +61,7 @@ exe = dist / "it-support.exe"; exe.write_bytes(b"MZfake-binary" + "VS_VERSION_IN
     "file": "it-support.exe", "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(), "size": exe.stat().st_size}]}))
 (dist / "manifest.sig").write_text(base64.b64encode(b"\0" * 64).decode())
 ffmpeg = script(tmp / "ffmpeg", 'for a; do last="$a"; done\ncat > "$last"\n')
-wixl = script(tmp / "wixl", 'echo "$@" > ' + str(tmp / "wixl.args") + '\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
+wixl = script(tmp / "wixl", 'for a; do last="$a"; done\ncp "$last" ' + str(tmp / "wixl.source") + '\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
 cfg = Settings(instance_id="1901", storage_dir=storage, data_dir=data, dist_dir=dist, viewer_dir=viewer, wxs_path=wxs,
                public_url="http://127.0.0.1:%d" % port, ffmpeg=ffmpeg, wixl=wixl,
                consent_timeout_s=5.0, open_wait_s=20.0, recorder_interval_s=0.1, recorder_keepalive_s=0.3, stream_start_s=10.0,
@@ -98,17 +100,26 @@ type relayEnv struct {
 	tokens map[string]string // operator id -> bearer token
 }
 
+// skipOrFail skips the test, or fails it when IT_SUPPORT_TEST_REQUIRE_RELAY=1.
+func skipOrFail(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("IT_SUPPORT_TEST_REQUIRE_RELAY") == "1" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
 func startRelay(t *testing.T) *relayEnv {
 	py := os.Getenv("IT_SUPPORT_TEST_PYTHON")
 	if py == "" {
 		p, err := exec.LookPath("python3")
 		if err != nil {
-			t.Skip("python3 not found (set IT_SUPPORT_TEST_PYTHON)")
+			skipOrFail(t, "python3 not found (set IT_SUPPORT_TEST_PYTHON)")
 		}
 		py = p
 	}
 	if err := exec.Command(py, "-c", "import fastapi, uvicorn, PIL, cryptography, httpx, websockets").Run(); err != nil {
-		t.Skipf("relay python dependencies missing: %v", err)
+		skipOrFail(t, "relay python dependencies missing: %v", err)
 	}
 	relaySrc := repoPath(t, "server/src")
 	dir := t.TempDir()
@@ -126,6 +137,12 @@ func startRelay(t *testing.T) *relayEnv {
 		t.Fatal(err)
 	}
 	e.cmd = cmd
+	// registered first, so it runs after stopProc (cleanups are last-in, first-out): the output is complete then
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("relay output:\n%s", e.out.String())
+		}
+	})
 	t.Cleanup(func() { stopProc(cmd) })
 	waitFor(t, 30*time.Second, "relay /healthz", func() bool {
 		r, err := e.client.Get(e.base + "/healthz")
@@ -142,11 +159,6 @@ func startRelay(t *testing.T) *relayEnv {
 	if err := json.Unmarshal(raw, &e.tokens); err != nil {
 		t.Fatalf("operator tokens: %v", err)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("relay output:\n%s", e.out.String())
-		}
-	})
 	return e
 }
 
@@ -220,7 +232,8 @@ func (e *relayEnv) mcpOK(name string, args jm) jm {
 	return m
 }
 
-// installKey reads the install key the way the relay's own harness does: through the stub wixl's argv.
+// installKey reads the install key the way the relay's own harness does: from the stub wixl's copy of its last argument,
+// the source that defines the key.
 func (e *relayEnv) installKey() string {
 	if e.key != "" {
 		return e.key
@@ -237,20 +250,17 @@ func (e *relayEnv) installKey() string {
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		e.t.Skipf("the relay cannot build the (stub) installer here (HTTP %d): no install key to enroll with", resp.StatusCode)
+		skipOrFail(e.t, "the relay cannot build the (stub) installer here (HTTP %d): no install key to enroll with", resp.StatusCode)
 	}
-	args, err := os.ReadFile(filepath.Join(e.dir, "wixl.args"))
+	source, err := os.ReadFile(filepath.Join(e.dir, "wixl.source"))
 	if err != nil {
 		e.t.Fatalf("stub wixl was not called: %v", err)
 	}
-	for _, tok := range strings.Fields(string(args)) {
-		if strings.HasPrefix(tok, "InstallKey=") {
-			e.key = strings.TrimPrefix(tok, "InstallKey=")
-		}
+	found := regexp.MustCompile(`<\?define InstallKey = "([A-Za-z0-9_-]+)"\?>`).FindSubmatch(source)
+	if found == nil {
+		e.t.Fatalf("no InstallKey definition in the wixl source %q", source)
 	}
-	if e.key == "" {
-		e.t.Fatalf("no InstallKey in wixl args %q", args)
-	}
+	e.key = string(found[1])
 	return e.key
 }
 
@@ -292,7 +302,7 @@ func buildDaemon(t *testing.T) string {
 		return builtBin
 	}
 	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("no go toolchain on PATH")
+		skipOrFail(t, "no go toolchain on PATH")
 	}
 	dir, err := os.MkdirTemp("", "it-support-bin")
 	if err != nil {
@@ -442,7 +452,7 @@ func TestE2EEnrollAskSessionJournalAndClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_ = ctx
-	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "e2e contract check", "mode": "ask", "kind": "manual"})
+	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "e2e contract check", "mode": "ask", "kind": "ai"})
 	sid, _ := open["session_id"].(string)
 	if sid == "" || open["consent"] != "granted" {
 		t.Fatalf("an ask session on a consenting PC must open with consent=granted: %v", open)
@@ -718,4 +728,41 @@ func TestE2ETunnelLossEndsTheSessionOnThePC(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(d.state, "daemon.log"))
 		return strings.Contains(string(b), "ended")
 	})
+}
+
+// The relay gets these names from the real Go encoder: raw UTF-8, escaped < > & U+2028 U+2029, U+FFFD for bytes
+// that are not UTF-8, and literal backslashes that look like an escape.
+func TestE2EFileNamesReachTheAgentUnchanged(t *testing.T) {
+	e := startRelay(t)
+	d := startDaemon(t, e, e.installKey())
+	pc := e.waitOnline(d)
+	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "file names", "mode": "ask", "kind": "ai"})
+
+	dir := filepath.Join(t.TempDir(), `C:\uD8 folder`)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{ // on disk -> as the agent reads it
+		"report \U0001F4C4.txt": "report \U0001F4C4.txt",
+		"a<b>&c.txt":            "a<b>&c.txt",
+		`C:\udata`:              `C:\udata`,
+		"line\u2028\u2029end":   "line\u2028\u2029end",
+		"bad\xffname":           "bad\ufffdname",
+	}
+	for name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fl := e.mcpOK("support_file_list", jm{"session_id": open["session_id"], "path": dir})
+	listing, _ := fl["listing"].(string)
+	for _, want := range names {
+		if !strings.Contains(listing, "\t"+want) {
+			t.Errorf("name %q is missing from the listing %q", want, listing)
+		}
+	}
+	if fl["path"] != dir {
+		t.Errorf("path: %q, want %q", fl["path"], dir)
+	}
+	e.mcpOK("support_session_close", jm{"session_id": open["session_id"]})
 }

@@ -42,6 +42,7 @@ type fakeRelay struct {
 	strictPubkey bool   // like state.py: an active machine_id re-enrolls only with the same key (else 409)
 	conns        chan *relayConn
 	nextPC       int
+	onEnroll     func() // runs while an /enroll request is being answered
 	// welcomeFeatures is welcome.features (nil = the key is absent, like an old relay).
 	welcomeFeatures []string
 }
@@ -83,6 +84,9 @@ func (r *fakeRelay) enroll(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.enrolls = append(r.enrolls, body)
+	if r.onEnroll != nil {
+		r.onEnroll()
+	}
 	if body.InstallKey != r.installKey || r.enrollError == "bad_key" {
 		w.WriteHeader(403)
 		_, _ = w.Write([]byte(`{"error":"bad_key"}`))
@@ -265,17 +269,17 @@ func TestEnrollHandshakeAndTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-cleared:
+	default:
+		t.Fatal("OnInstallKeySealed not called once the key is sealed, before enrollment")
+	}
 	h := newRecorder()
 	startRun(t, l, h.handler())
 	rc := r.nextConn(t)
 	w := waitConnected(t, h)
 	if w.HeartbeatS != 20 || w.Update == nil || w.Update.Version != "v2" {
 		t.Fatalf("welcome %+v", w)
-	}
-	select {
-	case <-cleared:
-	case <-time.After(5 * time.Second):
-		t.Fatal("OnInstallKeySealed not called after enrollment")
 	}
 	// hello per §A
 	if rc.hello["proto"] != float64(1) || rc.hello["hostname"] != "PC-1" || rc.hello["daemon_version"] != "261101-test" || rc.hello["user"] != nil {

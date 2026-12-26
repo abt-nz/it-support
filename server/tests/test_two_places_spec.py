@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, new_daemon, run
 from test_multi_operator import ALICE, OP_CAROL, more_members, open_as, sess, two, until  # noqa: F401  (more_members: autouse fixture)
 from test_viewer import attach, ticket_of
 
@@ -355,18 +355,25 @@ def test_each_place_has_its_own_ticket_and_resume_identity(env):
 
 
 def test_idle_clock_is_per_place(env_factory):
-    env = env_factory(settings={"idle_s": 1.0})
+    env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
         d, pc_id, a, b = await alice_both(env)
         sid = a["data"]["session_id"]
-        for _ in range(7):
-            await asyncio.sleep(0.35)
+        places = {p.kind: p for p in sess(env, sid).live_participants()}
+        manual, ai = places["manual"], places["ai"]
+        for _ in range(3):  # one 400 s step is under idle_s, two with no call between them are over it
+            await env.rewind_activity(400, manual, ai)
+            await asyncio.sleep(0.4)  # a few watchdog ticks
+            assert sess(env, sid).state == "active" and ai.live
             assert not (await env.tool("support_clipboard_get", {"session_id": sid}))["isError"]  # acts as the AI place
+        await d.wait_for(lambda: d.leaves, 30)
         assert sess(env, sid).state == "active"
         assert live_kinds(env, sid) == ["ai"]  # the idle manual place left, the busy AI place stayed
-        await d.wait_for(lambda: d.leaves, 3)
         assert d.leaves[0]["reason"] == "idle"
+        await env.rewind_activity(700, ai)  # the control: the AI place idles out too, and it was the last
+        await until(lambda: sess(env, sid).ended.is_set(), 30)
+        assert sess(env, sid).end_reason == "idle"
         await d.close()
     run(go())
 

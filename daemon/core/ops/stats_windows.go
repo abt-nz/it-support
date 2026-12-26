@@ -33,14 +33,19 @@ type jobBasicAndIo struct {
 
 const maxJobPIDs = 256
 
+var procQueryInformationJobObject = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryInformationJobObject")
+
 // jobStats samples the whole job (every process the command started, finished ones included in the totals) with
 // QueryInformationJobObject: user+kernel time, read+write+other transfer bytes, and the live process ids. No per-process
 // walk is needed for the totals.
 func jobStats(job windows.Handle) (Stats, error) {
 	var acct jobBasicAndIo
 	var n uint32
-	if err := windows.QueryInformationJobObject(job, windows.JobObjectBasicAndIoAccountingInformation,
-		uintptr(unsafe.Pointer(&acct)), uint32(unsafe.Sizeof(acct)), &n); err != nil {
+	// Not windows.QueryInformationJobObject: it takes the buffer as uintptr without //go:uintptrescapes, so a stack
+	// move during the call would leave Windows writing to the old address. LazyProc.Call keeps the buffers in place.
+	if r, _, err := procQueryInformationJobObject.Call(uintptr(job),
+		uintptr(windows.JobObjectBasicAndIoAccountingInformation), uintptr(unsafe.Pointer(&acct)),
+		unsafe.Sizeof(acct), uintptr(unsafe.Pointer(&n))); r == 0 {
 		return Stats{}, err
 	}
 	st := Stats{
@@ -50,8 +55,8 @@ func jobStats(job windows.Handle) (Stats, error) {
 	// JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORD counts (assigned, in the list), then ULONG_PTR ids at offset 8 on
 	// both 32- and 64-bit Windows. The buffer is uint64-aligned.
 	buf := make([]uint64, 1+maxJobPIDs)
-	if err := windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList,
-		uintptr(unsafe.Pointer(&buf[0])), uint32(len(buf))*8, &n); err != nil {
+	if r, _, _ := procQueryInformationJobObject.Call(uintptr(job), uintptr(windows.JobObjectBasicProcessIdList),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*8), uintptr(unsafe.Pointer(&n))); r == 0 {
 		return st, nil // totals are enough to judge idleness; the probe then has no pids and finds nothing
 	}
 	count := int((*[2]uint32)(unsafe.Pointer(&buf[0]))[1])

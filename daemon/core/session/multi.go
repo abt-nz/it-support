@@ -110,7 +110,7 @@ func (m *Manager) join(req joinReq) {
 		return
 	}
 	s.joining = true
-	hc := s.hc
+	hc, win := s.hc, s.win
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -121,6 +121,11 @@ func (m *Manager) join(req joinReq) {
 
 	consent := "not_required"
 	if mode == "ask" {
+		if m.userLocked(win) {
+			m.logf("session %s: join refused: Windows session %d is locked", s.id, win)
+			m.replyErrDetail(req.ID, "no_user", m.lockedDetail())
+			return
+		}
 		drain(hc.consent)
 		if err := hc.send(map[string]any{"t": "consent_request", "operator": name, "mode": mode, "kind": kind,
 			"purpose": cleanText(req.Purpose, 500), "timeout_s": timeoutS, "join": true, "connected": m.operatorNames(s)}); err != nil {
@@ -143,6 +148,11 @@ func (m *Manager) join(req joinReq) {
 		if code != "" {
 			m.logf("session %s: join refused: %s", s.id, code)
 			m.replyErr(req.ID, code)
+			return
+		}
+		if m.userLocked(win) { // read again: the screen may have been locked while the prompt was up
+			m.logf("session %s: join refused: allowed while Windows session %d is locked", s.id, win)
+			m.replyErrDetail(req.ID, "no_user", m.lockedDetail())
 			return
 		}
 		consent = "granted"

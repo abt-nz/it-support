@@ -169,7 +169,7 @@ def test_an_undecodable_install_key_is_one_wrong_key(env_factory):
     assert post(env, {"install_key": "no"}).status_code == 429
 
 
-@pytest.mark.parametrize("field", ["machine_id", "hostname", "daemon_version"])
+@pytest.mark.parametrize("field", ["machine_id", "hostname"])
 def test_an_undecodable_enrollment_string_is_a_bad_request(env, field):
     r = post(env, {"install_key": env.relay.store.install_key(), "machine_id": "m", "hostname": "h",
                    "daemon_pubkey": pub_b64(new_key()), "daemon_version": "1", field: BAD})

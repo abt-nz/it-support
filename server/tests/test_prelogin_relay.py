@@ -14,6 +14,7 @@ from websockets.exceptions import InvalidStatus
 
 from conftest import Env, new_daemon, run
 from it_support import loginslots, wsguard
+from it_support import tunnel as tunnel_mod
 from it_support.app import Limiter
 from it_support.cli import relay_server
 from it_support.clientip import rate_key
@@ -127,8 +128,15 @@ def test_a_hello_over_256_kib_closes_with_1009(relay, fragmented):
     run(go())
 
 
-def test_the_tunnel_takes_large_frames_after_login(relay):
+def test_the_tunnel_takes_large_frames_after_login(relay, monkeypatch):
     env = relay()
+    got: list[dict] = []
+    real = tunnel_mod._on_json
+
+    async def spy(relay_, t, m):
+        got.append(m)
+        await real(relay_, t, m)
+    monkeypatch.setattr(tunnel_mod, "_on_json", spy)
 
     async def go():
         d, pc_id = await new_daemon(env)
@@ -139,8 +147,11 @@ def test_the_tunnel_takes_large_frames_after_login(relay):
         for _ in range(300):  # more frames than the login budget
             await ws.write(frame(PING))
         before = tunnel.last_pong
-        await ws.write(frame(TEXT, padded_json({"t": "pong"}, 3 * MIB)))
-        await until(lambda: tunnel.last_pong > before)
+        # the connection takes a large frame; with no request pending the relay drops the message and keeps the tunnel
+        await ws.write(frame(TEXT, padded_json({"t": "pong", "n": "large"}, 3 * MIB)))
+        await ws.send_json({"t": "pong", "n": "small"})
+        await until(lambda: any(m.get("n") == "small" for m in got))
+        assert [m["n"] for m in got if "n" in m] == ["small"] and tunnel.last_pong > before
         assert env.relay.registry.get(pc_id) is tunnel
         await ws.write(header(TEXT, 16 * MIB + 1))
         assert await ws.close_code() == 1009
@@ -566,6 +577,33 @@ def test_two_hundred_viewers_may_wait(relay):
     run(go())
 
 
+@pytest.mark.parametrize("path", ["/tunnel", "/viewer/ws"])
+def test_over_the_per_minute_limit_no_old_login_is_dropped(relay, path):
+    env = relay()
+
+    async def go():
+        if path == "/tunnel":
+            env.relay.tunnel_slots.drop_after_s = 0.0
+            held = await hold(env, path, 20)  # the most of one address
+            env.relay.handshake_limiter = Limiter(0, 60)
+            slots, refusal, answer = env.relay.tunnel_slots, tunnel_refusal, ("busy", 1013)
+        else:
+            env.relay.viewer_slots = LoginSlots(2, drop_after_s=0.0)
+            held = await hold(env, path, 2)
+            env.relay.viewer_limiter = Limiter(0, 60)
+            slots, refusal, answer = env.relay.viewer_slots, viewer_refusal, ("rate_limited", 1013)
+        count = len(held)
+        ws = await RawWs.open(env.port, path)
+        assert await refusal(ws) == answer
+        ws.close()
+        assert len(slots) == count
+        await held[0].send_json({"t": "no"})  # the oldest is still waited for
+        assert await refusal(held[0]) == (("bad_hello", 4401) if path == "/tunnel" else ("bad_ticket", 4401))
+        close_all(held)
+        await until(lambda: len(slots) == 0)
+    run(go())
+
+
 # ------------------------------------------------------------------ malformed first input
 
 MALFORMED = {
@@ -604,7 +642,7 @@ def test_a_malformed_first_message_gets_the_normal_refusal(relay, server_log, ca
     assert not [r for r in caplog.records if r.exc_info]
 
 
-@pytest.mark.parametrize("field", ["hostname", "daemon_version", "user"])
+@pytest.mark.parametrize("field", ["hostname", "user"])
 def test_a_hello_string_that_is_not_utf8_is_a_bad_hello(relay, server_log, caplog, field):
     env = relay()
     server_log()

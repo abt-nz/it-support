@@ -24,6 +24,7 @@ type putSeen struct {
 }
 
 func (p *putSeen) Write(b []byte) (int, error) { return len(b), nil }
+func (p *putSeen) Sync() error                 { return nil }
 func (p *putSeen) Commit() (string, error)     { return p.final, p.commitErr }
 func (p *putSeen) Abort()                      {}
 

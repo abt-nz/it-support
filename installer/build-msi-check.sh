@@ -3,12 +3,12 @@
 # Copyright (c) 2026 Andrei Shvechkov
 # Build support.wxs with wixl and assert the MSI tables
 # (ServiceInstall / ServiceControl / Registry / Upgrade / File / Component / Property / MsiFileHash /
-# InstallExecuteSequence) against the PROTOCOL.md §F contract and the major-upgrade rules in support.wxs's
+# InstallExecuteSequence / CustomAction) against the PROTOCOL.md §F contract and the major-upgrade rules in support.wxs's
 # header. Two modes: `docker` (default on a workstation without wixl/msitools: a throwaway container of the
 # relay's base image) and `direct` (wixl and msiinfo from PATH: CI runners, where wixl/msitools are installed
 # by the workflow). Nothing Windows is run:
-# it proves the MSI is well-formed and carries the right rows, NOT that Windows installs it
-# (acceptance on a real Windows 10/11 VM stays the operator checklist).
+# it proves the MSI is well-formed and carries the right rows, NOT that Windows installs it (the CI job
+# msi-windows does that; acceptance on a real Windows 10/11 VM stays the operator checklist).
 #
 # Usage: build-msi-check.sh [--out <file.msi>] [--direct | --docker]
 #          --out     keep the first built MSI at that path
@@ -16,7 +16,7 @@
 #          --docker  force the container mode
 #        Without a flag: direct when CI=true or docker is absent, else docker.
 # Env:   SUPPORT_MSI_CHECK_MODE    direct | docker    (same as the flags; the flag wins)
-#        SUPPORT_MSI_CHECK_IMAGE   base image          (default python:3.12-slim = the relay's FROM, Debian 13,
+#        SUPPORT_MSI_CHECK_IMAGE   base image          (default python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 = the relay's FROM, Debian 13,
 #                                                      wixl 0.106; bookworm's wixl 0.101 ignores File/@DefaultVersion
 #                                                      and misplaces RemoveExistingProducts, and fails here)
 #        SUPPORT_MSI_CHECK_RMI=1   remove the image afterwards when THIS run pulled it
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="${SUPPORT_MSI_CHECK_IMAGE:-python:3.12-slim}"  # keep = server/Dockerfile FROM
+IMAGE="${SUPPORT_MSI_CHECK_IMAGE:-python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76}"  # keep = server/Dockerfile FROM
 OUT=""
 MODE="${SUPPORT_MSI_CHECK_MODE:-}"
 while [[ $# -gt 0 ]]; do
@@ -83,20 +83,26 @@ read -r -d '' BUILD <<'BUILD_EOF' || true
 	BRAND=(-D "ProductName=IT Support" -D Manufacturer=it-support -D ServiceName=ItSupport -D ExeName=it-support.exe
 		-D UpgradeCode=5B30DBBC-A144-4A0E-9DF8-D0A90CA2698C -D "RegistryProduct=IT Support"
 		-D ServiceComponentGuid=BDBB3E62-89CE-58B1-92EA-106EF96CFF93 -D EnrollComponentGuid=82FBFA08-9A6A-5C93-9CBF-03B5CECF374A)
+	# UploadsFolder has no default: a caller that does not pass it gets a build error, not another folder.
+	if wixl -a x64 -D InstallKey=k -D EnrollUrl=https://1001.example.test/support -D ProductVersion=1.11.99 \
+		-D FileVersion=26.11.10.1718 -D BinDir=bin "${BRAND[@]}" -o out/none.msi support.wxs >out/none.log 2>&1; then
+		echo "!! support.wxs builds without UploadsFolder" >&2; exit 1
+	fi
+	grep -q UploadsFolder out/none.log || { echo "!! the build without UploadsFolder failed for another reason" >&2; cat out/none.log >&2; exit 1; }
 	wixl -a x64 -D InstallKey=Key_A-1 -D EnrollUrl=https://1001.example.test:8443/support \
-		-D ProductVersion=1.11.100 -D FileVersion=26.11.10.1718 -D BinDir=bin "${BRAND[@]}" -o out/a.msi support.wxs
+		-D ProductVersion=1.11.100 -D FileVersion=26.11.10.1718 -D BinDir=bin "${BRAND[@]}" -D "UploadsFolder=IT Support Uploads" -o out/a.msi support.wxs
 	wixl -a x64 -D InstallKey=Key_B-2 -D EnrollUrl=https://1002.example.test:8443/support \
-		-D ProductVersion=1.11.101 -D FileVersion=26.11.11.501 -D BinDir=bin "${BRAND[@]}" -o out/b.msi support.wxs
+		-D ProductVersion=1.11.101 -D FileVersion=26.11.11.501 -D BinDir=bin "${BRAND[@]}" -D "UploadsFolder=IT Support Uploads" -o out/b.msi support.wxs
 	wixl -a x64 -D InstallKey=Key_C-3 -D EnrollUrl=https://1003.example.test:8443/support \
 		-D ProductVersion=1.11.102 -D FileVersion=26.11.12.7 -D BinDir=bin \
 		-D "ProductName=Acme Help" -D Manufacturer=Acme -D ServiceName=AcmeHelp -D ExeName=acme-help.exe \
 		-D UpgradeCode=3F2B7C1E-8D4A-4E65-9B0F-6A1C2D3E4F50 \
 		-D ServiceComponentGuid=3688A13E-B063-5E6A-A361-3129621F8826 -D EnrollComponentGuid=658B7AE7-5153-5D68-861F-2A260BC4059E \
-		-D RegistryProduct=Help -o out/c.msi support.wxs
+		-D RegistryProduct=Help -D "UploadsFolder=Acme Help Uploads" -o out/c.msi support.wxs
 	for m in a b c; do
 		mkdir -p out/$m
 		for t in ServiceInstall ServiceControl Registry Upgrade File Component Directory Property \
-			LaunchCondition InstallExecuteSequence InstallUISequence MsiFileHash AppSearch RegLocator; do
+			LaunchCondition InstallExecuteSequence InstallUISequence MsiFileHash AppSearch RegLocator CustomAction; do
 			msiinfo export out/$m.msi $t >out/$m/$t.idt
 		done
 	done
@@ -127,6 +133,13 @@ component_guids = dict(kv.split("=", 1) for kv in sys.argv[3].split(","))
 other_upgrade_code = sys.argv[4]
 other_component_guids = dict(kv.split("=", 1) for kv in sys.argv[5].split(","))
 fails = []
+# the uninstall of the folder for uploaded programs, as the MSI must carry it (support.wxs writes `$$` for this `$`)
+CONDITION = 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND ALLUSERS=1 AND $SupportService=2'
+# the refusal of a repair that could put the packaged exe over a newer one, and its message ({} is the product)
+REPAIR_CONDITION = ('NOT Installed OR (REMOVE="ALL" AND NOT (REINSTALL OR ADDSOURCE OR ADDDEFAULT OR ADVERTISE '
+                    'OR COMPADDLOCAL OR COMPADDSOURCE OR COMPADDDEFAULT OR FILEADDLOCAL OR FILEADDSOURCE OR FILEADDDEFAULT)) '
+                    'OR NOT (REINSTALLMODE ~>< "a" OR REINSTALLMODE ~>< "d")')
+REPAIR_MESSAGE = "This repair mode can replace a newer {} with an older one. Run an ordinary repair instead (msiexec /fomus)."
 
 
 def check(cond, msg):
@@ -142,13 +155,14 @@ def table(which, name):
     return [dict(zip(cols, ln.split("\t"))) for ln in lines[3:] if ln.strip()]
 
 
-for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, guids in (
+for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, guids, uploads in (
     ("a", "Key_A-1", "https://1001.example.test:8443/support", "1.11.100", "26.11.10.1718",
-     "IT Support", "it-support", "ItSupport", "it-support.exe", upgrade_code, "IT Support", component_guids),
+     "IT Support", "it-support", "ItSupport", "it-support.exe", upgrade_code, "IT Support", component_guids, "IT Support Uploads"),
     ("b", "Key_B-2", "https://1002.example.test:8443/support", "1.11.101", "26.11.11.501",
-     "IT Support", "it-support", "ItSupport", "it-support.exe", upgrade_code, "IT Support", component_guids),
+     "IT Support", "it-support", "ItSupport", "it-support.exe", upgrade_code, "IT Support", component_guids, "IT Support Uploads"),
     ("c", "Key_C-3", "https://1003.example.test:8443/support", "1.11.102", "26.11.12.7",
-     "Acme Help", "Acme", "AcmeHelp", "acme-help.exe", other_upgrade_code, "Help", other_component_guids),  # subkey differs from the product name
+     "Acme Help", "Acme", "AcmeHelp", "acme-help.exe", other_upgrade_code, "Help", other_component_guids,  # subkey differs from the product name
+     "Acme Help Uploads"),
 ):
     p = f"[{which}] "
     si = table(which, "ServiceInstall")
@@ -221,6 +235,9 @@ for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, gui
     check(any("64-bit" in d for d in lc), p + "64-bit Windows launch condition")
     cond = [r["Condition"] for r in table(which, "LaunchCondition")]
     check("Installed OR NOT WINDOWSBUILD OR WINDOWSBUILD >= 10240" in cond, p + "Windows 10 / Server 2016 launch condition")
+    refusals = [(r["Condition"], r["Description"]) for r in table(which, "LaunchCondition") if "REINSTALLMODE" in r["Condition"]]
+    check(refusals == [(REPAIR_CONDITION, REPAIR_MESSAGE.format(product))],
+          p + f"the launch condition of the repair modes and its message ({refusals})")
     found = {r["Property"]: r["Signature_"] for r in table(which, "AppSearch")}
     loc = {r["Signature_"]: r for r in table(which, "RegLocator")}.get(found.get("WINDOWSBUILD"), {})
     check(loc.get("Root") == "2" and loc.get("Key") == "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
@@ -228,6 +245,20 @@ for which, key, url, ver, fver, product, maker, service, exe, ucode, regkey, gui
     check(0 < seqn.get("AppSearch", -1) < seqn.get("LaunchConditions", -1), p + "AppSearch before LaunchConditions")
     uin = {r["Action"]: int(r["Sequence"]) for r in table(which, "InstallUISequence")}
     check(0 < uin.get("AppSearch", -1) < uin.get("LaunchConditions", -1), p + "AppSearch before LaunchConditions (UI sequence)")
+
+    ca = {r["Action"]: (r["Type"], r["Source"], r["Target"]) for r in table(which, "CustomAction")}
+    check(ca == {"SetUploadsCmd": ("51", "UploadsCmdExe", "[System64Folder]cmd.exe"),
+                 "RemoveUploadsFolder": ("3186", "UploadsCmdExe", f'/d /c rd /s /q "[ProgramFiles64Folder]{uploads}"')},
+          p + f"exactly the two custom actions of the uninstall, for {uploads!r}")
+    conds = {r["Action"]: r["Condition"] for r in table(which, "InstallExecuteSequence")}
+    check(conds.get("RemoveUploadsFolder") == CONDITION and conds.get("SetUploadsCmd") == "", p + "condition of the folder's removal")
+    check((seqn.get("SetUploadsCmd"), seqn.get("RemoveUploadsFolder")) == (3540, 3550), p + "sequence numbers of the folder's removal")
+    check(0 < seqn.get("InstallInitialize", -1) < seqn.get("StopServices", -1) < seqn.get("DeleteServices", -1)
+          < seqn.get("RemoveFiles", -1) < 3540 and 3550 < seqn.get("InstallFiles", -1) and seqn.get("RemoveFolders", 3600) > 3550,
+          p + "the folder goes after the service and the files")
+    check(not {"SetUploadsCmd", "RemoveUploadsFolder"} & set(uin), p + "the folder's removal is not in the UI sequence")
+    check("UploadsCmdExe" not in props and "UploadsCmdExe" not in props.get("SecureCustomProperties", ""),
+          p + "the property of cmd.exe stays private")
 
 pa = {r["Property"]: r["Value"] for r in table("a", "Property")}
 pb = {r["Property"]: r["Value"] for r in table("b", "Property")}

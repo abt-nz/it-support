@@ -388,7 +388,8 @@ func (m *Manager) filePut(req request) {
 	m.mu.Lock()
 	pr.WinSession, pr.TargetSID, pr.Self = execWinSession(s), execTargetSID(s), m.quick
 	m.mu.Unlock()
-	err := m.uploads.Begin(pr, func(path string, err error) {
+	m.beforeUpload()
+	err := m.uploads.Begin(s.ctx, pr, func(path string, err error) {
 		if err != nil {
 			m.replyPutErr(id, err)
 			return

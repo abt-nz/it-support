@@ -17,6 +17,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import pcjson
+from .surrogates import replace_surrogates
+
 MARKER = "@@UIA@@"
 OPS = ("find", "act")  # find: the windows (no `window`) or the controls of one
 ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus")
@@ -34,6 +37,16 @@ CAP_WINDOWS = 50
 CAP_ELEMENTS = 100
 CAP_LIST = 50  # any other list (titles, candidates, near, patterns)
 CAP_STRING = 256
+
+# The words of System.Windows.Automation that uia.ps1 can print: an agent gets these as they are, any other word as "?".
+CONTROL_TYPES = frozenset((
+    "Button Calendar CheckBox ComboBox Custom DataGrid DataItem Document Edit Group Header HeaderItem Hyperlink Image List ListItem Menu MenuBar "
+    "MenuItem Pane ProgressBar RadioButton ScrollBar Separator Slider Spinner SplitButton StatusBar Tab TabItem Table Text Thumb TitleBar ToolBar "
+    "ToolTip Tree TreeItem Window").split())
+WINDOW_STATES = frozenset(("normal", "maximized", "minimized"))
+PATTERN_NAMES = frozenset((
+    "Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem SynchronizedInput "
+    "Table TableItem Text Toggle Transform Value VirtualizedItem Window").split())
 
 _B64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
@@ -148,8 +161,8 @@ def parse_output(stdout: str) -> dict[str, Any]:
     if line is None:
         raise UiaError("uia_failed", "the PC script printed no result")
     try:
-        obj = json.loads(line)
-    except ValueError:
+        obj = replace_surrogates(pcjson.read(line))  # no size limit of its own: the exec output is bounded already
+    except pcjson.Refused:
         raise UiaError("uia_failed", "the PC script printed an unreadable result") from None
     if not isinstance(obj, dict):
         raise UiaError("uia_failed", "the PC script printed an unreadable result")

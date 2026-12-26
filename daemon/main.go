@@ -231,7 +231,8 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 }
 
 // onTrial reports whether this start is the trial of a self-update: the service manager started it, the previous binary
-// lies next to the exe, and the registry was read and holds no install key (an MSI installation writes one).
+// lies next to the exe, and the registry was read and holds no install key (an MSI installation writes one, and it stays
+// there until a start has accepted the state directory and sealed the key into it).
 func onTrial(service bool, exe, installKey string, regErr error) bool {
 	return service && exe != "" && regErr == nil && strings.TrimSpace(installKey) == "" && update.PreviousBinary(exe)
 }
@@ -273,7 +274,7 @@ func trialRolledBackText(dir, version string, err error) string {
 		result = "failed the check"
 	}
 	return fmt.Sprintf("The update to %s was rolled back: %v. The state directory %s %s and was not changed. The previous "+
-		"version runs again: version 0.1.0 does not have the check; a later version then applies the strict rule. The PC is as "+
+		"version runs again: one from before this check does not have it; one that has it then applies the strict rule. The PC is as "+
 		"vulnerable as before the update and counts as possibly compromised until somebody has examined it. Check who owns the "+
 		"directory and who may change it. The update is tried again.",
 		version, err, dir, result)

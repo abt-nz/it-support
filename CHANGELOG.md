@@ -8,17 +8,245 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
   used). When that is not so, during the trial of a self-update the agent goes back to its previous version and reports
   it (`update_report` in `support_list_pcs`, `UPDATE_ROLLED_BACK` in the journal); otherwise it renames the directory
-  and starts with an empty one, and the PC has to be installed again unless the install key is still in its registry.
+  and starts with an empty one; once the install key has left the registry, the PC then has to be installed again.
   A PC that went back is as vulnerable as before and counts as possibly compromised until somebody has examined it.
   After the rollout, check every PC that stayed on the old version. The
   agent connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain `ws://`. A
   file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
   destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path
   naming this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not
-  recognised. **Update the relay before you publish the new agent:** an older relay offers the update again at every
+  recognised. The relay's folder for uploaded programs works as before. **Update the relay before you publish the new agent:** an older relay offers the update again at every
   login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
   relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
   moved to another host needs a new MSI.
+- **Messages to support from the tray also have a long-run limit.** Each Windows user of a PC may send 200 messages,
+  and the allowance comes back by one a minute; the per-minute limit (`request_rate_per_min`) stays. A message over the
+  limit is not delivered. At most `request_max_open_per_pc` users of one PC can have a partly used allowance at a time;
+  another user waits until one is full again. A PC's journal grows more slowly this way; the relay still never deletes one.
+- **A cut journal line no longer swallows the next one.** After a crash or a full disk in the middle of a line, the next
+  event starts on its own line, and the cut one ends with `…[line interrupted]`, so a read with `date` finds the new event.
+  This applies to new lines only: lines glued together earlier stay as they are.
+- **Long calls fit the client's time limit.** `wait_s` of `support_job_status`, `support_requests_list` and
+  `support_request_read` is now 0..50: Claude Code gives up on a call after 60 s by default. A value of 51..120 is still
+  accepted and waits at most 50 s. The agent instructions and tool descriptions say what to do when the client itself
+  times out on `support_session_open`, send commands over 50 s to the background, and name the journal tools' `busy` as
+  one to repeat.
+- **The relay warns before a disk runs out of space.** The audit log and the notify webhook get `disk_low` and
+  `disk_full` for the disks of the journal, the storage, the recordings and the database, and `support_list_pcs` says so
+  in its `notice`. The steps follow `min_free_mb`: with the default 200 MB, a disk with recordings or storage is
+  reported below 4000 MB free and again below 200 MB; 0 switches these notices off. It is a warning in advance, not a
+  guarantee. Also, the notices about limits and disks no longer repeat or stay away when the relay's database cannot be
+  written.
+- **The relay can check the signed release before it hands out installers.** With `release_pubkeys` set, the MSI, the
+  quick-support download and the update offered to a PC need a `manifest.sig` made with one of these keys and an exe that
+  matches the manifest; otherwise they are refused, and the installer and quick-link tools say why. Set
+  `IT_SUPPORT_RELEASE_PUBKEYS` to the public key of your release signature (two keys, comma-separated, while you rotate).
+  Without it nothing changes, and the relay log warns at start that releases are not checked.
+- **A PC journal is readable at any size.** The limit of 64 MiB per journal file is gone. `support_journal_read` returns at
+  most 256 KiB of lines per call and `support_journal_export` at most 64 MiB, the newest ones; both take `before` and answer
+  `omitted` and `next_before` to go on with older lines. At most two journals are read at once, a further call may answer
+  `busy`. An unfinished last line is no longer shown.
+- **Repeated events of a PC share journal lines.** `SAS_FAILED` and `TARGET_CHANGE` have at most 20 lines in a row per
+  session and kind, then one per 30 seconds; a collapsed line starts with `event_at=` and `skipped=`.
+- **The relay gives the install key to the MSI builder in a private file, not on a command line.** At start it removes
+  unfinished build folders. There is nothing to set.
+- **The notices about support requests are in English.** With no responsible operator set, the `text` of the
+  `support_request` webhook event and the `notice` in the answers for agents were in Russian. The event's fields are
+  unchanged: a receiver that wants another language can build its own text from them.
+- **A PC is no longer found by its hostname.** The `pc` argument of the tools takes a `pc_id` or the enrolled PC name,
+  compared without letter case; when several PCs match, also if one is spelled exactly so, the answer is `ambiguous_pc`
+  with their `pc_id`s. A hostname is answered with `unknown_pc`.
+  If you passed hostnames, find the PC with `support_list_pcs` (its `query` still searches hostnames) and pass its `pc_id`.
+- **The relay log leaves out the part of a request address after `?`.** This covers request and WebSocket lines,
+  warnings, errors and tracebacks, on all paths. A request line keeps the client address, method, path and status,
+  with a mark in place of the rest. There is nothing to set. Lines written before the update stay in the log.
+  If your reverse proxy writes a request log, leave the query of `/dist/` out of it too: it holds one-time download
+  tickets. See https://abt.nz/it-support/en/docs/deploy/.
+- **A consent prompt goes only to a signed-in, unlocked user.** When the user of an installed PC has locked the screen, a
+  session or join that needs their Allow is refused at once, and an Allow counts only while the screen is unlocked. The agent
+  is told that the user must unlock first. Quick support is unchanged.
+- **A file transfer and a command end with their session.** When a support session ends, a file transfer to the PC that is
+  not complete leaves no file, and no new command starts.
+- **An agent gets the error texts of a PC marked as untrusted data.** A known error code stays plain and the text after it
+  is wrapped, cut to 300 characters; a text without a known code is `pc_error: <wrapped text>`. The same holds for
+  `output_error` of a background job and `last_error.detail` of a session, and for the error detail of a failed
+  protected upload folder. `support_ui_find` and `support_ui_act` give an error code, control type, window state and
+  pattern name only from the relay's fixed lists: another code is `uia_failed`, another word is `?`. The viewer and the
+  journal are unchanged.
+- **Result fields from a PC are checked.** `support_file_push` answers `path` with the path that was asked for and adds
+  `pc_path` when the PC answered another one. A killed job's `end_reason` is the relay's own, `session_ended` or `killed`.
+  Duration and output sizes of a running job are taken only as non-negative integers. A file or picture transfer without a
+  usable size fails at once with `bad answer from the PC`. When a PC reports a Program Files path other than
+  `<drive>:\Program Files` or `<drive>:\Program Files (x86)`, an agent gets the protected upload folder's paths marked as untrusted.
+- **The agent puts the Ctrl+Alt+Del policy back.** The Windows service changes `SoftwareSASGeneration` while it runs. It now
+  records the old value and restores it, or removes the value if it was not set, at every orderly stop, shutdown, update
+  restart and uninstall. A value that somebody else changed meanwhile stays. On a PC where an older agent already changed
+  it, it stays. After a crash or kill followed by an uninstall before the next start it stays too.
+- **The deploy example trusts one proxy address.** `deploy/docker-compose.yml` pins the compose network to
+  `172.30.255.0/28` (gateway `172.30.255.1`), and `deploy/.env.example` trusts `172.30.255.1/32` only.
+  An update does not change your `.env`: one with `172.16.0.0/12` keeps working.
+  **Before you update,** check with `docker network inspect` that no other Docker network overlaps `172.30.255.0/28` and
+  that no container of another project is attached to `deploy_default`. Otherwise `docker compose up` can stop the relay
+  and fail.
+  **To narrow your `.env`, or if it names the old gateway:** run `docker compose down` (without `-v`, which deletes the
+  data), set `IT_SUPPORT_TRUSTED_PROXIES=172.30.255.1/32` for a proxy on the host, then run `docker compose up -d`. For
+  a proxy in a container on this network, set that container's fixed address in the new subnet instead.
+  With a wrong value every client looks like the proxy, and `IT_SUPPORT_MCP_ALLOWED_NETWORKS`, if set, answers 403.
+  Steps and details: https://abt.nz/it-support/en/docs/deploy/.
+- **Ending a gateway user's access also ends the tokens issued before.** After `POST /admin/principals/end` a delegated or
+  operator identity token issued up to that second is refused with `401` and reason `principal_ended`, on every request that
+  takes one; a token issued later works. When the relay cannot check this it answers `503`. A `support_requests_list`,
+  `support_request_read` or `support_job_status` call that was waiting (`wait_s`) at that moment fails with `principal_ended`.
+- **The journal holds only the length of typed text and of support messages.** `AI_TYPE` and `REQUEST_MSG` lines no longer
+  have `sha256=`. Lines written before are not changed.
+- **The install key leaves the registry at the first start of the service**, not after enrollment: the agent keeps a sealed
+  copy and enrolls with it, also when the relay is reachable only later. A PC that is not yet enrolled takes a new key from a
+  later install or repair. The key is removed at the service start, and within about 15 seconds when a repair writes it again.
+- **The installer link answer advises a key rotation after a rollout.** `support_installer_link` returns one more field,
+  `note`: rotate the install key when the rollout with this installer is finished and its PCs are enrolled; enrolled PCs stay
+  connected, a PC not yet enrolled then needs a new installer. The relay does not rotate the key by itself.
+- **A closed viewer link stays closed.** After `support_session_close` or 24 hours since its first open a link cannot be
+  used to request a new session, also from a page that was already waiting; the page says which of the two it was. The
+  same tool now closes the links of a place that has already left a running session, and reports when a link of your own
+  manual place is still alive after the session ended.
+- **A pulled file is checked against its stated size also when that is 0.** If the received bytes do not match the size and
+  hash the PC gave, the download fails and no file is kept.
+- **The agent's waits have set limits.** A wait the relay asks for on enrollment is at most 1 hour. After a `capacity` refusal
+  the agent waits at least 30 s and at most 1 minute before it redials. It takes a silent connection for dead after three
+  heartbeats, at least 60 s and at most 10 minutes, so keep `heartbeat_s` at 200 or less.
+- **A repair of the installed agent no longer replaces it with an older version.** The MSI refuses a repair in the modes
+  that overwrite a newer program file (`msiexec /fa`, `/fd`, or `REINSTALLMODE` with `a` or `d`), for administrators too.
+  An ordinary repair, a first install, an upgrade by a newer MSI and an uninstall work as before (in these modes,
+  `REMOVE=ALL` counts as an uninstall only without `REINSTALL`, `ADDSOURCE` or another option that selects features,
+  components or files; PROTOCOL.md lists them). A PC installed with an older MSI has this only after a new MSI is
+  installed over it.
+- **The PC keeps a closer watch on its consent prompt and session indicator.** A prompt that cannot be shown completely
+  counts as Deny. A session ends with `helper_lost` when the indicator cannot be kept on screen; a change of the
+  displays by itself does not end it. The same holds for quick support.
+- **A window of the agent that goes away can no longer crash it.** It is hidden and kept until its program ends.
+  After 200 closed windows in one session a new consent prompt counts as Deny.
+- **The windows on the PC are easier to read and to notice.** The consent prompt of the installed agent shows who asks in
+  large bold text, has a check mark on Allow and a cross on Deny, has no Minimize and Maximize buttons and comes back if
+  something minimizes or hides it. The session indicator is dark blue, has no [X] and says that the operator "is connected to
+  this computer". A quick-support window cannot stay minimized during a session. None of these windows takes the keyboard
+  focus when it appears and no button is preselected: Tab moves to the buttons.
+- **Limits on HTTP answers.** A connection whose client does not take its answer is closed: a client that takes nothing after
+  about 10 minutes, while one that takes 2 KiB/s on average gets the whole answer however long it lasts. The relay log gets a
+  line, at most one a minute. While a request waits for the answer to the one before it, the relay reads no further from that
+  connection. A WebSocket upgrade request sent before the previous answer is complete is not taken, and the connection is closed
+  after its answer. See "Answers and requests sent ahead" in `PROTOCOL.md`.
+- **Limits of a connection after its login.** Holds for PCs and viewers: a message has at most 16384 fragments, input is read
+  no further than the relay processes it, and a close that is not done in 5 s ends the connection. A viewer's message is at
+  most 8 MiB (was 16). A link and a place take at most 8 viewer connections each, waiting ones included. A page that
+  reconnects by itself is stopped after 5 short connections in a row that the relay had to end. Per place at most 8 downloads
+  and 256 unconfirmed uploads, per connection at most 8 uploads being sent. The folder of pulled files is private and is
+  emptied when the relay starts (a folder that is a symbolic link is left as it is). An unexpected error of a viewer action closes that viewer with 1011. See "Limits after
+  login" and "Viewer WS additions" in `PROTOCOL.md`.
+- **An upgrade the relay does not take ends its connection.** A request that asks for an upgrade other than WebSocket is
+  answered and the connection is closed; anything sent after its headers is ignored. If it announces a body, the
+  answer is `400 upgrade_with_body`. See "Request headers" in `PROTOCOL.md`.
+- **Limits on request headers.** The headers of an HTTP request have 30 s to arrive and are at most 64 KiB; over the size
+  the answer is `431 headers_too_large`. When the relay answers before the body is complete, the rest has 30 s. A connection
+  that runs out of time is closed without an answer. See "Request headers" in `PROTOCOL.md`.
+- **The journal shows when a person controlled a PC through the web viewer.** New `VIEWER_CONTROL` lines: one at the start of a
+  period of mouse and keyboard input and one at its end, with the duration, the time of the last input and counts of clicks,
+  wheel messages, key presses and Ctrl+Alt+Del. Keys and text are never written. Pointer movement alone is forwarded without a
+  line. A period ends after 5 minutes without input, when the person leaves or when the session ends. If the start line cannot
+  be written, the input is not forwarded and the session ends.
+- **Clearer answers of the MCP endpoint.** A malformed request gets an error answer, and text without a UTF-8 form is shown
+  as U+FFFD in answers and audit lines. A request `id` that cannot be written back as JSON is refused.
+- **A protected folder for uploaded programs.** `dest_path` of `support_file_push` is optional. Without it the relay prepares a
+  folder for the session under `Program Files\<product name> Uploads`, which only SYSTEM and Administrators can open, checks its
+  owner and rights and puts the file there. If the folder is not as expected, the file is not uploaded. The answer has two new
+  fields, `folder` (`protected` or `not_checked`) and `note`; a script that compares the whole answer must allow for them. The
+  journal gets `FOLDER_PREPARE` lines. Folders of ended sessions are removed after 7 days, at a later upload of this kind. It works
+  with the agents already installed, but not on a quick-support PC. See
+  https://abt.nz/it-support/en/docs/uploading-programs/.
+- **The uninstall removes the folder for uploaded programs.** Removing the agent in Apps & features or with `msiexec /x`
+  deletes `Program Files\<product name> Uploads` with everything in it; an upgrade keeps it. This needs an MSI built by this
+  version: a PC installed from an older one keeps the folder until a new MSI is installed. A file in use stays and the
+  uninstall succeeds. An update done as uninstall and install removes the folder. If you call wixl with
+  `installer/support.wxs` yourself, pass the new variable `UploadsFolder`.
+- **A support conversation belongs to one Windows account of one PC.** `conversation_id` now also covers the PC and the
+  Windows user, so a reply through `POST /bot/reply` goes to the user who wrote in that conversation. A bot opens new
+  topics after the upgrade, and a person who writes from two PCs has two. The first start records whose the earlier ids
+  were: a reply to one goes to that user, or gets the new `409 conversation_ambiguous` when several users had it.
+- **Text of support notices.** `text` of `support_message` names the Windows account and is now
+  `PC <pc>, Windows account <login>: message from <name> (<company>)`. Markup characters of names,
+  accounts and quoted messages are shown as `·` in `text`; the fields are unchanged.
+- **A session always ends completely.** A step of the end that fails (a journal line, a database row, the recorder) gets a
+  warning in the relay log and the other steps still run; an interrupted request does not stop the end half-way. A
+  quick-support PC whose revocation cannot be stored gets no new connection or session, and the relay retries it.
+- **Operator of `SESSION_END`.** A line without a named leaving operator (tunnel lost, ended by the PC, the 8-hour limit and
+  the like) now shows the operator who led the session at its end, not always the one who opened it. Whoever reads journals
+  by operator sees other names from this version on.
+- **End reasons from the PC.** Only `client_abort`, `helper_lost`, `user_logoff`, `service_stop` and `consent_required` are
+  kept. Any other value is the new reason `pc_other`; the PC's text is on the `SESSION_END` line as `pc_reason=`.
+- **New installs require consent.** `deploy/.env.example` now sets `IT_SUPPORT_REQUIRE_CONSENT=true`. Existing relays do not
+  change: the built-in default stays off. A new install that copies the file refuses `mode=no_prompt`: no session at the
+  Windows logon or lock screen, and the viewer link of an AI session gives no own place without a prompt. Quick-support PCs
+  are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_CONSENT=false` in `.env`.
+- **Tool hints.** `destructiveHint` is now true also for `support_keys`, `support_type`, `support_click`, `support_ui_act`,
+  `support_session_open`, `support_session_close`, `support_clipboard_set`, `support_installer_link` and
+  `support_responsible_remove`. A client may ask for confirmation before these.
+- **`support_session_link` is a write tool.** `readOnlyHint` is false and its `_meta` tag changes from `read` to `write`: a
+  gateway that reads the tag changes its behaviour.
+- **A log line when consent is optional.** At start a relay with `require_consent` off logs that sessions without the PC
+  user's Allow are possible.
+- **Names a PC reports, as agents see them.** A host name, user name or login stays plain only when it has the shape of a
+  name (up to 64 of `A-Z a-z 0-9 . _ $ @ -` and the backslash); any other value is wrapped as untrusted data, also in
+  `windows_login` and in refusal texts. A wrapped login may be passed back as `user` of `support_session_open`. `os` holds
+  only `name` and `build`; a value of these or of `daemon_version` outside a short fixed character set is empty, so a
+  script that reads them must allow for that. `support_pc_remove_bulk` shows PC names by the same rule. The viewer, the
+  journal, the webhook and the tray are unchanged.
+- **Values in journal lines.** A free-text value (a purpose, a path, a name, an error) that holds a space, `=`, `"` or `'` is
+  written in double quotes, with a `"` inside it doubled: `purpose="fix the printer"`. A value longer than 2048 characters is
+  cut. A failed file transfer of the viewer reads `result=error error=...`, and `region=` holds four integers (`x,y,w,h`).
+  An `exit_code` or `duration_ms` that is not an integer is null in the answer of `support_exec` and `None` in the journal.
+  Lines already on disk are not rewritten. A program that parses these lines must read the quotes.
+- **Journal lines.** Non-printable characters are written as visible codes (such as `\u2028`), also when older lines are read
+  or exported. The start line of an `AI_EXEC` holds the whole command, with `command_length` and `command_sha256` before it.
+- **Limits on background jobs.** The relay fetches a stall report of a job at most every 30 seconds and keeps the pictures of
+  the latest one only. Their files go when the relay forgets the job (1 hour after its end), and the pictures of a PC's
+  finished jobs are kept up to 64 MiB. A picture must have a PNG header of at most 40 megapixels (24 on a quick-support PC);
+  below the disk reserve it is not saved to a file and `not_saved` says so. The final output is fetched for at most 120
+  seconds; an incomplete one is named in `output_error`. A job whose end the PC does not report is ended by the relay
+  2 minutes after its timeout. Output that is not UTF-8 is no longer cut short.
+- **Removing many PCs at once.** The new tool `support_pc_remove_bulk` removes the PCs enrolled since a given time, optionally
+  only those of one install key version. The first call only lists them; the same call with its `confirm_token` removes exactly
+  the listed set. PCs that ever had a session are skipped unless asked for; PCs with a running session and quick-help PCs are
+  never removed.
+- **A limit on new PCs: at most 200 per install key in 24 hours** (`enroll_new_per_day`, 0 = no limit). A rollout of more PCs a
+  day waits and goes on by itself, so raise the setting first. The database gains the column `pcs.key_version`, added at the
+  first start and empty for PCs enrolled before.
+- **Who keeps a place when the relay is full.** A PC enrolled earlier takes the place of the one enrolled last that has no
+  session; PCs of a suspended or closed pool give up theirs first. A quick-support PC gets in too.
+- **Notices about the limits.** The audit log and the notify webhook get `enroll_limit_reached`, `tunnels_high` and
+  `tunnels_full`, and `support_list_pcs` also returns `total`, `truncated`, `new_pcs_24h`, `new_pcs_7d` and a `notice`. A
+  removed PC is disconnected also when it was just logging in, and its support messages are refused.
+- **Limits on what a PC sends.** A message from a PC is at most 256 KiB of text; a longer one is taken only as an answer the
+  relay is waiting for (up to 16 MiB). Nesting is at most 32 levels, and `NaN`, infinity and integers outside 64 bit are read
+  as null. A monitor list keeps at most 64 valid entries. A job's start time comes from the relay's clock when the PC's is off.
+- **The viewer reconnects when its picture stops.** When the relay cannot go on sending to a viewer it closes that connection
+  and the page reconnects, with growing pauses; after five short connections that end this way it stops and asks to reload the
+  page or open the link again. A page that was connected and is refused on a reconnect says that the session has ended. A viewer
+  that does not take what it is sent is disconnected. A PC clipboard text over 1 MiB is refused with an error.
+- **Text that cannot be encoded is refused.** A support message or reply whose text holds a lone surrogate code point gets
+  `text_invalid`, and `bad_request` when the sender's name, company or login does; in other messages from a PC such code points
+  become U+FFFD, as they do in the viewer's messages; MCP tool arguments and a bot reply's
+  operator name that hold one are refused. A support message now counts toward the rate limit also when journaling or storing it fails, and a failed
+  store adds a `REQUEST_MSG ... result=store_failed` journal line. The relay logs at most one failure traceback a minute per
+  PC, and the Docker Compose file limits the container log to 5 files of 10 MB.
+- **Behaviour change: a manual place no longer lets an agent look at the PC or move data.** `support_screenshot`,
+  `support_find_text`, `support_ui_find`, `support_clipboard_get`, `support_clipboard_set`, `support_file_list`,
+  `support_file_push` and `support_file_pull` now need an AI place, like `support_exec`, and answer `manual_session` otherwise.
+  From a manual place, call `support_session_open` with `kind=ai`: it adds an AI place beside the manual one (in `ask` mode the
+  PC user is asked again). The viewer's file and clipboard functions are unchanged. `support_ui_find` is journaled as `AI_UI`;
+  `UI_FIND` is no longer written.
+- **A time limit for request bodies.** The body of `/enroll`, `/admin`, `/bot/reply`, an OAuth request or a gateway request has
+  30 s to arrive, otherwise the answer is `408`. At most 64 gateway request bodies that are not verified yet are read at once;
+  beyond that a request may get `503` with `Retry-After`. An oversized OAuth request body now gets `413` instead of `400`.
+  Bearer `POST /mcp` is unchanged.
 - **`support_session_open` opens an AI place by default.** Without `kind` it used to open a manual place; pass `kind=manual` when
   the operator will drive through the viewer link. What follows from the new default: an operator who opens the viewer link takes
   a second place (their own manual one, out of the 3); the AI place still leaves when it is idle; with `require_consent` on, the

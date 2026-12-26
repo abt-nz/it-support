@@ -14,23 +14,36 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 
 - **Consent is the default.** A session in `ask` mode, or with a missing or unknown mode, shows a
   consent dialog on the PC. Only an explicit "Allow" grants the session. No answer within the timeout,
-  "Deny", Abort, a crashed dialog, or any unexpected answer refuses it.
+  "Deny", Abort, a crashed dialog, or any unexpected answer refuses it. "Allow" counts only when the prompt shows
+  who asks and why at that moment; a prompt that cannot show it within 2 seconds counts as Deny. The
+  quick-support prompt follows the same rule. The installed service asks only a signed-in, unlocked user: while
+  the screen of the Windows session is locked a start or join that would ask is refused at once, and an "Allow"
+  that arrives then is refused too.
 - **The PC can require consent.** With the registry policy `RequireConsent` (see "On the PC") the installed
   service admits nobody without an explicit "Allow", whatever mode the relay sends: a `no_prompt` session or join
   is asked, the logon screen is refused, and running sessions that somebody was not allowed into are ended. The one
   exception is the second place (viewer or AI) of a connected operator the user already allowed in this session.
 - **An indicator is always visible.** Every session shows an always-on-top indicator, in every mode,
-  `no_prompt` included. It names the operator ("AI on behalf of <operator>" for an AI session) and
-  has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen. Until it
+  `no_prompt` included. It names the operator (in the installed service "AI on behalf of <operator> is
+  connected to this computer" for an AI session and "Operator <operator> is connected to this computer"
+  otherwise, bold white on a dark background; a quick-support window says "AI on behalf of <operator>") and
+  has an Abort button (its label follows the Windows UI language). The helper must confirm that the indicator is on screen:
+  it does so only when Windows reports the operator lines and the Abort button as present and visible. Until it
   does, the service sends the relay no "session open" answer, no screen tile and no cursor, and serves
   no input, command, file or clipboard request. If the indicator cannot be shown, the session is not
   started. If the helper dies mid-session, it is restarted and must confirm the indicator again, otherwise
   the session ends. The daemon waits 10 s for that confirmation (the helper's own show timeout is 5 s)
   and 20 s in all for a respawn (process launch, pipe accept, hello, indicator).
+  If the indicator cannot be kept on screen during a session for about 3 seconds, the session ends (`helper_lost`).
+  A change of the displays (docking, resolution, a remote desktop reconnect, a locked screen) does not end a
+  session by itself; a disconnect of the Windows session still ends a session that does not follow the console, as
+  a logoff does. A helper whose window thread stops ends its process. The quick-support window follows the
+  same rules.
   One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
   screens; it stays on the user's desktop.
 - **Abort ends the session at once.** The relay is told (`session_ended client_abort`). Nothing
-  leaves the PC after that.
+  leaves the PC after that. A file transfer to the PC that is not complete leaves no file, and no new
+  command starts.
 - **Every session is journaled and recorded on the server.** The relay owns the journal and the
   video recording. If the tunnel to the relay drops, the session ends on the PC too.
 - **Updates are signed.** A self-update installs only a manifest that carries a valid ed25519
@@ -38,7 +51,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   build with no key compiled in is never installed. A signed manifest whose version is older than the
   running one is refused too (anti-rollback, see Build). A failed new version is rolled back.
 - **Removal works normally.** Uninstalling the MSI ("Apps & features", or `msiexec /x`) removes the
-  service. The program uses no other persistence, no hiding and no anti-removal.
+  service. The program uses no other persistence, no hiding and no anti-removal. The Ctrl+Alt+Del policy that the
+  service changes is restored when it stops (see "On the PC").
 - **Logoff ends the session.** A logoff or disconnect of the target user's Windows session (the user who
   consented) ends the session (`user_logoff`). On a multi-user PC (RDS) other users logging on or connecting
   do not end it; on a PC with one user a console switch away from that user does, because the session gets
@@ -54,11 +68,19 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 - **Two separate windows, same fail-closed rules.** The SYSTEM helper's consent prompt and indicator are
   compact (about 360 logical px wide, DPI aware) windows anchored to the bottom-right corner of the work area
   of the monitor that holds the notification area (the primary monitor when there is none), fully on screen,
-  always on top. When a join prompt and the indicator are up together, the prompt sits directly above the
-  indicator without overlap. During the prompt, [X], Esc and Alt+F4 count as Deny. During a session they do
-  nothing: the indicator cannot be minimized or hidden, stays on top, and is shown again if something hides
-  it. It reports "shown" only once it is visible, not minimized, entirely on screen and on top, with the
-  operator lines drawn. The chat window is a different window of a different process (the user's), is NOT
+  always on top. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
+  colours. Neither takes the keyboard focus when it is shown, and no button has it: a key meant for another
+  program presses nothing. After the user switches to a window, Tab moves to its buttons. Long names and
+  purposes wrap and the window grows with them. When a join prompt and the indicator are up together, the prompt sits directly above the
+  indicator, or beside it when there is no room above, without overlap. The prompt has no Minimize and no
+  Maximize button and is shown again if something minimizes or hides it (Win+D); [X], Esc and Alt+F4 count
+  as Deny. Once a helper process (the installed service's or the quick exe) keeps 200 closed windows, a new
+  consent prompt is not shown and counts as Deny. Allow (green check) and Deny (red cross) are equal in size
+  and neither is the default. The
+  indicator has no [X]: Abort is the only way to end the session from it, and Alt+F4 does nothing. It cannot
+  be minimized or hidden for good, stays on top, and is shown again if something hides it. It reports "shown"
+  only once it is visible, not minimized, entirely on screen and on top, with the
+  operator lines and the Abort button. The chat window is a different window of a different process (the user's), is NOT
   topmost, and never covers or replaces the consent or the indicator. The helper runs as SYSTEM while the tray
   host and the user's programs run at the user's integrity level, so UIPI stops them from clicking Allow or
   sending input to the helper's windows. The tray host has no consent, indicator or session role at all: it
@@ -86,7 +108,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 | started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
 | `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
 | `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role. Never used by the quick-support exe |
-| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights) |
+| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights); the program files and the folder for uploaded programs stay |
 | `--version` | prints the build stamp |
 
 Off Windows, the default mode runs the service logic in the foreground. That is the headless dev build, which uses the
@@ -104,14 +126,14 @@ another helper program for integration tests.
 | `core/version.go` | `core.Version`, stamped by `build.sh` |
 | `core/link/` | WSS tunnel, enrollment, proof of possession, device key, §B frame codec (`PROTOCOL.md`), flow-control window |
 | `core/update/` | signed manifest check, download, swap, rollback |
-| `core/session/` | the session state machine (§A): consent, the PC's consent policy (`consent.go`: a latch checked at every start and join, again before activation and admission, and polled), the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events. The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
+| `core/session/` | the session state machine (§A): consent, the PC's consent policy (`consent.go`: a latch checked at every start and join, again before activation and admission, and polled), no prompt for a locked Windows session, the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events. The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
 | `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
 | `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
 | `core/winfs/` | Windows file handles for the state directory check and uploads: open relative to an open folder, links and owners, rename by handle |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `anchor.go` / `anchor_windows.go` window placement); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -153,9 +175,9 @@ another helper program for integration tests.
 ## Service ↔ helper additions to §E
 
 §E is the service-helper pipe section of `PROTOCOL.md`. The service needs one H→S message that it does not list: `indicator_state {shown:bool,
-error?}`. The helper sends `shown:true` once the indicator window is actually up. It sends
-`shown:false` (or `abort`) when the window cannot be shown. The service treats a missing
-`indicator_state` as "not shown".
+error?}`. The helper sends `shown:true` once the indicator is up with the operator lines and Abort. It sends
+`shown:false` when the window cannot be shown, and also during a session when it cannot be kept on screen, and then
+ends its run. The service treats a missing `indicator_state` as "not shown".
 
 Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `probe_shot {req, monitor, transfer_id}` and H→S
 `probe_windows_result {req, windows, desktops, monitors, error?}` (PROTOCOL.md §A "Stall detection", §E). The helper answers
@@ -220,7 +242,13 @@ normally), shows an unread variant, and its menu has "Chat with support" and "Ex
 
 The SYSTEM helper's consent dialog and indicator (`ui_windows.go`) are separate compact windows (about 360
 logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure geometry is unit tested) at the
-bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator.
+bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator
+(beside it when there is no room above). Their height follows their content.
+
+The quick-support window keeps its own look, size and indicator line, and its prompt and indicator follow the
+rules above. While a session runs it cannot stay minimized (it is shown again without taking the focus) and it
+reports the indicator as shown only when it is visible, not minimized, on top and on a monitor, with the operator
+lines and the Abort button. Before a session it can be minimized.
 
 Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvPrefix>LANG`) are in
 `helper/texts.go` and `helper/texts_chat.go`.
@@ -242,13 +270,26 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    one balloon; opening the chat clears it. Restart the tray host (end it in Task Manager; the service restarts it)
    with an unread reply stored meanwhile: one balloon, the mark again. Close the request on the relay: "Closed by
    support"; an idle or PC-removed close says "Closed"; the next message opens a new one.
-4. Open a support session in `ask` mode: the helper's consent prompt appears at the bottom-right corner, on top,
-   as its own window, with the chat window (if open) below it. Deny, [X], Esc, Alt+F4 and waiting out the
-   countdown each refuse. Allow: the indicator (same corner, same width) names the operator, Abort ends the
-   session at once. During the session [X], Esc, Alt+F4 do nothing and the indicator cannot be minimized (try
-   Win+D). Add a second operator: the join prompt shows directly above the indicator without overlapping it, and
-   moves up when the indicator grows with a second operator line. Try to click Allow or send keys to the helper's
-   windows from a user program: nothing happens (UIPI).
+4. Run this step at 100 %, 150 % and 200 % display scaling. Open a support session in `ask` mode: the helper's
+   consent prompt appears at the bottom-right corner, on top, as its own window, with the chat window (if open)
+   below it, without taking the keyboard focus. It has no Minimize or Maximize button, shows the blue badge in
+   its title bar, a large bold headline, a small grey countdown, and Allow (green check) and Deny (red cross)
+   of equal size, neither the default and neither with a focus rectangle; Space and Enter typed right after it
+   appears do nothing (try this on the first prompt of a freshly started helper, with another program in front).
+   Click the window: Esc refuses, Tab then Space presses a button. Win+D, "Show desktop" and Win+M: it is back within about half a second.
+   Deny, [X], Esc, Alt+F4 and waiting out the countdown each refuse. With three 80-character operator names
+   (join prompt) and a 500-character purpose every word is visible and the buttons are on screen. Allow: the
+   indicator (same corner, same width) has a dark background, bold white text, the badge inside the window, no
+   [X], and names the operator ("... is connected to this computer"); with one ordinary name it is as small as
+   before, a long name wraps and nothing is cut. Abort ends the session at once. During the session Alt+F4 does
+   nothing and the indicator comes back after Win+D. Add a second and third operator: the join prompt shows
+   above the indicator (or beside it) without overlapping it, and moves when the indicator grows. Switch high
+   contrast on and off while each window is up: system colours, then ours, within about half a second. Change
+   the display scaling while they are up: the icons and marks are back. Open and close sessions many times: the
+   helper's GDI object count (Task Manager) does not keep growing. Try to click Allow or send keys to the
+   helper's windows from a user program: nothing happens (UIPI). In quick mode: the window can be minimized
+   while it connects, is restored without taking the focus when the operator connects, and cannot stay
+   minimized during the session; its consent prompt looks as before.
 5. Kill the tray host process mid-consent and mid-session: the session is NOT affected (consent still answerable,
    the session continues, the indicator stays), and the tray host comes back after the backoff. Restart Explorer:
    the icon comes back. Stop the service: the tray hosts disappear. Log off: the tray of that session ends; log
@@ -310,26 +351,39 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   also the user running it) own it and everything in it AND no other account may change it, and nothing in it is a link
   or a file with a second name. Keys sealed by another account are not used. Otherwise, except during the trial of a
   self-update (below), it renames the directory to `<name>.untrusted-<16 hex>`, uses nothing in it and starts with an
-  empty one; unless the install key is still in the registry, the agent then has to be uninstalled and installed again
-  with a current MSI. A directory that cannot be checked or renamed stops the start. The service writes to the Windows
+  empty one. The install key leaves the registry at the first start that uses a directory, so after that start the agent
+  then has to be uninstalled and installed again with a current MSI. A directory that cannot be checked or renamed stops the start. The service writes to the Windows
   Application log: event id 1 = renamed, 2 = not started, 3 = update rolled back. A copy or `takeown` by an
   administrator that leaves that person's own account as owner counts as a foreign owner; to repair it before the agent
   starts, after checking that the files are yours: `icacls "%ProgramData%\it-support" /setowner *S-1-5-32-544 /T /C`.
   This repairs the owner only, not the rights. Uninstalling leaves renamed directories in place.
 - **During the trial of a self-update** an untrusted directory is not renamed or changed. The agent puts the previous
   version back, writes event id 3 and tells the relay; `support_list_pcs` shows `update_report` and the journal has
-  `UPDATE_ROLLED_BACK`. A directory that cannot be checked is handled the same way. Version 0.1.0 does not have the
-  check; a later version that is put back has it and then applies the strict rule above (rename and start empty). The
+  `UPDATE_ROLLED_BACK`. A directory that cannot be checked is handled the same way. A version from before this check does
+  not have it; one that has it, put back, then applies the strict rule above (rename and start empty). The
   PC is **as vulnerable as before the update and counts as possibly compromised until somebody has examined it**. The report is not proven and can be missing, so also look for PCs that stay on an old `daemon_version`.
-  The update is tried again: version 0.1.0 tries every 6 to 7 hours, later versions once a day. After the examination:
+  The update is tried again: versions from before this check try every 6 to 7 hours, later ones once a day. After the examination:
   uninstall, move the directory away, install a current MSI.
 - **Uploads.** A file for the user's Desktop (which the agent finds itself) or for a folder in the user's profile is
-  written with that user's rights; elsewhere the service writes it. A quick run writes with its own rights. A folder
+  written with that user's rights; elsewhere the service writes it, the folder for uploaded programs under
+  `Program Files` included. A quick run writes with its own rights. A folder
   reached through a link or a volume mounted in a folder is refused (`path_redirected`), except on the way to the
   default Desktop. A share path that names this PC by `localhost`, its host name or its own addresses is refused; other
   names of this PC are not recognised.
-- The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). After enrollment
-  the install key is sealed into the state directory and removed from the registry.
+- The MSI registry key is `HKLM\SOFTWARE\<Manufacturer>\<RegistryProduct, default DisplayName>` (`EnrollUrl`, `EnrollKey`). At the first service
+  start the install key is sealed into the state directory and then removed from the registry, before enrollment; enrollment uses
+  the sealed copy. A repair writes `EnrollKey` again and does not always restart the service: the running service looks for it
+  about every 15 s, enrolled or not, and seals and removes it the same way. The MSI that Windows keeps in `C:\Windows\Installer` while the product is installed still holds the install
+  key and local users can read it, so rotate the key when the rollout is finished.
+- `Program Files\<product name> Uploads\` is made by the relay when a file is uploaded without a destination (SYSTEM and
+  Administrators only). The uninstall of the MSI removes it, an upgrade keeps it.
+- **Ctrl+Alt+Del policy:** at each start the service sets `SoftwareSASGeneration` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System` to 1 (3 if it was 2; 1 and 3 stay). The old value is
+  recorded as `SASPolicyBefore` in the MSI registry key and restored at every orderly end of the service (stop, shutdown,
+  update restart, uninstall), unless somebody else changed the policy meanwhile. An uninstall can still leave it changed:
+  on a PC where an older agent already changed it, and after a crash or kill with no start before the uninstall. In the
+  second case `SASPolicyBefore` stays in the product's key too: an administrator who checks and removes the policy value
+  should delete it as well, or a later install may act on the old record.
 - **Consent policy** (`PROTOCOL.md` "Consent required by the PC"): `HKLM\SOFTWARE\Policies\<Manufacturer>\<RegistryProduct,
   default DisplayName>`, value `RequireConsent` (REG_DWORD, 64-bit view), set by the PC's administrator or by Group
   Policy; the MSI and the relay never write it. No value or 0 is off; anything else, or a read error, is on.
@@ -348,6 +402,9 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
     prompt.
   - Without a session the relay can still send text to the tray chat, see the PC name and the logged-on users, end
     sessions, trigger a re-enrollment at the same address and trigger an update check. Updates must still be signed.
+- **The relay is identified by its TLS certificate alone** (TLS 1.2 or newer, the trusted roots of Windows, no
+  pinning). The device key proves the PC to the relay; nothing else proves the relay to the PC. Plain `http` and `ws`
+  are accepted only for a loopback host or with `--allow-insecure` (development and tests).
 - `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.
@@ -357,7 +414,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   another host needs a new MSI on every PC.
 - **No install key (PC offline).** A PC that is not enrolled and has no install key in the state directory or the
   registry logs `PC OFFLINE (no install key)`. Recovery: uninstall the agent, then install it with a current MSI. The
-  relay lists it as a new PC; the operator removes the old entry (`support_pc_remove`).
+  relay lists it as a new PC; the operator removes the old entry (`support_pc_remove`). An MSI repair writes the key
+  too: the running service takes it within about 15 seconds and enrolls at its next attempt, within 6 minutes.
 - **`pc_exists` (PC offline).** The sealed device key may not open: DPAPI failed, or the image was
   cloned. The service then makes a new key and enrolls again. The relay refuses that with 409
   `pc_exists`, because it holds this `machine_id` with the old key. The service logs

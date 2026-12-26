@@ -135,18 +135,18 @@ def test_ctrl_alt_del_sas_and_unsupported(env):
     run(go())
 
 
-def test_ai_type_hash_only_on_desktop(env):
+def test_ai_type_writes_the_length_only(env):
     async def go():
         d, pc_id = await tdaemon(env, [], features=LFEATS)
         data = await open_ok(env, pc_id, mode="no_prompt", kind="ai")
         sid_ = data["session_id"]
         assert not (await env.tool("support_type", {"session_id": sid_, "text": "Secr3t!"}))["isError"]
         line = [ln for ln in env.journal().splitlines() if "AI_TYPE" in ln][-1]
-        assert "length=7" in line and "sha256" not in line and "Secr3t" not in env.journal()
+        assert line.split(" | ", 4)[4] == "length=7" and "Secr3t" not in env.journal()
         await d.send_session_target(CARL, "desktop")
         await until(lambda: env.relay.sessions.for_pc(pc_id).screen == "desktop")
         assert not (await env.tool("support_type", {"session_id": sid_, "text": "hello"}))["isError"]
         line = [ln for ln in env.journal().splitlines() if "AI_TYPE" in ln][-1]
-        assert "sha256=" in line
+        assert line.split(" | ", 4)[4] == "length=5" and "hello" not in env.journal()
         await d.close()
     run(go())

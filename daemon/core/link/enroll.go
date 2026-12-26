@@ -151,8 +151,12 @@ func doEnroll(ctx context.Context, client *http.Client, base string, body []byte
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		ra := time.Minute
-		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-			ra = time.Duration(s) * time.Second
+		v := resp.Header.Get("Retry-After")
+		s, err := strconv.Atoi(v)
+		// Digits too big for int still ask for a long wait: Atoi then returns the largest int.
+		tooBig := errors.Is(err, strconv.ErrRange) && strings.Trim(strings.TrimPrefix(v, "+"), "0123456789") == ""
+		if (err == nil || tooBig) && s > 0 {
+			ra = time.Duration(min(s, int(maxRetryAfter/time.Second))) * time.Second
 		}
 		return nil, &RateLimitedError{RetryAfter: ra}
 	case resp.StatusCode == http.StatusForbidden && r.Error == "revoked":

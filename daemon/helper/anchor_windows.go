@@ -45,14 +45,14 @@ var helperWins helperWindows
 func (s *helperWindows) layout() {
 	wa, mon := trayWorkArea()
 	var base *pxRect
-	if s.ind != nil && !s.ind.IsDisposed() {
+	if s.ind != nil && retiredWindows.live(s.ind) {
 		b := s.ind.BoundsPixels()
 		w, h := int(b.Width), int(b.Height)
 		x, y := anchorPoint(wa, mon, w, h, s.ind.DPI())
 		placeAt(s.ind, x, y, w, h)
 		base = &pxRect{x, y, x + w, y + h}
 	}
-	if s.consent != nil && !s.consent.IsDisposed() {
+	if s.consent != nil && retiredWindows.live(s.consent) {
 		b := s.consent.BoundsPixels()
 		w, h := int(b.Width), int(b.Height)
 		var x, y int
@@ -63,20 +63,4 @@ func (s *helperWindows) layout() {
 		}
 		placeAt(s.consent, x, y, w, h)
 	}
-}
-
-// onScreen reports whether the window lies entirely inside the monitor it is on.
-func onScreen(mw *walk.MainWindow) bool {
-	h := mw.Handle()
-	var r win.RECT
-	if !win.GetWindowRect(h, &r) {
-		return false
-	}
-	hm := win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONEAREST)
-	var mi win.MONITORINFO
-	mi.CbSize = uint32(unsafe.Sizeof(mi))
-	if !win.GetMonitorInfo(hm, &mi) {
-		return false
-	}
-	return r.Left >= mi.RcMonitor.Left && r.Top >= mi.RcMonitor.Top && r.Right <= mi.RcMonitor.Right && r.Bottom <= mi.RcMonitor.Bottom
 }

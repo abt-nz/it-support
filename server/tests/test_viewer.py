@@ -9,15 +9,19 @@ import json
 import logging
 import os
 import re
+import socket
+import struct
 import uuid
 
 import httpx
 import pytest
+import uvloop
 import websockets
 
 from it_support import frames
 from conftest import OP_ALICE, new_daemon, run
 from fake_daemon import png
+from test_http_limits import logged  # noqa: F401  (fixture)
 
 
 class Viewer:
@@ -404,6 +408,48 @@ def test_viewer_file_download_via_http_resume_token(env):
         await v.ws.close()
         await d.close()
     run(go())
+
+
+@pytest.fixture()
+def uvloop_env(env_factory, monkeypatch):
+    """A relay on uvloop, the loop `it-support serve` runs on."""
+    with monkeypatch.context() as patched:
+        patched.setattr(asyncio, "new_event_loop", uvloop.new_event_loop)  # what the harness's server thread calls
+        return env_factory()
+
+
+def test_an_interrupted_download_removes_its_file(uvloop_env, logged):  # noqa: F811
+    env = uvloop_env  # `logged` after it: the server's start configures logging
+
+    async def go():
+        assert isinstance(env.loop, uvloop.Loop)
+        d, pc_id, data = await open_session(env)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        blob = bytes(24 * 1024 * 1024)  # far more than the socket buffers take
+        d.files["C:\\logs\\big.log"] = blob
+        await v.send({"t": "file_get", "path": "C:\\logs\\big.log"})
+        await v.wait(lambda: v.of("file_ready"), 30)
+        tid = v.of("file_ready")[0]["transfer_id"]
+        token = v.of("attached")[0]["resume_token"]
+        transfers = env.settings.data_dir / "transfers"
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            s.settimeout(10)
+            s.connect(("127.0.0.1", env.port))
+            s.sendall(f"GET /viewer/download/{tid} HTTP/1.1\r\nHost: relay\r\nX-Support-Resume: {token}\r\n\r\n"
+                      "GET /healthz HTTP/1.1\r\nHost: relay\r\n\r\n".encode())  # the second one waits behind the download
+            assert s.recv(1000).startswith(b"HTTP/1.1 200")
+            assert list(transfers.iterdir()), "the download is over already"
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # leaving is a reset
+        end = asyncio.get_running_loop().time() + 10
+        while list(transfers.iterdir()):
+            assert asyncio.get_running_loop().time() < end, "the file of an interrupted download stays"
+            await asyncio.sleep(0.02)
+        await v.ws.close()
+        await d.close()
+    run(go())
+    assert [r.getMessage() for r in logged if r.levelno >= logging.ERROR] == []
 
 
 def test_resume_and_late_joiner_snapshot(env):

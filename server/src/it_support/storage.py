@@ -65,6 +65,17 @@ def write_tmp(storage_dir: Path, user_id: str, session_id: str, name: str, data:
     return rel(*parts)
 
 
+def remove_tmp(storage_dir: Path, path: str) -> bool:
+    """Delete a file ``write_tmp`` made (its logical path). Never raises: False = it is still there; a missing file counts as removed."""
+    try:
+        safe_fs.unlink_beneath(storage_dir, *beneath_storage(tuple(path.split("/"))))
+    except FileNotFoundError:
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 class TmpWriter:
     """Streaming writer into the tmp slot (file_pull): .part file, fsync and rename on commit."""
 
@@ -75,10 +86,25 @@ class TmpWriter:
             Path(storage_dir).mkdir(parents=True, exist_ok=True)
             self._dfd = safe_fs.open_dir_beneath(storage_dir, *beneath_storage(self.parts[:-1]), create=True)
             self._tmp = f".{secrets.token_hex(8)}.part"
-            self._fd = os.open(self._tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=self._dfd)
+            try:
+                self._fd = os.open(self._tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=self._dfd)
+            except OSError:
+                try:
+                    self._close("_dfd")
+                except OSError:
+                    pass
+                raise
         except OSError as exc:
             raise StorageError(f"cannot write the tmp slot ({exc.__class__.__name__})") from None
         self._done = False
+
+    def _close(self, attr: str) -> None:
+        """Close the descriptor held in ``attr``, once."""
+        fd = getattr(self, attr)
+        if fd < 0:
+            return
+        setattr(self, attr, -1)  # before close: the number is released even if close fails, and may be reused
+        os.close(fd)
 
     def write(self, data: bytes) -> None:
         try:
@@ -92,21 +118,26 @@ class TmpWriter:
 
     def commit(self) -> str:
         try:
+            if self._fd < 0:
+                raise OSError(errno.EBADF, "already closed")
             os.fsync(self._fd)
-            os.close(self._fd)
+            self._close("_fd")
             os.replace(self._tmp, self.parts[-1], src_dir_fd=self._dfd, dst_dir_fd=self._dfd)
         except OSError as exc:
             self.abort()
             raise StorageError(f"cannot write the tmp slot ({exc.__class__.__name__})") from None
-        os.close(self._dfd)
         self._done = True
+        try:
+            self._close("_dfd")
+        except OSError:
+            pass  # the file is already in place
         return rel(*self.parts)
 
     def abort(self) -> None:
         if self._done:
             return
         self._done = True
-        for fn in (lambda: os.close(self._fd), lambda: os.unlink(self._tmp, dir_fd=self._dfd), lambda: os.close(self._dfd)):
+        for fn in (lambda: self._close("_fd"), lambda: os.unlink(self._tmp, dir_fd=self._dfd), lambda: self._close("_dfd")):
             try:
                 fn()
             except OSError:

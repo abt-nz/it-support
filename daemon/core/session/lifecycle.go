@@ -326,6 +326,12 @@ func (m *Manager) start(req startReq) {
 			failDetail("no_user", detailNobodyToAsk)
 			return
 		}
+		// A prompt goes only to an unlocked user. (A logon start is never `ask` here: under the policy it was refused above.)
+		if s.mode == "ask" && u.Locked {
+			m.logf("session %s: Windows session %d is locked: its user is not asked", s.id, u.WinSession)
+			failDetail("no_user", m.lockedDetail())
+			return
+		}
 		if logon {
 			if c, ok := cl.ConsoleSession(); ok {
 				onConsole = c == u.WinSession
@@ -379,6 +385,11 @@ func (m *Manager) start(req startReq) {
 
 	consent := "not_required"
 	if s.mode == "ask" {
+		if m.userLocked(s.win) { // read again: bringing the helper up takes time
+			m.logf("session %s: Windows session %d is locked: its user is not asked", s.id, s.win)
+			failDetail("no_user", m.lockedDetail())
+			return
+		}
 		if err := hc.send(map[string]any{"t": "consent_request", "operator": s.operator, "mode": s.mode,
 			"kind": s.kind, "purpose": s.purpose, "timeout_s": timeoutS}); err != nil {
 			fail("helper_failed")
@@ -399,6 +410,11 @@ func (m *Manager) start(req startReq) {
 		timer.Stop()
 		if code != "" {
 			fail(code)
+			return
+		}
+		if m.userLocked(s.win) { // read again: the screen may have been locked while the prompt was up
+			m.logf("session %s: allowed while Windows session %d is locked: refused", s.id, s.win)
+			failDetail("no_user", m.lockedDetail())
 			return
 		}
 		consent = "granted"
@@ -530,6 +546,9 @@ func (m *Manager) indicatorShow(s *sess) map[string]any {
 	return msg
 }
 
+// errIndicatorNotShown is confirmIndicator's error when the helper says it could not show the indicator.
+var errIndicatorNotShown = errors.New("helper reported the indicator is not shown")
+
 // confirmIndicator shows the indicator and waits for the helper's positive
 // confirmation. Anything else (shown:false, abort, lost helper, timeout,
 // session ended) is an error.
@@ -547,10 +566,18 @@ func (m *Manager) confirmIndicator(s *sess, hc *helperConn, timeout time.Duratio
 	select {
 	case ok := <-hc.indicator:
 		if !ok {
-			return errors.New("helper reported the indicator is not shown")
+			return errIndicatorNotShown
 		}
 		return nil
 	case <-hc.lost:
+		// A helper ends its run right after it reported that: the report, read before the loss, still counts.
+		select {
+		case ok := <-hc.indicator:
+			if !ok {
+				return errIndicatorNotShown
+			}
+		default:
+		}
 		return errors.New("helper lost")
 	case <-t.C:
 		return errors.New("no indicator confirmation")

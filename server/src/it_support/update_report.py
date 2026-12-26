@@ -73,6 +73,8 @@ async def handle(relay: Any, request: Request) -> Response:
         raw = await bodies.read_limited(request, BODY_MAX)
     except bodies.BodyTooLarge:
         return _refused(413, "too_large", bodies.CLOSE)
+    except bodies.BodyTimeout:
+        return _refused(408, "request_timeout", bodies.CLOSE)
     except bodies.BadContentLength:
         return _refused(400, "bad_request")
     fields = _fields(bodies.json_object(raw))
@@ -107,6 +109,7 @@ def public(row: dict[str, Any]) -> dict[str, Any] | None:
 
 def on_login(relay: Any, row: dict[str, Any], version: str) -> None:
     """An installed PC logged in: its report is dropped when it runs another version than at the report, and journaled as cleared when
-    a rollback line was written for it (`Store.clear_update_report`)."""
-    if relay.store.clear_update_report(row["pc_id"], version):
+    a rollback line was written for it (`Store.clear_update_report`). An empty version (none sent, or one the relay does not keep) says
+    nothing about what runs: the report stays."""
+    if version and relay.store.clear_update_report(row["pc_id"], version):
         _journal(relay, row, "UPDATE_REPORT_CLEARED", f"the PC runs {version} now; the earlier report is not an examination")

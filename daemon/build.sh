@@ -36,10 +36,19 @@
 # The Windows exe needs an embedded manifest (lxn/walk requires common-controls v6; the helper is
 # per-monitor-v2 DPI aware): generated from winres/winres.json.tmpl with go-winres (pinned), as the
 # the usual go-winres recipe. Optional Authenticode signing: SUPPORT_SIGN_PFX
-# [+ SUPPORT_SIGN_PASS] via osslsigncode (the MSI itself stays unsigned, design R6).
+# [+ SUPPORT_SIGN_PASS] via osslsigncode (the MSI itself stays unsigned, design R6). The password is not passed to any
+# program in its arguments or environment: the script takes it out of the environment at the start and gives a
+# non-empty one to osslsigncode in a mode 0600 file in its private temp folder, removed when osslsigncode returns.
+# osslsigncode drops trailing line ends from that file and reads at most 4095 bytes of it.
 #
 # Cross-compiles from Linux, CGO-free.
 set -euo pipefail
+
+# Before the first child program: the signing password stays in this shell only (unset first drops an export).
+unset SIGN_PASS
+SIGN_PASS="${SUPPORT_SIGN_PASS:-}"
+export -n SIGN_PASS # allexport would have exported it again
+unset SUPPORT_SIGN_PASS
 
 # A relative BRAND_FILE is the caller's: resolve it before the cd below.
 BRAND_FILE_ABS=""
@@ -187,8 +196,16 @@ if [[ -n "${SUPPORT_SIGN_PFX:-}" ]]; then
 	command -v osslsigncode >/dev/null || { echo "!! osslsigncode not installed; cannot sign" >&2; exit 1; }
 	f="$DIST/${STEM}-windows-amd64.exe"
 	echo ">> Authenticode-signing $f"
-	osslsigncode sign -pkcs12 "$SUPPORT_SIGN_PFX" -pass "${SUPPORT_SIGN_PASS:-}" \
-		-n "${BRAND[DisplayName]}" ${SUPPORT_SIGN_URL:+-i "$SUPPORT_SIGN_URL"} -t "http://timestamp.sectigo.com" -in "$f" -out "$f.signed"
+	PASS_ARGS=(-pass "")
+	if [[ -n "$SIGN_PASS" ]]; then
+		(umask 077 && printf '%s' "$SIGN_PASS" >"$WORK/signpass")
+		PASS_ARGS=(-readpass "$WORK/signpass")
+	fi
+	rc=0
+	osslsigncode sign -pkcs12 "$SUPPORT_SIGN_PFX" "${PASS_ARGS[@]}" \
+		-n "${BRAND[DisplayName]}" ${SUPPORT_SIGN_URL:+-i "$SUPPORT_SIGN_URL"} -t "http://timestamp.sectigo.com" -in "$f" -out "$f.signed" || rc=$?
+	rm -f "$WORK/signpass"
+	((rc == 0)) || exit "$rc"
 	mv "$f.signed" "$f"
 else
 	echo ">> (exe unsigned: set SUPPORT_SIGN_PFX=cert.pfx [SUPPORT_SIGN_PASS=...] to Authenticode-sign)"

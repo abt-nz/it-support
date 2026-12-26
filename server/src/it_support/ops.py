@@ -12,23 +12,34 @@ import uuid
 from typing import Any, Callable, Iterable
 
 from . import frames, uia
-from .sessions import Session
-from .tunnel import TunnelClosed
+from .pcnames import agent_error
+from .sessions import Participant, Session
+from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
 TRANSFER_TIMEOUT_S = 300.0
+CLIP_MAX_BYTES = 1 << 20  # the agent's own limit
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class OpError(Exception):
-    """A failed PC operation. ``maybe_sent``: the request left the relay but no answer came (timeout, tunnel lost), so the PC may have acted."""
+    """A failed PC operation. ``str()`` is for people (viewer, journal), ``agent_message`` for agents: what the PC supplied is marked
+    (pcnames). ``maybe_sent``: the request left the relay but no usable answer came (timeout, tunnel lost, an answer the relay
+    refused), so the PC may have acted."""
 
     maybe_sent = False
     real_path = ""  # path_redirected: where the folder really is (text from the PC, checked; "" when the PC gave none)
 
+    def __init__(self, message: str, agent_message: str | None = None) -> None:
+        super().__init__(message)
+        self.agent_message = agent_message or message
+
 
 def _fail(res: dict[str, Any], default: str) -> OpError:
-    return OpError(str(res.get("error") or default))
+    error = res.get("error")
+    e = OpError(str(error or default), agent_error(error) if error else None)  # without a text of the PC the relay's own stays plain
+    e.maybe_sent = error == BAD_ANSWER
+    return e
 
 
 def _unanswered(msg: str) -> OpError:
@@ -51,6 +62,9 @@ async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s:
     res = await _req(s, "exec", timeout_s + 15, shell=shell, command=command, run_as=run_as, timeout_s=timeout_s, max_output=1048576)
     if not res.get("ok"):
         raise _fail(res, "exec failed")
+    for key in ("exit_code", "duration_ms"):
+        if not isinstance(res.get(key), int) or isinstance(res.get(key), bool):
+            res[key] = None
     return res
 
 
@@ -143,6 +157,18 @@ def join_win(directory: str, name: str) -> str:
     return directory.rstrip("\\/") + "\\" + name
 
 
+def _is_count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _stated_size(res: dict[str, Any]) -> int:
+    """The `size` a res states for the CHUNKs that follow. Without a usable one there is nothing to wait for or to check against."""
+    size = res.get("size")
+    if not _is_count(size):
+        raise OpError("bad answer from the PC")
+    return size
+
+
 async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **fields: Any) -> tuple[bytes, int, int]:
     """A request whose answer is a PNG: the res (w, h, size, sha256) and the CHUNKs of ``transfer_id``. Checks size and hash. Used by the
     screenshot and by the pictures of a stall report (job_shot)."""
@@ -154,7 +180,7 @@ async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **field
         res = await _req(s, t_name, 30, transfer_id=tid, **fields)
         if not res.get("ok"):
             raise _fail(res, f"{what} failed")
-        size = int(res.get("size") or 0)
+        size = _stated_size(res)
         if size > max_bytes:
             raise OpError(f"{what} is {size} bytes, over the {max_bytes} limit")
         if size and not tr.done.done():
@@ -171,7 +197,8 @@ async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **field
             raise OpError(f"{what} size mismatch")
         if res.get("sha256") and hashlib.sha256(data).hexdigest() != str(res["sha256"]).lower():
             raise OpError(f"{what} sha256 mismatch")
-        return data, int(res.get("w") or 0), int(res.get("h") or 0)
+        w, h = (v if _is_count(v) else 0 for v in (res.get("w"), res.get("h")))
+        return data, w, h
     finally:
         tun.transfers.pop(tid, None)
 
@@ -194,9 +221,9 @@ async def job_report(s: Session, job_id: str, stall_seq: int) -> dict[str, Any]:
     return rep
 
 
-async def job_shot(s: Session, job_id: str, stall_seq: int, index: int) -> tuple[bytes, int, int]:
-    """One picture of a stall report: the PNG (≤16 MiB), its width and height."""
-    return await _fetch_png(s, "job_shot", STALL_SHOT_MAX_BYTES, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
+async def job_shot(s: Session, job_id: str, stall_seq: int, index: int, max_bytes: int = STALL_SHOT_MAX_BYTES) -> tuple[bytes, int, int]:
+    """One picture of a stall report: the PNG, its width and height. ``max_bytes`` is the transfer limit."""
+    return await _fetch_png(s, "job_shot", max_bytes, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
 
 
 async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int) -> tuple[int, str]:
@@ -208,17 +235,18 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         res = await _req(s, "file_get", 60, transfer_id=tid, path=path, max_bytes=max_bytes)
         if not res.get("ok"):
             raise _fail(res, "file_get failed")
-        size = int(res.get("size") or 0)
+        size = _stated_size(res)
         if size > max_bytes:
             raise OpError(f"file is {size} bytes; the transfer limit is {max_bytes}")
-        if size == 0 and not tr.done.done():
-            return 0, hashlib.sha256(b"").hexdigest()
-        try:
-            got, sha = await asyncio.wait_for(asyncio.shield(tr.done), TRANSFER_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            raise OpError("timeout: the file did not arrive") from None
-        except (ValueError, TunnelClosed) as exc:
-            raise OpError(f"transfer failed: {exc}") from None
+        if size == 0 and not tr.done.done():  # an empty file sends no chunk: check what has arrived, without waiting
+            got, sha = tr.received, tr.sha.hexdigest()
+        else:
+            try:
+                got, sha = await asyncio.wait_for(asyncio.shield(tr.done), TRANSFER_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                raise OpError("timeout: the file did not arrive") from None
+            except (ValueError, TunnelClosed) as exc:
+                raise OpError(f"transfer failed: {exc}") from None
         if got != size:
             raise OpError("size mismatch")
         if res.get("sha256") and str(res["sha256"]).lower() != sha:
@@ -228,8 +256,8 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         tun.transfers.pop(tid, None)
 
 
-async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool) -> str:
-    """file_put: send the request, stream CHUNKs (R->D), wait for the res."""
+async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool) -> str | None:
+    """file_put: send the request, stream CHUNKs (R->D), wait for the res. Returns the path the PC answered, None when it named none."""
     tun = s.require_active()
     tid = str(uuid.uuid4())
     try:
@@ -258,7 +286,8 @@ async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Itera
         tun.drop_request(rid)
     if not res.get("ok"):
         raise _put_fail(res)
-    return _pc_path(res.get("path"), dest_path)
+    path = res.get("path")
+    return path if isinstance(path, str) and path else None
 
 
 class Upload:
@@ -323,7 +352,10 @@ async def clip_get(s: Session) -> str:
     res = await _req(s, "clip_get", OP_TIMEOUT_S)
     if not res.get("ok"):
         raise _fail(res, "clip_get failed")
-    return str(res.get("text") or "")
+    text = str(res.get("text") or "")
+    if len(text.encode("utf-8", "replace")) > CLIP_MAX_BYTES:
+        raise OpError("too_large: clipboard text is over the 1 MiB limit")
+    return text
 
 
 async def clip_set(s: Session, text: str) -> None:
@@ -339,16 +371,34 @@ async def file_list(s: Session, path: str) -> list[dict[str, Any]]:
     return [e for e in (res.get("entries") or []) if isinstance(e, dict)]
 
 
-async def send_input(s: Session, events: list[dict[str, Any]]) -> None:
+def _input_tunnel(s: Session, events: list[dict[str, Any]]) -> Tunnel:
+    """The tunnel these input events would go to; raises what refuses them."""
     tun = s.require_active()
     if any(e.get("k") == "sas" for e in events) and not tun.logon_screen:  # Ctrl+Alt+Del: only a daemon that knows `sas` gets it
         raise OpError("unsupported: Ctrl+Alt+Delete needs a newer program on the PC (feature logon_screen)")
+    return tun
+
+
+async def send_input(s: Session, events: list[dict[str, Any]]) -> None:
+    """Forward input events. Journals nothing itself: the agent tools write their own lines, the web viewer's input goes through
+    ``send_viewer_input``."""
+    tun = _input_tunnel(s, events)
     if any(e.get("k") == "sas" for e in events):
         s.last_error = None  # a fresh attempt: an older sas_failed must not be read as the answer to this one
     try:
         await tun.send_json({"t": "input", "session_id": s.id, "ev": events})
     except TunnelClosed:
         raise OpError("PC went offline") from None
+
+
+async def send_viewer_input(s: Session, p: Participant, events: list[dict[str, Any]]) -> None:
+    """Input of the web viewer: ``send_input`` inside the place's journaled control period (VIEWER_CONTROL start and end lines with
+    counts, never keys or text). Pointer moves alone are forwarded without a journal line."""
+    if all(e["k"] == "move" for e in events):
+        await send_input(s, events)
+        return
+    _input_tunnel(s, events)  # refused input writes no line
+    await s.control_period(p).forward(events, lambda: send_input(s, events))
 
 
 _KEYS = {"move", "down", "up", "wheel", "key", "text", "sas"}

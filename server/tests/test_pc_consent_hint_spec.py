@@ -333,11 +333,16 @@ def test_r7_consent_required_is_the_end_reason_everywhere(env, feats):
         for user in (OP_ALICE, OP_BOB):
             st = (await env.tool("support_session_status", {"session_id": sid_}, user=user))["data"]
             assert st["state"] == "ended" and st["end_reason"] == "consent_required"
-            for name, args in (("support_session_link", {}), ("support_clipboard_get", {})):
-                r = await env.tool(name, {"session_id": sid_, **args}, user=user)
-                assert r["isError"] and "session_ended" in r["text"] and "consent_required" in r["text"], r["text"]
-                assert "client_abort" not in r["text"]
+            r = await env.tool("support_session_link", {"session_id": sid_}, user=user)
+            assert r["isError"] and "session_ended" in r["text"] and "consent_required" in r["text"], r["text"]
+            assert "client_abort" not in r["text"]
         assert d.stopped_by_relay == []  # as for client_abort: the PC ended it itself
+        ai = await open_ok(env, pc_id, kind="ai")  # a tool that acts on the PC answers an AI place only
+        await d.end_session("client_abort", detail="consent_required")
+        await until(lambda: session(env, ai["session_id"]).ended.is_set())
+        r = await env.tool("support_clipboard_get", {"session_id": ai["session_id"]})
+        assert r["isError"] and "session_ended" in r["text"] and "consent_required" in r["text"], r["text"]
+        assert "client_abort" not in r["text"]
         n = await open_ok(env, pc_id)  # and the PC is free for a new session
         assert n["joined"] is False and n["session_id"] != sid_
         await d.close()

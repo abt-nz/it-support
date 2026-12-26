@@ -18,6 +18,9 @@ import (
 func seal(plain []byte) ([]byte, error)    { return append([]byte(nil), plain...), nil }
 func unseal(sealed []byte) ([]byte, error) { return append([]byte(nil), sealed...), nil }
 
+// renameDurable replaces newPath with oldPath.
+func renameDurable(oldPath, newPath string) error { return os.Rename(oldPath, newPath) }
+
 // platformStateDir off Windows (development only): the directory is made 0700, nothing is examined or moved.
 type platformStateDir struct{}
 

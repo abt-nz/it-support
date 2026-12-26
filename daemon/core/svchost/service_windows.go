@@ -34,11 +34,14 @@ type Runner interface {
 // RunService runs r under the SCM until Stop/Shutdown (exit 0) or until r
 // returns ErrRestart (non-zero exit: the recovery actions restart the
 // service on the swapped binary).
+//
+// The Ctrl+Alt+Del policy is set here and restored at every orderly end.
 func RunService(r Runner, logf func(string, ...any)) error {
 	ensureRecovery(logf)
-	ensureSASPolicy(logf)
+	ensureSASPolicy(registrySASStore{}, logf)
 	h := &handler{r: r, logf: logf}
 	if err := svc.Run(ServiceName, h); err != nil {
+		restoreSASPolicy(registrySASStore{}, logf)
 		return err
 	}
 	if h.restart {
@@ -54,6 +57,9 @@ type handler struct {
 }
 
 func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
+	// Restored before Execute returns: the SCM then reports Stopped, and the MSI goes on to delete values and files.
+	restoreSAS := func() { restoreSASPolicy(registrySASStore{}, h.logf) }
+	defer restoreSAS()
 	st <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -87,6 +93,7 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 				}
 				st <- svc.Status{State: svc.StopPending}
 				cancel()
+				restoreSAS() // before the wait: at shutdown Windows may kill the process during it
 				select {
 				case <-done:
 				case <-time.After(20 * time.Second):

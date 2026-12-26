@@ -28,7 +28,8 @@ import (
 //	                                              nobody is on the console, else end user_logoff
 //	the target Windows session is taken        -> end user_logoff, detail target_taken
 //
-// Every move re-confirms the indicator and sends session_target.
+// Every move re-confirms the indicator and sends session_target. When FollowWait is over and the last helper
+// could not show the indicator, the session ends helper_lost.
 //
 // A following session was opened without consent, so the PC's consent policy (consent.go) ends it. The policy is read
 // again before the session takes a user or moves, and a session it no longer allows does neither.
@@ -330,6 +331,10 @@ func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool, cfg 
 		}
 		if time.Now().After(deadline) {
 			m.logf("session %s: follow: no place within %s (last error: %v)", s.id, m.t.followWait(), lastErr)
+			if errors.Is(lastErr, errIndicatorNotShown) {
+				m.end(s, "helper_lost", true)
+				return
+			}
 			m.endNoted(s, "user_logoff", "")
 			return
 		}

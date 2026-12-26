@@ -201,11 +201,12 @@ def test_retry_logs_carry_no_secret_or_body(caplog):
 # ------------------------------------------------------------------ quick support
 
 def test_quick_id_is_in_all_three_quick_events():
-    src = inspect.getsource(quick.quick_start)
-    assert src.count("quick_id=qid") == 3
+    start, failed = inspect.getsource(quick.quick_start), inspect.getsource(quick._open_failed)
+    assert start.count("quick_id=qid") == 2 and failed.count('quick_id=quick_id(q["ticket_hash"])') == 1
+    src = start + failed
     for ev in ("quick_session_started", "quick_preempted", "quick_open_failed"):
         assert f'"{ev}"' in src
-    assert src.count("_notify(relay") == 3  # the three notices, each with quick_id above
+    assert src.count("_notify(relay") == 3  # the three notices, each with the quick id above
 
 
 def test_quick_notice_carries_the_link_s_quick_id_and_the_ticket_hash_prefix(qenv):

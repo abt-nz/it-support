@@ -73,6 +73,10 @@ func StartJob(ctx context.Context, req ExecRequest) (*Job, error) {
 }
 
 func startJob(ctx context.Context, req ExecRequest, syncMode bool) (*Job, error) {
+	// A command of an ended session is not started.
+	if ctx.Err() != nil {
+		return nil, errSessionEnded()
+	}
 	// startProcess returns only once the process (and, on Windows, every process it will start) is inside
 	// the kill scope: a command that could outlive its timeout is never started.
 	p, stdout, stderr, err := startProcess(req)

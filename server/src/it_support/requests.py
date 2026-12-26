@@ -5,9 +5,10 @@
 The PC user of an installed PC writes to support from the tray at any time; the first message opens a request that every agent can see
 (MCP tools and the resources `it-support://requests`, `it-support://request/<id>`) and answer. Nothing here reaches a viewer.
 
-Store: `support.sqlite3` (tables `support_requests`, `support_request_messages`, `support_request_cmids`; a global change cursor in `meta`).
+Store: `support.sqlite3` (tables `support_requests`, `support_request_messages`, `support_request_cmids`, `support_conversation_owners`
+(written by `state.py` only); a global change cursor in `meta`).
 The user's text may hold a password: it lives in the store only. The journal (fail closed, written BEFORE anything is stored or delivered,
-session field `-`) keeps its length and a sha256 prefix; the log and the webhook never carry it."""
+session field `-`) keeps its length only; the log and the webhook never carry it."""
 from __future__ import annotations
 
 import asyncio
@@ -26,9 +27,11 @@ from typing import Any
 from . import mcp_push
 from .auth import Operator
 from .conversation import conversation_id as make_conversation_id
-from .journal import JournalError
+from .journal import JournalError, quote_value
 from .notify import EVENT_SUPPORT_REQUEST, Event
 from .state import ANY_POOL, is_quick
+from .pcnames import shown_name
+from .surrogates import has_surrogate
 from .targets import MAX_LOGIN, SID_RE  # defined there: targets.py imports nothing, so tunnel.py can use it too
 from .tunnel import TunnelClosed
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
@@ -37,7 +40,6 @@ LIST_URI = "it-support://requests"
 URI_PREFIX = "it-support://request/"
 PROVIDER_PREFIX = "it-support://request"  # covers both URIs; can_read accepts only the two exact forms
 REQUEST_URI_RE = re.compile(r"it-support://request/(rq_[0-9a-f]{20})")
-_MARKUP = re.compile(r"(?:[^\w .@\\/-]|_)+")
 _CTRL_ANY = re.compile(r"[\x00-\x1f\x7f]")
 _UUID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 
@@ -52,16 +54,22 @@ MAX_TEXT = 4000
 MAX_NAME = 100
 MAX_COMPANY = 100
 NOTICE_PREVIEW_CHARS = 300
+# start or end formatting in Markdown and in the Markdown and HTML modes of Telegram; `\` escapes there
+_TEXT_MARKUP = frozenset("\\`*_~[]()<>|")
+TEXT_SUBSTITUTE = "\u00b7"  # a middle dot: visible, and no format gives it a meaning
 BOT_REPLY_TTL_S = 7 * 86400.0
 CMID_TTL_S = 24 * 3600.0
 THREAD_MESSAGES = 50
 THREAD_CLOSED_WINDOW_S = 24 * 3600.0
 LIST_MAX = 200
+# the long-run limit of one user's messages, next to `request_rate_per_min`: an allowance per (PC, SID), refilled continuously
+LONG_RUN_MESSAGES = 200
+LONG_RUN_REFILL_S = 60.0  # seconds that give one message back
 REPLY_TIMEOUT_S = 10.0
 WAITING_NOTICE_EVERY_S = 3600.0
 SWEEP_EVERY_S = 30.0
 PREVIEW_CHARS = 120
-RESPONSIBLES_NOTICE = "Установите ответственных за исполнение заявок (support_responsible_add): пока их нет, заявки только накапливаются"
+RESPONSIBLES_NOTICE = "Set the responsible operators for support requests (support_responsible_add): until then requests only accumulate"
 BOT_PENDING = ("queued", "sending", "retrying")  # delivery states of an event that still has to reach the operator bot
 RESPONSIBLES_MISSING_META = "it-support/responsibles_missing"
 EVENTS = {"opened": "request_opened", "message": "request_message", "reply": "request_reply", "closed": "request_closed"}
@@ -96,15 +104,23 @@ def preview_text(text: str, limit: int = NOTICE_PREVIEW_CHARS) -> str:
     return t[:limit] + "…" if len(t) > limit else t
 
 
+def display_text(value: Any, limit: int) -> str:
+    """A value that comes from a PC (a typed name, the PC name, the Windows account, a quoted message) as it stands in the `text` of a support notice: one
+    line, at most ``limit`` characters. A markup or non-printable character is shown as `·`, never removed; white space is a space. The exact value is in
+    the event's fields."""
+    return "".join(" " if ch.isspace() else TEXT_SUBSTITUTE if ch in _TEXT_MARKUP or not ch.isprintable() else ch for ch in str(value or "")[:limit])
+
+
 def client_label(company: str, full_name: str) -> str:
-    """`<company> (<full name>)`, or the full name alone when the company is empty (plain text, never markup)."""
-    name, comp = _plain(full_name, MAX_NAME), _plain(company, MAX_COMPANY)
+    """`<company> (<full name>)`, or the full name alone when the company is empty, both as `display_text` shows them."""
+    name, comp = display_text(full_name, MAX_NAME), display_text(company, MAX_COMPANY)
     return f"{comp} ({name})" if comp else name
 
 
 def notice_text(company: str, full_name: str, preview: str) -> str:
     """The notice of agents mode (no responsible operators set), https://abt.nz/it-support/en/docs/notifications/ "Support bot"."""
-    return f"Новая заявка от клиента {client_label(company, full_name)}: {preview}. Установите ответственных за исполнение заявок"
+    quoted = display_text(preview, NOTICE_PREVIEW_CHARS + 1)  # + 1: the ellipsis of `preview_text`
+    return f"New request from client {client_label(company, full_name)}: {quoted}. Set the responsible operators for support requests"
 
 
 def request_uri(request_id: str) -> str:
@@ -112,9 +128,10 @@ def request_uri(request_id: str) -> str:
 
 
 def check_text(raw: Any) -> str:
-    """The message text as stored: 1..4000 characters with something printable in it, no NUL, no control characters but \\t \\n \\r."""
-    if not isinstance(raw, str) or not raw.strip() or _CTRL_TEXT.search(raw):
-        raise RequestError("text_invalid", "text must be 1..4000 characters without control characters")
+    """The message text as stored: 1..4000 characters with something printable in it, no NUL, no control characters but \\t \\n \\r,
+    no surrogate code points (they cannot be encoded to UTF-8)."""
+    if not isinstance(raw, str) or not raw.strip() or _CTRL_TEXT.search(raw) or has_surrogate(raw):
+        raise RequestError("text_invalid", "text must be 1..4000 characters without control characters or surrogate code points")
     if len(raw) > MAX_TEXT:
         raise RequestError("text_too_long", f"text is longer than {MAX_TEXT} characters")
     return raw
@@ -248,22 +265,36 @@ class RequestStore:
             row = self._db.execute("SELECT * FROM support_request_messages WHERE request_id=? AND id=?", (request_id, msg_id)).fetchone()
         return dict(row) if row else None
 
+    def old_conversation_owners(self, conversation_id: str, pool_id: Any = ANY_POOL) -> list[tuple[str, str]]:
+        """Who had this conversation id of the time before ids named the PC and the Windows account: (pc_id, SID) of each. Empty: not a recorded
+        id of that time. More than one: the id does not say who is meant. ``pool_id``: only the owners whose PC is in the pool now."""
+        frag, pargs = self._in_pool(pool_id)
+        with self._lock:
+            rows = self._db.execute(f"SELECT pc_id, user_sid FROM support_conversation_owners WHERE conversation_id=? AND {frag} ORDER BY pc_id, user_sid",
+                                    (conversation_id, *pargs)).fetchall()
+        return [(r["pc_id"], r["user_sid"]) for r in rows]
+
     def latest_for_conversation(self, conversation_id: str, pool_id: Any = ANY_POOL) -> dict[str, Any] | None:
-        """The request a bot reply in the topic ``conversation_id`` belongs to: among the requests that HAVE a user message with that id (the
-        id each message was typed with, so a user who later changed name or company still gets replies in the old topic) or that was ever typed
-        with it (`support_request_convs`, which the ring never trims: after a rename X -> Y the old topic X still finds its request) or whose CURRENT id
-        it is (legacy rows; their `last_at` is the request's `updated_at`), an open one first,
-        then the one whose such message is newest. ``pool_id`` limits the search to the requests of one pool's PCs (a conversation id is a hash of
-        company and name, identical in every pool; ANY_POOL: the bearer bot's global search)."""
+        """The request a bot reply in the topic ``conversation_id`` belongs to. An id from before the upgrade is resolved by the record of its owners,
+        never by the requests that are left: one owner = that account's open request, else its latest; several = None.
+        A current id names one Windows account of one PC: among the requests that were ever typed with it (`support_request_convs`, which the ring
+        never trims: after a rename X -> Y the old topic X still finds its request), an open one first, then the one whose such message is newest.
+        Only rows marked `names_account` count, so an earlier id that is not recorded (stored after a downgrade) finds nothing.
+        ``pool_id`` limits the search to the requests of one pool's PCs (ANY_POOL: the bearer bot's global search)."""
+        owners = self.old_conversation_owners(conversation_id, pool_id)
+        if len(owners) > 1:
+            return None  # the caller tells this refusal apart with `old_conversation_owners`
+        if owners:  # an id from before the upgrade: that user's request, whatever id it carries now
+            with self._lock:
+                row = self._db.execute("SELECT * FROM support_requests WHERE pc_id=? AND user_sid=? "
+                                       "ORDER BY (state='open') DESC, updated_at DESC, created_at DESC LIMIT 1", owners[0]).fetchone()
+            return dict(row) if row else None
         frag, pargs = self._in_pool(pool_id, "r.pc_id")
         with self._lock:
             row = self._db.execute(
-                "SELECT r.* FROM support_requests r JOIN (SELECT request_id, MAX(last_at) AS last_at FROM ("
-                "SELECT request_id, MAX(at) AS last_at FROM support_request_messages WHERE sender='user' AND conversation_id=? GROUP BY request_id "
-                "UNION ALL SELECT request_id, last_at FROM support_request_convs WHERE conversation_id=? "
-                "UNION ALL SELECT request_id, updated_at AS last_at FROM support_requests WHERE conversation_id=?) GROUP BY request_id) m "
-                f"ON m.request_id=r.request_id WHERE {frag} "
-                "ORDER BY (r.state='open') DESC, m.last_at DESC, r.created_at DESC LIMIT 1", (conversation_id, conversation_id, conversation_id, *pargs)).fetchone()
+                "SELECT r.* FROM support_requests r JOIN support_request_convs v ON v.request_id=r.request_id "
+                f"WHERE v.conversation_id=? AND v.names_account=1 AND {frag} "
+                "ORDER BY (r.state='open') DESC, v.last_at DESC, r.created_at DESC LIMIT 1", (conversation_id, *pargs)).fetchone()
         return dict(row) if row else None
 
     def bot_reply(self, reply_id: str, pool_id: str | None = None) -> dict[str, Any] | None:
@@ -341,7 +372,7 @@ class RequestStore:
         ``bot_state`` is decided in this transaction: `queued` when ``bot_enabled`` and a responsible operator is set (the caller must
         enqueue it for the bot; the row also gets `bot_accepted=1`: accepted in bot mode, and so always sent, even after its request closed),
         else `hold` (`bot_accepted` NULL: accepted in agents mode)."""
-        conv = make_conversation_id(company, full_name)
+        conv = make_conversation_id(pc_id, sid, company, full_name)
 
         def go() -> dict[str, Any]:
             if opened:
@@ -359,7 +390,7 @@ class RequestStore:
             self._db.execute("UPDATE support_requests SET last_msg_id=?, last_from='user', updated_at=?, full_name=?, windows_login=?, company=?, conversation_id=? WHERE request_id=?",
                              (last, now, full_name, login, company, conv, request_id))
             self._trim(request_id, last)
-            self._db.execute("INSERT INTO support_request_convs(request_id,conversation_id,last_at) VALUES(?,?,?) "  # every id the request was typed with: the ring never trims it
+            self._db.execute("INSERT INTO support_request_convs(request_id,conversation_id,last_at,names_account) VALUES(?,?,?,1) "  # every id the request was typed with: the ring never trims it
                              "ON CONFLICT(request_id,conversation_id) DO UPDATE SET last_at=excluded.last_at", (request_id, conv, now))
             self._db.execute("INSERT OR REPLACE INTO support_request_cmids(pc_id,user_sid,cmid,at,ack_json) VALUES(?,?,?,?,?)",
                              (pc_id, sid, cmid, now, json.dumps({**ack, "msg_id": last})))
@@ -602,6 +633,7 @@ class RequestManager:
         self.cursor = self.store.cursor()
         self._ev = asyncio.Event()
         self._hits: dict[tuple[str, str], collections.deque] = {}
+        self._long_run: dict[str, dict[str, float]] = {}  # pc_id -> sid -> monotonic time at which that user's allowance is full again
         self._notified: dict[str, float] = {}
         self._pool_notices: dict[str, collections.deque] = {}  # agent id of the pool ("" = none) -> times of the agents-mode notices of the last hour
         self._replies: dict[tuple[str, ...], collections.deque] = {}
@@ -693,7 +725,7 @@ class RequestManager:
         if not isinstance(raw, dict):
             return None
         sid, login = raw.get("sid"), raw.get("login", "")
-        if not isinstance(sid, str) or not SID_RE.fullmatch(sid) or not isinstance(login, str) or len(login) > MAX_LOGIN or _CTRL_ANY.search(login):
+        if not isinstance(sid, str) or not SID_RE.fullmatch(sid) or not isinstance(login, str) or len(login) > MAX_LOGIN or _CTRL_ANY.search(login) or has_surrogate(login):
             return None
         return sid, login
 
@@ -761,20 +793,20 @@ class RequestManager:
         try:
             return self._accept_inner(pc_id, m)
         except Exception:  # noqa: BLE001  (sqlite3.Error and anything else: an ack must never be missing)
-            _LOG.exception("support request store failed for %s", pc_id)  # never the text or the name
+            self.relay.failure_log.exception(pc_id, "support request store failed for %s", pc_id)  # never the text or the name
             raw = m.get("cmid")
-            cmid = raw if isinstance(raw, str) and 1 <= len(raw) <= 64 and not _CTRL_ANY.search(raw) else None
+            cmid = raw if isinstance(raw, str) and 1 <= len(raw) <= 64 and not _CTRL_ANY.search(raw) and not has_surrogate(raw) else None
             return {"t": "request_ack", "cmid": cmid, "ok": False, "error": "store_failed"}, None
 
     def _accept_inner(self, pc_id: str, m: dict[str, Any]) -> tuple[dict[str, Any], tuple[dict[str, Any], int, bool, str] | None]:
         raw_cmid = m.get("cmid")
-        cmid = raw_cmid if isinstance(raw_cmid, str) and 1 <= len(raw_cmid) <= 64 and not _CTRL_ANY.search(raw_cmid) else None
+        cmid = raw_cmid if isinstance(raw_cmid, str) and 1 <= len(raw_cmid) <= 64 and not _CTRL_ANY.search(raw_cmid) and not has_surrogate(raw_cmid) else None
 
         def fail(code: str, **extra: Any) -> tuple[dict[str, Any], None]:
             return {"t": "request_ack", "cmid": cmid, "ok": False, "error": code, **extra}, None
 
         pc = self.relay.store.pc(pc_id)
-        if pc is None or is_quick(pc):
+        if pc is None or pc["state"] != "active" or is_quick(pc):  # a removed PC may still be connected for a moment
             return fail("unavailable")
         user = self._valid_user(m.get("user"))
         if cmid is None or user is None:
@@ -786,7 +818,7 @@ class RequestManager:
         if not isinstance(name, str):
             return fail("bad_request")
         name = name.strip()
-        if len(name) > MAX_NAME or _CTRL_ANY.search(name):
+        if len(name) > MAX_NAME or _CTRL_ANY.search(name) or has_surrogate(name):
             return fail("bad_request")
         company = m.get("company")  # absent or null: an older daemon (= unknown company)
         if company is None:
@@ -794,7 +826,7 @@ class RequestManager:
         if not isinstance(company, str):
             return fail("bad_request")
         company = company.strip()
-        if len(company) > MAX_COMPANY or _CTRL_ANY.search(company):
+        if len(company) > MAX_COMPANY or _CTRL_ANY.search(company) or has_surrogate(company):
             return fail("bad_request")
         try:
             text = check_text(m.get("text"))
@@ -805,21 +837,30 @@ class RequestManager:
         if stored is not None:
             return stored, None  # a retry after a lost ack: the same ack, nothing stored, nothing journaled
         mono = time.monotonic()
-        q = self._hits.setdefault((pc_id, sid), collections.deque())
-        while q and q[0] <= mono - 60:
+        q = self._hits.get((pc_id, sid), collections.deque())  # stored only when the message is accepted
+        while q and q[0] + 60 <= mono:
             q.popleft()
+        wait = self._long_run_wait(pc_id, sid, mono)
         if len(q) >= self.relay.settings.request_rate_per_min:
-            return fail("rate_limited", retry_after_s=max(1, math.ceil(q[0] + 60 - mono)))
+            wait = max(wait, q[0] + 60 - mono)
+        if wait > 0:
+            return fail("rate_limited", retry_after_s=math.ceil(wait))
         req = self.store.open_for(pc_id, sid)
         opened = req is None
         if opened and self.store.count_open(pc_id) >= self.relay.settings.request_max_open_per_pc:
             return fail("too_many_requests")
         request_id = "rq_" + secrets.token_hex(10) if opened else req["request_id"]
         msg_id = 1 if opened else req["last_msg_id"] + 1
+        open_detail = f"request_id={request_id} sid={sid} login={quote_value(login)} full_name={quote_value(name)} company={quote_value(company)}"
+        msg_detail = f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)}"
+        # before the journal: the message counts also when the journal or the store then fails
+        q.append(mono)
+        self._hits[(pc_id, sid)] = q
+        self._long_run_count(pc_id, sid, mono)
         try:
             if opened:
-                self._journal(pc["name"], pc_id, "-", "REQUEST_OPEN", f"request_id={request_id} sid={sid} login={login} full_name={name} company={company}")
-            self._journal(pc["name"], pc_id, "-", "REQUEST_MSG", f"request_id={request_id} msg_id={msg_id} dir=from_user length={len(text)} sha256={sha16(text)}")
+                self._journal(pc["name"], pc_id, "-", "REQUEST_OPEN", open_detail)
+            self._journal(pc["name"], pc_id, "-", "REQUEST_MSG", msg_detail)
         except JournalError:
             return fail("journal_failed")
         ack = {"t": "request_ack", "cmid": cmid, "ok": True, "request_id": request_id, "msg_id": msg_id, "at": _iso(now), "opened": opened, "state": "open"}
@@ -827,10 +868,32 @@ class RequestManager:
             stored = self.store.add_user_message(request_id=request_id, opened=opened, pc_id=pc_id, pc_name=pc["name"], sid=sid, login=login, full_name=name,
                                                  text=text, cmid=cmid, now=now, ack=ack, company=company, bot_enabled=self.relay.notifier.enabled)
         except Exception:  # noqa: BLE001  (sqlite3.Error and anything else: an ack must never be missing)
-            _LOG.exception("support request store failed for %s", pc_id)
+            self.relay.failure_log.exception(pc_id, "support request store failed for %s", pc_id)
+            try:  # best effort: the journal already holds the message, say that the store does not
+                self._journal(pc["name"], pc_id, "-", "REQUEST_MSG", f"request_id={request_id} msg_id={msg_id} dir=from_user result=store_failed")
+            except Exception:  # noqa: BLE001 — the ack stays store_failed
+                pass
             return fail("store_failed")
-        q.append(mono)
         return ack, (self.store.get(request_id), msg_id, opened, stored["bot_state"])
+
+    def _long_run_wait(self, pc_id: str, sid: str, mono: float) -> float:
+        """Seconds until the long-run limit lets a message of this user pass; 0 or less: it may pass now. A PC has at most
+        `request_max_open_per_pc` counters: a user without one waits until one of them is free."""
+        counters = self._long_run.get(pc_id, {})
+        full_at = counters.get(sid)
+        if full_at is not None:
+            return full_at - (LONG_RUN_MESSAGES - 1) * LONG_RUN_REFILL_S - mono
+        if len(counters) < self.relay.settings.request_max_open_per_pc:
+            return 0.0
+        return min(counters.values()) - mono
+
+    def _long_run_count(self, pc_id: str, sid: str, mono: float) -> None:
+        """Count one accepted message (`_long_run_wait` let it pass)."""
+        counters = self._long_run.setdefault(pc_id, {})
+        if sid not in counters and len(counters) >= self.relay.settings.request_max_open_per_pc:
+            for other in [k for k, full_at in counters.items() if full_at <= mono]:
+                del counters[other]
+        counters[sid] = max(counters.get(sid, mono), mono) + LONG_RUN_REFILL_S
 
     def _notice(self, req: dict[str, Any], opened: bool, pushed: int) -> None:
         """The webhook: always when a request opens; for a later message only when no MCP session got the push (once per request per hour)."""
@@ -863,10 +926,15 @@ class RequestManager:
         return True
 
     async def _webhook(self, req: dict[str, Any], reason: str) -> None:
-        """Agents mode only (never sent in bot mode): the `support_request` event whose text is the Russian notice."""
+        """Agents mode only (never sent in bot mode): the `support_request` event whose text is the notice."""
         pc, login = req["pc_name"], _plain(req["windows_login"], 80)
-        cur = self.store.get(req["request_id"]) or req
-        preview = preview_text(self.store.last_user_text(req["request_id"]))
+        try:
+            cur = self.store.get(req["request_id"]) or req
+            preview = preview_text(self.store.last_user_text(req["request_id"]))
+        except sqlite3.Error:
+            self.relay.failure_log.exception(req["pc_id"], "support request notice failed for %s", req["pc_id"])
+            self.relay.audit("support_request_notice", request_id=req["request_id"], reason=reason, result="store_failed")
+            return
         full_name, company = _plain(cur["full_name"], MAX_NAME), _plain(cur.get("company") or "", MAX_COMPANY)
         text = notice_text(company, full_name, preview)
         result = await self.relay.notifier.notify(Event(EVENT_SUPPORT_REQUEST, "-", "-", text, {
@@ -893,7 +961,7 @@ class RequestManager:
         try:
             doc = self.thread(t.pc_id, user[0])
         except sqlite3.Error:
-            _LOG.exception("support request sync failed for %s", t.pc_id)
+            self.relay.failure_log.exception(t.pc_id, "support request sync failed for %s", t.pc_id)
             return
         await t.send_json(doc)
 
@@ -908,7 +976,7 @@ class RequestManager:
                 return
             self.store.mark_shown(rid, min(upto, req["last_msg_id"]))
         except sqlite3.Error:
-            _LOG.exception("support request shown failed for %s", t.pc_id)
+            self.relay.failure_log.exception(t.pc_id, "support request shown failed for %s", t.pc_id)
 
     # ------------------------------------------------------------------ agent -> user
     async def _send_state(self, req: dict[str, Any], **fields: Any) -> None:
@@ -965,7 +1033,7 @@ class RequestManager:
             if reopen:
                 self._journal(req["pc_name"], req["pc_id"], name, "REQUEST_REOPEN", f"request_id={request_id} by=bot user_id={author_id}")
             self._journal(req["pc_name"], req["pc_id"], name, "REQUEST_MSG",
-                          f"request_id={request_id} msg_id={msg_id} dir=to_user kind={kind}{who} length={len(text)} sha256={sha16(text)}{journal_extra}")
+                          f"request_id={request_id} msg_id={msg_id} dir=to_user kind={kind}{who} length={len(text)}{journal_extra}")
         except JournalError:
             raise RequestError("journal_failed", "the journal is not writable; nothing was stored or sent") from None
         echo = self.bot_mode_of_pc(req["pc_id"])  # bot mode of the request's pool: the reply is queued for the operator bot IN the transaction that stores it (strict order by msg id)
@@ -974,6 +1042,9 @@ class RequestManager:
             stored = self.store.add_support_message(request_id, text=text, operator=name, kind=kind, now=time.time(), author_id=author_id,
                                                     reply_id=reply_record["reply_id"] if reply_record else None, reply_record=reply_record, reopen=reopen, echo=echo,
                                                     echo_meta={"conversation_id": echo_conv, "reopened": bool(reopen), "close": bool(close)})
+        except UnicodeError:  # a ValueError too, but a failed store and not the reopen race below
+            _LOG.exception("support request store failed for %s", request_id)
+            raise RequestError("store_failed", "the relay could not store the message") from None
         except ValueError:  # reopened by someone else since the check (cannot happen without an await): nothing was written
             raise RequestError("conversation_closed", "the request is not closed any more; retry") from None
         except Exception:  # noqa: BLE001  (sqlite3.Error and anything else: an ack must never be missing)
@@ -1021,8 +1092,9 @@ class RequestManager:
 
         ``agent_id`` "" is the bearer bot (POST /bot/reply with the bot token): it finds the conversation among ALL requests (global, as before) and the
         user must be a responsible operator of the pool that request lives in (the one its events went to). A gateway reply (operator identity token) passes the
-        token's agent id: the conversation is looked up only among the requests of that agent's pool (a conversation id is a hash of company and name, the same in
-        every pool) and the user must be a responsible of THAT pool; its reply ids are a key space of their own.
+        token's agent id: the conversation is looked up only among the requests of that agent's pool and the user must be a responsible of THAT pool; its
+        reply ids are a key space of their own.
+        An id from before the upgrade that several users have is refused with `conversation_ambiguous`, after the check of the author.
         ``user_aliases`` (gateway only) are other ids of the token's user: a responsible matches by ``user_id`` or any alias; nothing else uses them."""
         pool_id = self.relay.store.scope_pool(agent_id) if agent_id else None
         lock_key = f"{pool_id or ''}/{reply_id}"
@@ -1045,6 +1117,8 @@ class RequestManager:
                 return {**json.loads(rec["result_json"]), "duplicate": True}
             raise RequestError("reply_id_conflict", "this reply_id was used for another reply")
         not_responsible = RequestError("not_responsible", "the operator is not in the list of responsible operators")
+        ambiguous = RequestError("conversation_ambiguous", "this conversation_id is from before an upgrade of the relay and several users have it; "
+                                                           "reply in the conversation of the user's next message")
         matched_alias = ""
         if agent_id:  # a gateway reply: the user is a responsible of THIS pool, and the conversation is one of its requests (no other pool's)
             by_id = {}
@@ -1058,19 +1132,23 @@ class RequestManager:
                     break
             if resp is None:
                 raise not_responsible
+            if len(self.store.old_conversation_owners(conversation_id, pool_id)) > 1:
+                raise ambiguous
             req = self.store.latest_for_conversation(conversation_id, pool_id)
             if req is None:
                 raise RequestError("unknown_conversation", "no request carries this conversation_id")
         else:  # the bearer bot: every request (global); the user is a responsible of the pool the request lives in (its events went to that list)
+            owners = self.store.old_conversation_owners(conversation_id)
+            if len(owners) > 1:  # no one request to check the author against: a responsible of at least one owner's PC
+                if not any(self._responsible_of_pc(pc_id, user_id) for pc_id, _sid in owners):
+                    raise not_responsible
+                raise ambiguous
             req = self.store.latest_for_conversation(conversation_id)
             if req is None:  # (not told apart from the global list: an operator of no list learns nothing about conversations)
                 if all(normalize_user_id(r["user_id"]) != user_id for r in self.store.responsibles(None)):
                     raise not_responsible
                 raise RequestError("unknown_conversation", "no request carries this conversation_id")
-            possible, req_pool = self.store.bot_pool_of_pc(req["pc_id"])
-            if not possible:  # an orphan (a closed pool's PC) is agents mode only: its events went to no bot list, so nobody replies into it
-                raise not_responsible
-            resp = next((r for r in self.store.responsibles(req_pool) if normalize_user_id(r["user_id"]) == user_id), None)
+            resp = self._responsible_of_pc(req["pc_id"], user_id)
             if resp is None:
                 raise not_responsible
         name = _plain(op_name, 100) or _plain(resp["name"], 100) or user_id
@@ -1085,6 +1163,12 @@ class RequestManager:
                                       conversation_id=conversation_id, journal_extra=f" matched_alias={matched_alias}" if matched_alias else "")
         return {"ok": True, "reply_id": reply_id, "conversation_id": conversation_id, "request_id": req["request_id"], "msg_id": out["msg_id"],
                 "at": out["at"], "delivery": out["delivery"], "reopened": reopened, "duplicate": False}
+
+    def _responsible_of_pc(self, pc_id: str, user_id: str) -> dict[str, Any] | None:
+        """The entry of ``user_id`` in the list the PC's bot events go to; None when there is none, or the PC is an orphan (a closed pool's PC is
+        agents mode only: its events went to no bot list, so nobody replies into it)."""
+        possible, pool_id = self.store.bot_pool_of_pc(pc_id)
+        return next((r for r in self.store.responsibles(pool_id) if normalize_user_id(r["user_id"]) == user_id), None) if possible else None
 
     def _check_reopen(self, req: dict[str, Any]) -> None:
         """Raise 409 conversation_closed when a closed request cannot be reopened for a bot reply: the PC was removed or its row is revoked, the
@@ -1124,7 +1208,7 @@ class RequestManager:
         who = operator if kind == "support" else "-"
         why = _plain(reason, 200) or kind
         try:
-            self._journal(req["pc_name"], req["pc_id"], who, "REQUEST_CLOSE", f"request_id={request_id} by={kind} reason={why}")
+            self._journal(req["pc_name"], req["pc_id"], who, "REQUEST_CLOSE", f"request_id={request_id} by={kind} reason={quote_value(why)}")
         except JournalError:
             if kind != "pc_removed":
                 raise RequestError("journal_failed", "the journal is not writable; the request stays open") from None
@@ -1176,6 +1260,12 @@ class RequestManager:
             self._replies.pop(key, None)
         for key in [k for k, q in self._hits.items() if not q or q[-1] <= time.monotonic() - 60]:
             self._hits.pop(key, None)
+        mono = time.monotonic()
+        for pc_id, counters in list(self._long_run.items()):
+            for sid in [k for k, full_at in counters.items() if full_at <= mono]:
+                del counters[sid]
+            if not counters:
+                del self._long_run[pc_id]
 
     # ------------------------------------------------------------------ documents (tools and resources)
     def _notice_for(self, req: dict[str, Any], mid: str) -> str:
@@ -1191,7 +1281,7 @@ class RequestManager:
         t = self.relay.registry.get(req["pc_id"])
         preview = _plain(self.store.last_text(req["request_id"]), PREVIEW_CHARS)
         out = {"request_id": req["request_id"], "uri": request_uri(req["request_id"]), "pc_id": req["pc_id"], "pc_name": req["pc_name"],
-               "pc_online": t is not None, "windows_login": _plain(req["windows_login"], MAX_LOGIN),
+               "pc_online": t is not None, "windows_login": shown_name(req["windows_login"], mid, MAX_LOGIN),
                "full_name": wrap_untrusted(CAPABILITY, req["full_name"], marker_id=mid),
                "company": wrap_untrusted(CAPABILITY, req["company"], marker_id=mid) if req.get("company") else "",
                "conversation_id": req.get("conversation_id"), "state": req["state"],
@@ -1237,7 +1327,7 @@ class RequestManager:
                                "pc_online": t is not None}
         if sess is not None:
             out["active_session"] = sess.id
-        out.update(windows_login=_plain(req["windows_login"], MAX_LOGIN), full_name=wrap_untrusted(CAPABILITY, req["full_name"], marker_id=mid),
+        out.update(windows_login=shown_name(req["windows_login"], mid, MAX_LOGIN), full_name=wrap_untrusted(CAPABILITY, req["full_name"], marker_id=mid),
                    company=wrap_untrusted(CAPABILITY, req["company"], marker_id=mid) if req.get("company") else "",
                    conversation_id=req.get("conversation_id"), state=req["state"], created_at=_iso(req["created_at"]))
         if not self.bot_mode_of_pc(req["pc_id"]) and self._notice_due(req):

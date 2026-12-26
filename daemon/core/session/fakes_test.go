@@ -128,7 +128,7 @@ func (u *fakeUp) count(t string) int {
 type script struct {
 	consent        string // consent_result value; "" with noConsent = never answer
 	noConsent      bool
-	indicator      string // "yes" -> indicator_state shown:true, "no" -> shown:false, "abort", "" -> silence
+	indicator      string // "yes" -> indicator_state shown:true, "no" -> shown:false, "no_close" -> shown:false and gone, "abort", "" -> silence
 	wrongSessionID bool
 	clipText       string // clip_get answer ("" -> "from-pc")
 	clipErr        string // when set, clip_get is answered with clip{error: clipErr}
@@ -194,6 +194,14 @@ func (h *fakeHelper) Send(v any) error {
 			go h.push(map[string]any{"t": "indicator_state", "shown": true})
 		case "no":
 			go h.push(map[string]any{"t": "indicator_state", "shown": false, "error": "no window"})
+		case "no_close": // the helper's run ends right behind the report
+			go func() {
+				h.push(map[string]any{"t": "indicator_state", "shown": false, "error": "no window"})
+				for len(h.in) > 0 && !h.isClosed() {
+					time.Sleep(time.Millisecond)
+				}
+				_ = h.Close()
+			}()
 		case "abort":
 			go h.push(map[string]any{"t": "abort"})
 		}

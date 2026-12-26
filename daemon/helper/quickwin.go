@@ -7,12 +7,15 @@ package helper
 // process draws its own standalone window (ui_windows.go); the quick-support exe has ONE window that is
 // both its status window and the indicator, and hands that window to its in-process helper through this
 // interface (RunConnWith). The contract is the Backend's: ShowIndicator returns nil only once the
-// operator names are really on screen (an error aborts the session, fail closed), and AbortChan delivers
-// a value every time the PC user aborts.
+// operator names and the Abort button are really on screen (an error ends the session, fail closed),
+// AbortChan delivers a value every time the PC user aborts, and IndicatorLost says when a shown indicator
+// cannot be kept.
 type IndicatorSurface interface {
 	ShowIndicator(operators []IndicatorOperator) error
 	HideIndicator()
 	AbortChan() <-chan struct{}
+	// IndicatorLost delivers why, once, when an indicator that was shown can no longer be kept on screen.
+	IndicatorLost() <-chan error
 }
 
 // QuickWindow is the ONE window of a quick-support exe. Before an operator connects it names the

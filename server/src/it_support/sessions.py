@@ -10,31 +10,38 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
+import json
 import logging
+import math
 import os
 import re
 import secrets
 import shutil
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Coroutine
 
 from . import frames
 from . import quick
 from . import targets
 from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
-from .journal import JournalError
+from .journal import MAX_DETAIL, JournalError, now_iso, quote_value
 from .auth import Operator
-from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, RESERVE_FACTOR, CanvasBudget, Recorder, RecorderError,
-                       ffmpeg_available)
+from .pcnames import marked, shown_name
+from .recorder import (MONITOR_MAX_PIXELS, MPIXEL, QUICK_MONITOR_MAX_PIXELS, CanvasBudget, Recorder, RecorderError,
+                       ffmpeg_available, reserve_mb)
 from .state import is_quick, pcid8, safe_name
+from .surrogates import replace_surrogates
 from .targets import Target, TargetError
-from .tunnel import Tunnel, TunnelClosed
+from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed, drop_revoked
+from ._vendor.untrusted import new_marker_id
 
 ERROR_TEXTS = {"denied": "the user on the PC denied access", "timeout": "the user on the PC did not answer in time",
                "no_user": "nobody is logged on to the PC", "busy": "the PC reports a session already running",
@@ -56,32 +63,35 @@ def error_text(code: str, brand: Brand) -> str:
 
 
 def daemon_error_text(code: str, detail: str, brand: Brand) -> str:
-    """error_text, except for a refusal the PC made because it requires its user's consent (`detail` itself is never shown to the agent)."""
+    """error_text, except for a refusal the PC made because it requires its user's consent, or because that user locked the screen
+    (`detail` itself is never shown to the agent)."""
     if code in ("no_user", "denied") and detail.startswith(targets.CONSENT_REQUIRED):
         return ("this PC requires its user's consent (set by the PC's administrator), and no user allowed this request: a user must be signed in "
                 "and unlocked at the PC; then call support_session_open again with mode=ask, and that user must press Allow")
+    if code == "no_user" and detail.startswith(targets.USER_LOCKED):
+        return ("the user at the PC locked the screen, so nobody can answer the consent prompt: the user must unlock it first, then call "
+                "support_session_open again with mode=ask")
     return error_text(code, brand)
 
 
-def sessions_info(sessions: "list[Session]") -> str:
+def sessions_info(sessions: "list[Session]", mark: Callable[[Any], Any] | None = None) -> str:
     """` sessions=[...]` for a refusal text: the PC's running sessions (id, state, user, Windows session, operators)."""
     return " sessions=" + targets.sessions_json([
-        {"session_id": s.id, "state": s.state, "login": (s.target or {}).get("login"), "sid": (s.target or {}).get("sid"),
-         "win_session": (s.target or {}).get("win_session"), "operators": [p.operator.name for p in s.live_participants()]}
-        for s in sessions])
+        {**(s.target or {}), "session_id": s.id, "state": s.state, "operators": [p.operator.name for p in s.live_participants()]}
+        for s in sessions], mark)
 
 
 def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users: list[dict[str, Any]] | None, *,
                  session: "Session | None" = None, version: str = "", sessions: "list[Session] | None" = None, same_win: bool = False,
-                 consent_only: bool = False, pc_consent: bool = False) -> str:
-    """The agent-facing message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
-    so the agent can pick (the agent renders `code: message`)."""
-    ul = " users=" + targets.users_json(users)
+                 consent_only: bool = False, pc_consent: bool = False, mark: Callable[[Any], Any] | None = None) -> str:
+    """The message of a target refusal. Every one but the plain daemon_outdated ends with ` users=[...]`: the PC's Windows users,
+    so the agent can pick (the agent renders `code: message`). `mark` is for the agents' text: it marks the logins (the caller marks `label`)."""
+    ul = " users=" + targets.users_json(users, mark)
     if sessions and code == "target_required":
         return (f"PC {pc_name} has {len(sessions)} support sessions running; pass user (DOMAIN\\name or SID) or request_id to join that user's "
-                f"session or to open one for another user." + sessions_info(sessions) + ul)
+                f"session or to open one for another user." + sessions_info(sessions, mark) + ul)
     if sessions and code == "target_ambiguous":
-        return f"{label} matches several running sessions on PC {pc_name}; pass win_session." + sessions_info(sessions) + ul
+        return f"{label} matches several running sessions on PC {pc_name}; pass win_session." + sessions_info(sessions, mark) + ul
     if code == "target_required":
         return (f"PC {pc_name} has several users logged on; pass user (DOMAIN\\name or SID) or request_id "
                 f"(win_session only to break a tie)." + ul)
@@ -90,6 +100,8 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     if code == "user_not_active":
         why = ("its Windows session is disconnected: it has no screen to show and nobody to ask, the user must reconnect"
                if reason == "disconnected" else "nobody with that name is logged on")
+        if reason == "locked":
+            why = "this user locked the screen, so nobody can answer the consent prompt: the user must unlock it first, then use mode=ask"
         return f"{label} is not usable on PC {pc_name} (reason={reason or 'not_logged_on'}; {why})." + ul
     if code == "nobody_logged_in":
         head = (f"nobody is logged in on PC {pc_name}: no Windows user is signed in and unlocked, so the PC shows the logon or lock screen "
@@ -107,6 +119,8 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     if code == "busy_other_user":
         t = session.target if session is not None else None
         who = (t or {}).get("login") or "nobody"
+        if mark is not None and (t or {}).get("login"):
+            who = mark(t.get("raw_login", t["login"]))
         win = (t or {}).get("win_session")
         ops = ", ".join(f"{p.operator.name} ({p.kind})" for p in session.live_participants()) if session is not None else ""
         head = f"PC {pc_name}: a session for {who} (Windows session {win if win is not None else 'unknown'}) is running, operators: {ops or 'none'}; "
@@ -121,6 +135,21 @@ def refusal_text(code: str, reason: str | None, label: str, pc_name: str, users:
     return code
 
 
+def refusal(code: str, reason: str | None, who: str, pc_name: str, users: list[dict[str, Any]] | None, *, note: str = "",
+            **kw: Any) -> "SessionError":
+    """The SessionError of a target refusal, with both texts: for people and for agents. `who` is the login or SID the refusal names, as
+    received; `note` the relay's own words after it."""
+    mid = new_marker_id()
+
+    def mark(login: Any) -> Any:
+        return shown_name(login, mid, targets.MAX_LOGIN)
+
+    def text(head: str, **extra: Any) -> str:
+        return refusal_text(code, reason, (head + note) or "the user", pc_name, users, **kw, **extra)
+
+    return SessionError(code, text(targets.clean_login(who)), text(mark(who) or "", mark=mark))
+
+
 def consent_required_text(pc_name: str) -> str:
     """The refusal of a session or place that would not ask the user of an installed PC (setting require_consent)."""
     return (f"this relay opens a session on PC {pc_name} only with the consent of the user at the PC: mode=no_prompt is switched off by the relay's "
@@ -132,8 +161,13 @@ def _target_from_res(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not targets.valid_win_session(raw.get("win_session")):
         return None
     login = raw.get("login")
-    return {"win_session": raw["win_session"], "sid": targets.norm_sid(raw.get("sid")),
-            "login": targets.clean_login(login) if isinstance(login, str) and len(login) <= targets.MAX_LOGIN else None}
+    if not isinstance(login, str) or len(login) > targets.MAX_LOGIN:
+        login = None
+    out = {"win_session": raw["win_session"], "sid": targets.norm_sid(raw.get("sid")),
+           "login": None if login is None else targets.clean_login(login)}
+    if out["login"] != login:
+        out["raw_login"] = login  # for agents: a name is judged as received (pcnames)
+    return out
 
 
 DAEMON_ERRORS = {"denied", "timeout", "no_user", "busy", "helper_failed", "helper_blocked", "user_not_active", "target_ambiguous", "busy_other_user",
@@ -141,10 +175,14 @@ DAEMON_ERRORS = {"denied", "timeout", "no_user", "busy", "helper_failed", "helpe
 TARGET_ERRORS = ("target_required", "user_not_active", "target_ambiguous", "someone_present")  # a session_start refusal that names the Windows user
 REASONS = ("not_logged_on", "disconnected")
 # Per-viewer backlog is bounded in BYTES (a tile's size varies by two orders of magnitude: a 64x64 delta vs a keyframe strip).
-# Past the soft limit delta tiles are dropped (never keyframe tiles); a viewer whose backlog passes the hard limit (a stalled
-# link piling up requested keyframes) is disconnected with 1013 and resumes.
+# Past the soft limit, which counts tiles only, delta tiles are dropped (never keyframe tiles). The hard limit is for tiles and control
+# messages together: a viewer whose backlog passes it (a stalled link piling up requested keyframes) is disconnected with 1013 and resumes.
 VIEWER_BACKLOG_BYTES = 8 * 1024 * 1024
 VIEWER_BACKLOG_HARD_BYTES = 64 * 1024 * 1024
+VIEWER_MESSAGE_OVERHEAD = 512  # a queued control message counts as its bytes plus this
+CURSOR_MAX = 1_000_000
+PC_END_REASONS = ("client_abort", "helper_lost", "user_logoff", "service_stop")  # what a PC may end a session with; else pc_other
+END_REASON_MAX = 64  # of an unknown end reason from the PC (pc_reason in the journal)
 _LOG = logging.getLogger("support")
 KEYFRAME_MIN_INTERVAL = 1.0
 KEYFRAME_WAIT_S = 3.0
@@ -156,8 +194,10 @@ MAX_LINKS = 10000  # above this no secret is issued (single-use behaviour) + one
 ACK_HOLD_BYTES = 8 * 1024 * 1024  # a recorder with more than this queued holds back the screen_ack of its tunnel
 ACK_HOLD_MAX_S = 5.0  # the agent's own timeout is 15 s from sending
 ACK_POLL_S = 0.05
-ACK_HELD_MAX = 64  # more than this: the peer ignores the window, holding is pointless
+ACK_HELD_MAX = 64  # at most this many screen_ack of a tunnel wait; the oldest is dropped
 THIN_MAX_S = 10.0  # a long recording keeps at least one frame per this many seconds
+VIEWER_CONTROL_PAUSE_S = 300.0  # without control input from the web viewer, this long ends a place's control period
+VIEWERS_PER_PLACE = 8  # viewer connections of one place, and of one link, waiting and attached together
 # recorder failure code -> end reason; every other code is recorder_failed
 RECORDER_REASONS = {"screen_too_large": "screen_too_large", "relay_busy": "relay_busy",
                     "recording_limit": "recording_limit", "disk_reserve": "recording_limit"}
@@ -170,6 +210,53 @@ def link_key(ticket: str) -> str:
 
 def _secret_digest(secret: str) -> bytes:
     return hashlib.sha256(secret.encode("utf-8", "replace")).digest()
+
+
+class ViewerSeat:
+    """What one viewer connection counts toward: its link and the place it is attached to, or waits at. Given back when the connection
+    is gone. All of it is synchronous, so a check and its take are one step. After ``release`` a take counts nothing and succeeds: the
+    connection was lost while it waited, and its caller finds that out by itself."""
+
+    def __init__(self) -> None:
+        self.link: ViewerLink | None = None
+        self.place: Participant | None = None
+        self.gone = False
+
+    def take_link(self, link: ViewerLink) -> bool:
+        """False, and nothing changed, when the link has VIEWERS_PER_PLACE connections already."""
+        if self.gone or link is self.link:
+            return True
+        if len(link.seats) >= VIEWERS_PER_PLACE:
+            return False
+        if self.link is not None:
+            self.link.seats.discard(self)
+        link.seats.add(self)
+        self.link = link
+        return True
+
+    def take_place(self, p: Participant) -> bool:
+        """Count at ``p`` instead of the former place; False, and nothing changed, when ``p`` is full."""
+        if self.gone or p is self.place:
+            return True
+        if p.full:
+            return False
+        self.leave_place()
+        p.seats.add(self)
+        self.place = p
+        return True
+
+    def leave_place(self) -> None:
+        if self.place is not None:
+            self.place.seats.discard(self)
+            self.place = None
+
+    def release(self) -> None:
+        """The connection is gone; it may be called again."""
+        self.gone = True
+        self.leave_place()
+        if self.link is not None:
+            self.link.seats.discard(self)
+            self.link = None
 
 
 @dataclass(eq=False)
@@ -190,15 +277,25 @@ class ViewerLink:
     viewers: int = 0  # sockets connected through this link (incl. ones waiting in link_ended / reopening)
     reopening: "asyncio.Task | None" = None
     reopen_waiters: int = 0
+    making: tuple[str, str] | None = None  # (session id, pid) of the place the reopen under way has reserved: it is named above only on success
     reopen_failed_at: float = -1e9
     target_sid: str | None = None  # the Windows user the session was pinned to: a reopen is for the same user
     target_login: str | None = None  # for messages only
     created: float = field(default_factory=time.monotonic)
     issued_at: float = field(default_factory=time.time)  # wall clock: compared with the principals/end marks
-    revoked: str = ""  # a pool suspension / close or principals/end took the link: why. Set before anything is awaited; no reopen after it
+    revoked: str = ""  # an explicit close, a pool suspension / close or principals/end took the link: why. Set before anything is awaited; no reopen after it
+    seats: set[ViewerSeat] = field(default_factory=set)  # connections through this link that are not gone yet (VIEWERS_PER_PLACE)
+
+    @property
+    def asking(self) -> bool:
+        """A reopen of the link is under way."""
+        return self.reopening is not None and not self.reopening.done()
+
+    def too_old(self, now: float) -> bool:
+        return now - self.created > LINK_MAX_AGE_S
 
     def expired(self, now: float, window: float) -> bool:
-        if now - self.created > LINK_MAX_AGE_S:
+        if self.too_old(now):
             return True  # absolute lifetime, even while connected or parked in link_ended
         return self.viewers == 0 and now - self.idle_since > window
 
@@ -209,10 +306,11 @@ class ViewerLink:
 class SessionError(Exception):
     """code: busy | pc_offline | denied | timeout | no_user | helper_failed | helper_blocked | journal_unavailable | recorder_unavailable ..."""
 
-    def __init__(self, code: str, message: str | None = None) -> None:
+    def __init__(self, code: str, message: str | None = None, agent_message: str | None = None) -> None:
         super().__init__(message or code)
         self.code = code
-        self.message = message or code
+        self.message = message or code  # for people (the viewer)
+        self.agent_message = agent_message or self.message  # for agents: what the PC supplied is marked (pcnames)
 
 
 def _plain_value(v: Any) -> str:
@@ -233,6 +331,66 @@ def _iso(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class ControlPeriod:
+    """One period of a place's control through the web viewer, open between its VIEWER_CONTROL start and end lines (PROTOCOL.md §I).
+
+    Every forwarded control event lies between the two lines: the period is found, its start line written and the send put into
+    ``sending`` with no await in between; the send may wait (the tunnel's send lock, a slow socket: the server waits BEFORE it writes
+    the frame), so it is a task of its own, and ``Session.end_control`` cancels it in the same step that writes the end line. A
+    cancelled send never reaches the socket; one that did is counted in the step that handed it over."""
+
+    def __init__(self) -> None:
+        self.first = self.last = self.seen = time.monotonic()  # first and last forwarded input; the pause runs from `seen` (arrival)
+        self.last_wall = time.time()
+        self.clicks = self.wheel = self.keys = self.sas = 0
+        self.sending: set[asyncio.Task] = set()
+
+    def expired(self) -> bool:
+        return time.monotonic() - self.seen >= VIEWER_CONTROL_PAUSE_S
+
+    async def forward(self, events: list[dict[str, Any]], send: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """``send`` these control events; they count only when they went out. Returns without an error when the period ended first."""
+        arrived, wall = time.monotonic(), time.time()
+        self.seen = arrived
+
+        async def deliver() -> None:
+            await send()
+            # no await from here on: the end line cannot come between the send and its count
+            self.last, self.last_wall = max(self.last, arrived), max(self.last_wall, wall)
+            self._count(events)
+
+        task = asyncio.get_running_loop().create_task(deliver())
+        self.sending.add(task)
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            self.sending.discard(task)
+        if not task.cancelled():
+            task.result()
+
+    def _count(self, events: list[dict[str, Any]]) -> None:
+        """Numbers only: what was pressed or typed is never kept."""
+        for e in events:
+            k = e["k"]
+            if k == "down":
+                self.clicks += 1
+            elif k == "wheel":
+                self.wheel += 1
+            elif k == "key":
+                self.keys += 1 if e["down"] else 0
+            elif k == "text":
+                self.keys += len(e["s"])
+            elif k == "sas":
+                self.sas += 1
+
+    def end_detail(self, pid: str) -> str:
+        return (f"phase=end pid={pid} duration_s={int(self.last - self.first)} last_input={_iso(self.last_wall)} "
+                f"clicks={self.clicks} wheel={self.wheel} keys={self.keys} sas={self.sas}")
+
+
 class Participant:
     """One operator (a person at the viewer, or an AI agent) connected to a session. A session has up to MAX_OPERATORS.
     Everything that must not leak between operators is per participant: the resume token, the downloads, the idle clock."""
@@ -249,7 +407,15 @@ class Participant:
         self.resume_token = secrets.token_urlsafe(16)
         self.downloads: dict[str, dict[str, Any]] = {}
         self.last_activity = time.monotonic()
+        self.control: ControlPeriod | None = None  # the running period of control through the web viewer
+        self.control_lost = False  # an end line of this place could not be written: no more control input from it
         self.via_ai_link = False  # a manual place made for the viewer of the operator's AI link: MCP calls without `kind` never act as it
+        self.leaving = False  # about to go in the same action as another place: it does not keep the session going
+        self.seats: set[ViewerSeat] = set()  # viewer connections of this place that are not gone yet, waiting ones included
+        self.cut_offs = 0  # attachments in a row that the relay had to end
+        self.watched = False  # a viewer has been attached to it
+        self.pulling = 0  # downloads under way
+        self.uploads = 0  # uploads not finished: sending, or waiting for the PC's confirmation
 
     @property
     def name(self) -> str:
@@ -258,6 +424,10 @@ class Participant:
     @property
     def live(self) -> bool:
         return self.state != "left"
+
+    @property
+    def full(self) -> bool:
+        return len(self.seats) >= VIEWERS_PER_PLACE
 
     def touch(self) -> None:
         self.last_activity = time.monotonic()
@@ -270,14 +440,46 @@ class Participant:
                 "joined_at": _iso(self.joined_at), "viewers": len(self.viewers), "idle_s": int(time.monotonic() - self.last_activity)}
 
 
+def _plain(v: Any, depth: int = 0) -> Any:
+    """``v`` in values JSON has a form for: NaN, infinity and anything nested deeper than 16 become null."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (dict, list, tuple)):
+        if depth >= 16:
+            return None
+        return {str(k): _plain(x, depth + 1) for k, x in v.items()} if isinstance(v, dict) else [_plain(x, depth + 1) for x in v]
+    return v
+
+
+def encode_message(obj: dict[str, Any]) -> bytes:
+    """A message to a viewer as UTF-8 JSON. Characters UTF-8 cannot carry become U+FFFD; NaN and infinity become null (a browser
+    refuses a message that holds them)."""
+    try:
+        text = json.dumps(obj, ensure_ascii=False, allow_nan=False)
+    except (ValueError, RecursionError):
+        text = json.dumps(_plain(obj), ensure_ascii=False, allow_nan=False)
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:  # only surrogates have no UTF-8 form
+        return replace_surrogates(text).encode("utf-8")
+
+
 class Viewer:
-    def __init__(self, session: "Session", ip: str, participant: Participant | None = None) -> None:
+    """The outgoing side of one viewer connection: a bounded queue and the latest cursor position, drained by one sender. Queueing
+    and closing never raise: a viewer that cannot be served is closed, and only that one."""
+
+    def __init__(self, session: "Session", ip: str, participant: Participant | None = None,
+                 on_close: Callable[[], None] | None = None) -> None:
         self.session, self.ip = session, ip
         self.participant = participant if participant is not None else getattr(session, "opener", None)
-        # items: ("j", obj) control message, ("b", raw) delta tile, ("k", raw) keyframe tile (never dropped)
+        self.on_close = on_close  # called once, by the close that decides
+        # items: ("j", bytes) encoded control message, ("b", raw) delta tile, ("k", raw) keyframe tile (never dropped)
         self.out: collections.deque = collections.deque()
         self.ntiles = 0
-        self.qbytes = 0  # bytes of queued tiles (the backlog bound)
+        self.qbytes = 0  # bytes of queued tiles (the soft backlog bound)
+        self.ctlbytes = 0  # of queued control messages, VIEWER_MESSAGE_OVERHEAD each included
+        self.cursor: bytes | None = None  # the latest cursor position not sent yet, outside the queue
+        self._cursor_turn = False
         self.wake = asyncio.Event()
         # A new viewer starts at a keyframe: until one arrives, delta tiles are skipped (the daemon is asked for one).
         self.need_key = True
@@ -297,10 +499,45 @@ class Viewer:
         self.key_requests = 0
 
     def send_json(self, obj: dict[str, Any]) -> None:
+        """Queue a control message. Never raises: a message that cannot be queued closes this viewer."""
         if self.closed:
             return
-        self.out.append(("j", obj))
+        try:
+            self.send_encoded(encode_message(obj))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    def send_encoded(self, data: bytes) -> None:
+        if not self.closed:
+            self._put("j", data)
+
+    def set_cursor(self, data: bytes) -> None:
+        """The latest cursor position; it replaces one that was not sent yet and is not part of the queue."""
+        if not self.closed:
+            self.cursor = data
+            self.wake.set()
+
+    def _put(self, kind: str, data: bytes) -> None:
+        cost = len(data) + (VIEWER_MESSAGE_OVERHEAD if kind == "j" else 0)
+        queued = self.qbytes + self.ctlbytes + cost
+        if queued > VIEWER_BACKLOG_HARD_BYTES:
+            _LOG.warning("viewer backlog over hard limit, disconnecting: session=%s queued_bytes=%d", getattr(self.session, "id", "?"), queued)
+            self.close(1013, {"t": "error", "reason": "viewer_too_slow"})
+            return
+        if kind == "j":
+            self.ctlbytes += cost
+        else:
+            self.ntiles += 1
+            self.qbytes += cost
+        self.out.append((kind, data))
         self.wake.set()
+
+    def _log_error(self, exc: Exception) -> None:
+        _LOG.warning("viewer closed after an error: session=%s error=%s", getattr(self.session, "id", "?"), type(exc).__name__)
+
+    def _fail(self, exc: Exception) -> None:
+        self._log_error(exc)
+        self.close(1011)
 
     def _request_key(self) -> None:
         now = time.monotonic()
@@ -312,8 +549,15 @@ class Viewer:
         self.session.request_keyframe()
 
     def offer_tile(self, raw: bytes, keyframe: bool) -> None:
+        """Queue a screen tile. Never raises, like ``send_json``."""
         if self.closed:
             return
+        try:
+            self._offer_tile(raw, keyframe)
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    def _offer_tile(self, raw: bytes, keyframe: bool) -> None:
         if self.need_key and not keyframe:
             # a daemon that never flags a keyframe must not leave the viewer blank forever
             if time.monotonic() - self.need_key_since < KEYFRAME_WAIT_S:
@@ -344,20 +588,21 @@ class Viewer:
         if keyframe:
             self.need_key = False
             self.key_pending = False
-        self.out.append(("k" if keyframe else "b", raw))
-        self.ntiles += 1
-        self.qbytes += len(raw)
-        if self.qbytes > VIEWER_BACKLOG_HARD_BYTES:
-            _LOG.warning("viewer backlog over hard limit, disconnecting: session=%s queued_bytes=%d", getattr(self.session, "id", "?"), self.qbytes)
-            self.send_json({"t": "error", "reason": "viewer_too_slow"})
-            self.close(1013)
-            return
-        self.wake.set()
+        self._put("k" if keyframe else "b", raw)
 
-    def take(self) -> tuple[str, Any]:
-        """Writer side: pop the next queued item and do the byte accounting and the attach->first-tile trace."""
+    def take(self) -> tuple[str, Any] | None:
+        """Writer side: pop the next item to send and do the byte accounting and the attach->first-tile trace; None when there is
+        nothing. A queued item goes before a new cursor position, and a long queue does not hold the cursor back."""
+        if self.cursor is not None and (self._cursor_turn or not self.out):
+            data, self.cursor, self._cursor_turn = self.cursor, None, False
+            return "j", data
+        if not self.out:
+            return None
         kind, data = self.out.popleft()
-        if kind != "j":
+        self._cursor_turn = True
+        if kind == "j":
+            self.ctlbytes = max(0, self.ctlbytes - len(data) - VIEWER_MESSAGE_OVERHEAD)  # the final message of a close was never counted
+        else:
             self.ntiles = max(0, self.ntiles - 1)
             self.qbytes = max(0, self.qbytes - len(data))
             self._traced(kind == "k", data)
@@ -389,10 +634,60 @@ class Viewer:
             "keyframe_requests": self.key_requests,
         }
 
-    def close(self, code: int = 1000) -> None:
-        self.closed = True
-        self.close_code = code
+    def close(self, code: int = 1000, final: dict[str, Any] | None = None) -> None:
+        """Close this viewer: the queue is dropped, ``final`` is the one message still sent. The first call decides; later ones do
+        nothing. Never raises."""
+        if self.closed:
+            return
+        self.closed, self.close_code = True, code
+        self.out.clear()
+        self.cursor = None
+        self.ntiles = self.qbytes = self.ctlbytes = 0
+        if final is not None:
+            try:
+                self.out.append(("j", encode_message(final)))
+            except Exception as exc:  # noqa: BLE001 — the close goes on without the message
+                self._log_error(exc)
         self.wake.set()
+        if self.on_close is not None:
+            try:
+                self.on_close()
+            except Exception as exc:  # noqa: BLE001
+                self._log_error(exc)
+
+
+PC_EVENT_BURST = 20  # journal lines of one PC event kind of a session in a row ...
+PC_EVENT_EVERY_S = 30.0  # ... then one per this many seconds (PROTOCOL.md §I)
+pc_event_clock = time.monotonic  # the clock of this limit
+
+
+@dataclass
+class PCEventLimit:
+    """The limit on the journal lines of one PC event kind of a session."""
+
+    full_at: float = 0.0  # when all PC_EVENT_BURST lines are free again
+    timer: asyncio.TimerHandle | None = None
+
+    def wait_s(self, now: float) -> float:
+        """How long until the next line is allowed (0: now)."""
+        return max(0.0, self.full_at - (PC_EVENT_BURST - 1) * PC_EVENT_EVERY_S - now)
+
+    def take(self, now: float) -> None:
+        self.full_at = max(self.full_at, now) + PC_EVENT_EVERY_S
+
+
+@dataclass(frozen=True)
+class WaitingEvent:
+    """A PC event over the limit that has no journal line yet."""
+
+    detail: str
+    at: str  # journal.now_iso() at its arrival
+    skipped: int  # events of this kind before it, since the previous line, that get no line
+
+
+def _late_detail(w: WaitingEvent) -> str:
+    """The detail of a line that is written late or stands for several events: the relay's own keys first."""
+    return f"event_at={w.at} skipped={w.skipped}" + (f" {w.detail}" if w.detail else "")
 
 
 class Session:
@@ -409,6 +704,10 @@ class Session:
         # The last asynchronous error the PC reported for this session (D->R `error`, today only `sas_failed`): {error, detail, at}. The agent reads it
         # in support_session_status (and in the support_keys answer); cleared when a new Ctrl+Alt+Del is sent.
         self.last_error: dict[str, str] | None = None
+        # The journal lines of PC events (pc_event): the limit of each kind, and the newest event of a kind that waits for it, in
+        # the order of those events' arrival, oldest first.
+        self.event_limits: dict[str, PCEventLimit] = {}
+        self.events_waiting: dict[str, WaitingEvent] = {}
         self.id = "s_" + uuid.uuid4().hex[:20]
         self.pc_id, self.pc_name = pc["pc_id"], pc["name"]
         self.tunnel, self.operator = tunnel, op  # operator = the opener (the first participant)
@@ -433,6 +732,7 @@ class Session:
         self.recording_thinned = False
         self.recorder_code: str | None = None  # the recorder's failure that ended the session
         self.tiles_refused = 0  # tiles that were not a JPEG
+        self.cursors_refused = 0  # cursor positions that were not two whole numbers within CURSOR_MAX
         # The monitor stays unset (index 0 as a placeholder) while no monitors list is known: the Windows service hello sends
         # `monitors: []` and the helper's list arrives later. `on_monitors_list` then picks the primary one, once.
         # This session's own monitor list: on RDS every Windows session has its own monitors (a copy of the hello list until the daemon's
@@ -447,7 +747,12 @@ class Session:
         self.tiles = 0
         self.grids: dict[int, dict[str, Any]] = {}
         self.desktop_dir: str | None = None
+        # The protected folder of support_file_push without dest_path: its path once the relay prepared and checked it in this session, and its name
+        # from the moment its preparation starts (another session's cleaning on the same PC leaves it alone).
+        self.protected_dir: str | None = None
+        self.protected_name: str | None = None
         self.uploads: dict[str, dict[str, Any]] = {}
+        self.picture_lock = asyncio.Lock()  # the pictures of stall reports are fetched one at a time (jobs.py)
         self._last_keyframe_req = 0.0
         self.ended = asyncio.Event()
 
@@ -509,6 +814,12 @@ class Session:
             return next((p for p in reversed(admitted) if p.kind == "ai"), admitted[-1])
         return None
 
+    def goes_on_without(self, p: Participant) -> bool:
+        """Whether the session stays on for somebody else when the place ``p`` is gone: only then may the viewer of ``p`` be told so.
+        A place that is about to go too, or whose access has ended, does not remain."""
+        return self.state != "ended" and not self.tunnel.closed and any(
+            q is not p and not q.leaving and self.mgr.participant_allowed(q) for q in self.active_participants())
+
     def participant_list(self) -> list[dict[str, Any]]:
         return [p.public() for p in self.active_participants()]
 
@@ -525,14 +836,94 @@ class Session:
         live = self.live_participants()
         return min(live, key=lambda p: p.joined_at) if live else self.opener
 
-    def log(self, event: str, detail: str = "", who: Participant | None = None) -> None:
+    def log(self, event: str, detail: str = "", who: Participant | None = None, *, detail_limit: int = MAX_DETAIL) -> None:
         """Journal line (the acting participant's name; the lead participant's when none is given). A failing journal ends the
-        session (fail closed) and raises JournalError to the caller."""
+        session (fail closed) and raises JournalError to the caller. The PC events that wait for the limit are written before it."""
+        self.write_waiting_events()
+        self._write_line(event, detail, (who or self.lead()).operator.name, detail_limit)
+
+    def _write_line(self, event: str, detail: str, name: str, detail_limit: int = MAX_DETAIL) -> None:
         try:
-            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, (who or self.lead()).operator.name, event, detail)
+            self.mgr.relay.journal.append(self.pc_name, self.pc_id, self.id, name, event, detail, detail_limit=detail_limit)
         except JournalError:
             if self.state != "ended":
                 self.mgr.spawn(self.mgr.end(self, "relay", "journal_failed"))
+            raise
+
+    def write_waiting_events(self) -> None:
+        """Every PC event that waits, oldest first, under the lead's name. JournalError as log()."""
+        for event in list(self.events_waiting):
+            self.write_waiting_event(event, self.lead().operator.name)
+
+    def write_waiting_event(self, event: str, name: str) -> None:
+        """The waiting line of one kind, if there is one. JournalError as log()."""
+        w = self.events_waiting.pop(event, None)  # taken out first: a line is not tried twice
+        if w is not None:
+            self._write_line(event, _late_detail(w), name)
+
+    def pc_event(self, event: str, detail: str) -> None:
+        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE), at most PC_EVENT_BURST in a row and then one per
+        PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
+        JournalError as log()."""
+        limit = self.event_limits.setdefault(event, PCEventLimit())
+        before = self.events_waiting.pop(event, None)
+        skipped = before.skipped + 1 if before else 0
+        now = pc_event_clock()
+        if limit.wait_s(now) > 0:
+            self.events_waiting[event] = WaitingEvent(detail, now_iso(), skipped)
+            self._arm_event(event, limit, now)
+            return
+        limit.take(now)
+        self.log(event, _late_detail(WaitingEvent(detail, now_iso(), skipped)) if skipped else detail)
+
+    def _arm_event(self, event: str, limit: PCEventLimit, now: float) -> None:
+        if limit.timer is None:
+            limit.timer = asyncio.get_running_loop().call_later(limit.wait_s(now), self._event_due, event)
+
+    def _event_due(self, event: str) -> None:
+        """The timer: writes what waits once the limit allows a line of this kind."""
+        limit = self.event_limits[event]
+        limit.timer = None
+        if self.state == "ended" or event not in self.events_waiting:
+            return
+        now = pc_event_clock()
+        if limit.wait_s(now) > 0:
+            self._arm_event(event, limit, now)
+            return
+        limit.take(now)
+        with contextlib.suppress(JournalError):  # a line that fails ends the session (_write_line)
+            self.write_waiting_events()
+
+    def stop_event_timers(self) -> None:
+        for limit in self.event_limits.values():
+            if limit.timer is not None:
+                limit.timer.cancel()
+                limit.timer = None
+
+    def control_period(self, p: Participant) -> ControlPeriod:
+        """The place's period for a control input that is about to be forwarded: the running one, or a new one with its start line
+        written first (a pause that ran out gets its end line before that). JournalError: forward nothing."""
+        if p.control is not None and p.control.expired():
+            self.end_control(p)
+        if p.control_lost:
+            raise JournalError("journal not writable")
+        if p.control is None:
+            self.log("VIEWER_CONTROL", f"phase=start pid={p.pid}", who=p)
+            p.control = ControlPeriod()
+        return p.control
+
+    def end_control(self, p: Participant) -> None:
+        """End the place's control period, if one runs: its sends still waiting are dropped and the end line is written. Tried once:
+        a place whose end line failed forwards no more control input (its next start line would follow a start line)."""
+        period, p.control = p.control, None
+        if period is None:
+            return
+        for task in period.sending:
+            task.cancel()
+        try:
+            self.log("VIEWER_CONTROL", period.end_detail(p.pid), who=p)
+        except JournalError:
+            p.control_lost = True
             raise
 
     def require_active(self, who: Participant | None = None) -> Tunnel:
@@ -631,15 +1022,25 @@ class Session:
         self.mgr.spawn(self.push_screen_config(keyframe=True))
 
     def broadcast(self, obj: dict[str, Any]) -> None:
+        """Queue one control message for every viewer, encoded once. Never raises."""
+        if not self.viewers:
+            return
+        try:
+            data = encode_message(obj)
+        except Exception as exc:  # noqa: BLE001 — no viewer is at fault: the message is dropped, nobody is closed
+            _LOG.warning("a message to the viewers could not be encoded: session=%s error=%s", self.id, type(exc).__name__)
+            return
         for v in list(self.viewers):
-            v.send_json(obj)
+            v.send_encoded(data)
 
     def stats(self) -> dict[str, Any]:
         """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters."""
         return {"session_id": self.id, "tiles": self.tiles, "viewers": [v.stats() for v in list(self.viewers)]}
 
-    def info(self) -> dict[str, Any]:
+    def info(self, mid: str | None = None) -> dict[str, Any]:
+        """The session for an agent: the `detail` of `last_error`, which the PC wrote, is marked (under ``mid`` when given)."""
         lead = self.lead()
+        last_error = self.last_error and {**self.last_error, "detail": marked(self.last_error["detail"], mid)}
         return {
             "session_id": self.id, "state": self.state, "pc_id": self.pc_id, "pc": self.pc_name,
             "operator": lead.operator.name, "mode": lead.mode, "kind": lead.kind, "purpose": self.purpose,
@@ -649,12 +1050,15 @@ class Session:
             "expires_at": _iso(self.expires_at), "idle_s": int(time.monotonic() - self.last_activity),
             "viewers": len(self.viewers), "monitor": self.monitor,
             "end_reason": self.end_reason, "recording_path": self.recording_rel, "target": self.target_public(),
-            "screen": self.screen, "last_error": self.last_error, "recorder_code": self.recorder_code,
+            "screen": self.screen, "last_error": last_error, "recorder_code": self.recorder_code,
         }
 
-    def target_public(self) -> dict[str, Any] | None:
+    def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
         t = self.target
-        return {"win_session": t["win_session"], "sid": t["sid"], "login": t["login"]} if t else None
+        if not t:
+            return None
+        login = t["login"] if mark is None else mark(t.get("raw_login", t["login"]))
+        return {"win_session": t["win_session"], "sid": t["sid"], "login": login}
 
 
 class SessionManager:
@@ -669,7 +1073,10 @@ class SessionManager:
         self._own_waiters: dict[tuple[str, str, str], int] = {}  # (session, user, agent) -> viewers waiting for that place
         self.links: dict[str, ViewerLink] = {}  # link_key(ticket) -> a viewer link opened at least once (in memory: lost on restart)
         self.resume: dict[str, tuple[str, str]] = {}  # resume token -> (session_id, participant_id)
+        self._folder_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # pc_id -> lock, while somebody holds or awaits it
         self._tasks: set[asyncio.Task] = set()
+        self._end_tasks: set[asyncio.Task] = set()  # the slow parts of ends under way: stop() waits for them, never cancels them
+        self.quick_unrevoked: dict[str, dict[str, Any]] = {}  # pc_id -> a quick run that is over but not yet revoked (quick.end_pc)
         self._watchdog: asyncio.Task | None = None
 
     # -- infra
@@ -685,8 +1092,9 @@ class SessionManager:
     async def stop(self) -> None:
         if self._watchdog:
             self._watchdog.cancel()
-        for s in self._all_live():
-            await self.end(s, "relay", "relay_restart")
+        await self._end_all(self._all_live(), "relay", "relay_restart", True)
+        while self._end_tasks:  # ends already under way, and those the tasks below start during the wait
+            await self._wait_slow(list(self._end_tasks))
         for t in list(self._tasks):
             t.cancel()
 
@@ -716,6 +1124,17 @@ class SessionManager:
         """The PC's live sessions, oldest first."""
         return [s for s in self.by_pc.get(pc_id, {}).values() if s.state != "ended"]
 
+    def folder_lock(self, pc_id: str) -> asyncio.Lock:
+        """The lock of the PC's one preparation of a protected folder at a time. The caller's own reference keeps it; without callers it goes."""
+        lock = self._folder_locks.get(pc_id)
+        if lock is None:
+            lock = self._folder_locks[pc_id] = asyncio.Lock()
+        return lock
+
+    def protected_names(self, pc_id: str) -> list[str]:
+        """The protected folders of the PC's live sessions, also one being prepared."""
+        return [s.protected_name for s in self.live_for_pc(pc_id) if s.protected_name]
+
     def for_pc(self, pc_id: str) -> Session | None:
         """The PC's only live session, or the oldest one when several run (the single-session view of older callers)."""
         live = self.live_for_pc(pc_id)
@@ -738,13 +1157,16 @@ class SessionManager:
         return (await self.open_participant(op, pc, purpose, mode, kind))[0]
 
     async def open_participant(self, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str,
-                               target: Target | None = None) -> tuple[Session, Participant, bool]:
+                               target: Target | None = None,
+                               reserved: Callable[[Session, Participant], None] | None = None) -> tuple[Session, Participant, bool]:
         """Open a session on the PC, or join the live one. Returns (session, the caller's participant, joined).
 
         ``target`` names the Windows user on a multi-user PC. The running session of the same user is joined (without a target the only
         running one is; with several, target_required). A user without a running session gets a NEW parallel session on a multi_session
-        daemon (busy_other_user on an older one). A new session without a target on a PC with several active users is refused."""
-        if not self.relay.store.pc_open_allowed(op.agent_id, pc["pc_id"]):  # the tools check this first; a gateway principal opens only a PC of its own ACTIVE pool
+        daemon (busy_other_user on an older one). A new session without a target on a PC with several active users is refused.
+        ``reserved`` is told the new place as soon as it exists, before anything is asked of the PC."""
+        # the tools check this first; a gateway principal opens only a PC of its own ACTIVE pool. A quick PC whose run is over is as revoked.
+        if quick.run_over(self.relay, pc["pc_id"]) or not self.relay.store.pc_open_allowed(op.agent_id, pc["pc_id"]):
             raise SessionError("unknown_pc", f"no PC {pc['pc_id']!r}")
         mode = self._forced_mode(op, pc, mode)
         self._check_consent_mode(pc, mode)
@@ -753,17 +1175,17 @@ class SessionManager:
             if tunnel is None:
                 raise SessionError("pc_offline", f"PC {pc['name']} is offline")
             if targets.FEATURE not in tunnel.features:
-                raise SessionError("daemon_outdated", refusal_text("daemon_outdated", None, "", pc["name"], None, version=tunnel.daemon_version))
+                raise refusal("daemon_outdated", None, "", pc["name"], None, version=tunnel.daemon_version)
         live = self.live_for_pc(pc["pc_id"])
-        label = target.label if target is not None else ""
+        who, note = (target.label, target.note) if target is not None else ("", "")
         multi = tunnel is not None and tunnel.multi_session
         try:
             idx = targets.place(target, [x.target for x in live], multi)
         except TargetError as exc:
-            raise SessionError(exc.code, refusal_text(exc.code, exc.reason, label or "the user", pc["name"], tunnel.win_users if tunnel else None,
-                                                      session=live[0] if live else None, sessions=live)) from None
+            raise refusal(exc.code, exc.reason, who, pc["name"], tunnel.win_users if tunnel else None, note=note,
+                          session=live[0] if live else None, sessions=live) from None
         if idx is not None:
-            return await self._join(live[idx], op, pc, purpose, mode, kind)
+            return await self._join(live[idx], op, pc, purpose, mode, kind, reserved=reserved)
         chosen: dict[str, Any] | None = None
         if tunnel is None:
             raise SessionError("pc_offline", f"PC {pc['name']} is offline")
@@ -777,16 +1199,15 @@ class SessionManager:
                 chosen = targets.resolve(target, users, mode) if target is not None else targets.implicit(users)
             except TargetError as exc:
                 if not (nobody and exc.code == "user_not_active"):
-                    raise SessionError(exc.code, refusal_text(exc.code, exc.reason, label or "the user", pc["name"], users)) from None
+                    raise refusal(exc.code, exc.reason, who, pc["name"], users, note=note) from None
             if nobody:
                 # Nobody is at the PC (nobody signed in, only disconnected users, or the only user behind the lock screen): nobody can
                 # answer a consent prompt and a disconnected Windows session has no screen. Refused before anything is sent to the PC.
                 if mode != "no_prompt" or tunnel.consent_required:
-                    raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, label, pc["name"], users,
-                                                                        consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
+                    raise refusal("nobody_logged_in", None, who, pc["name"], users, note=note,
+                                  consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
                 if not tunnel.logon_screen:
-                    raise SessionError("daemon_outdated", refusal_text("daemon_outdated", "logon_screen", label, pc["name"], users,
-                                                                       version=tunnel.daemon_version))
+                    raise refusal("daemon_outdated", "logon_screen", who, pc["name"], users, note=note, version=tunnel.daemon_version)
                 # The daemon shows the console's logon or lock screen and follows the user who signs in. An ACTIVE but locked user (e.g. RDP
                 # session 3 locked on an RDS server) stays the target: logon:true together with that target. A disconnected or missing user
                 # has no screen of its own: the target is dropped and the console logon screen is shown.
@@ -796,8 +1217,12 @@ class SessionManager:
         if chosen is not None:
             clash = next((x for x in live if x.target is not None and x.target.get("win_session") == chosen["win_session"]), None)
             if clash is not None:  # the helper of that Windows session is already serving a session: nothing is sent to the PC
-                raise SessionError("busy_other_user", refusal_text("busy_other_user", None, label, pc["name"], tunnel.win_users, session=clash, same_win=True))
-        s = await self._open_new(op, pc, purpose, mode, kind, chosen, label, logon=logon)
+                raise refusal("busy_other_user", None, who, pc["name"], tunnel.win_users, note=note, session=clash, same_win=True)
+            if (not logon and not is_quick(pc) and chosen["state"] == "active" and chosen["locked"]
+                    and (mode != "no_prompt" or tunnel.consent_required)):
+                # Somebody else is at the PC, but the user who would be asked is behind the lock screen. Nothing is sent to the PC.
+                raise refusal("user_not_active", "locked", who, pc["name"], tunnel.win_users, note=note)
+        s = await self._open_new(op, pc, purpose, mode, kind, chosen, who, note, logon=logon, reserved=reserved)
         return s, s.opener, False
 
     def _forced_mode(self, op: Operator, pc: dict[str, Any], mode: str) -> str:
@@ -820,7 +1245,8 @@ class SessionManager:
         names = ", ".join(p.operator.name for p in s.live_participants())
         return SessionError("busy", f"PC {pc['name']} is busy: a session of {names} is running" + (f" ({why})" if why else ""))
 
-    async def _join(self, s: Session, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str, via: str = "") -> tuple[Session, Participant, bool]:
+    async def _join(self, s: Session, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str, via: str = "",
+                    reserved: Callable[[Session, Participant], None] | None = None) -> tuple[Session, Participant, bool]:
         self._check_consent_mode(pc, mode)  # the backstop for the caller that does not come through open_participant
         mine = s.places_for(op)
         same = [p for p in mine if p.kind == kind]
@@ -840,25 +1266,30 @@ class SessionManager:
             raise self._busy(s, pc, f"all {MAX_OPERATORS} places are taken")
         if mode == "ask" and s.screen != "desktop":
             # The session shows the logon or lock screen: nobody there could answer the consent prompt.
-            raise SessionError("nobody_logged_in", refusal_text("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
-                                                                consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required))
+            raise refusal("nobody_logged_in", None, "", pc["name"], tunnel.win_users,
+                          consent_only=self._consent_only(pc), pc_consent=tunnel.consent_required)
         if mode == "ask" and s.target and targets.FEATURE in tunnel.features:
             # The pinned user's Windows session is disconnected (the relay's current list): nobody there could answer the consent
-            # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session).
+            # prompt, and a disconnected user is reached only with mode=no_prompt (the same rule as for a new session). Nor can a
+            # user behind the lock screen answer (not on a quick PC).
             t = s.target
             users = tunnel.win_users or []
             pinned = next((u for u in users if u["win_session"] == t["win_session"]
                            and (t["sid"] is None or u["sid"].casefold() == t["sid"].casefold())), None)
             if pinned is not None and pinned["state"] == "disconnected":
-                raise SessionError("user_not_active", refusal_text("user_not_active", "disconnected", t["login"] or "the user", pc["name"], users))
+                raise refusal("user_not_active", "disconnected", t.get("raw_login", t["login"]) or "", pc["name"], users)
+            if pinned is not None and pinned["state"] == "active" and pinned["locked"] and not is_quick(pc):
+                raise refusal("user_not_active", "locked", t.get("raw_login", t["login"]) or "", pc["name"], users)
         st = self.settings
         p = Participant(op, kind, mode, purpose)
         s.participants[p.pid] = p  # reserve the place before any await: concurrent joins never exceed MAX_OPERATORS
+        if reserved is not None:
+            reserved(s, p)
         need_leave = False  # session_join was sent and the daemon may still add (or have added) this operator
         try:
             try:
                 self.relay.journal.check_writable(s.pc_name, s.pc_id)
-                s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={purpose}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
+                s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={quote_value(purpose)}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: join refused (fail closed)") from None
             self.relay.store.participant_insert(s.id, {"pid": p.pid, "operator_id": op.user_id, "operator_name": op.name, "kind": kind,
@@ -879,16 +1310,17 @@ class SessionManager:
             if s.state == "ended" or p.state == "left":
                 raise SessionError("pc_offline", f"the session on PC {pc['name']} ended while you were joining")
             if not res.get("ok"):
-                need_leave = False  # the daemon refused: it never added this operator
+                # a refusal: the daemon never added this operator. An answer the relay could not read is not one: tell it to leave.
+                need_leave = res.get("error") == BAD_ANSWER
                 err = str(res.get("error") or "helper_failed")
                 err = err if err in DAEMON_ERRORS else "helper_failed"
                 detail = _clean_detail(res.get("detail"))
                 try:
-                    s.log("CONSENT", f"result={err} pid={p.pid}" + (f" detail={detail}" if detail else ""), who=p)
+                    s.log("CONSENT", f"result={err} pid={p.pid}" + (f" detail={quote_value(detail)}" if detail else ""), who=p)
                 except JournalError:
                     pass
                 if err == "busy_other_user":
-                    raise SessionError(err, refusal_text(err, None, "", pc["name"], tunnel.win_users, session=s))
+                    raise refusal(err, None, "", pc["name"], tunnel.win_users, session=s)
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             consent = res.get("consent")
             ok_values = ("granted",) if mode == "ask" else ("granted", "not_required")
@@ -935,9 +1367,11 @@ class SessionManager:
             except OSError:
                 pass
         p.downloads.clear()
+        final = {"t": "state", "state": "ended", "reason": reason}
+        if s.goes_on_without(p):
+            final["session_continues"] = True
         for v in list(p.viewers):
-            v.send_json({"t": "state", "state": "ended", "reason": reason})
-            v.close(1000)
+            v.close(1000, final)
             s.viewers.discard(v)
         p.viewers.clear()
 
@@ -958,6 +1392,8 @@ class SessionManager:
         if not [q for q in s.active_participants() if q is not p]:
             await self.end(s, by, reason, who=p)  # SESSION_END carries the leaver's name
             return
+        with contextlib.suppress(JournalError):  # a failed line never blocks the leave (s.log ends the session)
+            s.end_control(p)
         try:
             s.log("PARTICIPANT_LEAVE", f"pid={p.pid} by={by} reason={reason}", who=p)
         except JournalError:
@@ -970,7 +1406,8 @@ class SessionManager:
             await s.push_screen_config()
 
     async def _open_new(self, op: Operator, pc: dict[str, Any], purpose: str, mode: str, kind: str,
-                        chosen: dict[str, Any] | None = None, label: str = "", logon: bool = False) -> Session:
+                        chosen: dict[str, Any] | None = None, who: str = "", note: str = "", logon: bool = False,
+                        reserved: Callable[[Session, Participant], None] | None = None) -> Session:
         st = self.settings
         tunnel = self.relay.registry.get(pc["pc_id"])
         if tunnel is None:
@@ -978,13 +1415,15 @@ class SessionManager:
         if "screen" not in tunnel.features:
             raise SessionError("no_screen_feature", "the program on the PC cannot stream the screen; update it")
         s = Session(self, pc, tunnel, op, mode, kind, purpose,
-                    {"win_session": chosen["win_session"], "sid": chosen["sid"], "login": chosen["login"]} if chosen else None)
+                    {k: chosen[k] for k in ("win_session", "sid", "login", "raw_login") if k in chosen} if chosen else None)
         # Reserve before any await: the PC's session set (one per Windows user), the id, the tunnel binding and the stream number.
         self.by_pc.setdefault(pc["pc_id"], {})[s.id] = s
         self.by_id[s.id] = s
         tunnel.sessions[s.id] = s
         s.stream = tunnel.alloc_stream() if tunnel.multi_session else 0
         tunnel.streams[s.stream] = s
+        if reserved is not None:
+            reserved(s, s.opener)
         try:
             try:
                 self.relay.journal.check_writable(s.pc_name, s.pc_id)
@@ -992,7 +1431,7 @@ class SessionManager:
                 raise SessionError("journal_unavailable", f"{exc}: session refused (fail closed)") from None
             self._preflight_recorder()
             try:
-                s.log("SESSION_OPEN", f"mode={mode} kind={kind} purpose={purpose}" + self._target_detail(s.target)
+                s.log("SESSION_OPEN", f"mode={mode} kind={kind} purpose={quote_value(purpose)}" + self._target_detail(s.target)
                       + (" logon_screen=1" if logon else ""))
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: session refused (fail closed)") from None
@@ -1025,12 +1464,13 @@ class SessionManager:
                 reason = res.get("reason") if res.get("reason") in REASONS else None
                 try:
                     s.log("CONSENT", f"result={err}" + (f" reason={reason}" if err in TARGET_ERRORS and reason else "")
-                          + (f" detail={detail}" if detail else ""))
+                          + (f" detail={quote_value(detail)}" if detail else ""))
                 except JournalError:
                     pass
-                await self._abort_open(s, err, notify_daemon=False)
+                # an answer the relay could not read is not a refusal: the PC may have started the session
+                await self._abort_open(s, err, notify_daemon=res.get("error") == BAD_ANSWER)
                 if err in TARGET_ERRORS:
-                    raise SessionError(err, refusal_text(err, reason, label or "the user", s.pc_name, tunnel.win_users))
+                    raise refusal(err, reason, who, s.pc_name, tunnel.win_users, note=note)
                 raise SessionError(err, daemon_error_text(err, detail, self.settings.brand))
             placed = _target_from_res(res.get("target"))  # where the helper really runs (the daemon re-picks live by SID)
             if placed is not None:
@@ -1079,9 +1519,11 @@ class SessionManager:
             if s.state != "ended":
                 await self.end(s, "relay", "journal_failed")
             raise SessionError("journal_unavailable", "journal not writable: session ended (fail closed)") from None
-        except BaseException:
+        except BaseException as exc:
             if s.state != "ended":
-                await self.end(s, "relay", "open_failed")
+                # support_session_close withdrew the reopen after the user had allowed it: the session ends by that close
+                closed = isinstance(exc, asyncio.CancelledError) and exc.args == ("link_closed",) and s.state == "active"
+                await self.end(s, "relay", "operator_close" if closed else "open_failed")
             raise
 
     @staticmethod
@@ -1120,17 +1562,67 @@ class SessionManager:
 
         return Recorder(path, ffmpeg=st.ffmpeg, interval=st.recorder_interval_s, keepalive=st.recorder_keepalive_s,
                         min_free_mb=max(st.min_free_mb // 4, 10), monitor_dims=dims, pc=s.pc_id, budget=self.canvas_budget,
-                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=RESERVE_FACTOR * st.min_free_mb)
+                        max_pixels=s.max_pixels, max_bytes=s.recording_max_bytes, reserve_free_mb=reserve_mb(st.min_free_mb))
 
     # -- end
     async def end(self, s: Session, by: str, reason: str, *, notify_daemon: bool = True, who: Participant | None = None) -> None:
         """End a session. Everything up to the first await is synchronous and runs even when this task is cancelled later:
         state, the SESSION_END journal line and the DB row are written BEFORE the slow steps (daemon stop up to 5 s,
-        recorder finalisation up to ~20 s). ``s.ended`` is set last, in a finally, once the recording is closed."""
-        quick_pc = self._end_sync(s, by, reason, who)
+        recorder finalisation up to ~20 s). The slow steps are a task of their own that a cancel of the caller does not
+        interrupt; ``s.ended`` is set when it is done, once the recording is closed."""
+        task = self._end_begin(s, by, reason, notify_daemon, who)
+        if task is not None:
+            await self._wait_slow([task])
+
+    def _end_begin(self, s: Session, by: str, reason: str, notify_daemon: bool, who: Participant | None = None,
+                   pc_reason: str = "") -> asyncio.Task | None:
+        """The synchronous part of one end, then its slow part started. None when s had already ended."""
+        quick_pc = self._end_sync(s, by, reason, who, pc_reason)
         if quick_pc is None:
-            return
-        await self._end_slow(s, reason, notify_daemon, quick_pc)
+            return None
+        return self._start_slow(s, reason, notify_daemon, quick_pc)
+
+    def _start_slow(self, s: Session, reason: str, notify_daemon: bool, quick_pc: bool) -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(self._end_slow(s, reason, notify_daemon, quick_pc))
+        self._end_tasks.add(task)
+
+        def done(t: asyncio.Task) -> None:  # also for a task cancelled before its first step
+            self._end_tasks.discard(t)
+            self._end_done(s)
+
+        task.add_done_callback(done)
+        return task
+
+    @staticmethod
+    async def _wait_slow(tasks: list[asyncio.Task]) -> None:
+        """Wait for slow parts; a cancel of the caller leaves them running."""
+        if tasks:
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+
+    async def _end_all(self, sessions: list[Session], by: str, reason: str, notify_daemon: bool) -> None:
+        """The synchronous part of every end first, then the slow parts together. Nothing is awaited before the last session
+        reads as ended."""
+        slow: list[tuple[Session, bool]] = []
+        try:
+            for s in sessions:
+                try:
+                    quick_pc = self._end_sync(s, by, reason, None)
+                except Exception:  # noqa: BLE001 — one failing end does not stop the others
+                    self.relay.log.exception("session %s: end failed", s.id)
+                    continue
+                if quick_pc is not None:
+                    slow.append((s, quick_pc))
+        finally:
+            tasks = [self._start_slow(s, reason, notify_daemon, q) for s, q in slow]
+        await self._wait_slow(tasks)
+
+    @contextlib.contextmanager
+    def _step(self, s: Session, what: str):
+        """One step of an end: its failure gets a log line, and the end goes on."""
+        try:
+            yield
+        except Exception as exc:  # noqa: BLE001 — never keep a session from ending
+            self.relay.log.warning("session %s: %s failed while ending: %r", s.id, what, exc)
 
     async def end_recorder(self, s: Session) -> None:
         """End a session whose recorder failed; the recorder's code decides the end reason."""
@@ -1143,19 +1635,7 @@ class SessionManager:
     async def end_many(self, sessions: list[Session], by: str, reason: str) -> None:
         """End several sessions: the synchronous part of every end first (state, journal, DB, maps, viewers told), then the slow parts (daemon stop,
         recorder finalisation) together, as ``on_tunnel_closed`` does. Nothing is awaited before the last session reads as ended."""
-        slow: list[tuple[Session, bool]] = []
-        for s in sessions:
-            quick_pc = self._end_sync(s, by, reason, None)
-            if quick_pc is not None:
-                slow.append((s, quick_pc))
-        try:
-            if len(slow) == 1:
-                await self._end_slow(slow[0][0], reason, True, slow[0][1])
-            elif slow:
-                await asyncio.gather(*(self._end_slow(s, reason, True, q) for s, q in slow), return_exceptions=True)
-        finally:
-            for s, _q in slow:
-                self._end_done(s)
+        await self._end_all(sessions, by, reason, True)
 
     def revoke_links_where(self, match: Callable[[ViewerLink], bool], why: str) -> int:
         """Kill every reusable viewer link ``match`` selects, SYNCHRONOUSLY: out of the table, flagged (a socket that already holds the object
@@ -1166,95 +1646,108 @@ class SessionManager:
                 continue
             self.links.pop(k, None)
             link.revoked = why
-            if link.reopening is not None and not link.reopening.done():
-                link.reopening.cancel()
+            if link.asking:
+                link.reopening.cancel(why)
             n += 1
         return n
 
-    def _end_sync(self, s: Session, by: str, reason: str, who: Participant | None) -> bool | None:
+    def _end_sync(self, s: Session, by: str, reason: str, who: Participant | None, pc_reason: str = "") -> bool | None:
         """The synchronous part of end(): None when s had already ended, else whether the PC is a quick one to kick.
-        On any failure ``s.ended`` is still set (the slow part will not run)."""
+        Each step is guarded on its own. ``s.ended`` is left to the slow part; only a BaseException, after which there is
+        none, sets it here."""
         if s.state == "ended":
             return None
-        # Every place leaves BEFORE the session reads as ended: a reader outside the relay's loop (a status poll, a test thread) that sees
-        # state "ended" must never find a live place (the loop below finishes the rest of the places' cleanup).
-        for q in list(s.participants.values()):
-            q.state = "left"
-        s.state = "ended"
-        s.end_reason = reason
-        s.ended_at = time.time()
-        if s.recorder is not None:
-            try:
-                s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer below
-            except Exception as exc:  # noqa: BLE001 — never keep a session from ending
-                self.relay.log.warning("recorder: signal_stop failed for %s: %r", s.id, exc)
-        if s.tiles_refused:
-            self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
         try:
-            try:
+            with self._step(s, "PC event timers"):
+                s.stop_event_timers()
+            name = s.operator.name
+            with self._step(s, "lead lookup"):  # before the places leave: without a named leaver, who led the session at its end
+                name = (who or s.lead()).operator.name
+            # Every place leaves BEFORE the session reads as ended: a reader outside the relay's loop (a status poll, a test thread) that
+            # sees state "ended" must never find a live place (the loop below finishes the rest of the places' cleanup).
+            for q in list(s.participants.values()):
+                q.state = "left"
+            s.state = "ended"
+            s.end_reason = reason
+            s.ended_at = time.time()
+            if s.recorder is not None:
+                with self._step(s, "recorder signal_stop"):
+                    s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer
+            for event in list(s.events_waiting):
+                with self._step(s, f"{event} journal line"):
+                    s.write_waiting_event(event, name)  # before the JOB_END, VIEWER_CONTROL and SESSION_END lines, with the name of SESSION_END
+            if s.tiles_refused:
+                self.relay.log.warning("session %s: %d tiles that were not a JPEG were refused", s.id, s.tiles_refused)
+            if s.cursors_refused:
+                self.relay.log.warning("session %s: %d cursor positions that were not valid were dropped", s.id, s.cursors_refused)
+            with self._step(s, "jobs kill_session"):
                 self.relay.jobs.kill_session(s, reason)  # background jobs end with the session: JOB_END lines, push
-            except Exception as exc:  # noqa: BLE001 — never keep a session from ending
-                self.relay.log.warning("jobs: kill_session failed for %s: %r", s.id, exc)
-            try:
-                code = f" code={s.recorder_code}" if s.recorder_code and s.recorder_code != reason else ""  # our constants, never PC text
-                self.relay.journal.append(s.pc_name, s.pc_id, s.id, (who or s.lead()).operator.name, "SESSION_END", f"by={by} reason={reason}{code}")
-            except JournalError:
-                pass
-            try:
+            for q in list(s.participants.values()):
+                with self._step(s, "VIEWER_CONTROL journal line"):
+                    s.end_control(q)  # before SESSION_END; input still waiting to be sent is dropped
+            with self._step(s, "SESSION_END journal line"):
+                extra = f" pc_reason={quote_value(pc_reason)}" if pc_reason else ""
+                if s.recorder_code and s.recorder_code != reason:
+                    extra += f" code={s.recorder_code}"  # our constants, never PC text
+                self.relay.journal.append(s.pc_name, s.pc_id, s.id, name, "SESSION_END", f"by={by} reason={quote_value(reason)}{extra}")
+            with self._step(s, "session DB row"):
                 self.relay.store.session_update(s.id, state="ended", end_reason=reason)
-            except Exception:  # noqa: BLE001
-                pass
-            quick_pc = quick.on_session_end(self.relay, s, reason)  # a quick PC never outlives its session: revoked here, kicked below
-            if s.tunnel.sessions.get(s.id) is s:
-                del s.tunnel.sessions[s.id]
-            if s.tunnel.streams.get(s.stream) is s:
-                del s.tunnel.streams[s.stream]
-            mine = self.by_pc.get(s.pc_id)
-            if mine is not None and mine.get(s.id) is s:
-                del mine[s.id]
-                if not mine:
-                    del self.by_pc[s.pc_id]
+            if s.quick:
+                with self._step(s, "quick end"):
+                    quick.on_session_end(self.relay, s, reason)  # a quick PC never outlives its session: revoked here, kicked below
+            with self._step(s, "tunnel session map"):
+                if s.tunnel.sessions.get(s.id) is s:
+                    del s.tunnel.sessions[s.id]
+            with self._step(s, "tunnel stream map"):
+                if s.tunnel.streams.get(s.stream) is s:
+                    del s.tunnel.streams[s.stream]
+            with self._step(s, "PC session map"):
+                mine = self.by_pc.get(s.pc_id)
+                if mine is not None and mine.get(s.id) is s:
+                    del mine[s.id]
+                    if not mine:
+                        del self.by_pc[s.pc_id]
             for v in list(s.viewers):
-                v.send_json({"t": "state", "state": "ended", "reason": reason})
-                v.close(1000)
+                with self._step(s, "viewer close"):
+                    v.close(1000, {"t": "state", "state": "ended", "reason": reason})
             s.viewers.clear()
             for p in list(s.participants.values()):
                 p.viewers.clear()
-                self.resume.pop(p.resume_token, None)
-                for dl in p.downloads.values():
-                    try:
-                        os.unlink(dl["path"])
-                    except OSError:
-                        pass
+                with self._step(s, "resume token removal"):
+                    self.resume.pop(p.resume_token, None)
+                for dl in list(p.downloads.values()):
+                    with self._step(s, "download removal"):
+                        try:
+                            os.unlink(dl["path"])
+                        except OSError:
+                            pass
                 p.downloads.clear()
                 p.state = "left"
-            for k in [k for k, (sid, _pid, _) in self.tickets.items() if sid == s.id]:
-                self.tickets.pop(k, None)
-            try:
+            with self._step(s, "ticket removal"):
+                for k in [k for k, (sid, _pid, _) in self.tickets.items() if sid == s.id]:
+                    self.tickets.pop(k, None)
+            with self._step(s, "participant DB rows"):
                 self.relay.store.participants_close(s.id, reason)
-            except Exception:  # noqa: BLE001
-                pass
         except BaseException:
+            s.state = "ended"
             self._end_done(s)
             raise
-        return bool(quick_pc)
+        return s.quick
 
     async def _end_slow(self, s: Session, reason: str, notify_daemon: bool, quick_pc: bool) -> None:
-        try:
+        """The slow part of an end, run as a task (_start_slow). Each step is guarded on its own."""
+        with self._step(s, "session_stop"):
             if notify_daemon and not s.tunnel.closed:
                 try:
                     await asyncio.wait_for(s.tunnel.send_json({"t": "session_stop", "session_id": s.id, "reason": reason}), 5)
                 except (TunnelClosed, asyncio.TimeoutError):
                     pass
-            if quick_pc:
+        if quick_pc:
+            with self._step(s, "quick kick"):
                 await quick.kick(self.relay, s.pc_id)  # reject{revoked} + 4403: the EXE exits; the recording is finalised after
-            if s.recorder is not None:
-                try:
-                    await asyncio.to_thread(s.recorder.stop)
-                except Exception:  # noqa: BLE001
-                    pass
-        finally:
-            self._end_done(s)
+        if s.recorder is not None:
+            with self._step(s, "recorder stop"):
+                await asyncio.to_thread(s.recorder.stop)
 
     def _end_done(self, s: Session) -> None:
         s.ended.set()
@@ -1265,34 +1758,27 @@ class SessionManager:
 
     # -- events from the tunnel
     async def on_tunnel_closed(self, t: Tunnel, reason: str) -> None:
-        live = [s for s in list(t.sessions.values()) if s.state != "ended"]
-        # The state/journal/DB/map part of every end() runs here, before the first await: _retire_replaced relies on one
+        # The state/journal/DB/map part of every end() runs before the first await: _retire_replaced relies on one
         # sleep(0) being enough for a new connection to see the PC as free, whatever the number of sessions. Only the slow
         # steps (recorder finalisation) then run in parallel.
-        slow: list[tuple[Session, bool]] = []
-        for s in live:
-            quick_pc = self._end_sync(s, "relay", reason, None)
-            if quick_pc is not None:
-                slow.append((s, quick_pc))
-        try:
-            if len(slow) == 1:
-                await self._end_slow(slow[0][0], reason, False, slow[0][1])
-            elif slow:
-                await asyncio.gather(*(self._end_slow(s, reason, False, q) for s, q in slow), return_exceptions=True)
-        finally:
-            for s, _q in slow:  # a cancel before the child tasks started would skip their own finally
-                self._end_done(s)
+        await self._end_all(list(t.sessions.values()), "relay", reason, False)
 
     def _tunnel_session(self, t: Tunnel, sid: Any) -> Session | None:
         return t.sessions.get(sid) if isinstance(sid, str) else None
 
     async def on_daemon_session_ended(self, t: Tunnel, m: dict[str, Any]) -> None:
+        """D->R `session_ended`. Returns after the synchronous part of the end: the tunnel's receive loop does not wait for the rest."""
         s = self._tunnel_session(t, m.get("session_id"))
-        if s is not None:
-            by = str(m.get("by") or "client_abort")
-            if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
-                by = "consent_required"  # the PC's consent requirement ended the session, not its user
-            await self.end(s, "daemon", by, notify_daemon=False)
+        if s is None:
+            return
+        by, pc_reason = m.get("by"), ""  # the reason goes to the journal, the DB and the viewers: only a known one, as is
+        if by is None or by == "":
+            by = "client_abort"
+        elif not isinstance(by, str) or by not in PC_END_REASONS:
+            by, pc_reason = "pc_other", _clean_detail(by)[:END_REASON_MAX]
+        if by == "client_abort" and m.get("detail") == targets.CONSENT_REQUIRED:
+            by = "consent_required"  # the PC's consent requirement ended the session, not its user
+        self._end_begin(s, "daemon", by, False, pc_reason=pc_reason)
 
     def on_daemon_error(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `error {session_id, error:"sas_failed", detail}` (PROTOCOL.md "Logon screen"): the PC could not send Ctrl+Alt+Del. Journals
@@ -1303,9 +1789,9 @@ class SessionManager:
             return
         detail = _clean_detail(m.get("detail"))
         try:
-            s.log("SAS_FAILED", f"detail={detail}" if detail else "")
+            s.pc_event("SAS_FAILED", f"detail={quote_value(detail)}" if detail else "")
         except JournalError:
-            return  # s.log already ended the session (fail closed)
+            return  # the journal write already ended the session (fail closed)
         s.last_error = {"error": "sas_failed", "detail": detail, "at": _iso(time.time())}
         s.broadcast({"t": "error", "reason": "sas_failed", "detail": detail})
 
@@ -1328,7 +1814,7 @@ class SessionManager:
         try:
             self._apply_target(s, placed, screen)
         except JournalError:
-            pass  # s.log already ended the session (fail closed)
+            pass  # the journal write already ended the session (fail closed)
 
     def _apply_target(self, s: Session, placed: dict[str, Any] | None, screen: str) -> None:
         """Move the session to `placed` (None keeps the target) and `screen`; nothing happens when neither changes."""
@@ -1336,8 +1822,8 @@ class SessionManager:
         if placed == s.target and screen == s.screen:
             return
         win = placed["win_session"] if placed else "none"
-        s.log("TARGET_CHANGE", f"win_session={win} target_sid={(placed or {}).get('sid') or 'none'} "
-                               f"login={_plain_value((placed or {}).get('login') or '')} screen={screen}")
+        s.pc_event("TARGET_CHANGE", f"win_session={win} target_sid={(placed or {}).get('sid') or 'none'} "
+                                    f"login={_plain_value((placed or {}).get('login') or '')} screen={screen}")
         if placed != s.target:
             s.desktop_dir = None  # the remembered Desktop belongs to the user who was there before
         s.target, s.screen = placed, screen
@@ -1345,14 +1831,23 @@ class SessionManager:
 
     async def on_cursor(self, t: Tunnel, m: dict[str, Any]) -> None:
         s = self._tunnel_session(t, m.get("session_id"))
-        if s is not None and s.state == "active" and s.viewers:
-            s.broadcast({"t": "cursor", "x": m.get("x"), "y": m.get("y")})
+        if s is None or s.state != "active" or not s.viewers:
+            return
+        x, y = m.get("x"), m.get("y")
+        if not all(type(v) is int and abs(v) <= CURSOR_MAX for v in (x, y)):  # type(): a bool is not a position
+            s.cursors_refused += 1
+            if s.cursors_refused == 1:
+                self.relay.log.warning("session %s: a cursor position that is not valid was dropped (counted from now on)", s.id)
+            return
+        data = encode_message({"t": "cursor", "x": x, "y": y})
+        for v in list(s.viewers):
+            v.set_cursor(data)
 
     def on_monitors(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `monitors {session_id?, list}` (PROTOCOL.md section A). With a session_id only that session's list changes (a session of
         another Windows user never sees it); an unknown session_id is dropped. Without one (a daemon that predates it) the tunnel's list
         and the list of every session of the tunnel change. A legacy tunnel's single session also updates the tunnel's list."""
-        lst = [x for x in m["list"] if isinstance(x, dict)]
+        lst = targets.clean_monitors(m["list"])
         sid = m.get("session_id")
         if sid is None:
             t.monitors = lst
@@ -1415,13 +1910,16 @@ class SessionManager:
                 pass
             return
         t.held_acks.append((time.monotonic() + ACK_HOLD_MAX_S, msg))
+        while len(t.held_acks) > ACK_HELD_MAX:  # acks are cumulative: a later one covers the oldest, and takes over its time
+            due, _ = t.held_acks.popleft()
+            t.held_acks[0] = (due, t.held_acks[0][1])
         if t.ack_flusher is None:
             t.ack_flusher = self.spawn(self._flush_acks(t))  # the receive loop never waits
 
     async def _flush_acks(self, t: Tunnel) -> None:
         try:
             while t.held_acks and not t.closed:
-                if self._recorders_behind(t) and len(t.held_acks) <= ACK_HELD_MAX and t.held_acks[0][0] > time.monotonic():
+                if self._recorders_behind(t) and t.held_acks[0][0] > time.monotonic():
                     await asyncio.sleep(ACK_POLL_S)
                     continue
                 await t.send_json(t.held_acks.popleft()[1])
@@ -1481,6 +1979,13 @@ class SessionManager:
             self.relay.log.warning("principal check failed: %r", exc)
             return False
 
+    def ticket_place(self, ticket: str) -> tuple[Session, Participant] | None:
+        """The place a ticket names, without spending it; None when ``claim_ticket`` would refuse it."""
+        entry = self.tickets.get(ticket or "")
+        if entry is None or entry[2] < time.monotonic():
+            return None
+        return self._live(entry[0], entry[1])
+
     def consume_ticket(self, ticket: str) -> tuple[Session, Participant] | None:
         entry = self.tickets.pop(ticket or "", None)  # single use, whatever happens next
         if entry is None or entry[2] < time.monotonic():
@@ -1491,8 +1996,8 @@ class SessionManager:
     def sweep_links(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
         window = self.settings.link_reuse_window_s
-        for k in [k for k, l in self.links.items() if l.expired(now, window)]:
-            self.links.pop(k, None)
+        for link in [l for l in self.links.values() if l.expired(now, window)]:
+            self._drop_expired(link)
         for k in [k for k, (_, _, exp) in self.tickets.items() if exp < now]:
             self.tickets.pop(k, None)
 
@@ -1534,7 +2039,7 @@ class SessionManager:
         if not same_ip(link.ip, ip):
             return "link_ip_mismatch"
         if link.expired(time.monotonic(), self.settings.link_reuse_window_s):
-            self.links.pop(link.key, None)
+            self._drop_expired(link)
             return "link_expired"
         if link.revoked:
             self.links.pop(link.key, None)
@@ -1543,14 +2048,30 @@ class SessionManager:
         if c is None:
             return "link_check_failed"
         if c is False:
-            self.links.pop(link.key, None)
+            self._forget_link(link, "operator_revoked")
             return "operator_revoked"
         return ""
 
+    def _forget_link(self, link: ViewerLink, why: str) -> None:
+        """A check found the link dead: out of the table, and the other connections that hold it get the same reason."""
+        link.revoked = why
+        self.links.pop(link.key, None)
+
+    def _drop_expired(self, link: ViewerLink) -> None:
+        """An expired link leaves the table; while its reopen is under way it stays, so that an explicit close still finds it."""
+        if not link.asking:
+            self.links.pop(link.key, None)
+
+    def live_links(self, s: Session, p: Participant) -> list[ViewerLink]:
+        """The links of this place that a close still has to kill: in the table, not revoked, and not expired (or with a reopen under way)."""
+        now, window = time.monotonic(), self.settings.link_reuse_window_s
+        return [l for l in self.links.values()
+                if l.session_id == s.id and l.pid == p.pid and not l.revoked and (l.asking or not l.expired(now, window))]
+
     def revoke_links(self, s: Session, p: Participant) -> None:
-        """An explicit close by the operator kills the reusable links of that place (they would otherwise reopen it)."""
-        for k in [k for k, l in self.links.items() if l.session_id == s.id and l.pid == p.pid]:
-            self.links.pop(k, None)
+        """An explicit close by the operator kills the reusable links of that place (they would otherwise reopen it), and the link
+        whose reopen under way is making that place: it names the old one until the reopen succeeds."""
+        self.revoke_links_where(lambda l: (s.id, p.pid) in ((l.session_id, l.pid), l.making), "link_closed")
 
     async def settle_own_place(self, s: Session, p: Participant) -> None:
         """Wait for the manual place being made for the viewer of this AI place (if any), so a close does not race it."""
@@ -1563,6 +2084,18 @@ class SessionManager:
             except Exception:  # noqa: BLE001  (the failure is the waiters' business)
                 pass
 
+    def _own_manual(self, s: Session, p: Participant) -> Participant | None:
+        """The operator's active manual place in this session, whatever credential opened it."""
+        return next((q for q in s.places_for(p.operator) if q.kind == "manual" and q.state == "active"), None)
+
+    def viewer_place(self, s: Session, p: Participant) -> Participant:
+        """Where a viewer that comes for ``p`` would be attached now: for an active AI place the operator's active manual place
+        opened with the same credential, else ``p``."""
+        if p.kind != "ai" or p.state != "active" or s.state != "active":
+            return p
+        mine = self._own_manual(s, p)
+        return mine if mine is not None and mine.credential == p.credential else p
+
     async def own_place_for_viewer(self, s: Session, p: Participant, link: ViewerLink | None = None) -> Participant:
         """A human opening the viewer link of an AI place gets their OWN manual place of the same operator in this session (the AI
         leaving must not drop the human's viewer): the operator's live manual place, else a new one joined without a second consent
@@ -1573,7 +2106,7 @@ class SessionManager:
         if p.kind != "ai" or p.state != "active" or s.state != "active":
             return p
         log = self.relay.log
-        mine = next((q for q in s.places_for(p.operator) if q.kind == "manual" and q.state == "active"), None)
+        mine = self._own_manual(s, p)
         if mine is not None and mine.credential != p.credential:
             log.warning("viewer of AI place %s in %s: the operator's manual place was opened with another credential: attached to the AI place", p.pid, s.id)
             return p
@@ -1646,27 +2179,41 @@ class SessionManager:
     def link_place(self, link: ViewerLink) -> tuple[Session, Participant] | None:
         return self._live(link.session_id, link.pid)
 
-    def reopen_precheck(self, link: ViewerLink) -> SessionError | None:
+    def _link_gone(self, link: ViewerLink, under_way: bool = False) -> SessionError | None:
+        """The check every reopen path shares, for a connection that holds the object: revoked, too old or no longer in the table.
+        A request ``under_way`` was made while the link was young enough: its age is not judged again."""
         if link.revoked:
             self.links.pop(link.key, None)
             return SessionError(link.revoked, "the link was revoked")
+        if not under_way and link.too_old(time.monotonic()):
+            self._drop_expired(link)
+            return SessionError("link_expired", "the link has expired")
+        if self.links.get(link.key) is not link:
+            return SessionError("bad_ticket", "the link no longer works")
+        return None
+
+    def reopen_precheck(self, link: ViewerLink, under_way: bool = False) -> SessionError | None:
+        gone = self._link_gone(link, under_way)
+        if gone is not None:
+            return gone
         c = self._credential_state(link.operator, link.issued_at)
         if c is False:
-            self.links.pop(link.key, None)
+            self._forget_link(link, "operator_revoked")
             return SessionError("operator_revoked", "the operator's access was revoked")
         if c is None:
             return SessionError("link_check_failed", "the server could not check the link")
         pc = self.relay.store.pc(link.pc_id)
         if pc is None or pc["state"] == "revoked" or is_quick(pc):
-            self.links.pop(link.key, None)
+            self._forget_link(link, "pc_gone")
             return SessionError("pc_gone", "the PC was removed (or it was a one-shot quick-support PC)")
         return None
 
     def start_reopen(self, link: ViewerLink) -> asyncio.Task:
         """One reopen at a time per link: tabs share the task."""
-        if link.revoked:
-            raise SessionError(link.revoked, "the link was revoked")
-        if link.reopening is not None and not link.reopening.done():
+        gone = self._link_gone(link)
+        if gone is not None:
+            raise gone
+        if link.asking:
             return link.reopening
         if time.monotonic() - link.reopen_failed_at < LINK_REOPEN_COOLDOWN_S:
             raise SessionError("rate_limited", "wait a few seconds before asking again")
@@ -1674,7 +2221,7 @@ class SessionManager:
 
         def _done(t: asyncio.Task) -> None:
             if link.reopening is t:
-                link.reopening = None
+                link.reopening = link.making = None
             if t.cancelled() or t.exception() is not None:
                 link.reopen_failed_at = time.monotonic()
 
@@ -1687,7 +2234,7 @@ class SessionManager:
         found = self.link_place(link)
         if found is not None:
             return found
-        err = self.reopen_precheck(link)
+        err = self.reopen_precheck(link, under_way=True)
         if err is not None:
             raise err
         pc = self.relay.store.pc(link.pc_id)
@@ -1704,10 +2251,14 @@ class SessionManager:
         if joined is not None and joined.state == "active" and any(q.kind == kind and q.state == "active" for q in joined.places_for(link.operator)):
             # This link was not issued for that session: never rebind it to a place consented elsewhere (no PC-side confirmation).
             raise SessionError("busy", f"PC {pc['name']}: you already hold a place in the running session; use that place's own link")
-        s, p, _ = await self.open_participant(link.operator, pc, link.purpose, "ask", kind, target)
+
+        def making(s: Session, p: Participant) -> None:
+            link.making = (s.id, p.pid)
+
+        s, p, _ = await self.open_participant(link.operator, pc, link.purpose, "ask", kind, target, reserved=making)
         if link.revoked or (link.operator.agent_id and not self._principal_live(link.operator, link.issued_at)):  # revoked while the PC user was asked: the place made for it must not outlive that
             if s.state != "ended" and p.state != "left":
-                await self.leave(s, p, "relay", link.revoked or "access_revoked")
+                await self.leave(s, p, "relay", "operator_close" if link.revoked == "link_closed" else link.revoked or "access_revoked")
             raise SessionError(link.revoked or "operator_revoked", "the link was revoked")
         prev = (link.session_id, link.pid)
         link.session_id, link.pid, link.pc_name, link.kind = s.id, p.pid, s.pc_name, p.kind
@@ -1740,6 +2291,16 @@ class SessionManager:
                 if s.state == "ended":
                     return
 
+    def _expire_control(self) -> None:
+        """Write the end line of every control period whose pause ran out."""
+        for s in self._all_live():
+            for p in s.live_participants():
+                if p.control is not None and p.control.expired():
+                    try:
+                        s.end_control(p)
+                    except Exception as exc:  # noqa: BLE001 — the watchdog must survive; a failed line already ends the session
+                        self.relay.log.warning("session %s: control period end failed: %r", s.id, exc)
+
     async def _watch(self) -> None:
         n = 0
         while True:
@@ -1747,12 +2308,32 @@ class SessionManager:
             now = time.monotonic()
             wall = time.time()
             n += 1
+            self._expire_control()  # before anything below that awaits
             if n % 5 == 0:
                 try:
                     quick.sweep(self.relay, wall)
-                    await quick.sweep_revoked(self.relay)
                 except Exception as exc:  # noqa: BLE001
                     self.relay.log.warning("quick sweep error: %r", exc)
+                try:
+                    quick.retry_revocations(self.relay)
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("quick revocation retry error: %r", exc)
+                try:
+                    drop_revoked(self.relay)
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("revoked PC sweep error: %r", exc)
+                try:
+                    self.relay.capacity.check()
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("capacity check error: %r", exc)
+                try:
+                    self.relay.capacity.check_disks()
+                except Exception as exc:  # noqa: BLE001
+                    self.relay.log.warning("disk space check error: %r", exc)
+            try:
+                self.relay.jobs.check_deadlines()
+            except Exception as exc:  # noqa: BLE001 — the watchdog must survive
+                self.relay.log.warning("job deadline check error: %r", exc)
             try:
                 self.relay.mcp_push.expire()
                 self.relay.jobs.prune()
@@ -1772,6 +2353,8 @@ class SessionManager:
                         if s.recorder is not None and getattr(s.recorder, "failed", None):
                             self.spawn(self.end_recorder(s))  # not awaited: a slow finalisation must not hold the other sessions
                         elif idle:  # each participant idles out on its own; the last one leaving ends the session ("idle")
+                            for p in idle:
+                                p.leaving = True
                             for p in idle:
                                 await self.leave(s, p, "relay", "idle")
                         elif wall > s.expires_at:

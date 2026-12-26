@@ -4,6 +4,7 @@
 package ops
 
 import (
+	"context"
 	"errors"
 	"net"
 	"runtime"
@@ -20,6 +21,7 @@ type memUpload struct {
 	data            []byte
 	commits, aborts int
 	writeErr        error
+	syncErr         error
 	final           string
 	commitErr       error
 }
@@ -33,6 +35,8 @@ func (f *memUpload) Write(p []byte) (int, error) {
 	f.data = append(f.data, p...)
 	return len(p), nil
 }
+
+func (f *memUpload) Sync() error { return f.syncErr }
 
 func (f *memUpload) Commit() (string, error) {
 	f.mu.Lock()
@@ -75,7 +79,7 @@ func (f *fakeUploads) begin(t *testing.T, owner string, data []byte) (uuid.UUID,
 	tid := uuid.New()
 	done := make(chan upRes, 4)
 	req := PutRequest{TransferID: tid.String(), Name: "a.txt", Size: int64(len(data)), SHA256: sum(data), Owner: owner}
-	if err := f.Begin(req, func(p string, err error) { done <- upRes{p, err} }); err != nil {
+	if err := f.Begin(context.Background(), req, func(p string, err error) { done <- upRes{p, err} }); err != nil {
 		t.Fatal(err)
 	}
 	return tid, done
@@ -106,14 +110,14 @@ func endedOnce(t *testing.T, f *memUpload, done chan upRes) {
 func TestUploadWithoutPathNeedsAName(t *testing.T) {
 	f := newFakeUploads()
 	req := PutRequest{TransferID: uuid.NewString(), Size: 1, SHA256: sum([]byte("x"))}
-	if err := f.Begin(req, func(string, error) {}); Code(err) != "bad_request" {
+	if err := f.Begin(context.Background(), req, func(string, error) {}); Code(err) != "bad_request" {
 		t.Fatalf("no path, no name: %v", err)
 	}
 	if len(f.reqs) != 0 {
 		t.Fatalf("a file was opened: %+v", f.reqs)
 	}
 	req.Name = "a.txt"
-	if err := f.Begin(req, func(string, error) {}); err != nil {
+	if err := f.Begin(context.Background(), req, func(string, error) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.reqs) != 1 || f.reqs[0].Path != "" || f.reqs[0].Name != "a.txt" {
@@ -127,7 +131,7 @@ func TestUploadWithoutPathUnsupportedHere(t *testing.T) {
 		t.Skip("Windows has a Desktop")
 	}
 	u := NewUploads()
-	err := u.Begin(PutRequest{TransferID: uuid.NewString(), Name: "a.txt", Size: 1, SHA256: sum([]byte("x"))}, func(string, error) {
+	err := u.Begin(context.Background(), PutRequest{TransferID: uuid.NewString(), Name: "a.txt", Size: 1, SHA256: sum([]byte("x"))}, func(string, error) {
 		t.Error("done called for an upload that never began")
 	})
 	if Code(err) != "unsupported" || u.Pending() != 0 {
@@ -205,10 +209,43 @@ func TestUploadFileIsAbortedOnce(t *testing.T) {
 		f.CancelAll()
 		endedOnce(t, f.files[0], done)
 	})
+	t.Run("sync error", func(t *testing.T) {
+		f := newFakeUploads()
+		tid, done := f.begin(t, "s", data)
+		f.files[0].syncErr = errors.New("disk full")
+		feed(t, f.Uploads, tid, 0, data, true)
+		if r := result(t, done); Code(r.err) != "io_error" {
+			t.Fatalf("%+v", r)
+		}
+		f.CancelAll()
+		endedOnce(t, f.files[0], done)
+	})
+	for name, arm := range map[string]func(f *fakeUploads, end func()){
+		"cancelled during a write": func(f *fakeUploads, end func()) {
+			write := f.write
+			f.write = func(u uploadFile, b []byte) (int, error) { end(); return write(u, b) }
+		},
+		"cancelled during the sync": func(f *fakeUploads, end func()) {
+			f.sync = func(u uploadFile) error { end(); return u.Sync() }
+		},
+		"cancelled before the rename": func(f *fakeUploads, end func()) { f.beforeRename = end },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeUploads()
+			tid, done := f.begin(t, "s", data)
+			arm(f, func() { f.CancelOwner("s") })
+			feed(t, f.Uploads, tid, 0, data, true)
+			if r := result(t, done); Code(r.err) != "session_ended" {
+				t.Fatalf("%+v", r)
+			}
+			f.CancelAll()
+			endedOnce(t, f.files[0], done)
+		})
+	}
 	t.Run("duplicate id", func(t *testing.T) {
 		f := newFakeUploads()
 		tid, done := f.begin(t, "s", data)
-		err := f.Begin(PutRequest{TransferID: tid.String(), Name: "b.txt", Size: 1, SHA256: sum([]byte("x"))}, func(string, error) {
+		err := f.Begin(context.Background(), PutRequest{TransferID: tid.String(), Name: "b.txt", Size: 1, SHA256: sum([]byte("x"))}, func(string, error) {
 			t.Error("done of the refused upload was called")
 		})
 		if Code(err) != "bad_request" || len(f.files) != 2 {

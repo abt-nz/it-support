@@ -405,16 +405,16 @@ func TestConsentBanStartWithNobodyToAskIsRefused(t *testing.T) {
 	})
 }
 
-func TestConsentBanLockedUserIsAskedOnTheirOwnDesktop(t *testing.T) {
+func TestConsentBanLockedUserIsNotAsked(t *testing.T) {
 	m, up, l := newTargetTest(t, script{noConsent: true, indicator: "yes"})
 	usePolicy(m, &fakePolicy{on: true})
 	l.users = []winusers.User{lw(9, "1001", `EXAMPLE\aaron`, winusers.StateActive, true)}
 	startT(t, m, "r1", "s_1", "no_prompt", tgt("1001", 9))
-	wantRefused(t, up.waitRes(t, "r1"), "timeout", false)
-	if !l.helper(0).hasSent("consent_request") {
-		t.Fatal("not asked")
-	}
+	wantRefused(t, up.waitRes(t, "r1"), "no_user", true)
 	waitIdle(t, m)
+	if l.launches() != 0 || up.count("session_ended") != 0 {
+		t.Fatalf("launches = %v, ended = %v", l.wins(), up.ended())
+	}
 }
 
 // ---- 6: joins ----

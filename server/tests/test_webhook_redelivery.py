@@ -660,7 +660,9 @@ def test_user_message_behind_a_retrying_head_is_sent_before_the_closing_reply_ec
         out = await reply(env, rid, "bye", close=True)
         assert out["state"] == "closed"
         await settle(0.3)
-        assert states(env, rid)[1:] == ["retrying", "queued", "queued"] or states(env, rid)[1] == "sending"
+        # read once: the worker flips message 2 between retrying and sending
+        st = states(env, rid)
+        assert st[1] in ("retrying", "sending") and st[2:] == ["queued", "queued"]
         assert rx.of(f"{rid}/3") == [] and rx.of(f"{rid}/4") == []
         gate["open"] = True
         await until(lambda: states(env, rid) == ["sent", "sent", "sent", "sent"])

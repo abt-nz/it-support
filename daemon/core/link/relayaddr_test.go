@@ -154,16 +154,6 @@ func newLink(t *testing.T, cfg Config) *Link {
 	return l
 }
 
-// dialOK connects once and closes the connection again.
-func dialOK(t *testing.T, l *Link, r *fakeRelay) {
-	t.Helper()
-	if _, err := l.Dial(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	r.nextConn(t)
-	l.takeDialed().close()
-}
-
 // diskState reads link.json; a missing file is the empty state.
 func diskState(t *testing.T, dir string) enrollState {
 	t.Helper()
@@ -202,7 +192,7 @@ func stopRun(cancel context.CancelFunc, done chan error) {
 func enrolledDir(t *testing.T, r *tlsRelay, edit func(*enrollState)) (string, enrollState) {
 	t.Helper()
 	dir := t.TempDir()
-	dialOK(t, newLink(t, r.config(t, dir, installKeyValue(r.installKey))), r.fakeRelay)
+	dialOK(t, r.fakeRelay, newLink(t, r.config(t, dir, installKeyValue(r.installKey))))
 	st := diskState(t, dir)
 	if !st.enrolled() || st.WSURL != r.ownWS() {
 		t.Fatalf("setup: state %+v", st)
@@ -217,7 +207,7 @@ const otherWS = "wss://other.invalid/support/tunnel"
 func TestInstalledConnectsOverTLS(t *testing.T) {
 	r := newTLSRelay(t)
 	dir, _ := enrolledDir(t, r, func(*enrollState) {})
-	dialOK(t, newLink(t, r.config(t, dir, installKeyValue(""))), r.fakeRelay)
+	dialOK(t, r.fakeRelay, newLink(t, r.config(t, dir, installKeyValue(""))))
 	if n := r.enrollHits.Load(); n != 1 {
 		t.Errorf("enrollments %d, a good stored address is used as it is", n)
 	}
@@ -273,7 +263,7 @@ func TestInstalledRefusesPlainAddresses(t *testing.T) {
 	t.Run("stored tunnel address", func(t *testing.T) {
 		r := newTLSRelay(t)
 		dir, _ := enrolledDir(t, r, func(st *enrollState) { st.WSURL = "ws://" + strings.TrimPrefix(st.WSURL, "wss://") })
-		dialOK(t, newLink(t, r.config(t, dir, installKeyValue(""))), r.fakeRelay)
+		dialOK(t, r.fakeRelay, newLink(t, r.config(t, dir, installKeyValue(""))))
 		if n := r.enrollHits.Load(); n != 2 {
 			t.Errorf("enrollments %d, want a second one", n)
 		}
@@ -287,7 +277,7 @@ func TestInstalledAllowInsecure(t *testing.T) {
 	r := newFakeRelay(t)
 	cfg := testConfig(t, r, t.TempDir(), installKeyValue(r.installKey))
 	cfg.Installed, cfg.AllowInsecure = true, true
-	dialOK(t, newLink(t, cfg), r)
+	dialOK(t, r, newLink(t, cfg))
 
 	// The host rule stays.
 	tr := newTLSRelay(t)
@@ -306,7 +296,7 @@ func TestManualRunUnchanged(t *testing.T) {
 		r := newFakeRelay(t)
 		cfg := testConfig(t, r, t.TempDir(), installKeyValue(r.installKey))
 		cfg.EnrollURL = strings.Replace(cfg.EnrollURL, "127.0.0.1", "localhost", 1) // the answer says 127.0.0.1
-		dialOK(t, newLink(t, cfg), r)
+		dialOK(t, r, newLink(t, cfg))
 	})
 	t.Run("plain ws to another machine", func(t *testing.T) {
 		r := newTLSRelay(t)
@@ -347,7 +337,7 @@ func TestStoredAddressOnAnotherHostEnrollsAgain(t *testing.T) {
 			if !registry {
 				cfg.EnrollURL = "" // the stored enroll_url is the reference
 			}
-			dialOK(t, newLink(t, cfg), r.fakeRelay)
+			dialOK(t, r.fakeRelay, newLink(t, cfg))
 			r.wantOnlyRelayDialed(t)
 			st := diskState(t, dir)
 			if st.PCID != old.PCID || st.MachineID != old.MachineID || st.WSURL != r.ownWS() {
@@ -376,7 +366,7 @@ func TestStoredAddressIsKeptOnDiskUntilEnrolled(t *testing.T) {
 	}
 	r.wantOnlyRelayDialed(t)
 	r.down.Store(false)
-	dialOK(t, l, r.fakeRelay)
+	dialOK(t, r.fakeRelay, l)
 	if st := diskState(t, dir); st.WSURL != r.ownWS() || st.PCID != old.PCID {
 		t.Errorf("state %+v", st)
 	}
@@ -385,7 +375,7 @@ func TestStoredAddressIsKeptOnDiskUntilEnrolled(t *testing.T) {
 func TestInstalledChecksTheAddressAgainAtDial(t *testing.T) {
 	r := newTLSRelay(t)
 	l := newLink(t, r.config(t, t.TempDir(), installKeyValue(r.installKey)))
-	dialOK(t, l, r.fakeRelay)
+	dialOK(t, r.fakeRelay, l)
 	l.mu.Lock()
 	l.state.WSURL = otherWS
 	l.mu.Unlock()

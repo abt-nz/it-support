@@ -13,6 +13,8 @@ import (
 //
 //   - start and join: a `no_prompt` request is asked like an `ask` one; the one exception is the second place (of the
 //     other kind) of a connected operator the user allowed in this session. A start nobody can answer is refused.
+//   - a prompt goes only to a signed-in, unlocked user, with or without this requirement: a start or join that would ask
+//     a locked Windows session is refused (no_user), at the request and again when the Allow arrives.
 //   - activation and admission: checked again, under Manager.mu, in the critical section that makes a session active or
 //     adds a participant.
 //   - running sessions: one that was opened without consent, or has a participant admitted without it, is ended. It ends
@@ -29,11 +31,44 @@ const DefaultConsentPoll = 15 * time.Second
 // it was never allowed.
 const DetailConsentRequired = "consent_required"
 
-// The `detail` texts of refusals; each starts with DetailConsentRequired.
+// DetailUserLocked starts the detail of a no_user refusal of a request whose user is behind the lock screen, on a PC that
+// does not itself require consent (there the detail starts with DetailConsentRequired).
+const DetailUserLocked = "user_locked"
+
+// The `detail` texts of refusals; each starts with DetailConsentRequired or DetailUserLocked.
 const (
 	detailNobodyToAsk = "consent_required: this PC admits nobody without its user's Allow, and this start has nobody to ask"
 	detailNotAsked    = "consent_required: this PC began to require consent while the request was being opened, and its user was not asked"
+
+	detailLocked        = "user_locked: the user of this Windows session locked the screen and must unlock it before anybody can be asked"
+	detailLockedConsent = "consent_required: this PC admits nobody without its user's Allow, and its user locked the screen"
 )
+
+// userLocked reports whether the user of the Windows session win is behind the lock screen now (a fresh read of the
+// launcher's list). False when that is not known: a launcher that is no TargetLauncher, or no entry for win. The caller
+// does not hold Manager.mu.
+func (m *Manager) userLocked(win uint32) bool {
+	tl, ok := m.launcher.(TargetLauncher)
+	if !ok {
+		return false
+	}
+	for _, u := range tl.Users() {
+		if u.WinSession == win {
+			return u.Locked
+		}
+	}
+	return false
+}
+
+// lockedDetail is the detail of a refusal of a locked user's session. The caller does not hold Manager.mu.
+func (m *Manager) lockedDetail() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.consentOn {
+		return detailLockedConsent
+	}
+	return detailLocked
+}
 
 // ConsentPolicy is the PC's own ban on access without its user's Allow.
 type ConsentPolicy struct {

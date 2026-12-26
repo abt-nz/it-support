@@ -362,12 +362,21 @@
     } catch (_) {}
   }
 
-  /** The first frame of a socket: the link secret wins (it names the link's own place), then the resume token. */
-  function firstFrame(ticket, secret, resumeToken) {
-    if (ticket && secret) return { t: 'attach', ticket, link_secret: secret }
-    if (resumeToken) return { t: 'resume', resume_token: resumeToken }
-    return { t: 'attach', ticket }
+  /** The first frame of a socket: the link secret wins (it names the link's own place), then the resume token. `again` marks a
+   * connection the page makes by itself. */
+  function firstFrame(ticket, secret, resumeToken, again) {
+    const frame = ticket && secret ? { t: 'attach', ticket, link_secret: secret }
+      : resumeToken ? { t: 'resume', resume_token: resumeToken }
+        : { t: 'attach', ticket }
+    if (again) frame.reconnect = true
+    return frame
   }
+
+  // ---- reconnect
+  const SHORT_ATTACH_MS = 30000 // a connection attached for less than this, then closed with 1011 or 1013, is a short one
+  const MAX_SHORT_ATTACHES = 5 // short connections in a row after which the page stops reconnecting
+  /** The pause before the n-th reconnect in a row (n from 1): 1, 2, 4, 8, 10, 10... s. */
+  const retryDelay = (n) => Math.min(1000 * Math.pow(2, n - 1), 10000)
 
   // ---- UI texts
   const LANG_KEY = 'it-support-viewer-lang'
@@ -416,17 +425,22 @@
       active: 'Session is active',
       ended: 'Session ended',
       lost: 'Connection lost. Reconnecting…',
+      unstable: 'The connection keeps breaking, so this page has stopped reconnecting. Reload the page or open the link again.',
       noTicket: 'The link has no access key. Ask the agent for a new link.',
       badTicket: 'The link is invalid or has expired (it must first be opened within 10 minutes). Ask the agent for a new one.',
       linkOtherBrowser: 'This link is already open in another browser. It can be reopened only in the browser that first opened it. Ask the agent for a new link.',
       linkIp: 'The link can be reopened only from the IP address that first opened it, and your address has changed. Ask the agent for a new link.',
       linkExpired: (s) => 'The time to reopen the link has run out (it works for ' + Math.round((s || 3600) / 60) + ' min after the last disconnect). Ask the agent for a new one.',
       linkGone: 'The link no longer works (it has expired or the server was restarted). Ask the agent for a new one.',
+      linkClosed: 'The link was closed. Ask the agent for a new one.',
+      linkTooOld: (s) => 'The link has expired (it works for ' + Math.round((s || 86400) / 3600) + ' hours after it was first opened). Ask the agent for a new one.',
       linkIdle: 'The page has been waiting for a long time. Reload it to request a new session.',
       linkCheckFailed: 'The server could not check the link. Try again later.',
       linkEnded: (pc, why) => 'The session on PC ' + pc + ' has ended' + (why ? ': ' + why : '') + '. You can request a new session: the PC user will have to allow the connection.',
+      placeLeft: (why) => 'Your connection has ended' + (why ? ': ' + why : '') + '. The session goes on for the other participants.',
       reopening: 'New session requested. Waiting for the user on the PC to allow it…',
       reopenBtn: 'Request a new session',
+      reopenAgain: 'Connect again',
       reopenRetry: 'Request again',
       reopenFailed: (why) => 'Could not request a new session: ' + why,
       reopenErrors: {
@@ -450,6 +464,7 @@
         helper_lost: 'lost contact with the helper on the PC',
         user_logoff: 'the user signed out',
         service_stop: 'the service on the PC was stopped',
+        pc_other: 'the PC ended the session for another reason',
         denied: 'the user denied access',
         timeout: 'the waiting time ran out',
         idle: 'no activity for 30 minutes',
@@ -463,6 +478,9 @@
         relay_busy: 'the server has no room to record this screen now',
         recording_limit: 'the recording reached its size limit',
         recorder_failed: 'the server could not go on recording',
+        access_revoked: 'access was revoked',
+        operator_revoked: "the operator's access was revoked",
+        viewer_gone: 'the viewer page was closed or lost its connection',
       },
       monitorRefused: (why) => 'The screen was not switched: ' + why,
       noConnect: 'Cannot connect to the server.',
@@ -540,17 +558,22 @@
       active: 'Сеанс активен',
       ended: 'Сеанс завершён',
       lost: 'Связь потеряна. Переподключение…',
+      unstable: 'Соединение постоянно обрывается, поэтому страница больше не переподключается. Обновите страницу или откройте ссылку ещё раз.',
       noTicket: 'В ссылке нет ключа доступа. Запросите новую ссылку у агента.',
       badTicket: 'Ссылка недействительна или устарела (впервые её нужно открыть в течение 10 минут). Запросите новую у агента.',
       linkOtherBrowser: 'Эта ссылка уже открыта в другом браузере. Повторно её можно открыть только в том браузере, где её открыли впервые. Запросите новую ссылку у агента.',
       linkIp: 'Повторно открыть ссылку можно только с того же IP-адреса, с которого её открыли впервые, а ваш адрес изменился. Запросите новую ссылку у агента.',
       linkExpired: (s) => 'Срок повторного открытия ссылки истёк (она действует ' + Math.round((s || 3600) / 60) + ' мин после последнего отключения). Запросите новую у агента.',
       linkGone: 'Ссылка больше не действует (истёк срок или сервер перезапускался). Запросите новую у агента.',
+      linkClosed: 'Ссылка закрыта. Запросите новую у агента.',
+      linkTooOld: (s) => 'Срок действия ссылки истёк (она действует ' + Math.round((s || 86400) / 3600) + ' ч с первого открытия). Запросите новую у агента.',
       linkIdle: 'Страница долго ждала. Обновите её, чтобы запросить новый сеанс.',
       linkCheckFailed: 'Сервер не смог проверить ссылку. Попробуйте позже.',
       linkEnded: (pc, why) => 'Сеанс на ПК ' + pc + ' завершён' + (why ? ': ' + why : '') + '. Можно запросить новый сеанс: пользователь ПК должен будет подтвердить подключение.',
+      placeLeft: (why) => 'Ваше подключение завершено' + (why ? ': ' + why : '') + '. Сеанс продолжается для других участников.',
       reopening: 'Запрошен новый сеанс. Ожидание подтверждения пользователя на ПК…',
       reopenBtn: 'Запросить новый сеанс',
+      reopenAgain: 'Подключиться снова',
       reopenRetry: 'Повторить запрос',
       reopenFailed: (why) => 'Не удалось запросить новый сеанс: ' + why,
       reopenErrors: {
@@ -574,6 +597,7 @@
         helper_lost: 'потеряна связь с помощником на ПК',
         user_logoff: 'пользователь вышел из системы',
         service_stop: 'служба на ПК остановлена',
+        pc_other: 'ПК завершил сеанс по другой причине',
         denied: 'пользователь отказал в доступе',
         timeout: 'время ожидания истекло',
         idle: 'нет активности 30 минут',
@@ -587,6 +611,9 @@
         relay_busy: 'на сервере сейчас не хватает места для записи этого экрана',
         recording_limit: 'запись сеанса достигла предельного размера',
         recorder_failed: 'сервер не смог продолжить запись',
+        access_revoked: 'доступ отозван',
+        operator_revoked: 'доступ оператора отозван',
+        viewer_gone: 'страница просмотра закрыта или потеряла связь',
       },
       monitorRefused: (why) => 'Экран не переключён: ' + why,
       noConnect: 'Не удаётся подключиться к серверу.',
@@ -637,6 +664,7 @@
 
   const core = {
     LANG_KEY, selectLang, TEXTS,
+    SHORT_ATTACH_MS, MAX_SHORT_ATTACHES, retryDelay,
     linkStoreKey, readLinkSecret, writeLinkSecret, dropLinkSecret, pruneLinkSecrets, firstFrame,
     T_TILE, T_CHUNK, TILE_HDR, CHUNK_HDR, CHUNK_MAX, FILE_MAX,
     parseTile, parseChunkHeader, buildChunk, uuidToBytes, bytesToUuid, newTransferId,
@@ -718,6 +746,10 @@
     let sw = canvas.width
     let sh = canvas.height
     let attempts = 0
+    let attachedAt = 0 // when the current connection got `attached`
+    let shortRuns = 0 // short connections in a row
+    let again = false // the page connects by itself: after the first attach, until the person asks for a new session
+    let everAttached = false // a refusal then means that the session has ended, not that the link is invalid
     let retryTimer = null
     let sentSecret = false // the current socket's first frame carried a link secret
     let linkReuse = false // the relay said this link can be reopened (and this browser holds its secret)
@@ -813,6 +845,7 @@
     function fail(text) {
       fatal = true
       hideReopen()
+      clearLive()
       attached = false
       banner(text, 'error')
       setEnabled(false)
@@ -822,9 +855,20 @@
       }
     }
 
-    const reasonText = (reason) => T.reasons[reason] || String(reason)
+    // own keys only: a reason such as 'constructor' is not a text
+    const own = (texts, key) => (Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : undefined)
+    const reasonText = (reason) => own(T.reasons, reason) || String(reason)
+    // Only this place is gone, the session goes on for the others. An ordinary leave needs no reason.
+    const placeLeftText = (reason) => T.placeLeft(reason && reason !== 'operator_close' ? reasonText(reason) : '')
 
-    function applyState(next, reason) {
+    // Once it is over the PC, the operator and the last picture stay; what told about the running session goes.
+    function clearLive() {
+      setParticipants([])
+      setScreen('', '')
+      el.kind.classList.add('hidden')
+    }
+
+    function applyState(next, reason, goesOn) {
       state = next
       if (next === 'pending_consent') {
         banner(() => T.pending, 'warn')
@@ -837,8 +881,10 @@
         store.set('')
         releaseAll()
         setEnabled(false)
-        banner(() => (reason ? T.ended + ': ' + reasonText(reason) : T.ended), 'error')
-        if (linkReuse) showReopen('reopenBtn')
+        clearLive()
+        if (goesOn) banner(() => placeLeftText(reason), 'warn')
+        else banner(() => (reason ? T.ended + ': ' + reasonText(reason) : T.ended), 'error')
+        if (linkReuse) showReopen(goesOn ? 'reopenAgain' : 'reopenBtn')
         if (ws) {
           try { ws.close() } catch (_) {}
         }
@@ -848,6 +894,9 @@
     function onAttached(m) {
       liveSock = ws
       attached = true
+      attachedAt = Date.now()
+      everAttached = true
+      again = true
       attempts = 0
       resumeOnly = false
       if (m.link_secret) linkStore.set(m.link_secret)
@@ -872,10 +921,8 @@
       renderNames()
       myPid = m.participant_id || myPid
       setParticipants(m.participants)
-      if (m.kind === 'ai') {
-        el.kind.textContent = T.kindAi
-        el.kind.classList.remove('hidden')
-      }
+      el.kind.textContent = m.kind === 'ai' ? T.kindAi : ''
+      el.kind.classList.toggle('hidden', m.kind !== 'ai')
       setScreen(m.screen, m.login)
       setSas(m.features)
       fillMonitors(m.monitors || [])
@@ -974,11 +1021,13 @@
       const sock = new WS(wsUrl(win.location))
       sock.binaryType = 'arraybuffer'
       ws = sock
+      attached = false // a new socket is not attached, also when the one it replaces was
       awaitingReopen = false
       sock.onopen = () => {
         const secret = linkStore.get()
         sentSecret = !!(ticket && secret) && !resumeOnly
-        sock.send(JSON.stringify(resumeOnly ? firstFrame(ticket, '', resumeToken) : firstFrame(ticket, secret, resumeToken)))
+        const key = resumeOnly ? '' : secret
+        sock.send(JSON.stringify(firstFrame(ticket, key, resumeToken, again)))
       }
       sock.onmessage = (ev) => {
         if (sock !== ws) return
@@ -1000,12 +1049,20 @@
           resumeFallback = false
           return connect()
         }
-        if (ev && ev.code >= 4000 && ev.code < 5000) return fail(() => (wasAttached ? T.ended : T.badTicket))
+        const code = ev ? ev.code : 0
+        const gone = everAttached
+        if (code >= 4000 && code < 5000) return fail(() => (gone ? T.ended : T.badTicket))
+        if (wasAttached) {
+          // a long connection starts the count again; another close code neither counts nor resets
+          if (Date.now() - attachedAt >= SHORT_ATTACH_MS) shortRuns = 0
+          else if (code === 1011 || code === 1013) shortRuns += 1
+          if (shortRuns >= MAX_SHORT_ATTACHES) return fail(() => T.unstable)
+        }
         attempts += 1
         if (!wasAttached && attempts > 6) return fail(() => T.noConnect)
         setEnabled(false)
         banner(() => T.lost, 'warn')
-        const delay = Math.min(1000 * Math.pow(2, attempts - 1), 10000)
+        const delay = retryDelay(attempts + Math.max(shortRuns - 1, 0))
         retryTimer = win.setTimeout(() => {
           resumeToken = store.get() || resumeToken
           connect()
@@ -1033,6 +1090,10 @@
     }
 
     function requestReopen() {
+      // a person asked for something new: the count starts again and a refusal has its own text
+      shortRuns = 0
+      everAttached = false
+      again = false
       if (awaitingReopen && sendLogin({ t: 'reopen' })) {
         awaitingReopen = false
         return
@@ -1051,14 +1112,20 @@
 
     function onLinkEnded(m) {
       awaitingReopen = true
+      clearLive()
       if (wantReopen) {
         wantReopen = false
         awaitingReopen = false
         sendLogin({ t: 'reopen' })
         return
       }
-      banner(() => T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : ''), 'warn')
-      showReopen('reopenBtn')
+      const goesOn = m.session_continues === true
+      if (goesOn && !pcName) {
+        pcName = m.pc_name || ''
+        renderNames()
+      }
+      banner(() => (goesOn ? placeLeftText(m.reason) : T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : '')), 'warn')
+      showReopen(goesOn ? 'reopenAgain' : 'reopenBtn')
     }
 
     function onJson(m) {
@@ -1068,7 +1135,7 @@
           hideReopen()
           return banner(() => T.reopening, 'warn')
         case 'attached': return onAttached(m)
-        case 'state': return applyState(m.state, m.reason)
+        case 'state': return applyState(m.state, m.reason, m.session_continues === true)
         case 'participants': return setParticipants(m.list)
         case 'screen': return setScreen(m.screen, m.login)
         case 'cursor': return moveRemoteCursor(m.x, m.y)
@@ -1083,14 +1150,25 @@
     let lastErr = ''
     function onError(m) {
       const reason = String(m.reason || m.error || m.message || '')
+      // the link itself is over, on a reopen and on a fresh attach alike
+      const tooOld = reason === 'link_expired' && m.max_age_s !== undefined
+      if (reason === 'link_closed' || tooOld) {
+        linkStore.drop()
+        return fail(() => (tooOld ? T.linkTooOld(m.max_age_s) : T.linkClosed))
+      }
       if (m.ref === 'reopen') {
+        if (reason === 'bad_ticket') {
+          linkStore.drop()
+          return fail(() => T.linkGone)
+        }
         if (reason === 'pc_gone' || reason === 'operator_revoked') return fail(() => T.reopenErrors[reason])
         // the socket stays open in link_ended: the user may ask again
         awaitingReopen = true
-        banner(() => T.reopenErrors[reason] || T.reopenFailed(m.message || reason), 'error')
+        banner(() => own(T.reopenErrors, reason) || T.reopenFailed(m.message || reason), 'error')
         return showReopen('reopenRetry')
       }
       if (!attached) {
+        const gone = everAttached
         if (reason === 'link_secret_required') {
           if (sentSecret) return fail(() => T.linkOtherBrowser)
           waitSecret = true // the close handler polls localStorage for the secret of the tab that won the race
@@ -1112,15 +1190,16 @@
         }
         if (reason === 'bad_ticket' && sentSecret) {
           linkStore.drop()
-          return fail(() => T.linkGone)
+          return fail(() => (gone ? T.ended : T.linkGone))
         }
         if (reason === 'operator_revoked') return fail(() => T.reopenErrors.operator_revoked)
         if (reason === 'link_idle') return fail(() => T.linkIdle)
         if (reason === 'link_check_failed') return fail(() => T.linkCheckFailed)
         // The relay closes right after this frame; only a bad ticket is the 'invalid link' case.
         if (reason === 'rate_limited') return banner(() => T.rateLimited, 'warn') // the close handler retries with backoff
+        if (reason === 'unstable') return fail(() => T.unstable)
         if (reason.startsWith('journal_failed')) return fail(() => T.journalFailed)
-        if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => T.badTicket)
+        if (!reason || reason === 'bad_ticket' || reason === 'bad_attach') return fail(() => (gone ? T.ended : T.badTicket))
         return fail(() => T.rejected(reason))
       }
       if (m.ref === 'screen_config' && Number.isInteger(m.monitor)) {

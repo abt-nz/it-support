@@ -516,16 +516,11 @@ def test_msi_cache_names_say_the_pool():
     assert msi_pool("pl_abc-3-0123456789abcdef.msi") == "pl_abc" and msi_pool("1-0123456789abcdef.msi") is None and msi_pool("2-x.msi") is None
 
 
-FAKE_WIXL = """#!/bin/sh
-# a stand-in for wixl: the "MSI" is the InstallKey it was given (one -D InstallKey=<key>), written to the -o file
-out=""; key=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out="$2"; shift 2;;
-    -D) case "$2" in InstallKey=*) key="${2#InstallKey=}";; esac; shift 2;;
-    *) shift;;
-  esac
-done
+FAKE_WIXL = r"""#!/bin/sh
+# a stand-in for wixl: the "MSI" is the InstallKey defined in the source (the last argument), written to the -o file
+out=""; prev=""; src=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; src="$a"; done
+key=$(sed -n 's/.*<?define InstallKey = "\([A-Za-z0-9_-]*\)"?>.*/\1/p' "$src")
 printf 'FAKEMSI key=%s' "$key" > "$out"
 """
 

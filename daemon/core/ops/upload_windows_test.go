@@ -6,6 +6,7 @@
 package ops
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -67,7 +68,7 @@ type winTransfer struct {
 func (p *winPC) begin(req PutRequest, data string) (*winTransfer, error) {
 	tr := &winTransfer{t: p.t, u: p.u, tid: uuid.New(), data: []byte(data), done: make(chan upRes, 2)}
 	req.TransferID, req.Size, req.SHA256 = tr.tid.String(), int64(len(data)), sum(tr.data)
-	if err := p.u.Begin(req, func(path string, err error) { tr.done <- upRes{path, err} }); err != nil {
+	if err := p.u.Begin(context.Background(), req, func(path string, err error) { tr.done <- upRes{path, err} }); err != nil {
 		return nil, err
 	}
 	return tr, nil
@@ -632,7 +633,7 @@ func TestWindowsUploadOtherUserIsRefused(t *testing.T) {
 		req.TransferID, req.Size, req.SHA256 = uuid.NewString(), 1, sum([]byte("x"))
 		req.WinSession, req.TargetSID = win, "S-1-5-21-1111111111-2222222222-3333333333-4444"
 		u := NewUploads()
-		err := u.Begin(req, func(string, error) { t.Error("done called for an upload that never began") })
+		err := u.Begin(context.Background(), req, func(string, error) { t.Error("done called for an upload that never began") })
 		if Code(err) != "no_user" {
 			u.CancelAll()
 			t.Fatalf("%+v: %v, want no_user", req, err)

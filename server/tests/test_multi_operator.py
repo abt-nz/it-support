@@ -15,7 +15,7 @@ import websockets
 
 import conftest
 from it_support import frames
-from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, new_daemon, run
 from test_viewer import Viewer, attach, ticket_of
 
 OP_CAROL = "44444444-4444-4444-8444-444444444444"
@@ -193,7 +193,7 @@ def test_refused_joiner_only_is_refused_and_the_session_goes_on(env, answer, exp
     async def go():
         d, pc_id = await new_daemon(env, join_consent=answer)
         await d.connect()
-        a = await open_as(env, OP_ALICE, pc_id)
+        a = await open_as(env, OP_ALICE, pc_id, kind="ai")
         sid = a["data"]["session_id"]
         r = await open_as(env, OP_BOB, pc_id)
         assert r["isError"] and (expect in r["text"].lower() or expect in r["text"]), r["text"]
@@ -266,7 +266,7 @@ def test_same_operator_reopening_gets_a_fresh_link_not_a_new_slot(env):
 
 def test_leave_relabels_and_the_last_leave_ends_the_session(env):
     async def go():
-        d, pc_id, a, b = await two(env)
+        d, pc_id, a, b = await two(env, alice_kind="ai")
         sid = a["session_id"]
         pid_bob = d.joins[0]["participant_id"]
         r = await env.tool("support_session_close", {"session_id": sid}, user=OP_BOB)
@@ -297,7 +297,7 @@ def test_leave_relabels_and_the_last_leave_ends_the_session(env):
 
 def test_opener_may_leave_first_the_session_goes_on(env):
     async def go():
-        d, pc_id, a, b = await two(env)
+        d, pc_id, a, b = await two(env, bob_kind="ai")
         sid = a["session_id"]
         r = await env.tool("support_session_close", {"session_id": sid})
         assert r["data"]["ended"] is False and r["data"]["operators_left"] == ["Bob"]
@@ -361,7 +361,7 @@ def test_max_duration_ends_everybody(env_factory):
         await until(lambda: sess(env, sid).state == "ended", 8)
         s = sess(env, sid)
         assert s.end_reason == "max_duration" and not s.live_participants()
-        assert "by=relay reason=max_duration" in env.journal()
+        await until(lambda: "by=relay reason=max_duration" in env.journal(), 8)  # the line follows the state
         await d.wait_for(lambda: d.stopped_by_relay, 3)
         assert d.stopped_by_relay[0]["reason"] == "max_duration"
         await d.close()
@@ -394,25 +394,30 @@ def test_no_live_place_is_visible_once_the_session_reads_as_ended(env):
 
 
 def test_idle_makes_only_that_participant_leave(env_factory):
-    env = env_factory(settings={"idle_s": 1.0})
+    env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
-        d, pc_id, a, b = await two(env)
+        d, pc_id, a, b = await two(env, alice_kind="ai")
         sid = a["session_id"]
         pid_bob = d.joins[0]["participant_id"]
-        # Alice keeps working, Bob does nothing
-        for _ in range(7):
-            await asyncio.sleep(0.35)
-            assert not (await env.tool("support_clipboard_get", {"session_id": sid}))["isError"]
         s = sess(env, sid)
+        places = {p.name: p for p in s.live_participants()}
+        alice, bob = places[ALICE], places["Bob"]
+        # Alice keeps working, Bob does nothing; one 400 s step is under idle_s, two with no call between them are over it
+        for _ in range(3):
+            await env.rewind_activity(400, alice, bob)
+            await asyncio.sleep(0.4)  # a few watchdog ticks
+            assert s.state == "active" and alice.live
+            assert not (await env.tool("support_clipboard_get", {"session_id": sid}))["isError"]
+        await d.wait_for(lambda: d.leaves, 30)
         assert s.state == "active" and [p.name for p in s.live_participants()] == [ALICE]
-        await d.wait_for(lambda: d.leaves, 3)
         assert d.leaves[0]["participant_id"] == pid_bob and d.leaves[0]["reason"] == "idle" and not d.stopped_by_relay
         assert re.search(r"Bob \| PARTICIPANT_LEAVE \| pid=\S+ by=relay reason=idle", env.journal())
         x = await env.tool("support_session_status", {"session_id": sid}, user=OP_BOB)
         assert x["isError"] and "not_a_participant" in x["text"]
         # then Alice idles out too: the last one leaving ends the session
-        await until(lambda: sess(env, sid).state == "ended", 6)
+        await env.rewind_activity(700, alice)
+        await until(lambda: s.ended.is_set(), 30)
         assert sess(env, sid).end_reason == "idle"
         await d.close()
     run(go())
@@ -422,7 +427,7 @@ def test_idle_makes_only_that_participant_leave(env_factory):
 
 def test_journal_lines_carry_each_actors_name(env):
     async def go():
-        d, pc_id, a, b = await two(env, bob_kind="ai")
+        d, pc_id, a, b = await two(env, alice_kind="ai", bob_kind="ai")
         sid = a["session_id"]
         assert not (await env.tool("support_exec", {"session_id": sid, "command": "whoami"}, user=OP_BOB))["isError"]
         assert not (await env.tool("support_clipboard_set", {"session_id": sid, "text": "x"}))["isError"]

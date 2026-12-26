@@ -13,6 +13,7 @@ on:
     paths:
       - server/requirements.lock.txt
       - server/requirements-test.lock.txt
+      - server/requirements-build.lock.txt
       - server/uv.lock
       - server/Dockerfile
       - daemon/go.mod
@@ -74,8 +75,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: docker build (newest base image)
-        run: docker build --pull -f server/Dockerfile --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE" .
+      - name: docker build (pinned base image)
+        run: docker build -f server/Dockerfile --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE" .
       - name: Install osv-scanner (pinned, checksum verified)
         run: tools/ci/install-scanner.sh osv-scanner "$RUNNER_TEMP"
       - name: Scan the Debian packages of the image

@@ -367,15 +367,13 @@ func (u *winUpload) create() error {
 }
 
 func (u *winUpload) Write(p []byte) (int, error) { return u.f.Write(p) }
+func (u *winUpload) Sync() error                 { return u.f.Sync() }
 
 // Commit gives the file its name in the open folder. The file stays open and unshared until that is done.
 func (u *winUpload) Commit() (string, error) {
-	err := u.f.Sync()
-	if err == nil {
-		err = withRights(u.tok, func() error {
-			return u.withHandle(func(h windows.Handle) error { return winfs.Rename(h, u.dir, u.name, u.over) })
-		})
-	}
+	err := withRights(u.tok, func() error {
+		return u.withHandle(func(h windows.Handle) error { return winfs.Rename(h, u.dir, u.name, u.over) })
+	})
 	if err != nil {
 		u.Abort()
 		return "", mapFSErr(err)

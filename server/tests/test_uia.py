@@ -126,6 +126,23 @@ def test_error_codes_are_mapped_through(code):
     assert e.value.code == code
 
 
+# the words of the Microsoft documentation of System.Windows.Automation, as uia.ps1 names them
+CONTROL_TYPES = ("Button Calendar CheckBox ComboBox Custom DataGrid DataItem Document Edit Group Header HeaderItem Hyperlink Image List ListItem "
+                 "Menu MenuBar MenuItem Pane ProgressBar RadioButton ScrollBar Separator Slider Spinner SplitButton StatusBar Tab TabItem Table "
+                 "Text Thumb TitleBar ToolBar ToolTip Tree TreeItem Window").split()
+WINDOW_STATES = ["normal", "maximized", "minimized"]
+PATTERN_NAMES = ("Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem "
+                 "SynchronizedInput Table TableItem Text Toggle Transform Value VirtualizedItem Window").split()
+
+
+@pytest.mark.parametrize("name, words", [("CONTROL_TYPES", CONTROL_TYPES), ("WINDOW_STATES", WINDOW_STATES), ("PATTERN_NAMES", PATTERN_NAMES)])
+def test_the_word_lists_hold_every_documented_word(name, words):
+    fixed = getattr(uia, name)
+    assert isinstance(fixed, frozenset)
+    assert set(words) <= fixed, sorted(set(words) - fixed)
+    assert not {"", "?", "Widget", words[0] + "\n", words[0].swapcase()} & fixed
+
+
 def test_script_is_small_and_checks_language_mode_before_touching_any_type():
     src = uia.script()
     assert len(src.encode("utf-8")) <= 9250

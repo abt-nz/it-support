@@ -15,9 +15,9 @@ from urllib.parse import urlparse
 
 import pytest
 
-from conftest import OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
 from fake_daemon import FakeDaemon, new_key, pub_b64
-from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv  # noqa: F401  (qenv is a fixture)
+from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv, until  # noqa: F401  (qenv is a fixture)
 from test_quick import ticket_of as quick_ticket_of
 from test_target_user_spec import refused
 
@@ -78,7 +78,7 @@ def test_ask_session_full_cycle(env):
         assert events(env) == ["SESSION_OPEN", "CONSENT", "SESSION_END"]
         first = journal_lines(env)[0]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", first[0]) and first[1] == data["session_id"]
-        assert first[2] == "Алиса Админова" and "purpose=fix printer" in first[4] and "mode=ask" in first[4]
+        assert first[2] == "Алиса Админова" and 'purpose="fix printer"' in first[4] and "mode=ask" in first[4]
         # the PC can be used again right away
         r2 = await env.tool("support_session_open", {"pc": "WIN-TEST", "purpose": "again please", "kind": "manual"})
         assert not r2["isError"]
@@ -279,16 +279,22 @@ def test_idle_timeout_and_max_duration(env_factory):
 
 
 def test_activity_keeps_session_alive(env_factory):
-    env = env_factory(settings={"idle_s": 1.0})
+    env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
         sid = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "busy one", "kind": "ai"}))["data"]["session_id"]
-        for _ in range(6):
-            await asyncio.sleep(0.4)
+        s = env.relay.sessions.get(sid)
+        for _ in range(3):  # one 400 s step is under idle_s, two with no command between them are over it
+            await env.rewind_activity(400, s.opener)
+            await asyncio.sleep(0.4)  # a few watchdog ticks
+            assert s.state == "active"
             assert not (await env.tool("support_exec", {"session_id": sid, "command": "ping"}))["isError"]
-        assert env.relay.sessions.get(sid).state == "active"
+        assert s.state == "active"
+        await env.rewind_activity(700, s.opener)  # the control: past idle_s with no command
+        await until(lambda: s.ended.is_set(), 30)
+        assert s.end_reason == "idle"
         await d.close()
     run(go())
 
@@ -320,10 +326,10 @@ def test_journal_failure_mid_session_ends_it(env, monkeypatch):
         from it_support.journal import JournalError
         real = env.relay.journal.append
 
-        def flaky(pc_name, pc, sess, op, event, detail=""):
+        def flaky(pc_name, pc, sess, op, event, detail="", **kw):
             if event.startswith("AI_"):
                 raise JournalError("journal not writable (OSError)")
-            return real(pc_name, pc, sess, op, event, detail)
+            return real(pc_name, pc, sess, op, event, detail, **kw)
         monkeypatch.setattr(env.relay.journal, "append", flaky)
         r = await env.tool("support_exec", {"session_id": sid, "command": "whoami"})
         assert r["isError"] and "journal_failed" in r["text"]
@@ -495,27 +501,40 @@ def test_session_end_is_journaled_before_the_slow_steps(env, monkeypatch):
 
 
 def test_cancelled_end_still_leaves_the_journal_line_and_releases_the_pc(env, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_stop(self, timeout=10.0):
+        entered.set()
+        release.wait(30)
+        self.stopped = True
+
     async def go():
         d, pc_id = await new_daemon(env)
         await d.connect()
         sid = (await env.tool("support_session_open", {"pc": pc_id, "purpose": "cancel me"}))["data"]["session_id"]
-        import time as _t
-        monkeypatch.setattr(FakeRecorder, "stop", lambda self, timeout=10.0: _t.sleep(1.0))
+        monkeypatch.setattr(FakeRecorder, "stop", slow_stop)
         s = env.relay.sessions.get(sid)
+        rec = next(x for x in FakeRecorder.instances if x.path.stem == sid)
 
         async def end_then_cancel():
             task = asyncio.get_running_loop().create_task(env.relay.sessions.end(s, "relay", "relay_restart"))
-            await asyncio.sleep(0.2)
-            task.cancel()  # SessionManager.stop() cancels its spawned tasks
+            await until(entered.is_set, 10)
+            task.cancel()  # the caller is cancelled while the recorder finalises
             try:
                 await task
             except asyncio.CancelledError:
                 return "cancelled"
             return "finished"
-        assert await env.on_relay_loop(end_then_cancel) == "cancelled"
-        assert "reason=relay_restart" in env.journal()
-        assert env.relay.store.open_sessions() == []
-        assert env.relay.sessions.for_pc(pc_id) is None and s.ended.is_set()
+        try:
+            assert await env.on_relay_loop(end_then_cancel) == "cancelled"
+            assert "reason=relay_restart" in env.journal()
+            assert env.relay.store.open_sessions() == []
+            assert env.relay.sessions.for_pc(pc_id) is None
+            assert not s.ended.is_set() and not rec.stopped  # not before the recording is closed
+        finally:
+            release.set()
+        await asyncio.wait_for(env.on_relay_loop(s.ended.wait), 20)
+        assert rec.stopped
         await d.close()
     run(go())
 
@@ -531,8 +550,9 @@ def test_helper_blocked_is_reported_with_the_exe_name(env):
         assert "result=helper_blocked" in env.journal()
         # the daemon's detail is journaled (sanitised, capped), never shown to the agent
         line = next(l for l in env.journal().splitlines() if "| CONSENT |" in l)
-        assert "detail=svchost: start helper: helper_blocked: Access is denied. forged | line" in line
-        assert len(line.split("detail=", 1)[1]) <= 300 and "\x07" not in line
+        assert 'detail="svchost: start helper: helper_blocked: Access is denied. forged | line' in line
+        value = line.split("detail=", 1)[1]
+        assert value.startswith('"') and value.endswith('"') and len(value) <= 300 + 2 and "\x07" not in line  # 300 and the two quotes
         assert "Access is denied" not in r["text"]
         assert env.relay.sessions.for_pc(pc_id) is None
         await d.close()
@@ -770,10 +790,10 @@ def test_thinning_that_cannot_be_journaled_ends_the_session(env_factory, monkeyp
         from it_support.journal import JournalError
         real = env.relay.journal.append
 
-        def flaky(pc_name, pc, sess, op, event, detail=""):
+        def flaky(pc_name, pc, sess, op, event, detail="", **kw):
             if event == "RECORDING_THINNED":
                 raise JournalError("journal not writable (OSError)")
-            return real(pc_name, pc, sess, op, event, detail)
+            return real(pc_name, pc, sess, op, event, detail, **kw)
         monkeypatch.setattr(env.relay.journal, "append", flaky)
         rec.frame_bytes = 1_000_000
         rec.bytes_written = LIMIT * 3 // 4
@@ -836,6 +856,34 @@ def test_the_recorder_gets_the_limits_of_its_session(env_factory, tmp_path, monk
         assert budget.fits("another", 0, 80_000_000) and not budget.fits(pc_id, 0, 80_000_000)
         assert not (await env.tool("support_session_close", {"session_id": r["data"]["session_id"]}))["isError"]
         assert budget.used() == 0
+        await d.close()
+    run(go())
+
+
+def test_the_disk_reserve_of_a_large_min_free_mb_is_capped(env_factory, tmp_path, monkeypatch):
+    import collections
+    import shutil
+
+    from it_support import sessions
+    seen: list[dict] = []
+
+    class Noted(sessions.Recorder):
+        def __init__(self, path, **kw):
+            seen.append(kw)
+            super().__init__(path, **kw)
+
+    usage = collections.namedtuple("u", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(1 << 40, 0, 1 << 40))  # not the runner's own disk
+    monkeypatch.setattr(sessions, "Recorder", Noted)
+    env = env_factory(fake_recorder=False, settings={"ffmpeg": stand_in_ffmpeg(tmp_path), "min_free_mb": 10240})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "reserve"})
+        assert not r["isError"], r["text"]
+        assert seen[0]["reserve_free_mb"] == 12288
+        assert not (await env.tool("support_session_close", {"session_id": r["data"]["session_id"]}))["isError"]
         await d.close()
     run(go())
 

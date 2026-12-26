@@ -93,7 +93,7 @@ func (b *windowsBackend) CloseConsentDialog() {
 
 func (b *windowsBackend) ShowIndicator(operators []IndicatorOperator) error {
 	if b.uiErr != nil {
-		return b.uiErr // no UI thread: the indicator cannot be shown, the runner aborts the session
+		return b.uiErr // no UI thread: the indicator cannot be shown, the runner ends the session
 	}
 	return b.indicator.show(b.ui, operators)
 }
@@ -106,6 +106,8 @@ func (b *windowsBackend) HideIndicator() {
 }
 
 func (b *windowsBackend) AbortChan() <-chan struct{} { return b.indicator.abortCh }
+
+func (b *windowsBackend) IndicatorLost() <-chan error { return b.indicator.lostCh }
 
 func (b *windowsBackend) Close() {
 	if b.uiErr != nil {

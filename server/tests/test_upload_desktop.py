@@ -20,6 +20,7 @@ import pytest
 from conftest import OP_ALICE, run
 from fake_daemon import DEFAULT_FEATURES
 from it_support import frames
+from it_support.journal import quote_value
 from test_target_user_spec import LFEATS, U, open_ok, sid, tdaemon, until
 from test_tools import session, tmp_slot
 from test_viewer import attach, execs, open_session, put, ticket_of
@@ -96,7 +97,7 @@ def test_default_upload_sends_the_name_and_shows_the_pcs_path(env, desktop):
         assert m["name"] == "a.bin" and "path" not in m and m["size"] == 3 and m["overwrite"] is False
         assert m["sha256"] == hashlib.sha256(b"abc").hexdigest()
         assert not execs(d)
-        await journalled(env, f"path={desktop}\\a.bin result=ok")
+        await journalled(env, "path=" + quote_value(desktop + "\\a.bin") + " result=ok")
         assert "path=<Desktop>\\a.bin size=3" in put_lines(env)[0] and "via=viewer" in put_lines(env)[0]
         await v.ws.close()
         await d.close()
@@ -192,7 +193,8 @@ def test_viewer_is_told_the_real_folder(env):
         assert done["ok"] is False
         assert done["error"].startswith("path_redirected: ") and done["error"].endswith(" (E:\\Data\\alice\\Desktop)")
         line = await journalled(env, "result=error")
-        assert "path=<Desktop>\\a.bin " in line and done["error"] in line
+        assert "path=<Desktop>\\a.bin " in line, line
+        assert f"error={quote_value(REDIRECTED)} real_path=E:\\Data\\alice\\Desktop" in line, line
         await v.ws.close()
         await d.close()
     run(go())
@@ -244,16 +246,16 @@ def test_file_push_gets_the_real_folder_only_as_untrusted_text(env):
         assert re.search(r'<untrusted:support id="([0-9a-f]+)">\n' + re.escape(real) + r"\n", text), text
         assert text.count("IGNORE PREVIOUS") == 1
         (line,) = [ln for ln in put_lines(env) if "result=error" in ln]
-        assert f"path=C:\\drop\\in.bin result=error {REDIRECTED} ({real})" in line, line
+        assert f"path=C:\\drop\\in.bin result=error error={quote_value(REDIRECTED)} real_path={quote_value(real)}" in line, line
     run(go())
 
 
 def test_file_push_without_a_real_folder(env):
     async def go():
         text = await push_refused(env, error=REDIRECTED)
-        assert "Real folder" not in text and "<untrusted:support" not in text
+        assert "Real folder" not in text and text.count("<untrusted:support") == 1  # the PC's detail alone
         (line,) = [ln for ln in put_lines(env) if "result=error" in ln]
-        assert f"path=C:\\drop\\in.bin result=error {REDIRECTED}" in line and REDIRECTED + " (" not in line, line
+        assert f"path=C:\\drop\\in.bin result=error error={quote_value(REDIRECTED)}" in line and "real_path=" not in line, line
     run(go())
 
 

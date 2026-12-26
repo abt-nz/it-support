@@ -7,8 +7,6 @@ package helper
 
 import (
 	"image"
-	"image/color"
-	"image/draw"
 	"syscall"
 	"unicode/utf8"
 	"unsafe"
@@ -30,32 +28,8 @@ type trayIcon struct {
 	tooltip string
 }
 
-// drawIcon paints a 32x32 round "support" badge; the unread variant adds a red dot.
-func drawIcon(unread bool) image.Image {
-	const n = 32
-	img := image.NewRGBA(image.Rect(0, 0, n, n))
-	blue := color.RGBA{R: 0x1f, G: 0x6f, B: 0xd1, A: 0xff}
-	white := color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	disc := func(cx, cy, r float64, c color.RGBA) {
-		for y := 0; y < n; y++ {
-			for x := 0; x < n; x++ {
-				dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
-				if dx*dx+dy*dy <= r*r {
-					img.SetRGBA(x, y, c)
-				}
-			}
-		}
-	}
-	disc(15.5, 15.5, 15, blue)
-	// a speech-bubble hint: white bar of "text" lines
-	draw.Draw(img, image.Rect(9, 11, 23, 13), &image.Uniform{white}, image.Point{}, draw.Src)
-	draw.Draw(img, image.Rect(9, 16, 20, 18), &image.Uniform{white}, image.Point{}, draw.Src)
-	if unread {
-		disc(24.5, 7.5, 7, white)
-		disc(24.5, 7.5, 5.5, color.RGBA{R: 0xe0, G: 0x2b, B: 0x20, A: 0xff})
-	}
-	return img
-}
+// drawIcon paints the 32x32 tray badge; the unread variant adds a red dot.
+func drawIcon(unread bool) image.Image { return drawBadge(32, unread) }
 
 func newTrayIcon(form walk.Form, onToggle, onChat, onExit func(), texts *Texts) (*trayIcon, error) {
 	ti := &trayIcon{}

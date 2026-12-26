@@ -7,6 +7,8 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -15,9 +17,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .conversation import conversation_id
+from .conversation import conversation_id, old_conversation_id
 from .private_files import prepare_sqlite_file, secure_sqlite_files
 
+_LOG = logging.getLogger("support")
 JOURNAL_EVERY_S = 86400  # one UPDATE_ROLLED_BACK journal line per PC and version in this time
 
 _SCHEMA = """
@@ -30,7 +33,7 @@ CREATE TABLE IF NOT EXISTS pcs (
   pc_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, name TEXT NOT NULL, hostname TEXT NOT NULL,
   os_json TEXT NOT NULL DEFAULT '{}', pubkey TEXT NOT NULL, daemon_version TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'active', revoked_key_version INTEGER, created_at REAL NOT NULL,
-  last_seen REAL, user_name TEXT, ip TEXT, pool_id TEXT, former_agent_id TEXT,
+  last_seen REAL, user_name TEXT, ip TEXT, pool_id TEXT, former_agent_id TEXT, key_version INTEGER,
   update_report TEXT,
   UNIQUE(pool_id, machine_id)
 );
@@ -78,10 +81,14 @@ CREATE TABLE IF NOT EXISTS support_responsibles (
   PRIMARY KEY (pool_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS support_request_convs (
-  request_id TEXT NOT NULL, conversation_id TEXT NOT NULL, last_at REAL NOT NULL,
+  request_id TEXT NOT NULL, conversation_id TEXT NOT NULL, last_at REAL NOT NULL, names_account INTEGER,
   PRIMARY KEY (request_id, conversation_id)
 );
 CREATE INDEX IF NOT EXISTS support_request_convs_conv ON support_request_convs(conversation_id);
+CREATE TABLE IF NOT EXISTS support_conversation_owners (
+  conversation_id TEXT NOT NULL, pc_id TEXT NOT NULL, user_sid TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, pc_id, user_sid)
+);
 CREATE TABLE IF NOT EXISTS principal_ends (
   user_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '', ended_at REAL NOT NULL,
   PRIMARY KEY (user_id, agent_id)
@@ -94,6 +101,23 @@ CREATE TABLE IF NOT EXISTS support_bot_replies (
 # Columns added after the first schema. They record the credential (static token / OAuth grant) that issued a quick link; rows from
 # before stay all NULL = no credential recorded = only the issuer's own enabled state is checked (such tickets are short-lived).
 _QUICK_MIGRATIONS = ("issuer_token_id", "issuer_grant_id", "issuer_source_token_id")
+
+# meta key of the one-time step to conversation ids that name the PC and the Windows account (`_migrate_conversations`). The table it fills,
+# `support_conversation_owners` (one row per earlier id and Windows account of a PC that had it), is never purged; later starts only add owners to ids
+# that are already in it.
+_CONVERSATIONS_KEY = "conversation_owners"
+_RECORD_OWNERS = (
+    "INSERT OR IGNORE INTO support_conversation_owners(conversation_id,pc_id,user_sid) "
+    "SELECT x.conversation_id, r.pc_id, r.user_sid FROM ("
+    "SELECT request_id, conversation_id FROM support_requests "
+    "UNION SELECT request_id, conversation_id FROM support_request_messages WHERE sender='user' "
+    "UNION SELECT request_id, conversation_id FROM support_request_convs) x "
+    "JOIN support_requests r ON r.request_id=x.request_id WHERE x.conversation_id IS NOT NULL")
+# user messages the bot has never been sent: `hold` or `queued` without a delivery id (one is made at the first attempt and then kept)
+_NEVER_ATTEMPTED = (
+    "SELECT m.request_id, m.id, m.at, m.company, m.full_name, r.pc_id, r.user_sid, r.company AS rcompany, r.full_name AS rname "
+    "FROM support_request_messages m JOIN support_requests r ON r.request_id=m.request_id "
+    "WHERE m.sender='user' AND m.bot_state IN ('hold','queued') AND m.bot_delivery_id IS NULL ORDER BY m.request_id, m.id")
 
 # Columns added later: (table, column, declaration), of the support-request tables (support-bot feature) and `pcs`. Added by `ALTER TABLE` to a
 # database made by an earlier version; the indexes over them (_BOT_INDEXES) are created after that step.
@@ -118,6 +142,8 @@ _SUPPORT_MIGRATIONS = (
     # whatever mode the row was written in). Such a message is always sent, also after its request closed, and parked ones come back with bot
     # mode; NULL = written in agents mode and never flushed (`hold`; only open requests are flushed). Old rows: see `_BACKFILL_BOT_ACCEPTED`.
     ("support_request_messages", "bot_accepted", "INTEGER"),
+    # 1: the id names the request's PC and Windows account. An earlier release leaves NULL, also when it runs again after a downgrade.
+    ("support_request_convs", "names_account", "INTEGER"),
     # JSON {at, version, reason, from, journal_at, open}: the agent's unproven report of a rolled back update (update_report.py). A cleared
     # report keeps {version, journal_at, open: false} only; open: a rollback line is in the journal and no cleared line after it
     ("pcs", "update_report", "TEXT"),
@@ -176,6 +202,10 @@ def new_pool_id() -> str:
 
 ANY_POOL: Any = object()  # `pcs(pool_id=ANY_POOL)`: no pool filter (None is a filter: the PCs without a pool)
 QUICK_MACHINE_PREFIX = "quick:"
+NEW_PC_WINDOW_S = 86400.0  # the window of the limit on new PCs (`enroll_new_per_day`)
+ENROLL_LIMIT = "enroll_limit"  # the `error` of an enrolment over that limit
+# The new PCs of one install key in the window: (pool_id, key version, window start). `key_version` means something only inside its own key's space.
+_NEW_ON_KEY = "pool_id IS ? AND former_agent_id IS NULL AND key_version=? AND created_at>?"
 
 _NAME_BAD = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -206,6 +236,10 @@ def is_quick(pc: dict[str, Any] | None) -> bool:
 def quick_id(ticket_hash: str) -> str:
     """Audit handle of a quick ticket: the first 8 hex chars of its hash (never the ticket)."""
     return ticket_hash[:8]
+
+
+class RemovalChanged(Exception):
+    """Store.revoke_many: not every listed PC can be removed any more; none was."""
 
 
 class Store:
@@ -241,16 +275,13 @@ class Store:
                 self._db.execute("ROLLBACK")
                 raise
             self._migrate_pools()
+            # After the pools rebuild, which makes `pcs` anew from _SCHEMA; the index waits for the column, so neither is in _POOL_INDEXES.
+            if "key_version" not in self._columns("pcs"):
+                self._db.execute("ALTER TABLE pcs ADD COLUMN key_version INTEGER")  # NULL: enrolled before it was recorded
+            self._db.execute("CREATE INDEX IF NOT EXISTS pcs_enrolled ON pcs(pool_id, key_version, created_at)")
             for ddl in _BOT_INDEXES:
                 self._db.execute(ddl)
-            for r in self._db.execute("SELECT request_id, company, full_name FROM support_requests WHERE conversation_id IS NULL").fetchall():
-                self._db.execute("UPDATE support_requests SET conversation_id=? WHERE request_id=?",
-                                 (conversation_id(r["company"] or "", r["full_name"]), r["request_id"]))
-            for r in self._db.execute("SELECT m.request_id, m.id, m.company, m.full_name, q.full_name AS rname, q.company AS rcompany FROM support_request_messages m "
-                                      "JOIN support_requests q ON q.request_id=m.request_id WHERE m.sender='user' AND m.conversation_id IS NULL").fetchall():
-                company = r["company"] if r["company"] is not None else (r["rcompany"] or "")
-                self._db.execute("UPDATE support_request_messages SET conversation_id=? WHERE request_id=? AND id=?",
-                                 (conversation_id(company, r["full_name"] or r["rname"]), r["request_id"], r["id"]))
+            self._migrate_conversations()
             if self._meta("install_key") is None:
                 self._set_meta("install_key", secrets.token_hex(32))
                 self._set_meta("key_version", "1")
@@ -317,6 +348,48 @@ class Store:
                                  "AND EXISTS (SELECT 1 FROM pools WHERE pools.pool_id=quick_tickets.pool_id)")
             for ddl in _POOL_INDEXES:
                 self._db.execute(ddl)
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def _migrate_conversations(self) -> None:
+        """Once, in ONE transaction guarded by meta `conversation_owners`: conversation ids of earlier releases named a company and a full name
+        only. Record who has each of them, THEN give the messages that were never sent to the bot, and their requests, the id that also names the PC
+        and the Windows account. A failure leaves the database as it was and raises; the next start tries again.
+        On every start: add owners to the recorded ids, for an earlier release that ran again after a downgrade and stored them for another user."""
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            if self._meta(_CONVERSATIONS_KEY) is None:
+                # 1. rows from before ids were stored: the id they went out with
+                for r in self._db.execute("SELECT request_id, company, full_name FROM support_requests WHERE conversation_id IS NULL").fetchall():
+                    self._db.execute("UPDATE support_requests SET conversation_id=? WHERE request_id=?",
+                                     (old_conversation_id(r["company"] or "", r["full_name"]), r["request_id"]))
+                for r in self._db.execute("SELECT m.request_id, m.id, m.company, m.full_name, q.full_name AS rname, q.company AS rcompany FROM support_request_messages m "
+                                          "JOIN support_requests q ON q.request_id=m.request_id WHERE m.sender='user' AND m.conversation_id IS NULL").fetchall():
+                    company = r["company"] if r["company"] is not None else (r["rcompany"] or "")
+                    self._db.execute("UPDATE support_request_messages SET conversation_id=? WHERE request_id=? AND id=?",
+                                     (old_conversation_id(company, r["full_name"] or r["rname"]), r["request_id"], r["id"]))
+                # 2. the owners of every id there is, before any id changes
+                self._db.execute(_RECORD_OWNERS)
+                # 3. never attempted: the new id, for the message and then for its request (the id of its latest typing)
+                requests: dict[str, sqlite3.Row] = {}
+                for r in self._db.execute(_NEVER_ATTEMPTED).fetchall():
+                    company = r["company"] if r["company"] is not None else (r["rcompany"] or "")
+                    conv = conversation_id(r["pc_id"], r["user_sid"], company, r["full_name"] or r["rname"])
+                    self._db.execute("UPDATE support_request_messages SET conversation_id=? WHERE request_id=? AND id=?", (conv, r["request_id"], r["id"]))
+                    self._db.execute("INSERT INTO support_request_convs(request_id,conversation_id,last_at,names_account) VALUES(?,?,?,1) "
+                                     "ON CONFLICT(request_id,conversation_id) DO UPDATE SET last_at=excluded.last_at", (r["request_id"], conv, r["at"]))
+                    requests[r["request_id"]] = r
+                for request_id, r in requests.items():
+                    conv = conversation_id(r["pc_id"], r["user_sid"], r["rcompany"] or "", r["rname"])
+                    self._db.execute("UPDATE support_requests SET conversation_id=? WHERE request_id=?", (conv, request_id))
+                    # not always the id of a message above: the latest typing may belong to an attempted one
+                    self._db.execute("INSERT OR IGNORE INTO support_request_convs(request_id,conversation_id,last_at,names_account) VALUES(?,?,?,1)",
+                                     (request_id, conv, r["at"]))
+                self._set_meta(_CONVERSATIONS_KEY, "1")
+            # never a new id: an unrecorded one stays refused
+            self._db.execute(_RECORD_OWNERS + " AND x.conversation_id IN (SELECT conversation_id FROM support_conversation_owners)")
             self._db.execute("COMMIT")
         except BaseException:
             self._db.execute("ROLLBACK")
@@ -413,11 +486,15 @@ class Store:
         return "bad", None
 
     # -- PCs
-    def enroll(self, *, machine_id: str, hostname: str, os_info: dict, pubkey: str, version: str, ip: str, pool_id: str | None = None) -> tuple[str, str | None]:
+    def enroll(self, *, machine_id: str, hostname: str, os_info: dict, pubkey: str, version: str, ip: str, pool_id: str | None = None,
+               new_per_day: int = 0) -> tuple[str, str | None]:
         """Create or re-enroll a PC in ``pool_id`` (None: the global key, a PC without a pool). Returns (pc_id, error). A revoked PC
         re-enrolls only after the pool's install key was rotated; an active PC re-enrolls only with the SAME device key (else error
         ``pc_exists``). Only a row of THIS pool is ever matched: the same machine under another pool's key is a new row (the old one just
-        goes offline), and an orphan (a closed pool's PC) is nobody's row for the global key."""
+        goes offline), and an orphan (a closed pool's PC) is nobody's row for the global key.
+
+        A new PC, and a revoked one that comes back, count toward ``new_per_day`` (0: no limit) of the key: over it the error is
+        ``enroll_limit`` and nothing is written (pc_id is "" for a PC without a row). Both get the time and the key version of this enrolment."""
         now = time.time()
         with self._lock:
             if pool_id is None:
@@ -438,17 +515,81 @@ class Store:
                     # key's proof).
                     if not hmac.compare_digest(str(row["pubkey"]).encode(), pubkey.encode()):
                         return row["pc_id"], "pc_exists"
+            returning = row is not None and row["state"] == "revoked"  # the key was rotated since
+            if (row is None or returning) and new_per_day > 0 and self.new_on_key(pool_id, now=now) >= new_per_day:
+                return (row["pc_id"] if row is not None else ""), ENROLL_LIMIT
+            if row is not None:
+                created_at, key_version = (now, self.key_version(pool_id)) if returning else (row["created_at"], row["key_version"])
                 self._db.execute(
-                    "UPDATE pcs SET pubkey=?, hostname=?, os_json=?, daemon_version=?, state='active', revoked_key_version=NULL, last_seen=?, ip=? WHERE pc_id=?",
-                    (pubkey, hostname, json.dumps(os_info), version, now, ip, row["pc_id"]),
+                    "UPDATE pcs SET pubkey=?, hostname=?, os_json=?, daemon_version=?, state='active', revoked_key_version=NULL, last_seen=?, ip=?, "
+                    "created_at=?, key_version=? WHERE pc_id=?",
+                    (pubkey, hostname, json.dumps(os_info), version, now, ip, created_at, key_version, row["pc_id"]),
                 )
                 return row["pc_id"], None
             pc_id = new_pc_id()
             self._db.execute(
-                "INSERT INTO pcs(pc_id,machine_id,name,hostname,os_json,pubkey,daemon_version,state,created_at,last_seen,ip,pool_id) VALUES(?,?,?,?,?,?,?,'active',?,?,?,?)",
-                (pc_id, machine_id, safe_name(hostname), hostname, json.dumps(os_info), pubkey, version, now, now, ip, pool_id),
+                "INSERT INTO pcs(pc_id,machine_id,name,hostname,os_json,pubkey,daemon_version,state,created_at,last_seen,ip,pool_id,key_version) "
+                "VALUES(?,?,?,?,?,?,?,'active',?,?,?,?,?)",
+                (pc_id, machine_id, safe_name(hostname), hostname, json.dumps(os_info), pubkey, version, now, now, ip, pool_id, self.key_version(pool_id)),
             )
             return pc_id, None
+
+    # -- the limit on new PCs, the order when the relay is full, the notices about both (capacity.py)
+    def new_on_key(self, pool_id: str | None, now: float | None = None) -> int:
+        """What the limit on new PCs counts: the PCs enrolled in the last 24 h with the current key of the pool (None: the relay-wide
+        key), removed ones too."""
+        since = (time.time() if now is None else now) - NEW_PC_WINDOW_S
+        with self._lock:
+            return self._db.execute(f"SELECT COUNT(*) FROM pcs WHERE {_NEW_ON_KEY}", (pool_id, self.key_version(pool_id), since)).fetchone()[0]
+
+    def enroll_retry_after(self, pool_id: str | None, limit: int, now: float | None = None) -> int:
+        """Seconds until the key has room for one more new PC, within 60..3600."""
+        now = time.time() if now is None else now
+        with self._lock:
+            n = self.new_on_key(pool_id, now=now)
+            row = self._db.execute(f"SELECT created_at FROM pcs WHERE {_NEW_ON_KEY} ORDER BY created_at LIMIT 1 OFFSET ?",
+                                   (pool_id, self.key_version(pool_id), now - NEW_PC_WINDOW_S, max(0, n - limit))).fetchone()
+        if row is None:
+            return 60
+        return int(min(3600, max(60, math.ceil(row["created_at"] + NEW_PC_WINDOW_S - now))))
+
+    def new_pcs(self, since: float, *, pool_id: Any = ANY_POOL) -> int:
+        """The PCs enrolled after ``since`` that are still there, quick-support ones left out (``pool_id``: see `pcs`)."""
+        # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
+        sql, args = "SELECT COUNT(*) FROM pcs WHERE state='active' AND machine_id NOT GLOB ? AND created_at>?", [QUICK_MACHINE_PREFIX + "*", since]
+        if pool_id is not ANY_POOL:
+            sql, args = sql + " AND pool_id IS ?", [*args, pool_id]
+        with self._lock:
+            return self._db.execute(sql, args).fetchone()[0]
+
+    def tunnel_rows(self, pc_ids: Any) -> dict[str, dict[str, Any]]:
+        """By pc_id, what decides who keeps a place on the relay: the PC's row and the state and agent id of its pool."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT c.pc_id, c.state, c.created_at, c.machine_id, c.pool_id, c.former_agent_id, p.state AS pool_state, p.agent_id AS agent "
+                "FROM pcs c LEFT JOIN pools p ON p.pool_id=c.pool_id WHERE c.pc_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(pc_ids)),)).fetchall()
+        return {r["pc_id"]: dict(r) for r in rows}
+
+    def revoked_among(self, pc_ids: Any) -> list[str]:
+        with self._lock:
+            rows = self._db.execute("SELECT pc_id FROM pcs WHERE state='revoked' AND pc_id IN (SELECT value FROM json_each(?))",
+                                    (json.dumps(list(pc_ids)),)).fetchall()
+        return [r["pc_id"] for r in rows]
+
+    def notice_state(self, key: str) -> dict[str, Any]:
+        """When the notice ``key`` was last made (capacity.py); {} when there is none or it cannot be read."""
+        with self._lock:
+            raw = self._meta("notice:" + key)
+        try:
+            state = json.loads(raw or "{}")
+        except ValueError:
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def notice_mark(self, key: str, state: dict[str, Any]) -> None:
+        with self._lock:
+            self._set_meta("notice:" + key, json.dumps(state))
 
     def pc(self, pc_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -465,16 +606,14 @@ class Store:
         return [dict(r) for r in rows if include_revoked or r["state"] != "revoked"]
 
     def find_pcs(self, ref: str, *, pool_id: Any = ANY_POOL) -> list[dict[str, Any]]:
-        """pc_id (exact) or name (exact, then case-insensitive) among non-revoked PCs (of ``pool_id``, see `pcs`)."""
+        """pc_id (exact), else the enrolled name without letter case, among non-revoked PCs (of ``pool_id``, see `pcs`).
+        The hostname is not matched. Several results: the reference is ambiguous."""
         ref = (ref or "").strip()
         pcs = self.pcs(pool_id=pool_id)
         by_id = [p for p in pcs if p["pc_id"] == ref]
         if by_id:
             return by_id
-        exact = [p for p in pcs if p["name"] == ref or p["hostname"] == ref]
-        if exact:
-            return exact
-        return [p for p in pcs if p["name"].casefold() == ref.casefold() or p["hostname"].casefold() == ref.casefold()]
+        return [p for p in pcs if p["name"].casefold() == ref.casefold()]
 
     def pc_pool_id(self, pc_id: str) -> str | None:
         """The pool a PC is in (None: an orphan, or a PC without a pool, or an unknown PC)."""
@@ -559,6 +698,34 @@ class Store:
             cur = self._db.execute("UPDATE pcs SET state='revoked', revoked_key_version=?, update_report=NULL WHERE pc_id=? AND state!='revoked'",
                                    (self.key_version(row["pool_id"]), pc_id))
             return cur.rowcount > 0
+
+    def removal_rows(self, pool_id: str | None, since: float, until: float, key_version: int | None = None) -> list[dict[str, Any]]:
+        """What a bulk removal looks at, newest first: the active PCs of ``pool_id`` (None: those of the relay-wide key, neither in a pool
+        nor left over from a closed one) enrolled from ``since`` to ``until``, with the given key version when one is given;
+        quick-support ones left out. ``had_session``: any session was ever opened on the PC."""
+        sql = ("SELECT pc_id, name, created_at, key_version, (pc_id IN (SELECT pc_id FROM sessions)) AS had_session FROM pcs "
+               "WHERE pool_id IS ? AND former_agent_id IS NULL AND state='active' AND machine_id NOT GLOB ? AND created_at>=? AND created_at<=?")
+        args: list[Any] = [pool_id, QUICK_MACHINE_PREFIX + "*", since, until]
+        if key_version is not None:
+            sql, args = sql + " AND key_version=?", [*args, key_version]
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql + " ORDER BY created_at DESC, pc_id", args).fetchall()]
+
+    def revoke_many(self, pc_ids: list[str], pool_id: str | None) -> None:
+        """Revoke all of ``pc_ids`` (distinct, of ``pool_id`` as in `removal_rows`) in one transaction, stamped like `revoke`.
+        Raises RemovalChanged, with nothing revoked, when one of them is not an active PC there."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._db.execute(
+                    "UPDATE pcs SET state='revoked', revoked_key_version=?, update_report=NULL WHERE state='active' AND pool_id IS ? AND former_agent_id IS NULL "
+                    "AND pc_id IN (SELECT value FROM json_each(?))", (self.key_version(pool_id), pool_id, json.dumps(pc_ids)))
+                if cur.rowcount != len(pc_ids):
+                    raise RemovalChanged
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
 
     # -- sessions
     def session_insert(self, s: dict[str, Any]) -> None:
@@ -700,7 +867,8 @@ class Store:
         return dict(row) if row else None
 
     def enroll_quick(self, *, ticket_hash: str, hostname: str, os_info: dict, pubkey: str, version: str, ip: str) -> str:
-        """Insert the ephemeral PC row of a quick run, in the pool of its ticket. machine_id is unique per ticket, so the row can never be re-enrolled."""
+        """Insert the ephemeral PC row of a quick run, in the pool of its ticket. machine_id is unique per ticket, so the row can never be re-enrolled.
+        It is on no install key (`key_version` stays NULL), so the limit on new PCs never counts it."""
         now = time.time()
         pc_id = new_pc_id()
         with self._lock:
@@ -714,8 +882,9 @@ class Store:
         return pc_id
 
     def quick_active_pcs(self) -> list[dict[str, Any]]:
+        # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
         with self._lock:
-            rows = self._db.execute("SELECT * FROM pcs WHERE machine_id LIKE ? AND state='active'", (QUICK_MACHINE_PREFIX + "%",)).fetchall()
+            rows = self._db.execute("SELECT * FROM pcs WHERE machine_id GLOB ? AND state='active'", (QUICK_MACHINE_PREFIX + "*",)).fetchall()
         return [dict(r) for r in rows]
 
     # -- pools
@@ -751,7 +920,7 @@ class Store:
             row = self._db.execute("SELECT state FROM pools WHERE agent_id=?", (agent_id,)).fetchone()
         return row is not None and row["state"] == POOL_ACTIVE
 
-    # -- principals/end as a state: every later check reads it (places, links and quick tickets made before it are void)
+    # -- principals/end as a state: every later check reads it (places, links, quick tickets and gateway tokens made before it are void)
     PRINCIPAL_END_KEEP_S = 2 * 86400.0  # longer than any link (24 h) or quick ticket lives
 
     def principal_end_mark(self, user_id: str, agent_id: str | None, at: float | None = None) -> None:
@@ -768,6 +937,17 @@ class Store:
             row = self._db.execute("SELECT 1 FROM principal_ends WHERE user_id=? AND ended_at>=? AND (agent_id='' OR agent_id=?)",
                                    (user_id, since, agent_id)).fetchone()
         return row is not None
+
+    def principal_end_refusal(self, user_id: str, agent_id: str, since: float) -> str | None:
+        """Why the gateway principal (user, agent) may not be served on what was made at ``since`` (a token's iat, the start of a waiting call):
+        "principal_ended", "store_unavailable" when the marks cannot be read (never a pass), else None. A bearer operator (agent "") has no marks."""
+        if not agent_id:
+            return None
+        try:
+            return "principal_ended" if self.principal_ended_since(user_id, agent_id, since) else None
+        except Exception:  # noqa: BLE001 — whatever failed, the caller refuses
+            _LOG.exception("cannot read the principals/end marks")
+            return "store_unavailable"
 
     def quick_issuer_agent(self, quick_row: dict[str, Any]) -> str:
         """The agent of the principal that issued a quick ticket, as recorded at issue time ("" for a bearer-issued one, whatever pool the ticket
@@ -879,8 +1059,10 @@ class Store:
                 raise PoolError("pool_not_active", f"the pool is {pool['state']}")
             if self._db.execute("SELECT 1 FROM pcs WHERE pool_id=? AND machine_id=?", (pool["pool_id"], pc["machine_id"])).fetchone():
                 raise PoolError("machine_exists", "the pool has a PC of this machine already")
-            self._db.execute("UPDATE pcs SET pool_id=?, former_agent_id=NULL, revoked_key_version=CASE WHEN state='revoked' THEN ? ELSE revoked_key_version END "
-                             "WHERE pc_id=?", (pool["pool_id"], pool["key_version"], pc_id))
+            # key_version is emptied: it was counted in another key's space, and a moved PC is not a new PC of this pool's key
+            self._db.execute("UPDATE pcs SET pool_id=?, former_agent_id=NULL, key_version=NULL, "
+                             "revoked_key_version=CASE WHEN state='revoked' THEN ? ELSE revoked_key_version END WHERE pc_id=?",
+                             (pool["pool_id"], pool["key_version"], pc_id))
             return {"pc": self.pc(pc_id), "pool": pool, "former_agent_id": pc["former_agent_id"]}
 
     def legacy_result(self) -> dict[str, Any] | None:
@@ -928,6 +1110,7 @@ class Store:
                     pool = self._pool_insert(agent_id, now)
                 pid = pool["pool_id"]
                 self._db.execute("UPDATE pools SET install_key=?, key_version=? WHERE pool_id=?", (self.install_key(), self.key_version(), pid))
+                # pcs.key_version stays: the pool takes the global key over WITH its version
                 self._db.execute("UPDATE pcs SET pool_id=? WHERE pool_id IS NULL AND former_agent_id IS NULL", (pid,))
                 self._db.execute("UPDATE installer_tickets SET pool_id=? WHERE pool_id IS NULL AND used_at IS NULL", (pid,))
                 self._db.execute("UPDATE quick_tickets SET pool_id=? WHERE pool_id IS NULL", (pid,))

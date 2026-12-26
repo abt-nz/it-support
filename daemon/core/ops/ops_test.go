@@ -90,7 +90,7 @@ func TestUploadsRefuseBadInput(t *testing.T) {
 		{PutRequest{TransferID: uuid.NewString(), Path: dir, Size: 1, SHA256: sum(nil), Overwrite: true}, "is_a_directory"},
 	}
 	for _, c := range cases {
-		if err := u.Begin(c.req, func(string, error) {}); Code(err) != c.code {
+		if err := u.Begin(context.Background(), c.req, func(string, error) {}); Code(err) != c.code {
 			t.Fatalf("%+v: %v, want %s", c.req, err, c.code)
 		}
 	}
@@ -102,7 +102,7 @@ func TestUploadShaMismatchLeavesNothing(t *testing.T) {
 	dest := filepath.Join(dir, "f.bin")
 	tid := uuid.New()
 	done := make(chan error, 1)
-	if err := u.Begin(PutRequest{TransferID: tid.String(), Path: dest, Size: 3, SHA256: sum([]byte("abc"))}, func(_ string, err error) { done <- err }); err != nil {
+	if err := u.Begin(context.Background(), PutRequest{TransferID: tid.String(), Path: dest, Size: 3, SHA256: sum([]byte("abc"))}, func(_ string, err error) { done <- err }); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := link.EncodeChunk([16]byte(tid), 0, []byte("abd"), true)
@@ -122,7 +122,7 @@ func TestUploadZeroBytesAndCancel(t *testing.T) {
 	tid := uuid.New()
 	done := make(chan string, 1)
 	dest := filepath.Join(dir, "empty")
-	_ = u.Begin(PutRequest{TransferID: tid.String(), Path: dest, Size: 0, SHA256: sum(nil)}, func(p string, err error) {
+	_ = u.Begin(context.Background(), PutRequest{TransferID: tid.String(), Path: dest, Size: 0, SHA256: sum(nil)}, func(p string, err error) {
 		if err != nil {
 			t.Error(err)
 		}
@@ -135,7 +135,7 @@ func TestUploadZeroBytesAndCancel(t *testing.T) {
 	}
 	tid2 := uuid.New()
 	errc := make(chan error, 1)
-	_ = u.Begin(PutRequest{TransferID: tid2.String(), Path: filepath.Join(dir, "x"), Size: 10, SHA256: sum(nil)}, func(_ string, err error) { errc <- err })
+	_ = u.Begin(context.Background(), PutRequest{TransferID: tid2.String(), Path: filepath.Join(dir, "x"), Size: 10, SHA256: sum(nil)}, func(_ string, err error) { errc <- err })
 	u.CancelAll()
 	if err := <-errc; Code(err) != "session_ended" || u.Pending() != 0 {
 		t.Fatal(err)

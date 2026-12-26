@@ -3,6 +3,8 @@
 """Login slots (loginslots.py): the cap per address, the total, and which unfinished login makes room for a newcomer."""
 from __future__ import annotations
 
+import pytest
+
 from it_support import loginslots, wsguard
 from it_support.config import Settings
 from it_support.loginslots import LoginSlots
@@ -119,3 +121,31 @@ def test_the_age_is_writable():
     assert b.admit("b", "second") is None
     b.slots.drop_after_s = 1.0
     assert b.admit("b", "second") is not None and b.dropped == [("first", "slot")]
+
+
+@pytest.mark.parametrize("old_login", [False, True], ids=["with_room", "with_an_old_login"])
+def test_a_newcomer_that_is_not_allowed_drops_nobody(old_login):
+    b = Board(1 if old_login else 2)
+    b.admit("a", "first")
+    b.now += 100
+    asked = []
+    assert b.slots.admit("b", lambda why: None, lambda: asked.append(1) or False) is None
+    assert asked == [1] and not b.dropped
+    assert (len(b.slots), b.slots.count("a"), b.slots.count("b")) == (1, 1, 0)
+
+
+def test_an_allowed_newcomer_is_asked_before_the_old_login_is_dropped():
+    b = Board(1)
+    b.admit("a", "first")
+    b.now += 100
+    dropped_when_asked = []
+    assert b.slots.admit("b", lambda why: None, lambda: dropped_when_asked.append(list(b.dropped)) or True) is not None
+    assert dropped_when_asked == [[]] and b.dropped == [("first", "slot")]
+
+
+def test_a_newcomer_the_cap_refuses_is_not_asked_about():
+    b = Board(1)
+    b.admit("a", "first")
+    asked = []
+    assert b.slots.admit("b", lambda why: None, lambda: asked.append(1) or True) is None
+    assert not asked and not b.dropped

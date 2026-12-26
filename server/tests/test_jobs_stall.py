@@ -17,6 +17,7 @@ import pytest
 import conftest
 from conftest import OP_ALICE, OP_BOB, run
 from fake_daemon import DEFAULT_FEATURES, png
+from it_support import jobs as jobsmod
 from it_support import mcp_push
 from test_jobs import ai_session as _ai_session, job_of, journal_lines, open_as, start, tool_in, until
 from test_mcp_push import initialize, post, read_events, rpc, sse_headers
@@ -143,7 +144,9 @@ def test_pc_text_is_wrapped_and_cannot_forge_the_marker(env):
 
 # ------------------------------------------------------------------ stall, resume, stall again
 
-def test_resume_is_not_pushed_and_a_second_stall_replaces_the_first(env):
+def test_resume_is_not_pushed_and_a_second_stall_replaces_the_first(env, monkeypatch):
+    monkeypatch.setattr(jobsmod, "STALL_REPORT_EVERY_S", 0)  # the second stall follows at once
+
     async def go():
         d, pc_id, sid = await ai_session(env)
         mcp = await initialize(env)
@@ -288,7 +291,7 @@ def test_picture_that_does_not_match_the_report_is_dropped(env):
     async def go():
         d, pc_id, sid = await ai_session(env)
         jid = (await start(env, sid))["job_id"]
-        await d.stall_job(jid, report_extra={"shots": [{"index": 0, "station": "a", "desktop": "b", "w": 40, "h": 30, "size": 5, "sha256": "0" * 64}]})
+        await d.stall_job(jid, report_extra={"shots": [{"index": 0, "station": "a", "desktop": "b", "w": 40, "h": 30, "size": len(png(40, 30)), "sha256": "0" * 64}]})
         await until(lambda: job_of(env, jid).stall is not None)
         st = job_of(env, jid).stall
         assert st["shots"] == [] and "does not match" in st["report"]["shot_error"]
@@ -428,7 +431,7 @@ def test_every_pc_string_in_the_stall_resource_is_wrapped_and_journal_fields_can
         win = window(**{"class": evil + " class", "station": evil + " station", "desktop": evil + " desktop"})
         win["controls"] = [{"class": evil + " ctl", "text": "ok", "id": 1}]
         rep = {"desktops": [{"station": evil + " dstation", "desktop": evil + " ddesktop", "session_id": 1}],
-               "shots": [{"index": 0, "station": forged, "desktop": forged, "w": 40, "h": 30, "size": 1, "sha256": evil}]}
+               "shots": [{"index": 0, "station": forged, "desktop": forged, "w": 40, "h": 30, "size": len(png(40, 30)), "sha256": evil}]}
         await d.stall_job(jid, windows=[win], report_extra=rep)
         await until(lambda: job_of(env, jid).stall is not None)
         doc = json.loads((await read_job(env, jid))[0]["text"])["stall"]

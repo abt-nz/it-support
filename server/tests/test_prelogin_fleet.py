@@ -40,8 +40,8 @@ def test_a_hundred_clients_behind_one_address_all_get_in(env_factory, monkeypatc
     peak = [0]
     real_admit = LoginSlots.admit
 
-    def admit(self, key, drop):
-        slot = real_admit(self, key, drop)
+    def admit(self, key, drop, allow=None):
+        slot = real_admit(self, key, drop, allow)
         if self is env.relay.tunnel_slots:
             peak[0] = max(peak[0], len(self))
         return slot
@@ -113,10 +113,8 @@ def seconds_until_all_in(monkeypatch, outage: float, seed: int) -> float:
         if now[0] < outage:
             retry(pc)
             continue
-        slot = slots.admit("203.0.113.9", lambda why: pytest.fail("a login in progress was dropped"))
-        if slot is not None and not limiter.allow("203.0.113.9"):
-            slot.release()
-            slot = None
+        slot = slots.admit("203.0.113.9", lambda why: pytest.fail("a login in progress was dropped"),
+                           lambda: limiter.allow("203.0.113.9"))
         if slot is None:
             retry(pc)
             continue

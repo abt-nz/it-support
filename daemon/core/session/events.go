@@ -35,7 +35,7 @@ const (
 //   - a session started with logon:true FOLLOWS the console instead (follow.go): logoff / disconnect of its Windows
 //     session moves it to the console (the logon screen when nobody is on it), a logon at the logon screen takes
 //     that user, another session becoming the console is moved to; only a wait of FollowWait without a console
-//     ends it (user_logoff).
+//     ends it (user_logoff, or helper_lost when the last helper could not show the indicator).
 //
 // A session that is not pinned (the quick EXE, plain launchers):
 //   - logoff / disconnect of the helper's session ends the support session;

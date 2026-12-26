@@ -33,10 +33,18 @@ OP_ALICE = "11111111-1111-4111-8111-111111111111"
 OP_BOB = "22222222-2222-4222-8222-222222222222"
 OP_EVE = "33333333-3333-4333-8333-333333333333"  # not an operator: no token
 MEMBERS = {OP_ALICE: "Алиса Админова", OP_BOB: "Bob"}  # operator id -> name; Env creates each on first use
+# Settings of a test that ages the idle clock by hand (Env.rewind_activity); a stalled runner must not end anything by another limit.
+IDLE_CLOCK = {"idle_s": 600.0, "dead_after_s": 600.0, "stream_start_s": 600.0}
 
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def read_journal(journal, pc_name: str, pc_id: str, *, max_bytes: int = 64 << 20, **kw) -> list[str]:
+    """The lines of one page of a PC's journal (``Journal.open_page``)."""
+    with journal.open_page(pc_name, pc_id, max_bytes=max_bytes, **kw) as page:
+        return list(page.lines)
 
 
 def fake_exe(file_version: str = "26.11.10.1718", body: bytes = b"") -> bytes:
@@ -188,7 +196,7 @@ class Env:
         async with httpx.AsyncClient() as c:
             return await c.post(f"{self.base}/enroll", json={
                 "install_key": key if key is not None else self.relay.store.install_key(), "machine_id": machine_id,
-                "hostname": hostname, "os": {"name": "Windows 11", "build": "22631"}, "daemon_pubkey": pubkey, "daemon_version": "261101-test"})
+                "hostname": hostname, "os": {"name": "windows", "build": "22631"}, "daemon_pubkey": pubkey, "daemon_version": "261101-test"})
 
     async def tool(self, name: str, args: dict, user: str = OP_ALICE, timeout: float = 30) -> dict:
         async with httpx.AsyncClient(timeout=timeout) as c:
@@ -209,6 +217,13 @@ class Env:
     async def stop_bot_worker(self) -> None:
         """Stop the relay's background bot worker: it must not handle the delivery rows a test is about to edit by hand."""
         await self.on_relay_loop(self.relay.requests.bot.stop)
+
+    async def rewind_activity(self, seconds: float, *participants) -> None:
+        """Move these participants' idle clocks ``seconds`` into the past, relative to their value: a missing touch() still shows."""
+        async def go() -> None:
+            for p in participants:
+                p.last_activity -= seconds
+        await self.on_relay_loop(go)
 
     def journal(self) -> str:
         parts = list((self.root / "storage" / "support" / "journal").glob("*.log"))

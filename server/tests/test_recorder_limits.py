@@ -104,6 +104,7 @@ def test_the_fixed_limits():
     assert (R.MONITOR_MAX_PIXELS, R.QUICK_MONITOR_MAX_PIXELS, R.PC_MAX_PIXELS) == (40_000_000, 24_000_000, 80_000_000)
     assert (R.TILE_MAX_BYTES, R.TILE_MAX_PIXELS, R.QUEUE_BYTES) == (4 * 1024 * 1024, 2_097_152, 64 * 1024 * 1024)
     assert (R.ITEM_OVERHEAD, R.LARGE_RECORDING, R.RESERVE_FACTOR, R.MAX_DIM) == (512, 1 << 30, 10, 16384)
+    assert R.RESERVE_EXTRA_MB == 2048
     assert R.DRAIN_S < 10.0  # shorter than stop()'s wait for the thread
 
 
@@ -426,6 +427,23 @@ def test_the_disk_reserve_leaves_a_small_recording_alone(make_rec, monkeypatch):
     rec.feed(tile())
     until(lambda: rec.frames_written >= 5 or rec.failed is not None)
     assert rec.failed is None
+
+
+@pytest.mark.parametrize("min_free_mb, expected", [(1, 10), (200, 2000), (227, 2270), (228, 2276), (10240, 12288)])
+def test_the_reserve_is_ten_times_min_free_capped_at_an_extra(min_free_mb, expected):
+    assert R.reserve_mb(min_free_mb) == expected
+
+
+def test_a_large_min_free_mb_ends_a_large_recording_only_below_its_capped_reserve(make_rec, monkeypatch):
+    _low_disk(monkeypatch, 20 << 30)
+    rec = make_rec(min_free_mb=10240 // 4, reserve_free_mb=R.reserve_mb(10240))
+    rec.bytes_written = R.LARGE_RECORDING + 1  # set before the first tile: the worker has written nothing yet
+    rec.feed(tile())
+    until(lambda: rec.frames_written >= 5 or rec.failed is not None)
+    assert rec.failed is None
+    _low_disk(monkeypatch, 11 << 30)
+    until(lambda: rec.failed is not None)
+    assert rec.failed == "disk_reserve"
 
 
 @pytest.mark.parametrize("why", ["ffmpeg_exited", "disk_full"])

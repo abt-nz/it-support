@@ -221,6 +221,7 @@ for (const code of [1009, 1013]) {
     else ws.push({ t: 'error', reason: 'rate_limited' })
     ws.lose(code)
     const ws2 = await socket(2)
-    assert.deepEqual(ws2.json(), [FIRST])
+    // only a page that had been attached marks its reconnect
+    assert.deepEqual(ws2.json(), [code === 1009 ? { ...FIRST, reconnect: true } : FIRST])
   })
 }

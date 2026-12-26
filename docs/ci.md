@@ -1,29 +1,85 @@
 # Continuous integration
 
-Three workflows, on GitHub-hosted runners only (`ubuntu-24.04`; the job `windows` on `windows-2025`):
-`.github/workflows/pr.yml` (named `CI`), described here, `.github/workflows/release.yml` (named `Release`, [below](#release)) and
+Three workflows, on GitHub-hosted runners only (`ubuntu-24.04`; of `CI`, the job `windows` on `windows-2025` and the job
+`msi-windows` on `windows-latest`): `.github/workflows/pr.yml` (named `CI`), described here, `.github/workflows/release.yml`
+(named `Release`, [below](#release)) and
 `.github/workflows/dependency-scan.yml` (named `Dependency scan`, [below](#dependency-scan)). `CI` runs on pull
 requests, on pushes to `main` and on manual dispatch (`workflow_dispatch`).
 
 `CI` uses no secrets, has `permissions: contents: read`, and pins every action to a full commit SHA (the version is in a
 comment next to it). A new push to a pull request cancels the run in progress for that pull request; a run in progress
 on `main` is never cancelled. Runners are fresh virtual machines thrown away after each job, so tools are installed with
-apt in the job that needs them.
+apt in the job that needs them, through `tools/ci/apt-install.sh` ([below](#apt-packages-and-slow-mirrors)).
 
 ## Jobs
 
 | Job | What it checks |
 |---|---|
-| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt; `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`) and `pip install --no-deps ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one |
-| `go` | In `daemon/` (Go version from `daemon/go.mod`): `go vet`, `go test` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), a Windows `vet` and `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days) |
-| `windows` | On `windows-2025`. `tools/ci/windows-tests.ps1 prepare` makes a local account `itsuser` with a random, masked password (handed on as `IT_SUPPORT_TEST_USER` and `IT_SUPPORT_TEST_PASSWORD`). Then `go test -run '^TestWindows'` in `core/winfs`, `core/link` and `core/ops`: the state directory, uploads with the user's rights and the file helpers. `IT_SUPPORT_TEST_REQUIRE_WINDOWS=1` makes a missing precondition fail a test instead of skipping it, and a package that ran no `TestWindows` test or any skipped test fails the job. Last, `windows-tests.ps1 legacy`: a scheduled task running as SYSTEM makes a state directory the way 0.1.0 made it (`core/link/testdata/legacystate`); it must be accepted, as SYSTEM and as an administrator, and replaced once a file in it belongs to another account. No secret is used, and the job runs the same in a private copy of the repository |
+| `python` | Python 3.12; ffmpeg, wixl, msitools and tesseract (with the `eng` and `rus` packs and the DejaVu font) from apt (`tools/ci/apt-install.sh`); `tools/ci/check-lock.sh` (`uv.lock` and the exports `server/requirements*.lock.txt` are current); `pip install --require-hashes -r server/requirements-test.lock.txt` (the exact versions of `server/uv.lock`), `pip install --require-hashes -r server/requirements-build.lock.txt` (the build backend) and `pip install --no-deps --no-build-isolation ./server`; then `tools/ci/python-tests.sh`: a preflight (imports and tools present) and `pytest server/tests`, where any skipped test fails the job except two allow-listed environment-dependent ones (the POSIX-ACL test in `vendor/test_safe_fs_bounded.py`, the root-only tests in `contract/test_contract_safety.py`). Uses `pytest-xdist` (`-n auto`) when installed. Then `tools/ci/check-caddy-example.py`: `deploy/Caddyfile.example` in a real Caddy (image pinned by version and digest): `caddy validate`, then requests with raw targets against a stub upstream, which must get the allowed ones unchanged and none of the refused ones, and request bodies: `/enroll` takes 64 KiB, one byte more gets 413 and never reaches the stub whole, `/mcp` takes the larger one, and a slow download with the relay's HTTP class in place of the stub, which must arrive whole; a client that reads nothing is ended. Then `tools/ci/check-compose-network.py`: `deploy/docker-compose.yml` with `deploy/.env.example` as `.env` and a Caddy in place of the relay: a request from the host must arrive from the pinned gateway, on a new installation and after `down` and `up -d`; an installation made without the pinned network and updated with `up -d` only must still answer, from an address inside `172.16.0.0/12`. A network with the project's labels and no config-hash (as an old Compose leaves it) and a container of no project attached to the old network are tried too: what `up -d` does then is printed, and after `down` and `up -d` (the container disconnected first) the request must arrive from the pinned gateway |
+| `go` | In `daemon/` (Go version from `daemon/go.mod`), with Python 3.12 and `pip install --require-hashes -r server/requirements-test.lock.txt` (the relay's packages at the versions of `server/uv.lock`): `go vet` (for Linux and for Windows), `go test` of every package but `daemon/contracttest` (the PowerShell wrapper tests run the runner image's `pwsh`; `IT_SUPPORT_TEST_REQUIRE_PWSH=1` makes a missing `pwsh` fail them instead of skipping), then in its own step `go test ./contracttest -count=1 -v`, whose end-to-end tests run the real agent against the real relay from `server/src` (`IT_SUPPORT_TEST_PYTHON` names the Python with the packages). That step does not use Go's result cache: Go does not track the relay's Python code, so a change of the relay alone could show an old green result. `IT_SUPPORT_TEST_REQUIRE_RELAY=1` makes a skip of these tests fail: no `python3`, relay packages missing, no Go toolchain, or the relay does not give the stub installer. Then a Windows `build`, then `./build.sh` builds the Windows daemon (a keyless dev build that never self-updates) and the exe, `VERSION` and `SHA256SUMS` are uploaded as the artifact `it-support-daemon-windows-amd64` (kept 14 days). After the upload, `osslsigncode` from apt (`tools/ci/apt-install.sh`) and `tools/ci/test-sign-build.sh`: `build.sh` signs with a throwaway certificate (no timestamp server); the certificate password is in no argument, environment or output of the programs it watches, the password file has mode 0600 and is removed (also when signing fails), a certificate without a password still signs, and `SHA256SUMS` matches the signed exe |
+| `windows` | On `windows-2025`. `tools/ci/windows-tests.ps1 prepare` makes a local account `itsuser` with a random, masked password (handed on as `IT_SUPPORT_TEST_USER` and `IT_SUPPORT_TEST_PASSWORD`). Then `go test -run '^TestWindows'` in `core/winfs`, `core/link` and `core/ops`: the state directory, uploads with the user's rights and the file helpers. `IT_SUPPORT_TEST_REQUIRE_WINDOWS=1` makes a missing precondition fail a test instead of skipping it, and a package that ran no `TestWindows` test or any skipped test fails the job. Last, `windows-tests.ps1 legacy`: a scheduled task running as SYSTEM makes a state directory the way 0.1.0 made it (`core/link/testdata/legacystate`); it must be accepted, as SYSTEM and as an administrator, and replaced once a file in it belongs to another account. No secret is used, and the job runs the same in a private copy of the repository. Then `go test ./core/ops -run '^TestProtectedFolder'` runs the relay's script for the protected upload folder through the agent's own `Exec` in Windows PowerShell 5.1: in full mode, in Constrained Language Mode (machine variable `__PSLockdownPolicy=4`; the test checks the mode) and as SYSTEM through the task scheduler. It checks the folder and its rights, a second run, two runs at once, each refusal, the cleaning, a file uploaded with the agent's upload code, and that an ordinary local user can neither read nor write there. The command and the judgement come from the relay's module (`server/tests/protected_folder_cli.py`). The tests change the machine, so they run only with `IT_SUPPORT_TEST_WINDOWS_FOLDER=1`; a skipped test fails the job. A second step runs `TestJobStatsOfARunningCommand`: the job-object accounting of a real running command, sampled also from fresh goroutines; a test that is skipped or did not run fails the job |
 | `viewer` | Node 20, `npm ci` at the repository root (jsdom, from `package-lock.json`), `tools/ci/viewer-tests.sh`. The DOM tests run; a failed or skipped test fails the job |
-| `msi` | wixl and msitools from apt, `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests. A skipped test fails the job |
-| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
+| `msi` | wixl and msitools from apt (`tools/ci/apt-install.sh`), `installer/build-msi-check.sh --direct` (MSI tables against the contract), then `installer/release_check.py` and the MSI builder tests, with the Python packages and `server/` installed as in the job `python`. A skipped test fails the job |
+| `msi-image` | Builds the relay image and in it, with the relay's own `MsiBuilder` (`tools/ci/windows_msis.py`), three MSIs around the exe of the job `go`: two with a growing version and a second product with an equal version |
+| `msi-windows` | Installs them on `windows-latest` (`tools/ci/msi-windows.ps1`): install, upgrade, uninstall, a file in use, links, two products side by side, properties on the command line, and repairs over an exe newer than the packaged one (the modes that would replace it are refused, also with `REMOVE=ALL` next to `REINSTALL` or another feature option evaluated after `REMOVE`; the ordinary repair and mode `c` keep it, an ordinary repair brings a deleted exe back; a replacing mode on the command line stops no install, upgrade or uninstall). It checks the service, the exe, the product list and the folder for uploaded programs, which the relay's real script prepares. The relay address of these MSIs does not resolve, so the service never enrolls: after the install and after an ordinary repair the job checks that `EnrollKey` leaves the registry within 60 seconds while `EnrollUrl` stays. It also checks that the Ctrl+Alt+Del policy is back to its old value after an uninstall, also after a killed service, and that a value changed by somebody else stays. It also records the access rights of the registry key and of the package that Windows keeps. At the end no start may have moved the state directory aside, and it is owned by Administrators or SYSTEM. The installer logs are kept as an artifact when it fails |
+| `spdx` | `tools/ci/check-spdx.sh`: every tracked source file (include and exclude lists at the top of the script) carries the SPDX licence header and copyright lines in its first lines; `tools/ci/test-check-spdx.sh` is the checker's self-test. `tools/ci/test-release.sh` is the self-test of the release scripts (stubbed docker, gh and curl, no network). `tools/ci/test-apt-install.sh` is the self-test of the [apt install script](#apt-packages-and-slow-mirrors) (stubbed sudo and apt-get, no network). `tools/ci/test_vuln_scan.py` is the self-test of the [dependency scan](#dependency-scan) (saved scanner output and stubbed tools, no network), and `tools/ci/vuln_scan.py exceptions` checks that its exceptions file is well formed. Then `tools/ci/release_meta.py check`: `server.json`, the version in `server/pyproject.toml`, the image label `io.modelcontextprotocol.server.name` in `server/Dockerfile` and the `CHANGELOG.md` section of that version agree |
 | `image` | Builds `server/Dockerfile` (with `GIT_SHA` set to the commit), starts the image on a random loopback port, probes `GET /healthz` through `tools/ci/image-smoke.sh`, then removes the container and the image |
 
-The `msi` job proves the MSI is well formed and carries the contract's rows. It does not install anything on Windows:
-acceptance on a real Windows 10 or 11 machine stays a manual checklist.
+The `msi` job proves the MSI is well formed and carries the contract's rows; `msi-windows` installs it on Windows Server.
+Acceptance on a real Windows 10 or 11 machine stays a manual checklist.
+
+## Apt packages and slow mirrors
+
+apt changes mirrors on errors, not on slowness, so a slow mirror could use up a whole job before any test.
+`tools/ci/apt-install.sh <package>...` therefore downloads in up to two attempts:
+
+| Attempt | Sources | Limit (seconds) |
+|---|---|---|
+| 1 | the runner's own apt sources, unchanged | `APT_PRIMARY_LIMIT`, default 180 |
+| 2 | only `http://archive.ubuntu.com/ubuntu` (the release, `-updates`, `-security`; `main` and `universe`) | `APT_FALLBACK_LIMIT`, default 480 |
+
+The limit covers `apt-get update` and the download together. Attempt 2 runs when attempt 1 runs out of time or fails;
+an index that `update` cannot fetch counts as a failure, also one of a third-party source. Packages are installed only
+after a complete download, without a limit, so dpkg is never interrupted. Signatures are checked on both mirrors.
+
+Each attempt logs one line:
+
+```
+apt-install: attempt=1 mirror=primary:azure.archive.ubuntu.com seconds=180 outcome=timed-out
+```
+
+`outcome` is `ok`, `timed-out` or `failed`. A red step that says `the package mirrors are slow` means that both
+attempts ran out of time: no fault in the code, re-run the failed jobs. `the packages could not be downloaded` means
+that at least one attempt failed for another reason: read the apt output above it (a wrong package name, a broken index
+or signature, no network).
+
+## Pinned build inputs
+
+What goes into the relay image changes only by a commit, Debian packages aside.
+
+| Input | Pinned by | Where |
+|---|---|---|
+| base image `python:3.12-slim` (Debian and Python) | digest of the multi-arch index | `server/Dockerfile` (`AS base`), `installer/build-msi-check.sh` (default of `IMAGE`) |
+| Python packages at run time | version and hashes | `server/uv.lock`, exported to `server/requirements.lock.txt` |
+| build backend (`setuptools`) | version and hashes | group `build` in `server/pyproject.toml`, exported to `server/requirements-build.lock.txt` |
+
+The wheel of `server/` is built in the image's `build` stage without build isolation, so pip fetches nothing beyond the
+two lock files; the backend stays out of the final stage.
+
+Debian packages from apt are not pinned: the mirrors drop old versions, so a version pin breaks the build. apt checks
+Debian's signatures, and the newest version carries the fixes.
+
+**Renew the base digest** when `scan-image` is red for a package that a newer base has fixed, and as a checked step
+before every release: the dependency scan does not cover Python itself.
+
+1. `docker buildx imagetools inspect python:3.12-slim`. Take the `Digest:` at the top. Its `MediaType` must be an image
+   index (`application/vnd.oci.image.index.v1+json`), with `linux/amd64` and `linux/arm64` among the platforms; the
+   digest of a single platform's manifest is the wrong one.
+2. If it differs, replace the old digest in `server/Dockerfile` and in `installer/build-msi-check.sh`.
+3. Open a pull request.
+
+**Renew setuptools** when `scan-python` reports it, or when a newer version is wanted: change the version in the group
+`build` of `server/pyproject.toml`, run `tools/ci/check-lock.sh --write`, and open a pull request.
 
 ## Release
 
@@ -50,11 +106,13 @@ A running release is never cancelled.
 
 **What the owner does.**
 
-1. In a pull request, set the version in `server/pyproject.toml` (and refresh `server/uv.lock` and its exports, see
+1. Check the base image digest and renew it if it moved ([Pinned build inputs](#pinned-build-inputs)); merge that before
+   the version.
+2. In a pull request, set the version in `server/pyproject.toml` (and refresh `server/uv.lock` and its exports, see
    `tools/ci/check-lock.sh`), set `version` and the image tag in `server.json`, and add the `## [X.Y.Z]` section to
    `CHANGELOG.md`. Merge it.
-2. Tag that commit of `main` and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
-3. After the first push of the image only: ghcr.io may create the package as private, and then `registry` fails and says
+3. Tag that commit of `main` and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
+4. After the first push of the image only: ghcr.io may create the package as private, and then `registry` fails and says
    so. Make the package public (the organisation's Packages, `it-support`, Package settings, Change visibility; the
    organisation must allow public packages), then re-run the failed jobs.
 
@@ -79,7 +137,7 @@ read`, uses no secrets and is not a required status check.
 | Job | What it scans | Red when |
 |---|---|---|
 | `scan-go` | `daemon/`, `./...`, GOOS=windows, standard library included (govulncheck) | a vulnerable symbol is called |
-| `scan-python` | `server/requirements.lock.txt`, `server/requirements-test.lock.txt` (osv-scanner) | any hit |
+| `scan-python` | `server/requirements.lock.txt`, `server/requirements-test.lock.txt`, `server/requirements-build.lock.txt` (osv-scanner) | any hit |
 | `scan-image` | the Debian packages of the relay image built from this commit (osv-scanner) | a hit with a fix in the image's Debian release |
 | `scan-published-image` | the Debian packages of `ghcr.io/abt-nz/it-support:latest` (osv-scanner); not on pull requests, and skipped with a notice while the image cannot be pulled anonymously | a hit with a fix in the image's Debian release |
 
@@ -88,8 +146,9 @@ more, look the id up at https://osv.dev, or run the scanner yourself.
 
 **Results.** The error annotation says which one it is:
 
-- `Vulnerability found`: update the dependency, or add an exception when the advisory does not apply. For the image: rebuild
-  when the base image has the fix; for the published image: release a new version.
+- `Vulnerability found`: update the dependency, or add an exception when the advisory does not apply. For the image: renew the
+  base digest once a newer base image has the fix ([Pinned build inputs](#pinned-build-inputs); the apt packages that
+  the Dockerfile installs are fetched anew by each build); for the published image: release a new version.
 - `Exception expired`: check again whether the advisory applies, then renew or remove the entry.
 - `Could not check`: the scanner, its database or a registry did not answer after three attempts, or the output was not
   complete. This is not a clean result. Re-run the failed jobs. A step that fails before the scan (checkout, docker build)
@@ -134,8 +193,7 @@ Require these status checks on `main` (the job ids of the workflow):
 - `spdx`
 - `license/cla` (CLA Assistant, below)
 
-`image` is not in the list; add it if you want the image
-build to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
+`image`, `msi-image` and `msi-windows` are not in the list; add them if you want them to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
 an unrelated change. Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
@@ -156,7 +214,7 @@ It does not cover, so check on a live PC:
 - the event log entries, and what the service control manager does with a service that stops before it reports running;
 - a self-update whose trial is rolled back because of the state directory: the restart into the previous version, and whether
   the relay already sees the PC offline when the report arrives;
-- reinstalling with the MSI;
+- that a PC keeps its row in the relay over a reinstall with the MSI;
 - the Desktop lookup by the service for a really signed-in user (the tests give the folder), also a redirected one
   (OneDrive, a share), and uploads while the screen is locked;
 - the refusal of an upload when the session belongs to another user than the one it was opened for;
@@ -165,10 +223,9 @@ It does not cover, so check on a live PC:
 
 ## What CI cannot test: Windows stall detection
 
-Apart from the job `windows`, which runs only the `TestWindows...` tests named above, CI runs on Linux. For Windows the
-job `go` runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its `//go:build windows` tests
-(`daemon/core/winprobe/probe_windows_test.go`, `daemon/core/ops/stats_windows_test.go`) but run none of it. So these are
-NOT executed anywhere in CI: the job-object accounting (`QueryInformationJobObject`), `EnumWindows` /
+Apart from the jobs `windows` (the protected upload folder, the job-object accounting, the state directory and uploads) and `msi-windows` (installing the MSI), CI runs on Linux. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its
+`//go:build windows` tests (such as `daemon/core/winprobe/probe_windows_test.go`) but run
+none of it. So these are NOT executed anywhere in CI: `EnumWindows` /
 `EnumDesktops` in session 0, `WM_GETTEXT`, `PrintWindow`, and the helper-side capture of a real dialog. What is tested on Linux:
 the detector state machine with fake sampler, probe, shot source and clock (`daemon/core/ops/stall_test.go`), the wiring to jobs,
 the helper pipe and the protocol (`daemon/core/session/stall_test.go`, `daemon/helper/probe_test.go`, the contract test) and the
@@ -196,8 +253,7 @@ dialog appears:
 
 ## What CI cannot test: Windows PowerShell 5.1 and Constrained Language Mode
 
-The wrapper around a PowerShell command (`daemon/core/ops/pswrap.go`) is run in CI only by PowerShell 7 on Linux, with
-Constrained Language Mode switched on from inside the script. NOT covered: anything on Windows PowerShell 5.1, the CLIXML
+The wrapper around a PowerShell command (`daemon/core/ops/pswrap.go`) is run in CI by PowerShell 7 on Linux, with Constrained Language Mode switched on from inside the script, and on Windows PowerShell 5.1 only with the one script of the protected upload folder (job `windows`). NOT covered: anything else on Windows PowerShell 5.1, the CLIXML
 it writes on `stderr`, the console code page, the decoding in `daemon/core/ops/oem_windows.go` at run time, AppLocker and
 App Control. The Constrained Language Mode path on Windows PowerShell 5.1 is not verified until a live check.
 
@@ -226,3 +282,7 @@ installer/build-msi-check.sh                                    # docker mode wh
 python -m pytest installer/release_check.py
 python3 tools/ci/test_vuln_scan.py
 ```
+
+The end-to-end tests of `daemon/contracttest` start the relay from `server/src` with `python3`, or with the Python that
+`IT_SUPPORT_TEST_PYTHON` names. Without `IT_SUPPORT_TEST_REQUIRE_RELAY=1` they skip when `python3`, the relay's
+packages or the Go toolchain are missing, or the relay does not give the stub installer; with it, each of these fails.

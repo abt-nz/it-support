@@ -61,7 +61,7 @@ type Texts struct {
 	Chat ChatTexts
 
 	// Format strings: %s is the operator's name (or a list of names), %d a count.
-	indicatorManual   string
+	indicatorManual   string // the quick window's indicator line
 	indicatorAI       string
 	indicatorMore     string
 	consentManual     string
@@ -73,6 +73,10 @@ type Texts struct {
 	purposeNone       string
 	countdown         string
 	quickConnecting   string
+
+	// The line of the installed service's indicator.
+	serviceIndicatorManual string
+	serviceIndicatorAI     string
 }
 
 var texts = map[Locale]*Texts{
@@ -92,6 +96,10 @@ var texts = map[Locale]*Texts{
 		indicatorManual:   "Operator %s is connected",
 		indicatorAI:       "AI on behalf of %s",
 		indicatorMore:     "… and %d more",
+
+		serviceIndicatorManual: "Operator %s is connected to this computer",
+		serviceIndicatorAI:     "AI on behalf of %s is connected to this computer",
+
 		consentManual:     "Operator %s requests access to this computer",
 		consentAI:         "AI on behalf of %s requests access to this computer",
 		consentJoinManual: "Operator %s requests to join the current session",
@@ -119,6 +127,10 @@ var texts = map[Locale]*Texts{
 		indicatorManual:   "Подключён оператор %s",
 		indicatorAI:       "ИИ от имени %s",
 		indicatorMore:     "… и ещё %d",
+
+		serviceIndicatorManual: "Оператор %s подключён к компьютеру",
+		serviceIndicatorAI:     "ИИ от имени %s подключён к компьютеру",
+
 		consentManual:     "Оператор %s запрашивает доступ к компьютеру",
 		consentAI:         "ИИ от имени %s запрашивает доступ к компьютеру",
 		consentJoinManual: "Оператор %s запрашивает подключение к текущему сеансу",
@@ -208,22 +220,35 @@ func (t *Texts) QuickWindowTitle() string { return t.title(t.QuickTitle) }
 
 // IndicatorText is the always-visible line naming one connected operator.
 func (t *Texts) IndicatorText(operator, kind string) string {
+	return operatorLine(operator, kind, t.indicatorManual, t.indicatorAI)
+}
+
+func operatorLine(operator, kind, manual, ai string) string {
 	if kind == "ai" {
-		return fmt.Sprintf(t.indicatorAI, operator)
+		return fmt.Sprintf(ai, operator)
 	}
-	return fmt.Sprintf(t.indicatorManual, operator)
+	return fmt.Sprintf(manual, operator)
 }
 
 // IndicatorLines is the indicator text, one line per connected operator, in connection order. More than
 // MaxIndicatorOperators (never sent by a conforming service) are summarised, so nobody is hidden silently.
 func (t *Texts) IndicatorLines(ops []IndicatorOperator) []string {
+	return t.indicatorLines(ops, t.indicatorManual, t.indicatorAI)
+}
+
+// ServiceIndicatorLines is IndicatorLines in the words of the installed service's indicator.
+func (t *Texts) ServiceIndicatorLines(ops []IndicatorOperator) []string {
+	return t.indicatorLines(ops, t.serviceIndicatorManual, t.serviceIndicatorAI)
+}
+
+func (t *Texts) indicatorLines(ops []IndicatorOperator, manual, ai string) []string {
 	var lines []string
 	for i, o := range ops {
 		if i == MaxIndicatorOperators {
 			lines = append(lines, fmt.Sprintf(t.indicatorMore, len(ops)-MaxIndicatorOperators))
 			break
 		}
-		lines = append(lines, t.IndicatorText(o.Name, o.Kind))
+		lines = append(lines, operatorLine(o.Name, o.Kind, manual, ai))
 	}
 	return lines
 }
@@ -282,6 +307,11 @@ const MaxIndicatorOperators = 3
 // IndicatorLines is the indicator text, one line per connected operator, in connection order.
 func IndicatorLines(ops []IndicatorOperator) []string { return Current().IndicatorLines(ops) }
 
+// ServiceIndicatorLines is the text of the installed service's indicator, one line per connected operator.
+func ServiceIndicatorLines(ops []IndicatorOperator) []string {
+	return Current().ServiceIndicatorLines(ops)
+}
+
 // IndicatorBody is IndicatorLines as the label text.
 func IndicatorBody(ops []IndicatorOperator) string { return strings.Join(IndicatorLines(ops), "\n") }
 
@@ -309,7 +339,8 @@ func ConsentCountdownText(remaining time.Duration) string {
 // QuickConnectingText is shown from launch until an operator is connected.
 func QuickConnectingText(operator string) string { return Current().QuickConnectingText(operator) }
 
-// Indicator window size: the width is fixed, the height grows by one text line per extra operator.
+// Indicator window size: the width is fixed. The height here is the rule of the quick window, one text line per
+// extra operator; the service's indicator is as high as its content.
 const (
 	IndicatorWidth      = 360
 	IndicatorBaseHeight = 90

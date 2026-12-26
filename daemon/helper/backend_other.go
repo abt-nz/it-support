@@ -24,10 +24,11 @@ type stubBackend struct {
 	clip   string
 
 	abortCh chan struct{} // stub never triggers an abort locally; kept open so AbortChan() is always valid to select on
+	lostCh  chan error    // the same for IndicatorLost
 }
 
 func newBackend() Backend {
-	return &stubBackend{started: time.Now(), abortCh: make(chan struct{})}
+	return &stubBackend{started: time.Now(), abortCh: make(chan struct{}), lostCh: make(chan error)}
 }
 
 var stubMonitor = Monitor{I: 0, X: 0, Y: 0, W: 1280, H: 720, Primary: true}
@@ -96,6 +97,7 @@ func (s *stubBackend) CloseConsentDialog() {}
 func (s *stubBackend) ShowIndicator(_ []IndicatorOperator) error { return nil }
 func (s *stubBackend) HideIndicator()                            {}
 func (s *stubBackend) AbortChan() <-chan struct{}                { return s.abortCh }
+func (s *stubBackend) IndicatorLost() <-chan error               { return s.lostCh }
 func (s *stubBackend) Close()                                    {}
 
 // newQuickBackend is the quick exe's backend; the stub has no windows.

@@ -150,6 +150,9 @@ class Settings:
     auth_modes: str = "bearer"
     # Public keys (standard base64 of the raw 32 bytes, comma-separated) of the gateway whose signed identity the relay accepts.
     identity_pubkeys: str = field(default="", repr=False)
+    # Public keys (same format; one or two) of the release signature. Set = installers only from a release whose manifest.sig and exe
+    # pass the check (dist.py); empty = not checked.
+    release_pubkeys: str = field(default="", repr=False)
     # Longest life of one SSE stream opened with an operator identity token (the stream also ends at the token's exp + 30 s).
     identity_stream_max_s: float = 600.0
     # Clock skew accepted on a request signature, and on both ends of a token's [iat, exp].
@@ -183,7 +186,7 @@ class Settings:
     # MSI component GUIDs; empty = derived from brand_upgrade_code.
     brand_service_component_guid: str = Brand.service_component_guid
     brand_enroll_component_guid: str = Brand.enroll_component_guid
-    heartbeat_s: float = 20.0
+    heartbeat_s: float = 20.0  # keep it below dead_after_s and at most 200: the agent takes 10 minutes of silence for a dead connection
     dead_after_s: float = 60.0
     hello_timeout_s: float = 15.0
     proof_timeout_s: float = 5.0
@@ -207,9 +210,10 @@ class Settings:
     max_tunnels: int = 1000
     max_preauth: int = 200
     enroll_per_min: int = 20
+    enroll_new_per_day: int = 200  # new PCs per install key in 24 h; 0 = no limit
     handshake_per_min: int = 120
     enroll_bad_key_per_10min: int = 5
-    min_free_mb: int = 200
+    min_free_mb: int = 200  # free MB a recorded session needs to start; also sets the disk notices (disk_space.py), 0 switches them off
     recorder_interval_s: float = 0.5
     recorder_keepalive_s: float = 2.0
     recorder_max_mpixels: int = 512  # canvases of all recorders together, millions of pixels
@@ -302,6 +306,14 @@ class Settings:
                 parse_pubkeys(kw["identity_pubkeys"])
             except ValueError as exc:
                 raise ValueError(f"identity_pubkeys (IT_SUPPORT_IDENTITY_PUBKEYS): {exc}") from None
+        if "release_pubkeys" in kw:
+            try:
+                value = kw["release_pubkeys"] = kw["release_pubkeys"].strip()
+                parse_pubkeys(value)
+                if value and not 1 <= sum(1 for part in value.split(",") if part.strip()) <= 2:  # "," must not switch the check off
+                    raise ValueError("expected one or two public keys")
+            except ValueError as exc:
+                raise ValueError(f"release_pubkeys (IT_SUPPORT_RELEASE_PUBKEYS): {exc}") from None
         if not 0 < kw.get("identity_skew_s", cls.identity_skew_s) <= MAX_ALLOWED_SKEW_S:
             raise ValueError(f"identity_skew_s (IT_SUPPORT_IDENTITY_SKEW_S) must be greater than 0 and at most {MAX_ALLOWED_SKEW_S:g}")
         if not 0 <= kw.get("identity_token_skew_s", cls.identity_token_skew_s) <= MAX_ALLOWED_SKEW_S:
@@ -310,6 +322,8 @@ class Settings:
             raise ValueError("identity_stream_max_s (IT_SUPPORT_IDENTITY_STREAM_MAX_S) must be within 1..86400")
         if kw.get("pool_notice_max_per_hour", cls.pool_notice_max_per_hour) < 0:
             raise ValueError("pool_notice_max_per_hour (IT_SUPPORT_POOL_NOTICE_MAX_PER_HOUR) must be 0 (no cap) or more")
+        if kw.get("enroll_new_per_day", cls.enroll_new_per_day) < 0:
+            raise ValueError("enroll_new_per_day (IT_SUPPORT_ENROLL_NEW_PER_DAY) must be 0 (no limit) or more")
         for name in ("journal_dir", "recordings_dir"):
             if kw.get(name, "").strip():
                 kw[name] = kw[name].strip()
@@ -453,7 +467,8 @@ def _coerce(name: str, kind: str, value: Any) -> Any:
     except (TypeError, ValueError) as exc:
         if kind == "networks":
             raise ValueError(f"{name} ({env}): {exc}") from None
-        raise ValueError(f"{name} ({env})={value!r} is not a valid {kind}") from None
+        shown = "" if name == "release_pubkeys" else f"={value!r}"
+        raise ValueError(f"{name} ({env}){shown} is not a valid {kind}") from None
     raise AssertionError(kind)
 
 

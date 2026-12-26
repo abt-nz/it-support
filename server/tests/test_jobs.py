@@ -13,7 +13,7 @@ import time
 import pytest
 
 import conftest
-from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, new_daemon, run
 from it_support import jobs as jobsmod
 from it_support import mcp_push
 from test_mcp_push import initialize, post, read_events, rpc, sse_headers
@@ -360,21 +360,26 @@ def test_owner_leaving_while_job_start_is_in_flight_still_kills_it(env):
 # ------------------------------------------------------------------ idle, timeout and daemon-side outcomes
 
 def test_idle_watchdog_spares_the_owner_of_a_running_job(env_factory):
-    env = env_factory(settings={"idle_s": 1.0})
+    env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
         d, pc_id, sid = await ai_session(env)
         d.job_script = {"hold": True}
         jid = (await start(env, sid))["job_id"]
-        await asyncio.sleep(2.8)  # no tool call at all, well past idle_s
         s = env.relay.sessions.get(sid)
+        await env.rewind_activity(700, s.opener)  # no tool call at all, well past idle_s
+        await asyncio.sleep(0.4)  # a few watchdog ticks
         assert s.state == "active" and len(s.live_participants()) == 1
         # the job ends: the owner is touched, then idles out like anybody (the clock restarts at the end of the job)
         await d._job_end(d.jobs[jid], "exited", exit_code=0)
-        await until(lambda: not job_of(env, jid).running)
-        await asyncio.sleep(0.3)
+        await until(lambda: job_of(env, jid).done.is_set())  # set after the owner was touched; "not running" comes before that
+        await asyncio.sleep(0.4)
         assert s.state == "active"
-        await until(lambda: s.state == "ended", 6)
+        await env.rewind_activity(400, s.opener)  # under idle_s only because the end of the job restarted the clock
+        await asyncio.sleep(0.4)
+        assert s.state == "active"
+        await env.rewind_activity(400, s.opener)
+        await until(lambda: s.ended.is_set())
         assert s.end_reason == "idle"
         await d.close()
     run(go())

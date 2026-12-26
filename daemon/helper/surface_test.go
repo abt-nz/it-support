@@ -7,6 +7,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -17,12 +18,15 @@ import (
 
 type spySurface struct {
 	shows, hides atomic.Int32
+	showErr      error
 	abort        chan struct{}
+	lost         chan error
 }
 
-func (s *spySurface) ShowIndicator([]IndicatorOperator) error { s.shows.Add(1); return nil }
+func (s *spySurface) ShowIndicator([]IndicatorOperator) error { s.shows.Add(1); return s.showErr }
 func (s *spySurface) HideIndicator()                          { s.hides.Add(1) }
 func (s *spySurface) AbortChan() <-chan struct{}              { return s.abort }
+func (s *spySurface) IndicatorLost() <-chan error             { return s.lost }
 
 func runHelper(t *testing.T, surface IndicatorSurface, withSurface bool) (net.Conn, <-chan error) {
 	t.Helper()
@@ -107,4 +111,73 @@ func TestServiceIndicatorTexts(t *testing.T) {
 		t.Fatalf("ru indicator text %q", got)
 	}
 	_ = time.Second
+}
+
+// wantRunEnd wants the pipe to close with no further frame and the helper's run to return.
+func wantRunEnd(t *testing.T, svc net.Conn, done <-chan error) {
+	t.Helper()
+	select {
+	case m := <-readFrames(svc, 1):
+		if m != nil {
+			t.Fatalf("frame after indicator_state: %v", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pipe not closed")
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not end")
+	}
+}
+
+// A surface whose indicator cannot be shown: shown:false, no `abort`, the run ends.
+func TestRunConnWithSurfaceShowFailureEndsRun(t *testing.T) {
+	s := &spySurface{showErr: errors.New("not complete")}
+	svc, done := runHelper(t, s, true)
+	frames := readFrames(svc, 1)
+	if err := WriteJSON(svc, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := nextFrame(t, frames); st["t"] != "indicator_state" || st["shown"] != false || st["error"] != "not complete" {
+		t.Fatalf("want indicator_state shown:false, got %v", st)
+	}
+	wantRunEnd(t, svc, done)
+}
+
+// The surface's report of a lost indicator reaches the pipe and ends the run.
+func TestRunConnWithSurfaceLostReachesThePipe(t *testing.T) {
+	s := &spySurface{lost: make(chan error, 1)}
+	svc, done := runHelper(t, s, true)
+	frames := readFrames(svc, 1)
+	if err := WriteJSON(svc, IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := nextFrame(t, frames); st["t"] != "indicator_state" || st["shown"] != true {
+		t.Fatalf("want indicator_state shown, got %v", st)
+	}
+	frames = readFrames(svc, 1)
+	s.lost <- errors.New("window is gone")
+	if st := nextFrame(t, frames); st["t"] != "indicator_state" || st["shown"] != false || st["error"] != "window is gone" {
+		t.Fatalf("want indicator_state shown:false, got %v", st)
+	}
+	wantRunEnd(t, svc, done)
+}
+
+// With a surface the backend's own indicator is not the one shown, so its reports are not listened to.
+func TestSurfaceBackendListensToTheSurfaceOnly(t *testing.T) {
+	own := newGateBackend()
+	own.lost = make(chan error)
+	s := &spySurface{lost: make(chan error, 1)}
+	b := &surfaceBackend{Backend: own, surface: s}
+	if b.IndicatorLost() != (<-chan error)(s.lost) {
+		t.Fatal("IndicatorLost is not the surface's")
+	}
+	r, _, ctx, _ := newTestRunner(t, b)
+	go r.watchIndicator(ctx)
+	select {
+	case own.lost <- errors.New("other window"):
+		t.Fatal("the inner backend's channel is listened to")
+	case <-time.After(100 * time.Millisecond):
+	}
 }

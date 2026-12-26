@@ -22,7 +22,7 @@ FROM base AS relay
 WORKDIR /app
 
 # ffmpeg: forced session recording (image2pipe MJPEG -> Matroska). wixl: builds the MSI installer. msitools: msiinfo
-# (inspection of a built MSI). tesseract-ocr (+ eng, rus packs; the `ocr_lang` setting): support_find_text.
+# (inspection of a built MSI). tesseract-ocr (+ eng, rus packs; the `ocr_lang` setting): support_find_text and support_read_text.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg wixl msitools tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus \
     && rm -rf /var/lib/apt/lists/*

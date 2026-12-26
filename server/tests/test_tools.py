@@ -22,7 +22,7 @@ from test_uia import CONTROL_TYPES, PATTERN_NAMES, WINDOW_STATES
 SPEC_TOOLS = [
     "support_list_pcs", "support_session_open", "support_session_link", "support_session_status", "support_session_close",
     "support_exec", "support_job_status", "support_job_output", "support_job_kill", "support_job_list",
-    "support_requests_list", "support_request_read", "support_request_reply", "support_request_close", "support_responsibles_list", "support_responsible_add", "support_responsible_remove", "support_delivery_resend", "support_screenshot", "support_find_text", "support_ui_find", "support_ui_act", "support_click", "support_type", "support_keys", "support_scroll",
+    "support_requests_list", "support_request_read", "support_request_reply", "support_request_close", "support_responsibles_list", "support_responsible_add", "support_responsible_remove", "support_delivery_resend", "support_screenshot", "support_find_text", "support_read_text", "support_ui_find", "support_ui_act", "support_click", "support_type", "support_keys", "support_scroll",
     "support_file_list", "support_file_push", "support_file_pull", "support_clipboard_get", "support_clipboard_set",
     "support_journal_read", "support_journal_export", "support_recordings", "support_installer_link", "support_quick_link", "support_pc_remove", "support_pc_remove_bulk",
 ]
@@ -582,6 +582,7 @@ def test_ai_tools_are_refused_in_a_manual_session(env, tool, args):
 LOOK_AND_TOUCH = [
     ("support_screenshot", {}, "screenshot", "SCREENSHOT"),
     ("support_find_text", {"query": "Save"}, "screenshot", "FIND_TEXT"),
+    ("support_read_text", {}, "screenshot", "READ_TEXT"),
     ("support_ui_find", {}, "exec", "AI_UI"),
     ("support_clipboard_get", {}, "clip_get", "CLIP_GET"),
     ("support_clipboard_set", {"text": "from the agent"}, "clip_set", "CLIP_SET"),
@@ -600,7 +601,7 @@ def test_a_tool_that_looks_at_or_acts_on_the_pc_needs_an_ai_place(env, monkeypat
         d.exec_result = _uia_out({"ok": True, "windows": []})
         d.files["C:\\data\\blob.bin"] = b"blob"
         sent = lambda: [m for m in d.received if m["t"] == frame]  # noqa: E731
-        journaled = lambda: re.findall(r"\| (SCREENSHOT|FIND_TEXT|CLIP_\w+|FILE_\w+|AI_UI|UI_FIND) \|", env.journal())  # noqa: E731
+        journaled = lambda: re.findall(r"\| (SCREENSHOT|FIND_TEXT|READ_TEXT|CLIP_\w+|FILE_\w+|AI_UI|UI_FIND) \|", env.journal())  # noqa: E731
         # the file to push does not exist yet: the refusal comes before the relay looks for it
         r = await env.tool(tool, {"session_id": sid, **args})
         assert r["isError"] and "manual_session" in r["text"] and "support_session_open" in r["text"] and "kind=ai" in r["text"], r["text"]
@@ -752,7 +753,8 @@ def test_tool_descriptions_state_the_facts_callers_need(env):
         assert "`changed` {control, from, to}" in d["support_ui_act"] and "absent = nothing readable changed" in d["support_ui_act"]
         assert "absent with changed_note=not_read = the action ran but its effect was not read" in d["support_ui_act"]
         assert d["support_ui_act"].endswith("invoke/toggle/select change the PC (selecting a list item changes the setting): never use them to read a value, read selection from support_ui_find.")
-        assert "does not read the screen" in d["support_find_text"] and "ocr_executor_describe_image" in d["support_find_text"]
+        assert "does not read the screen" in d["support_find_text"] and "support_read_text" in d["support_find_text"]
+        assert "if your client has it" in d["support_screenshot"] and "ocr_executor_describe_image" in d["support_screenshot"]
     run(go())
 
 

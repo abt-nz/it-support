@@ -49,7 +49,7 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 
 - List your PCs, open and close support sessions, and give you a viewer link to watch along.
 - Run PowerShell or cmd commands, including long ones as background jobs.
-- Look at the screen: take screenshots, find text by OCR, find and operate UI controls by name.
+- Look at the screen: take screenshots, read and find text by OCR, find and operate UI controls by name.
 - Click, type, press keys and scroll.
 - List, send and fetch files; read and set the clipboard.
 - Read and export the session journal, and list recordings.
@@ -163,7 +163,7 @@ prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_
 - **Manual and AI places.** `kind` (`ai` when the agent drives, `manual` when the operator does) is a label that the caller
   declares; the relay does not verify it. `support_session_open` uses `ai` unless `manual` is passed; `support_quick_link` uses
   `manual`, because its viewer link goes to the human operator. A `manual` place gives the agent no tool that acts on or looks
-  at the PC: no commands, clicks, typing, keys, scrolling, screenshots, finding text or controls, acting on controls,
+  at the PC: no commands, clicks, typing, keys, scrolling, screenshots, reading or finding text, finding or acting on controls,
   clipboard, files or stopping jobs. The agent needs an `ai` place for these.
 - **Recording.** Every session is recorded as video on the relay, with or without a viewer. No ffmpeg, low disk or a failing
   recorder refuses or ends the session.

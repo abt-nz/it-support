@@ -173,7 +173,7 @@ class Settings:
     trusted_proxies: tuple[IPNetwork, ...] = ()
     ffmpeg: str = "ffmpeg"
     wixl: str = "wixl"
-    # Tesseract language codes of support_find_text (OCR of the PC screen), joined by `+`; the packs must be installed on the relay.
+    # Tesseract language codes of support_find_text and support_read_text (OCR of the PC screen), joined by `+`; the packs must be installed on the relay.
     ocr_lang: str = "eng+rus"
     # Brand of the MSI and the downloads (https://abt.nz/it-support/en/docs/branding/). brand_upgrade_code is the MSI UpgradeCode GUID: a rebranded
     # fleet must keep the code its installed MSIs carry, or the new MSI installs side by side instead of upgrading.

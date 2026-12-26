@@ -181,7 +181,7 @@ def test_sessions_belong_to_one_pool_and_one_principal(env_factory):
         sid = s["session_id"]
         # the same user through another agent: not that pool's session
         for tool, args in (("support_session_status", {}), ("support_session_link", {}), ("support_session_close", {}), ("support_exec", {"command": "whoami"}),
-                           ("support_screenshot", {}), ("support_find_text", {"query": "x"}), ("support_ui_find", {}), ("support_click", {"x": 1, "y": 1}),
+                           ("support_screenshot", {}), ("support_find_text", {"query": "x"}), ("support_read_text", {}), ("support_ui_find", {}), ("support_click", {"x": 1, "y": 1}),
                            ("support_type", {"text": "x"}), ("support_keys", {"keys": "a"}), ("support_scroll", {"x": 1, "y": 1, "dy": 1}),
                            ("support_file_list", {"path": "C:\\"}), ("support_clipboard_get", {}), ("support_clipboard_set", {"text": "x"}),
                            ("support_file_pull", {"path": "C:\\x"}), ("support_job_list", {})):

@@ -9,7 +9,7 @@ URLs:
 - Public: `wss://<relay host>[/<prefix>]/tunnel` (the relay's `public_url` with `/tunnel`; the optional prefix is stripped by the reverse proxy).
 - Relay path: `/tunnel`.
 
-Relay identity: the daemon identifies the relay by its TLS certificate alone (TLS 1.2 or newer, the trusted roots of Windows, no pinning). The handshake below proves the PC to the relay, not the relay to the PC. Plain `http` and `ws` are accepted only for a loopback host or with `--allow-insecure` (development and tests).
+Relay identity: the daemon identifies the relay by its TLS certificate alone (TLS 1.2 or newer, the trusted roots of Windows, no pinning). The handshake below proves the PC to the relay, not the relay to the PC. Plain `http` and `ws` need `--allow-insecure` (development and tests). A manual run and quick mode also accept them for a loopback host; the installed Windows service does not.
 
 Text frame rules:
 - Text frames are JSON `{"t":<type>,...}`.
@@ -302,7 +302,7 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 
 ### Request bodies
 
-- Limits: `/enroll` 64 KiB, `/admin` 4 KiB, `/bot/reply` 32 KiB, the OAuth POST endpoints 16 KiB, a gateway request before its credentials are verified 1 MiB (`POST /mcp`) or 4 KiB (`GET`, `DELETE`). Over the limit: `413`.
+- Limits: `/enroll` 64 KiB, `/dist/update-report` 1 KiB, `/admin` 4 KiB, `/bot/reply` 32 KiB, the OAuth POST endpoints 16 KiB, a gateway request before its credentials are verified 1 MiB (`POST /mcp`) or 4 KiB (`GET`, `DELETE`). Over the limit: `413`.
 - Time: on all of these the whole body has 30 s to arrive, however recently its last piece came; after that `408 {"error":"request_timeout"}`. A bearer `POST /mcp` has neither limit.
 - At most 64 gateway bodies not verified yet are read at once, over all addresses. When there is no room, the oldest one that has been read for more than 5 s is dropped for the newcomer; when none is that old, the newcomer is refused before its body is read. Both the dropped and the refused request get `503 {"error":"busy"}` with `Retry-After`. A request that announces no body (no `Transfer-Encoding`, and no `Content-Length` or 0), or a length over the limit, takes no place.
 - `408`, `413` and `503` here close the connection (`Connection: close`). Errors come in the endpoint's own shape: on `POST /mcp` a JSON-RPC error (code `-32600`) whose message starts with the same word. The OAuth endpoints answer `payload_too_large` / `request_timeout` as JSON, `/oauth/authorize` as an HTML error page.

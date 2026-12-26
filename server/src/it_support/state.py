@@ -658,8 +658,9 @@ class Store:
     def pcs_for_update_report(self, hostname: str, since: float) -> list[dict[str, Any]]:
         """The active installed (not quick) PCs of this host name seen at or after ``since``, in every pool."""
         with self._lock:
-            rows = self._db.execute("SELECT * FROM pcs WHERE state='active' AND hostname=? AND last_seen>=? AND machine_id NOT LIKE ?",
-                                    (hostname, since, QUICK_MACHINE_PREFIX + "%")).fetchall()
+            # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
+            rows = self._db.execute("SELECT * FROM pcs WHERE state='active' AND hostname=? AND last_seen>=? AND machine_id NOT GLOB ?",
+                                    (hostname, since, QUICK_MACHINE_PREFIX + "*")).fetchall()
         return [dict(r) for r in rows]
 
     def set_update_report(self, pc_id: str, version: str, reason: str) -> bool:

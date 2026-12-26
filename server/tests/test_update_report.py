@@ -178,6 +178,19 @@ def test_the_body_of_the_agents_test_is_accepted(env):
     run(go())
 
 
+def test_a_pc_whose_machine_id_is_quick_in_another_case_can_report(env):
+    """Only the exact lower-case `quick:` prefix marks a quick-support PC."""
+    publish(env)
+
+    async def go():
+        _, pc_id = await eligible(env)
+        set_column(env, pc_id, "machine_id", "QUICK:1")
+        assert_accepted(await post(env))
+        assert mark(env, pc_id)["version"] == NEW
+        assert len(lines(env, "UPDATE_ROLLED_BACK")) == 1
+    run(go())
+
+
 # ------------------------------------------------------------------ no matching PC: the same answer, nothing changes
 def _unpublish(env, pc_id):
     (env.dist / "manifest.json").unlink()

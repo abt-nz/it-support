@@ -351,8 +351,10 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   also the user running it) own it and everything in it AND no other account may change it, and nothing in it is a link
   or a file with a second name. Keys sealed by another account are not used. Otherwise, except during the trial of a
   self-update (below), it renames the directory to `<name>.untrusted-<16 hex>`, uses nothing in it and starts with an
-  empty one. The install key leaves the registry at the first start that uses a directory, so after that start the agent
-  then has to be uninstalled and installed again with a current MSI. A directory that cannot be checked or renamed stops the start. The service writes to the Windows
+  empty one. The install key leaves the registry at the first start that uses a directory, so an empty one made after
+  that has none: the PC then needs an MSI repair (while the install key has not been rotated) or an uninstall and an
+  install with a current MSI ("No install key" below). The relay lists it as a new PC. A directory that cannot be
+  checked or renamed stops the start. The service writes to the Windows
   Application log: event id 1 = renamed, 2 = not started, 3 = update rolled back. A copy or `takeown` by an
   administrator that leaves that person's own account as owner counts as a foreign owner; to repair it before the agent
   starts, after checking that the files are yours: `icacls "%ProgramData%\it-support" /setowner *S-1-5-32-544 /T /C`.
@@ -404,7 +406,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
     sessions, trigger a re-enrollment at the same address and trigger an update check. Updates must still be signed.
 - **The relay is identified by its TLS certificate alone** (TLS 1.2 or newer, the trusted roots of Windows, no
   pinning). The device key proves the PC to the relay; nothing else proves the relay to the PC. Plain `http` and `ws`
-  are accepted only for a loopback host or with `--allow-insecure` (development and tests).
+  need `--allow-insecure` (development and tests). A manual run and quick mode also accept them for a loopback host;
+  the installed Windows service does not.
 - `ws_url` comes from the relay's enrollment answer and is never derived on the PC. If an MSI
   reinstall brings a different `EnrollUrl`, the service enrolls again at the new address, with the
   same device key, and dials the `ws_url` it gets back.

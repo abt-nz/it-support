@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""support_find_text: find a text on a screenshot with Tesseract and return exact click points in monitor pixels.
+"""support_find_text and support_read_text: find a text on a screenshot with Tesseract, or read all of it, with exact click points in
+monitor pixels.
 
 Pure functions (no relay state): the handler in mcp_tools.py takes a fresh screenshot and calls ``find_text`` in a worker
 thread. CPU/memory heavy and fed by untrusted PC data (the PNG), so callers run it off the event loop.
@@ -19,7 +20,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from . import grid as gridmod
@@ -39,6 +40,10 @@ NEAR_MIN_SCORE = 0.5
 NEAR_COUNT = 3
 PREFIX_SCORE = 0.95
 LEFT_HEIGHTS = 1.0  # `left` = this many median line heights left of the text (a checkbox / radio of a label)
+READ_MIN_CONF = 40.0  # support_read_text: a line read with a lower mean word confidence is noise (icons, textures)
+READ_MAX_LINES = 1000  # of one pass, from the top: bounds the merge
+READ_LINE_CHARS = 500  # of one line's text
+_MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
 # Cyrillic letters that look like Latin ones, folded to the Latin look (both the query and the OCR text are folded).
 _HOMOGLYPHS = str.maketrans({
@@ -348,3 +353,118 @@ def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, 
     matches = [_view(m, i + 1, prep) for i, m in enumerate(hits[:max_matches])]
     near = [] if matches else [_view(m, i + 1, prep) for i, m in enumerate(_near(cands))]
     return Found(prep.origin, (prep.width, prep.height), n_words, matches, near, inverted, skipped)
+
+
+# ---------------------------------------------------------------- reading all text (support_read_text)
+
+@dataclass(frozen=True)
+class Line:
+    """A recognised line in the prepared (scaled) image."""
+    text: str  # clean_line'd
+    conf: float
+    box: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class ReadLine:
+    """A recognised line in monitor pixels."""
+    text: str
+    conf: int
+    box: tuple[int, int, int, int]  # x, y, w, h
+    click: tuple[int, int]
+
+
+@dataclass
+class ReadResult:
+    origin: tuple[int, int]
+    size: tuple[int, int]
+    lines: list[ReadLine] = field(default_factory=list)
+    inverted_skipped: bool = False  # the inverted pass had no time left or failed (the lines are the normal pass's)
+
+
+def clean_line(text: str) -> str:
+    """Text of the PC's screen as ONE line that cannot look like the untrusted-data marker: everything not printable (line breaks,
+    zero-width and bidi controls) is a space, `<` before `untrusted` is written `‹`, at most READ_LINE_CHARS characters."""
+    t = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+    t = _MARKER_OPEN.sub("‹", t)
+    return t if len(t) <= READ_LINE_CHARS else t[:READ_LINE_CHARS] + "…"
+
+
+def invert(prep: Prepared) -> Prepared:
+    """The inverted image of ``prep`` (same scale, origin and size)."""
+    from PIL import Image, ImageOps
+
+    out = io.BytesIO()
+    ImageOps.invert(Image.open(io.BytesIO(prep.png)).convert("L")).save(out, "PNG")
+    return replace(prep, png=out.getvalue())
+
+
+def text_lines(words: list[Word], min_conf: float = READ_MIN_CONF) -> list[Line]:
+    """The words as lines in reading order (at most READ_MAX_LINES); empty ones and those under ``min_conf`` are dropped."""
+    found: list[Line] = []
+    for ws in lines(words):
+        text = clean_line(" ".join(w.text for w in ws))
+        conf = sum(w.conf for w in ws) / len(ws)
+        if text and conf >= min_conf:
+            found.append(Line(text, conf, _union(ws)))
+    return reading_order(found)[:READ_MAX_LINES]
+
+
+def reading_order(items: list[Line]) -> list[Line]:
+    """Top to bottom, then left to right. A line belongs to a row when its middle and that of the row's first line are less than
+    half of the SMALLER of the two heights apart: a tall box (a pane border read as `|`) does not pull other rows into its own."""
+    def middle(v: Line) -> float:
+        return v.box[1] + v.box[3] / 2
+
+    rows: list[list[Line]] = []
+    for line in sorted(items, key=lambda v: (middle(v), v.box[0])):
+        if rows and middle(line) - middle(rows[-1][0]) < min(line.box[3], rows[-1][0].box[3]) / 2:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    return [line for row in rows for line in sorted(row, key=lambda v: v.box[0])]
+
+
+def merge_lines(*passes: list[Line]) -> list[Line]:
+    """The lines of several passes over one image, one per place: where lines of different passes overlap, the longer and surer one
+    stays (equal: the earlier pass). Lines of one pass never drop each other."""
+    ranked = sorted(((i, line) for i, p in enumerate(passes) for line in p), key=lambda v: -v[1].conf * len(v[1].text.replace(" ", "")))
+    kept: list[tuple[int, Line]] = []
+    for i, line in ranked:
+        if not any(i != j and _overlaps(line.box, o.box) for j, o in kept):
+            kept.append((i, line))
+    return reading_order([line for _i, line in kept])
+
+
+def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None, both: bool = True,
+               deadline: float | None = None, run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic,
+               max_pixels: int = MONITOR_MAX_PIXELS) -> ReadResult:
+    """All lines of text on the screenshot. ValueError for a bad region / image, FindTextError for a failure of the normal pass.
+    The inverted image (light text on dark) is read too when ``both``, or when the normal one gave nothing; its failure or lack of
+    time only sets ``inverted_skipped``. ``deadline`` is a value of ``clock``: time waited for a worker thread counts."""
+    check_lang(lang)
+    deadline = clock() + TOTAL_TIMEOUT if deadline is None else deadline
+    run = run or run_tesseract  # looked up at call time
+    prep = prepare(png, region, limit, max_pixels=max_pixels)
+    left = deadline - clock()
+    if left < MIN_PASS_SECONDS:
+        raise FindTextError("ocr_timeout: no time was left for text recognition; narrow the region")
+    normal = text_lines(parse_tsv(run(prep.png, lang, 11, left)))
+    inverted: list[Line] = []
+    skipped = False
+    if both or not normal:
+        iprep = invert(prep)
+        left = deadline - clock()
+        if left < MIN_PASS_SECONDS:
+            skipped = True
+        else:
+            try:
+                inverted = text_lines(parse_tsv(run(iprep.png, lang, 11, left)))
+            except FindTextError:
+                skipped = True
+    res = ReadResult(prep.origin, (prep.width, prep.height), inverted_skipped=skipped)
+    for line in merge_lines(normal, inverted):
+        pts = to_monitor(line.box, prep.scale, prep.origin, res.size)
+        box, click = pts["box"], pts["click"]
+        res.lines.append(ReadLine(line.text, round(line.conf), (box["x"], box["y"], box["w"], box["h"]), (click["x"], click["y"])))
+    return res

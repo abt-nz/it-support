@@ -39,13 +39,15 @@ MAX_DIM = 16384  # no real screen is wider; bounds what Pillow may allocate for 
 
 def crop_and_overlay(png: bytes, region: dict | None, overlay: str,
                      limit: tuple[int, int] | None = None,
-                     max_pixels: int = MONITOR_MAX_PIXELS) -> tuple[bytes, int, int, dict | None, tuple[int, int]]:
+                     max_pixels: int = MONITOR_MAX_PIXELS,
+                     view_side: int | None = None) -> tuple[bytes, int, int, dict | None, tuple[int, int]]:
     """Returns (png, width, height, grid|None, origin). ``region`` crops first; the grid belongs to the returned image.
+    ``view_side``: the image will be shown scaled down to this long side, so the grid's labels are drawn larger by that much.
 
     CPU/memory heavy and fed by untrusted PC data: callers run it off the event loop (asyncio.to_thread). The PNG header is
     checked against MAX_DIM, ``limit`` (the monitor size from the daemon's hello) and ``max_pixels`` before any pixel is decoded.
     Only PNG is opened."""
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
 
     img = Image.open(io.BytesIO(png), formats=("PNG",))  # lazy: only the header is read here
     if img.width > MAX_DIM or img.height > MAX_DIM or (limit and (img.width > limit[0] or img.height > limit[1])):
@@ -68,12 +70,14 @@ def crop_and_overlay(png: bytes, region: dict | None, overlay: str,
             d.line([(c * grid["cell_w"], 0), (c * grid["cell_w"], img.height)], fill=(255, 0, 0, 90), width=1)
         for r in range(grid["rows"] + 1):
             d.line([(0, r * grid["cell_h"]), (img.width, r * grid["cell_h"])], fill=(255, 0, 0, 90), width=1)
+        zoom = max(1, math.ceil(max(img.width, img.height) / view_side)) if view_side else 1
+        font = {"font": ImageFont.load_default(10 * zoom)} if zoom > 1 else {}
         for r in range(grid["rows"]):
             for c in range(grid["cols"]):
                 tx, ty = c * grid["cell_w"] + 3, r * grid["cell_h"] + 2
                 label = f"{col_label(c)}{r + 1}"
-                d.rectangle([tx - 2, ty - 1, tx + 7 * len(label) + 2, ty + 11], fill=(255, 255, 255, 170))
-                d.text((tx, ty), label, fill=(200, 0, 0, 255))
+                d.rectangle([tx - 2, ty - 1, tx + 7 * zoom * len(label) + 2, ty + 11 * zoom], fill=(255, 255, 255, 170))
+                d.text((tx, ty), label, fill=(200, 0, 0, 255), **font)
     out = io.BytesIO()
     img.save(out, "PNG")
     return out.getvalue(), img.width, img.height, grid, origin

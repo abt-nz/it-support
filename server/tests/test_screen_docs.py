@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+"""PROTOCOL.md (§H, the ai-place list, the journal events) and CHANGELOG.md say what the screen tools do."""
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _text(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def _section_h() -> str:
+    return _text("PROTOCOL.md").split("### §H MCP tools", 1)[1].split("### §I ", 1)[0]
+
+
+def _row(tool: str) -> str:
+    rows = [ln for ln in _section_h().splitlines() if ln.startswith(f"| `{tool}` |")]
+    assert len(rows) == 1, (tool, len(rows))
+    return rows[0]
+
+
+def _line(start: str) -> str:
+    (line,) = [ln for ln in _text("PROTOCOL.md").splitlines() if ln.startswith(start)]
+    return line
+
+
+def test_section_h_describes_the_picture_the_reading_and_the_look():
+    for tool in ("support_screenshot", "support_find_text"):
+        assert "image" in _row(tool), tool
+    for word in ("region", "limit", "rows", "texts", "truncated"):
+        assert word in _row("support_read_text"), word
+    for tool in ("support_click", "support_type", "support_keys", "support_scroll", "support_ui_act"):
+        assert "look" in _row(tool), tool
+    assert "bracketleft" in _row("support_keys") and "bracketright" in _row("support_keys")
+    assert "A look after an action" in _section_h()
+
+
+def test_the_ai_place_list_and_the_journal_events():
+    assert "`support_read_text`" in _line("- Every tool that acts on or looks at the PC is for an AI place only")
+    events = _line("- Journal events written by the relay:")
+    for words in ("READ_TEXT", "look=", "image=true"):
+        assert words in events, words
+
+
+def test_the_changelog_of_the_next_release():
+    unreleased = _text("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+    for words in ("support_read_text", "image=true", "`look`", "ctrl+,", "ctrl++"):
+        assert words in unreleased, words

@@ -19,6 +19,17 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
   relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
   moved to another host needs a new MSI.
+- **An agent can see the screen in the answer.** `support_screenshot image=true` returns the picture itself (long side at most 1920 px)
+  next to `executor_path`; `support_find_text image=true` does the same with the matches drawn. Without it nothing changes. A
+  returned picture goes to the agent's model provider.
+- **`support_read_text` reads all text on the screen.** It returns every line of a monitor or region with its click point, read by
+  OCR on the relay, marked as untrusted. It is for `kind=ai` places only and is journaled as `READ_TEXT`, without the text.
+- **An action can show its effect.** `support_click`, `support_type`, `support_keys`, `support_scroll` and `support_ui_act` take `look`:
+  after a delay (500 ms by default) the answer also has the text or a picture of the screen. A look that fails is a field of the
+  answer; the action counts as sent.
+- **`support_keys` takes the signs `, . / ; ' [ ] - = \` and the backquote**, alone and in chords such as `ctrl+,`; they mean US key positions.
+  A chord with an empty key (`ctrl++`, `ctrl+`) is now refused: plus is `shift+equal`. The `keys` of an `AI_KEYS` journal line are
+  now quoted when they hold a space, `=` or a quote.
 - **Messages to support from the tray also have a long-run limit.** Each Windows user of a PC may send 200 messages,
   and the allowance comes back by one a minute; the per-minute limit (`request_rate_per_min`) stays. A message over the
   limit is not delivered. At most `request_max_open_per_pc` users of one PC can have a partly used allowance at a time;

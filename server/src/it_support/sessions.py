@@ -2032,6 +2032,10 @@ class SessionManager:
             self.relay.log.warning("credential check failed: %r", exc)
             return None
 
+    def access_live(self, op: Operator, since: float) -> bool:
+        """Is the caller's access still good after a wait (``_credential_state``)? A store error is a refusal."""
+        return bool(self._credential_state(op, since))
+
     def check_link(self, link: ViewerLink, secret: Any, ip: str) -> str:
         """"" when a reopen is allowed, else the refusal reason. The order is fixed: without the secret nothing else is learnt."""
         if not isinstance(secret, str) or not secret or len(secret) > LINK_SECRET_MAX or not link.secret_ok(secret):

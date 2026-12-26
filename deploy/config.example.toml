@@ -84,7 +84,7 @@ oauth_max_clients = 1000
 ffmpeg = "ffmpeg"
 # wixl binary (msitools) that builds the MSI.
 wixl = "wixl"
-# Tesseract languages of support_find_text (OCR of the PC screen): codes joined by "+"; the relay image ships eng and rus.
+# Tesseract languages of support_find_text and support_read_text (OCR of the PC screen): codes joined by "+"; the relay image ships eng and rus.
 ocr_lang = "eng+rus"
 
 # Brand of the MSI installer and the downloads (see https://abt.nz/it-support/en/docs/branding/). The defaults match the daemon's default build (daemon/brand);

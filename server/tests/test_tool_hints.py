@@ -31,6 +31,7 @@ HINTS = {
     "support_responsibles_list": READ_ONLY,
     "support_screenshot": READ_ONLY,
     "support_find_text": READ_ONLY,
+    "support_read_text": READ_ONLY,
     "support_ui_find": READ_ONLY,
     "support_file_list": READ_ONLY,
     "support_file_pull": READ_ONLY,

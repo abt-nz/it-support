@@ -7,13 +7,17 @@ import re
 
 _MODS = {"ctrl": "ControlLeft", "control": "ControlLeft", "shift": "ShiftLeft", "alt": "AltLeft",
          "win": "MetaLeft", "meta": "MetaLeft", "cmd": "MetaLeft", "super": "MetaLeft"}
+# The signs a US keyboard types without shift. `+` is not here: it separates the keys of a chord.
+_SIGNS = {",": "Comma", ".": "Period", "/": "Slash", ";": "Semicolon", "'": "Quote", "[": "BracketLeft", "]": "BracketRight",
+          "-": "Minus", "=": "Equal", "\\": "Backslash", "`": "Backquote"}
 _NAMED = {
     "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape", "tab": "Tab", "space": "Space",
     "backspace": "Backspace", "delete": "Delete", "del": "Delete", "insert": "Insert", "home": "Home", "end": "End",
     "pageup": "PageUp", "pagedown": "PageDown", "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft",
     "right": "ArrowRight", "capslock": "CapsLock", "printscreen": "PrintScreen", "menu": "ContextMenu",
     "minus": "Minus", "equal": "Equal", "comma": "Comma", "period": "Period", "slash": "Slash", "backslash": "Backslash",
-    "semicolon": "Semicolon", "quote": "Quote", "backquote": "Backquote",
+    "semicolon": "Semicolon", "quote": "Quote", "backquote": "Backquote", "bracketleft": "BracketLeft", "bracketright": "BracketRight",
+    **_SIGNS,
 }
 
 
@@ -44,9 +48,9 @@ def chords_to_events(keys: str | list[str], *, sas: bool = False) -> list[dict]:
         raise KeyError_("keys must name 1..32 chords, e.g. 'ctrl+c' or 'win+r enter'")
     events: list[dict] = []
     for chord in chords:
-        parts = [p for p in str(chord).split("+") if p.strip()]
-        if not parts:
-            raise KeyError_(f"empty chord {chord!r}")
+        parts = str(chord).split("+")
+        if any(not p.strip() for p in parts):
+            raise KeyError_(f"empty key in chord {chord!r}: + separates the keys of a chord; plus = shift+equal")
         codes = [_code(p) for p in parts]
         if {"ControlLeft", "AltLeft", "Delete"} <= set(codes):
             if not sas:

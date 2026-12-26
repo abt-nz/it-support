@@ -273,7 +273,11 @@ def test_command_line_margin_and_ceiling_case():
 
 
 def test_a_command_over_the_limit_is_still_refused(monkeypatch):
-    monkeypatch.setattr(uia, "MAX_ENCODED", 20000)
+    # the limit is taken from the command itself, so the size of the script does not matter: exactly at it passes, one under is refused
+    size = uia.encoded_length(uia.build_command("find", {"window": "w"}))
+    monkeypatch.setattr(uia, "MAX_ENCODED", size)
+    uia.build_command("find", {"window": "w"})
+    monkeypatch.setattr(uia, "MAX_ENCODED", size - 1)
     with pytest.raises(uia.UiaError) as e:
         uia.build_command("find", {"window": "w"})
     assert e.value.code == "args_too_long"

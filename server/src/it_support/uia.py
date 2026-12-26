@@ -6,7 +6,8 @@
 ``build_command`` turns (op, args) into the exec command: ONE base64 JSON literal followed by the fixed script
 (``uia/uia.ps1``, package data); nothing the model supplied is spliced into code. ``parse_output`` reads the single
 ``@@UIA@@<json>`` line the script prints. ``to_monitor`` turns a UI Automation rectangle into monitor pixels ready for
-support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe when the script could not switch it off)."""
+support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe when the script could not switch it off).
+``script(op)`` is the part of the script that op needs."""
 from __future__ import annotations
 
 import base64
@@ -47,6 +48,7 @@ WINDOW_STATES = frozenset(("normal", "maximized", "minimized"))
 PATTERN_NAMES = frozenset((
     "Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem SynchronizedInput "
     "Table TableItem Text Toggle Transform Value VirtualizedItem Window").split())
+PAGE_STATES = frozenset(("woken", "not_visible"))  # uia.ps1 `page`: the web page of a Chromium window appeared during the call / did not appear
 
 _B64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
@@ -86,15 +88,31 @@ def minify(src: str) -> str:
     return "\n".join(out) + "\n"
 
 
-@functools.lru_cache(maxsize=1)
-def script() -> str:
-    """The script as shipped (``minify`` of uia/uia.ps1); the source with its comments and layout stays in the repo."""
-    return minify((Path(__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8"))
+def _part(src: str, op: str) -> str:
+    """The source without the parts of the other op: a whole-line ``#[find`` or ``#[act`` opens such a part, ``#]`` ends it."""
+    out, skip = [], False
+    for ln in src.splitlines():
+        t = ln.strip()
+        if t.startswith("#["):
+            skip = t[2:] != op
+        elif t == "#]":
+            skip = False
+        elif not skip:
+            out.append(ln)
+    return "\n".join(out)
 
 
-def script_sha256() -> str:
-    """The digest the journal records instead of the script body."""
-    return hashlib.sha256(script().encode("utf-8")).hexdigest()
+@functools.lru_cache(maxsize=None)
+def script(op: str = "") -> str:
+    """What the PC gets for one op (``minify`` of its part of uia/uia.ps1, so that it fits the command line); without ``op`` the whole
+    script. The source with its comments and layout stays in the repo."""
+    src = (Path(__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
+    return minify(_part(src, op) if op else src)
+
+
+def script_sha256(op: str) -> str:
+    """The digest the journal records instead of the script body: of the script as sent for ``op``."""
+    return hashlib.sha256(script(op).encode("utf-8")).hexdigest()
 
 
 def ps_quote(s: str) -> str:
@@ -125,7 +143,7 @@ def build_command(op: str, args: dict[str, Any]) -> str:
     b64 = base64.b64encode(raw).decode("ascii")
     if not _B64_RE.match(b64):  # cannot happen; the literal is the only thing placed in code, so it is checked anyway
         raise UiaError("bad_args", "encoding failed")
-    command = f"$uiaArgs='{b64}'\n{script()}"
+    command = f"$uiaArgs='{b64}'\n{script(op)}"
     if encoded_length(command) > MAX_ENCODED:
         raise UiaError("args_too_long", "the arguments are too long for one command line; shorten window/name/automation_id")
     return command

@@ -422,6 +422,21 @@ def test_ui_end_error_and_dpi_of_the_script(env, error, dpi, shown):
     run(go())
 
 
+@pytest.mark.parametrize("tool, args, result, end", [
+    ("support_ui_find", {"window": "Setup"}, {"ok": True, "elements": [], "page": "woken"}, "phase=end op=find ok=True error= dpi= exit_code=0 page=woken"),
+    ("support_ui_act", {"window": "Setup", "name": "Install", "action": "invoke"}, {"ok": False, "error": "element_not_found", "page": "not_visible"},
+     "phase=end op=act error=element_not_found exit_code=0 page=not_visible"),
+], ids=["ok", "error"])
+def test_ui_end_line_says_the_page_word_last(env, tool, args, result, end):
+    async def go():
+        d, _, sid = await tool_session(env)
+        d.exec_result = _uia_out(result)
+        await env.tool(tool, {"session_id": sid, **args})
+        assert (await written(env, "AI_UI", 2))[1] == end
+        await d.close()
+    run(go())
+
+
 @pytest.mark.parametrize("path, shown", [("C:\\data", "C:\\data"), ("C:\\my dir=1\\", '"C:\\my dir=1\\"')], ids=["bare", "quoted"])
 def test_file_list_path(env, path, shown):
     async def go():

@@ -143,6 +143,8 @@ func TestLongWaitsKeepTheirLength(t *testing.T) {
 		{"revoked", ErrRevoked, 30 * time.Minute},
 		{"pc exists", ErrPCExists, time.Hour},
 		{"no key", ErrNoInstallKey, 5 * time.Minute},
+		{"no enroll URL", ErrNoEnrollURL, 5 * time.Minute},
+		{"relay address", ErrRelayAddress, 5 * time.Minute},
 		{"replaced", newReject("replaced"), 30 * time.Second},
 	} {
 		b := l.cfg.MinBackoff

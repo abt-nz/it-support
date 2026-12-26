@@ -471,3 +471,33 @@ func TestNoInstallKeyIsExplainedOnce(t *testing.T) {
 		t.Errorf("explained %d times", n)
 	}
 }
+
+// An installed agent without a key waits; a key that a repair writes is sealed and removed from its source by the
+// poll, and the next attempt enrolls with it at the MSI's address.
+func TestInstalledTakesAnInstallKeyWrittenLater(t *testing.T) {
+	fastPoll(t)
+	r := newTLSRelay(t)
+	key := installKeyValue("")
+	cfg := r.config(t, t.TempDir(), key)
+	cfg.OnInstallKeySealed = func() { key.Store("") }
+	var explained atomic.Bool
+	cfg.Logf = func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), "PC OFFLINE (no install key)") {
+			explained.Store(true)
+		}
+	}
+	l := newLink(t, cfg)
+	cancel, done := startRun(t, l, newRecorder().handler())
+	eventually(t, "the missing key is not explained", explained.Load)
+	key.Store(r.installKey)
+	eventually(t, "the source still holds the key", func() bool { s, _ := key.Load().(string); return s == "" })
+	stopRun(cancel, done)
+	if n := r.enrollHits.Load(); n != 0 {
+		t.Fatalf("enrollments before the next attempt: %d", n)
+	}
+	dialOK(t, r.fakeRelay, l)
+	if got := lastSentKey(t, r.fakeRelay); got != r.installKey || r.enrollHits.Load() != 1 {
+		t.Errorf("key %q, enrollments %d", got, r.enrollHits.Load())
+	}
+	r.wantOnlyRelayDialed(t)
+}

@@ -6,6 +6,7 @@ the report is cleared and the journal lines around it; the one update offer a da
 agent's own test expects."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -18,14 +19,19 @@ import httpx
 import pytest
 
 from conftest import PROJECT_NUM, new_daemon, run
-from fake_daemon import FakeDaemon, Rejected
+from fake_daemon import FakeDaemon, Rejected, pub_b64
+from it_support import bodies
 from it_support.journal import JournalError
 from it_support.state import Store
 from it_support.tunnel import Tunnel, TunnelClosed
+from test_body_deadline import closing_answer, connection
 from test_gateway_pools import g, gok, pools_env
 from test_jobs import until
+from test_pc_remove_bulk import ago, confirm, listing
 from test_pools_admin import pool_daemon
 from test_pools_state import old_db
+from test_release_check import EXE, OTHER_KEY, RELEASE_KEY, VERSION, sign
+from test_release_check import publish as publish_release
 
 OLD, NEW = "261101-test", "261101-new"
 PATH = "/dist/update-report"
@@ -489,5 +495,101 @@ def test_an_existing_database_gets_the_column(tmp_path, make_db):
         pc_id, error = store.enroll(machine_id="m-new", hostname="H-NEW", os_info={}, pubkey="A" * 43 + "=", version=OLD, ip="1.1.1.1")
         assert not error and store.set_update_report(pc_id, NEW, "state_dir_untrusted") is True
         assert store.set_update_report(pc_id, NEW, "state_dir_untrusted") is False
+    finally:
+        store.close()
+
+
+# ------------------------------------------------------------------ together with bulk removal, the body deadline and the release check
+def test_removing_the_pc_in_bulk_clears_the_report(env):
+    publish(env)
+
+    async def go():
+        _, pc_id = await eligible(env)
+        assert_accepted(await post(env))
+        since = ago(3600)
+        await confirm(env, await listing(env, since), since)
+        assert env.relay.store.pc(pc_id)["state"] == "revoked" and mark(env, pc_id) is None
+    run(go())
+
+
+def test_a_body_that_does_not_arrive_is_408_and_changes_nothing(env, monkeypatch):
+    publish(env)
+    monkeypatch.setattr(bodies, "BODY_DEADLINE_S", 0.4)
+
+    async def go():
+        await eligible(env)
+        before = snapshot(env)
+        async with connection(env, "POST", PATH, {"Content-Length": "100"}, b"{") as (reader, _writer):
+            status, _, body = await closing_answer(reader)
+        assert status == 408 and json.loads(body) == {"error": "request_timeout"}
+        assert snapshot(env) == before
+    run(go())
+
+
+def test_with_release_keys_only_a_checked_update_is_offered_and_counted(env_factory):
+    env = env_factory(settings={"release_pubkeys": pub_b64(RELEASE_KEY)})
+    publish_release(env, sk=OTHER_KEY)  # the relay refuses this release
+    offer = {"version": VERSION, "sha256": hashlib.sha256(EXE).hexdigest()}
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        assert (await d.connect())["update"] is None
+        await disconnect(env, d, pc_id)
+        sign(env)
+        assert (await login(env, d, pc_id))["update"] == offer  # the refused one was not counted
+        assert (await login(env, d, pc_id))["update"] is None
+        assert_accepted(await post(env, {**BODY, "version": VERSION}))
+        assert mark(env, pc_id)["version"] == VERSION
+    run(go())
+
+
+def test_a_login_that_cannot_update_the_row_keeps_the_report(env, monkeypatch):
+    publish(env)
+
+    async def go():
+        d, pc_id = await eligible(env)
+        assert_accepted(await post(env))
+        touch = env.relay.store.touch_pc
+
+        def fail(pc, **fields):
+            if fields:  # what a login stores; the plain `last_seen` of a disconnect goes through
+                raise sqlite3.OperationalError("disk I/O error")
+            touch(pc)
+
+        with monkeypatch.context() as m:
+            m.setattr(env.relay.store, "touch_pc", fail)
+            assert (await login(env, d, pc_id, "261101-other"))["t"] == "welcome"
+        assert "reason" in mark(env, pc_id) and not lines(env, "UPDATE_REPORT_CLEARED")
+        await login(env, d, pc_id, "261101-other")
+        assert "reason" not in mark(env, pc_id) and len(lines(env, "UPDATE_REPORT_CLEARED")) == 1
+    run(go())
+
+
+def test_a_login_with_a_version_that_is_not_kept_keeps_the_report(env):
+    publish(env)
+
+    async def go():
+        d, pc_id = await eligible(env)
+        assert_accepted(await post(env))
+        await login(env, d, pc_id, "not a version <1>")
+        assert env.relay.store.pc(pc_id)["daemon_version"] == ""
+        assert "reason" in mark(env, pc_id) and not lines(env, "UPDATE_REPORT_CLEARED")
+    run(go())
+
+
+def test_a_database_with_the_report_column_only_gets_the_key_version_column(tmp_path):
+    path = tmp_path / "s.sqlite3"
+    Store(path).close()
+    con = sqlite3.connect(path)
+    con.execute("DROP INDEX pcs_enrolled")
+    con.execute("ALTER TABLE pcs DROP COLUMN key_version")
+    con.commit()
+    con.close()
+    assert "update_report" in _columns(path) and "key_version" not in _columns(path)
+    store = Store(path)
+    try:
+        assert {"update_report", "key_version"} <= _columns(path)
+        pc_id, error = store.enroll(machine_id="m-new", hostname="H-NEW", os_info={}, pubkey="A" * 43 + "=", version=OLD, ip="1.1.1.1")
+        assert not error and store.set_update_report(pc_id, NEW, "state_dir_untrusted") is True
     finally:
         store.close()

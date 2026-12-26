@@ -6,6 +6,7 @@
 package link
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -643,5 +645,75 @@ func TestWindowsTrialCheckKeyNeverReadIsNotCalledUntrusted(t *testing.T) {
 	}
 	if took, want := time.Since(start), (stateDirTries-1)*stateDirPause; took < want {
 		t.Errorf("gave up after %s, want %d tries over %s", took, stateDirTries, want)
+	}
+}
+
+// untrustedDirWithSealedKey is a state directory as a start of an installed agent leaves it, with the key sealed and its
+// source empty; it then gets an untrusted owner.
+func untrustedDirWithSealedKey(t *testing.T, key string) string {
+	t.Helper()
+	dir := newStateDir(t)
+	var source atomic.Value
+	source.Store(key)
+	installedLink(t, dir, &source)
+	if got := (&store{dir: dir}).installKey(); got != key || source.Load() != "" {
+		t.Fatalf("setup: sealed %q, source %q", got, source.Load())
+	}
+	giveAway(t, dir)
+	return dir
+}
+
+// installedLink is New as the installed service calls it: the source is cleared once the key is sealed. Nothing is dialled.
+func installedLink(t *testing.T, dir string, source *atomic.Value) *Link {
+	t.Helper()
+	l, err := New(Config{StateDir: dir, EnrollURL: "https://relay.invalid/support", Installed: true,
+		InstallKey:         func() string { s, _ := source.Load().(string); return s },
+		OnInstallKeySealed: func() { source.Store("") },
+		Logf:               t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// A repair wrote the key again: it is sealed into the directory that replaced the untrusted one, and the next start
+// accepts what was written there.
+func TestWindowsInstallKeyIsSealedIntoTheReplacedDirectory(t *testing.T) {
+	requireWindowsElevated(t)
+	dir := untrustedDirWithSealedKey(t, "sample-install-key-old")
+	old := wantReplaced(t, dir)
+	const key = "sample-install-key-new"
+	var source atomic.Value
+	source.Store(key)
+	installedLink(t, dir, &source)
+	if got := (&store{dir: dir}).installKey(); got != key || source.Load() != "" {
+		t.Fatalf("sealed %q, source %q", got, source.Load())
+	}
+	res, err := PrepareStateDir(dir)
+	if err != nil || len(res.MovedTo) != 0 || len(asideOf(t, dir)) != 1 {
+		t.Fatalf("the next start: %+v %v", res, err)
+	}
+	installedLink(t, dir, &source)
+	if got := (&store{dir: dir}).installKey(); got != key {
+		t.Fatalf("after the next start: sealed %q", got)
+	}
+	if got := (&store{dir: old}).installKey(); got != "sample-install-key-old" {
+		t.Errorf("the renamed directory was changed: %q", got)
+	}
+}
+
+// The key left its source at an earlier start: nothing of the replaced directory is used, so there is no key.
+func TestWindowsReplacedDirectoryWithoutAKey(t *testing.T) {
+	requireWindowsElevated(t)
+	dir := untrustedDirWithSealedKey(t, "sample-install-key-old")
+	wantReplaced(t, dir)
+	var source atomic.Value
+	source.Store("")
+	l := installedLink(t, dir, &source)
+	if got := (&store{dir: dir}).installKey(); got != "" {
+		t.Fatalf("a key from the replaced directory: %q", got)
+	}
+	if _, err := l.Dial(context.Background()); !errors.Is(err, ErrNoInstallKey) {
+		t.Fatalf("Dial: %v, want ErrNoInstallKey", err)
 	}
 }

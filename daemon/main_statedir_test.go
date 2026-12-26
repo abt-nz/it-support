@@ -106,6 +106,10 @@ func TestTrialRolledBackText(t *testing.T) {
 			t.Errorf("text %q lacks %q", text, want)
 		}
 	}
+	// Which earlier version runs again is not known: none is named.
+	if !strings.Contains(text, "from before this check") || strings.Contains(text, "0.1.0") {
+		t.Errorf("text names a version that runs again: %q", text)
+	}
 	if !strings.Contains(text, "failed the check") || strings.Contains(text, "could not be checked") {
 		t.Errorf("text of a completed check: %q", text)
 	}

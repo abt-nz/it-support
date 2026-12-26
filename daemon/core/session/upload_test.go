@@ -21,12 +21,14 @@ type putSeen struct {
 	req       ops.PutRequest
 	final     string
 	commitErr error
+	commits   int
+	aborts    int
 }
 
 func (p *putSeen) Write(b []byte) (int, error) { return len(b), nil }
 func (p *putSeen) Sync() error                 { return nil }
-func (p *putSeen) Commit() (string, error)     { return p.final, p.commitErr }
-func (p *putSeen) Abort()                      {}
+func (p *putSeen) Commit() (string, error)     { p.commits++; return p.final, p.commitErr }
+func (p *putSeen) Abort()                      { p.aborts++ }
 
 // openWith replaces how m.uploads opens a file. The seam is private to package ops, hence the reflection.
 func openWith(t *testing.T, m *Manager, open func(ops.PutRequest) (*putSeen, error)) {
@@ -155,5 +157,29 @@ func TestUploadAnswerHasRealPath(t *testing.T) {
 				t.Fatalf("real_path = %v (%v), want %q", got, has, c.real)
 			}
 		})
+	}
+}
+
+// The session ends between the gate and the upload: a file without a folder gets the same end as one with a path.
+func TestUploadWithoutPathOfAnEndedSessionCommitsNothing(t *testing.T) {
+	m, up, l := newTest(t, granted)
+	activate(t, m, up, l, "s_1")
+	s := liveSess(t, m, "s_1")
+	file := &putSeen{final: `C:\final`}
+	opens := 0
+	openWith(t, m, func(ops.PutRequest) (*putSeen, error) { opens++; return file, nil })
+	m.beforeUpload = func() { m.end(s, "client_abort", true) }
+	data := []byte("x")
+	put, tid := filePutMsg(t, "p1", "s_1", "a.txt", "", data)
+	m.OnMessage(put)
+	if res := up.waitRes(t, "p1"); res["ok"] != false || res["error"] != sessionEndedText {
+		t.Fatalf("res = %v, want %q", res, sessionEndedText)
+	}
+	lastChunk(t, m, tid, data)
+	if n := up.resCount("p1"); n != 1 {
+		t.Fatalf("%d answers", n)
+	}
+	if file.commits != 0 || file.aborts != opens {
+		t.Fatalf("%d opens, %d commits, %d aborts", opens, file.commits, file.aborts)
 	}
 }

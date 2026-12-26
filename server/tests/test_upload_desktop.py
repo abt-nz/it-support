@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ntpath
 import re
 import uuid
 
@@ -20,10 +21,12 @@ import pytest
 from conftest import OP_ALICE, run
 from fake_daemon import DEFAULT_FEATURES
 from it_support import frames
+from it_support import sessions as sessionsmod
 from it_support.journal import quote_value
 from test_target_user_spec import LFEATS, U, open_ok, sid, tdaemon, until
 from test_tools import session, tmp_slot
 from test_viewer import attach, execs, open_session, put, ticket_of
+from test_viewer_sender import session_of
 
 NFEATS = DEFAULT_FEATURES + ["upload_desktop"]
 ALICE_DESKTOP = "C:\\Users\\alice\\Desktop"
@@ -343,6 +346,99 @@ def test_a_desktop_looked_up_while_the_user_changes_is_not_stored(env):
         d.desktop = "C:\\Users\\dave\\Desktop"
         assert await put(d, v, "a.bin") == ("done", "C:\\Users\\dave\\Desktop\\a.bin")
         assert len(execs(d)) == 2
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ support_file_push without a destination folder
+
+async def agent_push(env, session_id, **args):
+    (tmp_slot(env) / "in.bin").write_bytes(b"abc")
+    return await env.tool("support_file_push", {"session_id": session_id, "file_path": f"storage/tmp/{OP_ALICE}/in.bin", **args})
+
+
+@pytest.mark.parametrize("features", [DEFAULT_FEATURES, NFEATS], ids=["older-agent", "upload_desktop"])
+def test_a_push_without_dest_path_is_the_same_for_old_and_new_agents(env, features):
+    async def go():
+        d, _, session_id = await session(env, features=list(features))
+        r = await agent_push(env, session_id)
+        assert not r["isError"] and r["data"]["folder"] == "protected", r["text"]
+        assert [m["t"] for m in d.received if m["t"] in ("exec", "file_put")] == ["exec", "file_put"]
+        assert d.folder_execs[0]["run_as"] == "system"
+        (m,) = puts(d)
+        assert "name" not in m and m["path"] == r["data"]["path"] and ntpath.basename(m["path"]) == "in.bin"
+        assert not m["path"].startswith(ALICE_DESKTOP) and "<Desktop>" not in env.journal()
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("real", [{}, {"real_path": "E:\\elsewhere"}], ids=["no-real-folder", "real-folder"])
+def test_a_redirected_protected_folder_is_prepared_again(env, real):
+    async def go():
+        d, _, session_id = await session(env, features=NFEATS)
+        d.put_error = {"error": REDIRECTED, **real}
+        r = await agent_push(env, session_id)
+        assert r["isError"] and "path_redirected" in r["text"], r["text"]
+        assert ("Real folder on the PC:" in r["text"]) == bool(real)
+        d.put_error = None
+        r = await agent_push(env, session_id)
+        assert not r["isError"] and r["data"]["folder"] == "protected", r["text"]
+        first, second = puts(d)
+        assert len(d.folder_execs) == 2 and first["path"] != second["path"]
+        # a refusal for a folder that the caller named leaves the prepared one
+        d.put_error = {"error": REDIRECTED, **real}
+        assert (await agent_push(env, session_id, dest_path="C:\\drop\\in.bin"))["isError"]
+        d.put_error = None
+        r = await agent_push(env, session_id, overwrite=True)
+        assert not r["isError"] and r["data"]["path"] == second["path"], r["text"]
+        assert len(d.folder_execs) == 2
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ the two together with the journal limit and the upload count
+
+def test_the_desktop_is_forgotten_also_when_the_change_gets_no_journal_line(env, monkeypatch):
+    monkeypatch.setattr(sessionsmod, "pc_event_clock", lambda: 1000.0)  # no line becomes free again
+
+    def lines():
+        return env.journal().count("| TARGET_CHANGE |")
+
+    async def go():
+        d, v, s = await carols_session(env)
+        for i in range(sessionsmod.PC_EVENT_BURST + 2):  # ends with Carol, the burst is spent
+            to = DAVE if i % 2 == 0 else CAROL
+            await d.send_session_target(to, "desktop")
+            await until(lambda: s.target == to)
+        assert await put(d, v, "a.bin") == ("done", "C:\\Users\\carol\\Desktop\\a.bin")
+        before = lines()  # a journal line of another event writes the waiting one first
+        d.desktop = "C:\\Users\\dave\\Desktop"
+        await d.send_session_target(DAVE, "desktop")
+        await until(lambda: s.target == DAVE)
+        assert lines() == before  # the change to Dave has no line of its own yet
+        assert await put(d, v, "b.bin") == ("done", "C:\\Users\\dave\\Desktop\\b.bin")
+        assert len(execs(d)) == 2
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
+def test_uploads_by_name_are_counted_off(env):
+    async def go():
+        d, _, data = await open_session(env, features=NFEATS)
+        v = await attach(env, ticket_of(data))
+        await v.wait(lambda: v.of("attached"))
+        p = session_of(env, data).participants[v.of("attached")[0]["participant_id"]]
+        assert (await finish(d, v, "a.bin"))["ok"] is True
+        await until(lambda: p.uploads == 0)
+        tid = str(uuid.uuid4())
+        await v.send({"t": "file_put", "transfer_id": tid, "name": "empty.bin", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()})
+        await v.wait(lambda: any(m.get("transfer_id") == tid and m["ok"] for m in v.of("file_done")))
+        await until(lambda: p.uploads == 0)
+        d.put_error = {"error": REDIRECTED}
+        assert (await finish(d, v, "b.bin"))["ok"] is False
+        await until(lambda: p.uploads == 0)
         await v.ws.close()
         await d.close()
     run(go())

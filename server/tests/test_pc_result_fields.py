@@ -10,6 +10,7 @@ import json
 import ntpath
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +39,13 @@ CODES = ["access_denied", "bad_answer", "bad_request", "busy", "denied", "exec_e
          "desktop_unknown", "path_redirected"]
 
 LONG = "".join(f"{i:04d}" for i in range(250))  # 1000 characters, every cut point is distinct
+
+def test_every_error_code_of_the_pc_program_is_one_the_relay_knows():
+    ops_dir = Path(__file__).resolve().parents[2] / "daemon" / "core" / "ops"
+    codes = {code for f in ops_dir.glob("*.go") if not f.name.endswith("_test.go")
+             for code in re.findall(r'(?:\berrf\(|\bCode:\s*)"([a-z0-9_]+)"', f.read_text(encoding="utf-8"))}
+    assert {"desktop_unknown", "path_redirected"} <= codes <= set(pcnames.ERROR_CODES), codes - set(pcnames.ERROR_CODES)
+
 
 # the `error` of the PC, the plain start of the agent's text, the body of the wrapper after it (None: no wrapper)
 ERRORS = {

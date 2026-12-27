@@ -169,9 +169,9 @@ jobs:
       - name: A test account and test binaries
         shell: pwsh
         run: ../tools/ci/windows-tests.ps1 prepare
-      - name: State directory, uploads and file helpers (a package without a TestWindows test, or a skipped test, fails)
+      - name: State directory, service folder, uploads and file helpers (a package without a TestWindows test, or a skipped test, fails)
         run: |
-          go test -count=1 -v -run '^TestWindows' ./core/winfs ./core/link ./core/ops 2>&1 | tee "$RUNNER_TEMP/win.log"
+          go test -count=1 -v -run '^TestWindows' ./core/winfs ./core/link ./core/ops ./core/svchost 2>&1 | tee "$RUNNER_TEMP/win.log"
           if grep -Eq 'no tests to run|no test files|--- SKIP' "$RUNNER_TEMP/win.log"; then
             echo "::error::a package ran no TestWindows test, or a test was skipped"
             exit 1

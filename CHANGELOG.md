@@ -19,6 +19,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
   relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
   moved to another host needs a new MSI.
+- **`--install-service` registers the exe only from a protected folder.** The exe has to lie in a folder of its own
+  below the 64-bit `Program Files`, and only SYSTEM, Administrators and TrustedInstaller may own or change it, its folder
+  and everything in it (the account that runs the command counts too when it is an administrator whose token is not
+  split). A folder that an administrator makes there in the ordinary way fits. Otherwise the command changes nothing, ends
+  with exit code 1 and names the file or folder, the reason and the account. The service is registered with the real path
+  of the exe. The MSI, self-updates and services that are registered already are not affected.
 - **An agent can see the screen in the answer.** `support_screenshot image=true` returns the picture itself (long side at most 1920 px)
   next to `executor_path`; `support_find_text image=true` does the same with the matches drawn. Without it nothing changes. A
   returned picture goes to the agent's model provider.

@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 	"unsafe"
 
@@ -172,8 +171,10 @@ func ensureRecovery(logf func(string, ...any)) {
 
 // InstallService registers (or re-points) the branded service (brand.ServiceName) at the
 // running executable and starts it. MSI fallback; the MSI is the normal path.
+// The place of the executable is checked first (place_windows.go): when it is refused, nothing is changed. The service
+// is registered with the real path of the executable.
 func InstallService() error {
-	exe, err := os.Executable()
+	exe, err := servicePath()
 	if err != nil {
 		return err
 	}

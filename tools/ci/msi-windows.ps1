@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Andrei Shvechkov
 #
 # Installs the MSIs of tools/ci/windows_msis.py on a Windows machine and checks which repairs are refused, what stays of the
-# exe, the product and the folder for uploaded programs. It changes the machine (services, products, folders under Program Files): only for a CI runner that is thrown
+# exe, the product and the folder for uploaded programs, and runs --install-service from several folders. It changes the machine (services, products, folders under Program Files): only for a CI runner that is thrown
 # away (job msi-windows), elevated. -Python runs server/tests/protected_folder_cli.py, the relay's side of that folder.
 param([Parameter(Mandatory)][string]$MsiDir, [Parameter(Mandatory)][string]$LogDir, [Parameter(Mandatory)][string]$Python)
 Set-StrictMode -Version Latest
@@ -446,6 +446,90 @@ function SasUninstall([string]$name, [object]$after) {
     SasHolds "$name, after the uninstall" $after $null
 }
 
+# The folders and the copy of the exe for the steps about --install-service. On the system drive: a file that is moved to
+# Program Files keeps its rights only on the same drive.
+$CiDir = Join-Path "$env:SystemDrive\" "its-ci-$([Guid]::NewGuid().ToString('N'))"
+$AgentCopy = Join-Path $CiDir "copy\$($m.exe)"
+$Admins = 'S-1-5-32-544'
+$Users = 'S-1-5-32-545'
+$OtherAccount = 'S-1-5-19' # LocalService: neither SYSTEM nor an administrator
+
+function Rights([string]$path, [string[]]$arguments) {
+    $out = & (Join-Path $System32 'icacls.exe') $path @arguments 2>&1
+    Assert ($LASTEXITCODE -eq 0) "icacls $path $arguments ($out)"
+}
+
+function OwnerSid([string]$path) {
+    return (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+}
+
+# A folder with a copy of the exe, made the ordinary way; returns the path of the exe.
+function NewPlace([string]$dir) {
+    $null = New-Item -ItemType Directory -Path $dir
+    $exe = Join-Path $dir $m.exe
+    Copy-Item -LiteralPath $AgentCopy -Destination $exe
+    return $exe
+}
+
+function RemovePlace([string]$dir) {
+    $limit = (Get-Date).AddSeconds(30)
+    while ((Test-Path -LiteralPath $dir) -and (Get-Date) -lt $limit) {
+        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Seconds 1 } # the exe may still end
+    }
+    Assert (-not (Test-Path -LiteralPath $dir)) "$dir is removed"
+}
+
+# One command of the exe, with its expected exit code.
+function Agent([string]$exe, [string]$argument, [int]$code) {
+    $r = Capture $exe @($argument) '' 90
+    Assert (-not $r.TimedOut) "$exe $argument ends within 90 seconds"
+    Assert ($r.Code -eq $code) "$exe $argument ends with exit code $code (got $($r.Code): $($r.Out.Trim()) $($r.Err.Trim()))"
+    return $r
+}
+
+function ServiceText() {
+    $s = Service
+    if ($null -eq $s) { return 'no service' }
+    return "$($s.PathName) | $($s.StartMode) | $($s.State) | process $($s.ProcessId)"
+}
+
+# --install-service is refused with these texts, and the service, or its absence, is as before.
+function Refused([string]$exe, [string[]]$texts) {
+    $before = ServiceText
+    $r = Agent $exe '--install-service' 1
+    Assert ($r.Err.StartsWith('install-service: refused, nothing was changed: ', [StringComparison]::Ordinal)) "it is refused: $($r.Err.Trim())"
+    foreach ($text in $texts + "below the 64-bit Program Files folder, for example `"$ProgramFiles\") {
+        Assert ($r.Err.Contains($text)) "the refusal has the text: $text"
+    }
+    Assert ([string]::IsNullOrEmpty($r.Out)) 'nothing is reported as installed'
+    $after = ServiceText
+    Assert ($after -ceq $before) "the service is as before: $before (found: $after)"
+}
+
+# --install-service is accepted: the service is registered with exactly the path $real, and runs it.
+function Accepted([string]$exe, [string]$real) {
+    $null = Agent $exe '--install-service' 0
+    $limit = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $limit -and (Service).State -ne 'Running') { Start-Sleep -Seconds 1 }
+    $s = Service
+    Assert ($s.State -eq 'Running') "the service is running (state $($s.State))"
+    Assert ($s.PathName -ceq "`"$real`"") "the service is registered with $real (path $($s.PathName))"
+    Assert ($s.StartMode -eq 'Auto' -and $s.StartName -eq 'LocalSystem') "it starts by itself as LocalSystem ($($s.StartMode), $($s.StartName))"
+    $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($s.ProcessId)"
+    Assert ($null -ne $p -and $p.ExecutablePath -eq $real) "its process runs $real"
+    Start-Sleep -Seconds 5
+    $again = Service
+    Assert ($null -ne $again -and $again.ProcessId -eq $s.ProcessId) 'the service did not crash or restart within 5 seconds'
+}
+
+function Unregister([string]$exe) {
+    $null = Agent $exe '--uninstall-service' 0
+    $limit = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $limit -and $null -ne (Service)) { Start-Sleep -Seconds 1 }
+    Assert ($null -eq (Service)) "the service $($m.service) is gone"
+    Assert (Test-Path -LiteralPath $exe -PathType Leaf) "$exe stays"
+}
+
 try {
     $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     Assert ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'the script runs elevated'
@@ -708,11 +792,124 @@ try {
         NoRoot
     }
 
+    # --install-service registers the exe only from a folder of its own below Program Files that nobody else may change.
+    Step 'service install: refused places' {
+        $null = Msi '12-install' "/i `"$MsiFirst`""
+        $null = Running
+        KeyRemoved
+        $null = New-Item -ItemType Directory -Path $CiDir
+        Rights $CiDir @('/inheritance:r', '/grant', "*S-1-5-18:(OI)(CI)F", "*$($Admins):(OI)(CI)F") # nothing from the drive's root
+        $null = New-Item -ItemType Directory -Path (Split-Path $AgentCopy)
+        Copy-Item -LiteralPath $ExePath -Destination $AgentCopy
+
+        $open = Join-Path $CiDir 'open'
+        $openExe = NewPlace $open
+        Rights $open @('/grant', "*$($Users):(OI)(CI)M")
+
+        $directExe = Join-Path $ProgramFiles 'its-ci-direct.exe'
+        Copy-Item -LiteralPath $AgentCopy -Destination $directExe
+
+        $x86 = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'its-ci-x86'
+        $x86Exe = NewPlace $x86
+
+        $loose = Join-Path $ProgramFiles 'its-ci-loose'
+        $looseExe = NewPlace $loose
+        Rights $loose @('/grant', "*$($Users):(OI)(CI)M")
+
+        $foreign = Join-Path $ProgramFiles 'its-ci-foreign'
+        $foreignExe = NewPlace $foreign
+        $foreignFile = Join-Path $foreign 'note.txt'
+        [IO.File]::WriteAllText($foreignFile, 'x')
+        Rights $foreignFile @('/setowner', "*$OtherAccount")
+
+        # Moved on the same drive, the exe brings its owner and its rights along.
+        $script:moved = Join-Path $ProgramFiles 'its-ci-moved'
+        $script:movedExe = Join-Path $script:moved $m.exe
+        $from = Join-Path $CiDir 'user'
+        $null = New-Item -ItemType Directory -Path $from, $script:moved
+        Rights $from @('/grant', "*$($Users):(OI)(CI)M")
+        $fromExe = Join-Path $from $m.exe
+        Copy-Item -LiteralPath $AgentCopy -Destination $fromExe
+        Rights $fromExe @('/setowner', "*$OtherAccount")
+        [IO.File]::Move($fromExe, $script:movedExe)
+        Assert ((OwnerSid $script:movedExe) -ceq $OtherAccount) 'the moved exe keeps its owner'
+        Assert ((Get-Acl -LiteralPath $script:movedExe).Sddl -match '\(A;[A-Z]*;0x1301bf;;;BU\)') 'the moved exe keeps its rights'
+
+        $cases = @(
+            @{ exe = $openExe; texts = @("`"$openExe`" does not lie below `"$ProgramFiles`"") },
+            @{ exe = $directExe; texts = @("`"$directExe`" lies directly in `"$ProgramFiles`"") },
+            @{ exe = $x86Exe; texts = @("`"$x86Exe`" lies below ", 'the folder for 32-bit programs') },
+            @{ exe = $looseExe; texts = @("`"$loose`" may be changed by ", "($Users)") },
+            @{ exe = $foreignExe; texts = @("`"$foreignFile`" is owned by ", "($OtherAccount)") },
+            @{ exe = $script:movedExe; texts = @("`"$script:movedExe`" is owned by ", "($OtherAccount)") })
+        foreach ($c in $cases) { Refused $c.exe $c.texts } # the service of the MSI runs
+        $null = Running
+        Unregister $ExePath
+        foreach ($c in $cases) { Refused $c.exe $c.texts } # there is no service, and none is made
+        Assert ($null -eq (Service)) 'no refusal made a service'
+
+        Remove-Item -LiteralPath $directExe -Force
+        foreach ($dir in $x86, $loose, $foreign) { RemovePlace $dir }
+    }
+
+    # The folder as the MSI left it, with the previous exe that an update leaves beside the new one, written by the service.
+    Step 'service install: the folder of the MSI' {
+        $old = "$ExePath.old"
+        Copy-Item -LiteralPath $ExePath -Destination $old
+        Rights $old @('/setowner', '*S-1-5-18')
+        Accepted $ExePath $ExePath
+        $limit = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $limit -and (Test-Path -LiteralPath $old)) { Start-Sleep -Seconds 1 }
+        Assert (-not (Test-Path -LiteralPath $old)) 'the started service removed the previous exe'
+        $log = Msi '12-uninstall' "/x $CodeFirst"
+        Removal $log 1 0
+        Gone
+        NoRoot
+        Assert (-not (Test-Path -LiteralPath $InstallDir)) "$InstallDir is gone"
+    }
+
+    Step 'service install: a folder made by hand' {
+        $first = Join-Path $ProgramFiles 'its-ci-first'
+        $firstExe = NewPlace $first
+        Write-Host "RIGHTS: EnableLUA $(HklmValue $SasPolicyPath 'EnableLUA'), user $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+        WriteRights $ProgramFiles (Get-Acl -LiteralPath $ProgramFiles) 1
+        WriteRights $first (Get-Acl -LiteralPath $first) 1
+        WriteRights $firstExe (Get-Acl -LiteralPath $firstExe) 1
+        Accepted $firstExe $firstExe
+
+        # Started through a link: the service that is there gets the real path, two folders down.
+        StopAgent
+        $second = Join-Path $ProgramFiles 'its-ci-second'
+        $secondExe = NewPlace (Join-Path $second 'agent')
+        $link = Join-Path $CiDir 'link'
+        Junction $link (Split-Path $secondExe)
+        Accepted (Join-Path $link $m.exe) $secondExe
+        Unregister $secondExe
+        & $CmdExe /d /c rd $link # never recursively
+        Assert (-not (Test-Path -LiteralPath $link)) 'the link is removed'
+        RemovePlace $first
+        RemovePlace $second
+    }
+
+    # The repair of the documentation (page install-agent): first the owner, then the rights.
+    Step 'service install: a moved exe is repaired' {
+        Refused $script:movedExe @("`"$script:movedExe`" is owned by ", "($OtherAccount)")
+        Rights $script:movedExe @('/setowner', "*$Admins")
+        Refused $script:movedExe @("`"$script:movedExe`" may be changed by ", "($Users)") # the owner alone is not enough
+        Rights $script:movedExe @('/reset')
+        Accepted $script:movedExe $script:movedExe
+        Unregister $script:movedExe
+        RemovePlace $script:moved
+        RemovePlace $CiDir
+    }
+
     $script:step = 'end'
     $expected = @('install', 'a newer exe', 'refused repairs', 'repair', 'rescue', 'upgrade', 'uninstall',
         'uninstall with a file in use', 'link inside the folder', 'the folder is a link', 'two products side by side',
         'properties on the command line change nothing', 'the Ctrl+Alt+Del policy',
-        'a replacing mode at install, upgrade and uninstall')
+        'a replacing mode at install, upgrade and uninstall', 'service install: refused places',
+        'service install: the folder of the MSI', 'service install: a folder made by hand',
+        'service install: a moved exe is repaired')
     Assert (($script:done -join '|') -ceq ($expected -join '|')) "all $($expected.Count) steps ran"
     # every start on this machine accepted its own state directory, so what one start sealed there the next one read
     $aside = @(Get-ChildItem -LiteralPath $env:ProgramData -Filter 'it-support.untrusted-*' -Force)

@@ -570,7 +570,8 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         finally:
             await r.shutdown()
 
-    app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+    app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(oauth.router)
     app.include_router(admin.router)  # /admin/*: off (404) until admin_token_sha256 is set
     app.include_router(support_bot.router)  # POST /bot/reply: off (404) until bot_token is set

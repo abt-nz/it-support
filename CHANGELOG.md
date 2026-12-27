@@ -19,6 +19,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
   relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
   moved to another host needs a new MSI.
+- **The relay no longer serves API documentation pages.** `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
+  answer 404 like any unknown path.
 - **`--install-service` registers the exe only from a protected folder.** The exe has to lie in a folder of its own
   below the 64-bit `Program Files`, and only SYSTEM, Administrators and TrustedInstaller may own or change it, its folder
   and everything in it (the account that runs the command counts too when it is an administrator whose token is not

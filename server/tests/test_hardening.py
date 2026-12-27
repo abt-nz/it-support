@@ -18,6 +18,7 @@ import httpx
 import pytest
 import websockets
 from starlette.requests import Request
+from starlette.routing import Match
 
 import conftest
 from conftest import OP_ALICE, OP_BOB, new_daemon, run
@@ -441,3 +442,33 @@ def test_protocol_md_describes_the_current_storage_and_identity():
     assert not re.search(r"bot_url|telegram", text, re.I)  # the removed chat bot; the operator bot of the support requests is documented ("Operator bot")
     for needle in ("IT_SUPPORT_DATA_DIR", "IT_SUPPORT_STORAGE_DIR", "IT_SUPPORT_DIST_DIR", "https://abt.nz/it-support/en/docs/notifications/", "bearer token", "operator_revoked"):
         assert needle in text, needle
+
+
+# -- the relay serves none of FastAPI's default pages --------------------------------------------------------------
+DEFAULT_PAGES = ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json")
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", DEFAULT_PAGES)
+def test_a_default_page_answers_like_an_unknown_path(env, method, path):
+    unknown = httpx.request(method, f"{env.base}/no-such-page")
+    r = httpx.request(method, env.base + path)
+    assert unknown.status_code == 404
+    assert (r.status_code, r.headers.get("content-type"), r.content) == (404, unknown.headers.get("content-type"), unknown.content)
+    for listed in ("/enroll", "/healthz", "/mcp", "/tunnel"):
+        assert listed not in r.text
+
+
+def _routes_answering(env, method: str, path: str) -> list:
+    """The app's routes whose path is `path`, whatever their method (included routers too)."""
+    scope = {"type": "http", "method": method, "path": path, "root_path": "", "headers": [], "query_string": b""}
+    return [route for route in env.app.routes if route.matches(scope)[0] is not Match.NONE]
+
+
+def test_no_route_of_the_app_has_the_path_of_a_default_page(env):
+    assert _routes_answering(env, "GET", "/healthz")  # the lookup itself finds a route that exists
+    assert {path: _routes_answering(env, "GET", path) for path in DEFAULT_PAGES} == {path: [] for path in DEFAULT_PAGES}
+
+
+def test_healthz_still_answers_beside_the_missing_pages(env):
+    assert httpx.get(f"{env.base}/healthz").status_code == 200

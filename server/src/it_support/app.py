@@ -1054,7 +1054,11 @@ def _viewer_file(r: Relay, asset: str) -> Any:
     if not parts or any(p in (".", "..") or p.startswith(".") or "\\" in p or "\x00" in p for p in parts):
         return JSONResponse({"error": "not_found"}, status_code=404)
     path = root.joinpath(*parts)
-    if not path.is_file() or path.is_symlink():
+    try:
+        servable = path.is_file() and not path.is_symlink()
+    except OSError:  # a path the file system cannot check, e.g. a name too long for it
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    if not servable:
         return JSONResponse({"error": "not_found" if root.is_dir() else "viewer_missing"}, status_code=404 if root.is_dir() else 503)
     ctype = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}.get(path.suffix) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     return FileResponse(path, media_type=ctype, headers=_VIEWER_HEADERS)

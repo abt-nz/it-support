@@ -8,6 +8,7 @@ package link
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -379,6 +380,45 @@ func TestWindowsStateDirInheritedChangeRightIsReplaced(t *testing.T) {
 		}
 		wantChangeRightIsFound(t, dir, f)
 	})
+}
+
+// installerSID is the account that owns the folders of Windows. The state directory check does not trust it.
+const installerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+func TestWindowsStateDirTrustedInstallerIsForeign(t *testing.T) {
+	requireWindowsElevated(t)
+	owner := func(t *testing.T, path string) { winCmd(t, "icacls", path, "/setowner", "*"+installerSID) }
+	right := func(t *testing.T, path string) { winCmd(t, "icacls", path, "/grant", "*"+installerSID+":(M)") }
+	for _, tc := range []struct {
+		name   string
+		at     string // "" is the directory itself
+		spoil  func(t *testing.T, path string)
+		reason string
+	}{
+		{"owner of the directory", "", owner, "is owned by"},
+		{"owner of a file", "link.json", owner, "is owned by"},
+		{"change right on the directory", "", right, "may be changed by"},
+		{"change right on a file", "link.json", right, "may be changed by"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newStateDir(t)
+			writeTestFile(t, filepath.Join(dir, "link.json"), "old")
+			tc.spoil(t, filepath.Join(dir, tc.at))
+			entry := tc.at // the text names an entry from the directory on, the directory by its path
+			if entry == "" {
+				entry = dir
+			}
+			want := fmt.Sprintf("%q %s %s", entry, tc.reason, installerSID)
+			if err := CheckStateDirOnTrial(dir); !errors.Is(err, ErrStateDirUntrusted) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("on trial: %v, want ErrStateDirUntrusted with %s", err, want)
+			}
+			res, err := PrepareStateDir(dir)
+			if err != nil || len(res.MovedTo) != 1 || res.Reason != want {
+				t.Fatalf("PrepareStateDir: %+v %v, want it replaced because %s", res, err, want)
+			}
+			wantContent(t, filepath.Join(res.MovedTo[0], "link.json"), "old")
+		})
+	}
 }
 
 // setNullDACL leaves path without an access list.

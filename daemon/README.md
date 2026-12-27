@@ -108,7 +108,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 | started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
 | `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
 | `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role. Never used by the quick-support exe |
-| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights); the program files and the folder for uploaded programs stay |
+| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights). `--install-service` only accepts an exe in a folder of its own below the 64-bit `Program Files` that no ordinary account may change (see "Place of the service program" below); the program files and the folder for uploaded programs stay |
 | `--version` | prints the build stamp |
 
 Off Windows, the default mode runs the service logic in the foreground. That is the headless dev build, which uses the
@@ -130,9 +130,9 @@ another helper program for integration tests.
 | `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
 | `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
-| `core/winfs/` | Windows file handles for the state directory check and uploads: open relative to an open folder, links and owners, rename by handle |
+| `core/winfs/` | Windows file handles for the state directory check, `--install-service` and uploads: open relative to an open folder, links and owners, rename by handle, and a check of owner and rights (it only reads; the caller names the trusted accounts) |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
-| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the agent wiring, `daemon.log` |
+| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
 | `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
@@ -359,6 +359,21 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   administrator that leaves that person's own account as owner counts as a foreign owner; to repair it before the agent
   starts, after checking that the files are yours: `icacls "%ProgramData%\it-support" /setowner *S-1-5-32-544 /T /C`.
   This repairs the owner only, not the rights. Uninstalling leaves renamed directories in place.
+- **Place of the service program.** `--install-service` registers the exe only when its real location (links and `subst`
+  drives resolved) is in a folder of its own below the 64-bit `Program Files`, at any depth. Only SYSTEM, Administrators
+  and TrustedInstaller may own or change the exe, everything in its folder and subfolders, the folders up to
+  `Program Files` and `Program Files` itself. The account that runs the command counts too, only when it is an
+  administrator whose token is not split. Read rights of other accounts do not matter. A link or a file with a second
+  name in the exe's folder is refused, and so are an exe directly in `Program Files`, `Program Files (x86)` and a path
+  that is not on a local drive. A folder that an administrator makes there in the ordinary way fits. On a refusal, or when
+  the rights cannot be read, nothing is changed, the exit code is 1 and the message names the file or folder, the reason
+  and the account. No switch overrides it, and it is not checked when the service starts. The service is registered with
+  the real path. A service that is already running gets the new path but is not restarted, so the old exe runs until the
+  next start: to move a service, run `--uninstall-service` with the old exe first. Copy the exe there, do not move it: a
+  moved file keeps its owner and rights. To repair a moved exe, after checking that the file is yours, set the owner
+  first and then the rights (with your path):
+  `icacls "C:\Program Files\IT Support\it-support.exe" /setowner *S-1-5-32-544`, then
+  `icacls "C:\Program Files\IT Support\it-support.exe" /reset`.
 - **During the trial of a self-update** an untrusted directory is not renamed or changed. The agent puts the previous
   version back, writes event id 3 and tells the relay; `support_list_pcs` shows `update_report` and the journal has
   `UPDATE_ROLLED_BACK`. A directory that cannot be checked is handled the same way. A version from before this check does

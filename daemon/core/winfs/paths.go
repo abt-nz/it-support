@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Andrei Shvechkov
 
-// Package winfs is the small set of file operations by open handle that core/link (the state directory) and core/ops
-// (uploads) share. This file is pure string work and builds everywhere; the operations are Windows only.
+// Package winfs is the small set of file operations by open handle, and a check of owner and rights, that core/link (the
+// state directory), core/ops (uploads) and core/svchost (the place of the service program) share. This file is pure string
+// work and builds everywhere; the rest is Windows only.
 package winfs
 
 import "strings"

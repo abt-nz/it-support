@@ -27,7 +27,9 @@ func RunService(Runner, func(string, ...any)) error {
 }
 
 // InstallService is Windows-only.
-func InstallService() error { return errors.New("--install-service is Windows-only") }
+func InstallService() (InstallResult, error) {
+	return InstallResult{}, errors.New("--install-service is Windows-only")
+}
 
 // UninstallService is Windows-only.
 func UninstallService() error { return errors.New("--uninstall-service is Windows-only") }

@@ -57,7 +57,7 @@ func run(args []string) int {
 		trayMode      = fs.Bool("tray", false, "run the resident tray host (started by the service)")
 		pipe          = fs.String("pipe", "", "helper / tray: the service's pipe name")
 		uiLang        = fs.String("ui-lang", "", "helper / tray: the PC user's UI language resolved by the service (e.g. ru-RU)")
-		install       = fs.Bool("install-service", false, "register and start the "+brand.ServiceName+" service (the exe must lie in a folder of its own below Program Files)")
+		install       = fs.Bool("install-service", false, "register and start the "+brand.ServiceName+" service; a running one is not restarted (the exe must lie in a folder of its own below Program Files)")
 		uninstall     = fs.Bool("uninstall-service", false, "stop and remove the "+brand.ServiceName+" service")
 		version       = fs.Bool("version", false, "print the version")
 		crashLog      = fs.String("crash-log", "", "helper: file that receives the Go runtime's crash trace (set by the service)")
@@ -108,11 +108,12 @@ func run(args []string) int {
 		}
 		return 0
 	case *install:
-		if err := svchost.InstallService(); err != nil {
+		res, err := svchost.InstallService()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "install-service:", err)
 			return 1
 		}
-		fmt.Println(brand.ServiceName + " service installed and started")
+		fmt.Println(res.Text())
 		return 0
 	case *uninstall:
 		if err := svchost.UninstallService(); err != nil {

@@ -59,6 +59,27 @@ func placeGrant(t *testing.T, path, sid, rights string) {
 	placeRun(t, "icacls", path, "/grant", "*"+sid+":"+rights)
 }
 
+// placeNoAccessList leaves path without an access list and what lies below it as it was: SetNamedSecurityInfo would
+// compute the inherited rights below a folder again, SetKernelObjectSecurity changes this one entry only.
+func placeNoAccessList(t *testing.T, path string) {
+	t.Helper()
+	h, err := winfs.Open(path, windows.WRITE_DAC, winfs.ShareAll, windows.FILE_OPEN, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	sd, err := windows.NewSecurityDescriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sd.SetDACL(nil, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, sd); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // placeDir makes a folder that belongs to Administrators, with the rights it inherits.
 func placeDir(t *testing.T, path string) string {
 	t.Helper()
@@ -516,9 +537,17 @@ func TestWindowsPlaceForeignRights(t *testing.T) {
 		t.Run("no access list on "+name, func(t *testing.T) {
 			l := newLayout(t, u)
 			entry := l.entries[name]
-			if err := windows.SetNamedSecurityInfo(entry, windows.SE_FILE_OBJECT,
-				windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, nil, nil); err != nil {
-				t.Fatal(err)
+			before := map[string]string{}
+			for _, other := range l.entries {
+				if other != entry {
+					before[other] = sddlOf(t, other)
+				}
+			}
+			placeNoAccessList(t, entry)
+			for other, sddl := range before {
+				if got := sddlOf(t, other); got != sddl {
+					t.Fatalf("setup: the rights of %s changed from %s to %s", other, sddl, got)
+				}
 			}
 			wantPlaceRefused(t, l.folders, mustTrust(t), l.exe, `"`+entry+`" has no access list: everyone may change it`)
 		})

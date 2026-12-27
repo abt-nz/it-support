@@ -227,9 +227,9 @@ def test_the_viewer_download_of_a_session_that_is_not_active_says_so_first(env, 
 # ------------------------------------------------------------------ a listing and its names
 
 def go_json(obj) -> str:
-    """JSON as the agent's Go encoder writes it: raw UTF-8, with < > & U+2028 U+2029 and U+FFFD (a byte that was not UTF-8) escaped."""
+    """JSON as the agent's Go encoder writes it: raw UTF-8, U+FFFD (a byte that was not UTF-8) too; < > & U+2028 U+2029 are escaped."""
     text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-    for ch in "<>&\u2028\u2029\ufffd":
+    for ch in "<>&\u2028\u2029":
         text = text.replace(ch, f"\\u{ord(ch):04x}")
     return text
 

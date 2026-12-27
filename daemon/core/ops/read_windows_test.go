@@ -194,14 +194,15 @@ func TestWindowsUploadDoesNotCheckTheDriveType(t *testing.T) {
 	}
 }
 
-// freeDrive is a drive letter nothing uses, as "X:".
+// freeDrive is a drive letter nothing uses, as "X:". It looks from E upwards: the tests of core/svchost, which may run at the same
+// time, take theirs from Z downwards.
 func freeDrive(t *testing.T) string {
 	t.Helper()
 	used, err := windows.GetLogicalDrives()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for c := 'Z'; c > 'D'; c-- {
+	for c := 'E'; c <= 'Z'; c++ {
 		if d := string(c) + ":"; used&(1<<(c-'A')) == 0 {
 			if _, err := os.Stat(d + `\`); err != nil { // nor a mapping that is not connected
 				return d

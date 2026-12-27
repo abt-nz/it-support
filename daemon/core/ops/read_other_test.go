@@ -46,8 +46,8 @@ func TestReadOfUnixPaths(t *testing.T) {
 	}
 }
 
-// A listing as it goes to the relay: the names as the agent reads them, with < > & U+2028 U+2029 escaped and U+FFFD for bytes
-// that are not UTF-8; a literal backslash that looks like an escape stays a backslash.
+// A listing as it goes to the relay: the names as the agent reads them, with < > & U+2028 U+2029 escaped and U+FFFD, unescaped,
+// for bytes that are not UTF-8; a literal backslash that looks like an escape stays a backslash.
 func TestListOfOddNames(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), `C:\uD8 folder`)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -73,7 +73,7 @@ func TestListOfOddNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, escaped := range []string{`a\u003cb\u003e\u0026c.txt`, `C:\\udata`, `line\u2028\u2029end`, `bad\ufffdname`} {
+	for _, escaped := range []string{`a\u003cb\u003e\u0026c.txt`, `C:\\udata`, `line\u2028\u2029end`, "bad\ufffdname"} {
 		if !strings.Contains(string(wire), escaped) {
 			t.Errorf("%s is missing from %s", escaped, wire)
 		}

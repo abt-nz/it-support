@@ -38,7 +38,8 @@ func (i Info) IsLink() bool {
 // SameFile reports the same file system object.
 func (i Info) SameFile(o Info) bool { return i.Volume == o.Volume && i.Index == o.Index }
 
-// maxName keeps a name within what a UNICODE_STRING can count; a longer one would be cut short without an error.
+// maxName keeps a name within what a UNICODE_STRING can count. NewNTUnicodeString refuses a longer one with EINVAL;
+// the check in OpenAt gives the caller the clearer ERROR_FILENAME_EXCED_RANGE.
 const maxName = 32766
 
 // Open opens an absolute path, plain or with a \\?\ prefix (see Plain). Errors are syscall.Errno.

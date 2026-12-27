@@ -18,6 +18,7 @@ on:
       - server/Dockerfile
       - daemon/go.mod
       - daemon/go.sum
+      - daemon/**/*.go
       - .github/workflows/dependency-scan.yml
       - tools/ci/vuln_scan.py
       - tools/ci/vuln-exceptions.toml

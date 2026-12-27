@@ -5,6 +5,7 @@
 Metadata (RFC 9728 protected resource, RFC 8414 authorization server), dynamic registration of public clients (RFC 7591),
 authorization code + PKCE S256 with a login page (the operator pastes an operator token) and a consent page, token
 endpoint (code and rotating refresh tokens), revocation (RFC 7009). The resource is ``public_url + "/mcp"``.
+Every redirect back to the client names the issuer, ``public_url``, in ``iss`` (RFC 9207), and the metadata says so.
 
 ``public_url`` may carry a path prefix (``https://host/support``) when the reverse proxy strips it before the relay: the
 browser-visible paths (login cookie, forms) then include the prefix, and the RFC 8414 / RFC 9728 documents are also served at
@@ -203,9 +204,10 @@ def _error_page(message: str, status: int = 400) -> Response:
     return _page("Cannot continue", f'<p class="err">{_e(message)}</p><p>Go back to the application and start the connection again.</p>', status)
 
 
-def _redirect(uri: str, **params: str) -> Response:
+def _redirect(uri: str, *, iss: str, **params: str) -> Response:
+    """The redirect back to the client. ``iss`` is required: every authorization response names its issuer (RFC 9207)."""
     sp = urlsplit(uri)
-    query = (sp.query + "&" if sp.query else "") + urlencode({k: v for k, v in params.items() if v})
+    query = (sp.query + "&" if sp.query else "") + urlencode({k: v for k, v in {**params, "iss": iss}.items() if v})
     return RedirectResponse(urlunsplit((sp.scheme, sp.netloc, sp.path, query, "")), status_code=303, headers=_PAGE_HEADERS)
 
 
@@ -289,6 +291,7 @@ async def authorization_server(request: Request) -> Response:
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
+        "authorization_response_iss_parameter_supported": True,
     })
 
 
@@ -456,12 +459,12 @@ async def authorize_post(request: Request) -> Response:
     op, token_id = login
     if _one(form, "decision") != "allow":
         r.audit("oauth_denied", client=req.client.client_id, user=op.user_id, ip=ip)
-        return _redirect(req.redirect_uri, error="access_denied", error_description="the operator denied access", state=req.state)
+        return _redirect(req.redirect_uri, error="access_denied", error_description="the operator denied access", state=req.state, iss=r.settings.public_url)
     code = r.auth.create_code(req.client.client_id, req.redirect_uri, req.code_challenge, op.user_id, resource_url(r.settings.public_url), token_id)
     if code is None:
         return _error_page("The operator or the token you signed in with is no longer valid.", 403)
     r.audit("oauth_code_issued", client=req.client.client_id, user=op.user_id, ip=ip)
-    return _redirect(req.redirect_uri, code=code, state=req.state)
+    return _redirect(req.redirect_uri, code=code, state=req.state, iss=r.settings.public_url)
 
 
 # -- token endpoint

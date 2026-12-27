@@ -64,6 +64,20 @@ def code_of(resp: httpx.Response) -> str:
     return qs["code"][0]
 
 
+def redirect_query(resp: httpx.Response, uri: str = CB) -> dict:
+    """The query of the redirect back to the client, after checking that it goes to `uri` (its own query aside)."""
+    assert resp.status_code == 303, resp.text
+    loc, want = urlsplit(resp.headers["location"]), urlsplit(uri)
+    assert (loc.scheme, loc.netloc, loc.path, loc.fragment) == (want.scheme, want.netloc, want.path, "")
+    return parse_qs(loc.query, keep_blank_values=True)
+
+
+def issuer_of(env, suffix: str = "") -> str:
+    r = httpx.get(f"{env.base}/.well-known/oauth-authorization-server{suffix}")
+    assert r.status_code == 200, r.text
+    return r.json()["issuer"]
+
+
 def exchange(env, client_id, code, verifier, uri=CB, **extra) -> httpx.Response:
     return httpx.post(f"{env.base}/oauth/token", data={"grant_type": "authorization_code", "client_id": client_id, "code": code,
                                                         "redirect_uri": uri, "code_verifier": verifier, **extra})
@@ -105,6 +119,7 @@ def test_authorization_server_metadata(env):
     assert m["grant_types_supported"] == ["authorization_code", "refresh_token"]
     assert m["code_challenge_methods_supported"] == ["S256"]
     assert m["token_endpoint_auth_methods_supported"] == ["none"]
+    assert m["authorization_response_iss_parameter_supported"] is True
 
 
 def test_oauth_is_off_without_public_url(env_factory):
@@ -273,12 +288,19 @@ def test_consent_page_names_the_client_and_the_redirect_host(env):
     assert "Inspector" in login.text and "localhost:6274" in login.text and "Алиса Админова" in login.text and c["client_id"] in login.text
 
 
-def test_denied_consent_redirects_with_access_denied(env):
-    c = register(env)
+@pytest.mark.parametrize("uri", [CB, CB + "?tenant=acme&flag=1"], ids=["plain", "own-query"])
+@pytest.mark.parametrize("decision, answer", [("allow", {"code"}), ("deny", {"error", "error_description"})])
+def test_consent_redirect_names_the_issuer(env, uri, decision, answer):
+    c = register(env, (uri,))
     _, ch = pkce()
-    resp, _ = authorize(env, c["client_id"], ch, env.token_for(OP_ALICE), decision="deny")
-    qs = parse_qs(urlsplit(resp.headers["location"]).query)
-    assert resp.status_code == 303 and qs["error"] == ["access_denied"] and qs["state"] == ["st-1"] and "code" not in qs
+    resp, _ = authorize(env, c["client_id"], ch, env.token_for(OP_ALICE), uri=uri, decision=decision)
+    qs = redirect_query(resp, uri)
+    own = parse_qs(urlsplit(uri).query)
+    assert set(qs) == {*own, *answer, "state", "iss"}
+    assert {k: qs[k] for k in own} == own
+    assert qs["state"] == ["st-1"] and qs["iss"] == [issuer_of(env)]          # exactly one, the metadata's own string
+    if decision == "deny":
+        assert qs["error"] == ["access_denied"]
 
 
 def test_wrong_token_fails_and_failures_are_rate_limited(env_factory):
@@ -621,6 +643,12 @@ def test_oauth_works_behind_a_path_prefix(env_factory):
     assert "Path=/support/oauth/authorize" in login.headers["set-cookie"]
     done = browser.post("/support/oauth/authorize", data={**{k: hidden(login.text, k) for k in (*form, "ticket")}, "step": "consent", "decision": "allow"})
     code = code_of(done)
+    issuer = issuer_of(e, "/support")                                       # what a client discovers behind the prefix
+    assert issuer == pub and redirect_query(done)["iss"] == [issuer]
+    prefixed = httpx.Client(base_url=f"http://127.0.0.1:{e.port}/support", transport=StripPrefix("/support"))
+    denied, _ = authorize(e, client["client_id"], challenge, e.token_for(OP_ALICE), decision="deny", c=prefixed, resource=pub + "/mcp")
+    qs = redirect_query(denied)
+    assert qs["error"] == ["access_denied"] and qs["iss"] == [issuer]
     tok = httpx.post(f"{e.base}/oauth/token", data={"grant_type": "authorization_code", "client_id": client["client_id"], "code": code,
                                                     "redirect_uri": CB, "code_verifier": verifier, "resource": pub + "/mcp"})
     assert tok.status_code == 200, tok.text

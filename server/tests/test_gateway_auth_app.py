@@ -30,6 +30,7 @@ INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolV
 PING = {"jsonrpc": "2.0", "id": 3, "method": "ping"}
 CALL = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "support_list_pcs", "arguments": {}}}
 HOOK_URL = {"notify_webhook_url": "http://hook/notify"}
+GATEWAY_CHALLENGE = 'Gateway-Identity realm="it-support"'  # every 401 of the gate: not Bearer, no resource_metadata
 
 
 def body_of(payload) -> bytes:
@@ -64,6 +65,7 @@ def message(r: httpx.Response) -> str:
 def refused(r: httpx.Response, status: int, what: str) -> None:
     assert r.status_code == status and what in message(r), (r.status_code, r.text)
     assert r.headers["cache-control"] == "no-store"
+    assert r.headers.get("www-authenticate") == (GATEWAY_CHALLENGE if status == 401 else None), r.headers
 
 
 def tool_names(r: httpx.Response) -> list[str]:
@@ -172,7 +174,7 @@ def test_a_failed_gateway_check_never_falls_back_to_bearer(env_factory):
                     {"X-ABT-Gateway-Signature": ""}, {"X-ABT-Identity-Token": ""}):
         r = post(env, LIST, headers=headers)
         assert r.status_code == 401 and message(r).startswith("gateway_identity_refused"), (headers, r.text)
-        assert "www-authenticate" not in r.headers  # not the bearer challenge: it was never a bearer request
+        assert r.headers["www-authenticate"] == GATEWAY_CHALLENGE  # not the bearer challenge: it was never a bearer request
 
 
 @pytest.mark.parametrize("mutate,status,reason", [
@@ -262,6 +264,7 @@ def test_the_body_is_verified_before_it_is_parsed(env_factory):
 # -- tools/call: the delegated token (identity_required)
 def identity_required(r: httpx.Response, why: str) -> None:
     assert r.status_code == 401 and message(r).startswith(f"identity_required: {why}"), (r.status_code, r.text)
+    assert r.headers["www-authenticate"] == GATEWAY_CHALLENGE
 
 
 def test_tools_call_without_a_delegated_token_is_identity_required(env_factory):
@@ -309,6 +312,7 @@ def test_a_delegated_token_without_a_signature_is_refused_everywhere(env_factory
     for method, path in (("POST", "/mcp"), ("POST", "/"), ("GET", "/mcp"), ("DELETE", "/mcp")):
         r = httpx.request(method, f"{env.base}{path}", content=body_of(CALL) if method == "POST" else b"", headers={"X-ABT-Delegated-Token": tok}, timeout=10)
         assert r.status_code == 401 and "signature_required" in message(r), (method, path, r.text)
+        assert r.headers["www-authenticate"] == GATEWAY_CHALLENGE, (method, path)
 
 
 def test_an_operator_token_does_not_make_tool_calls(env_factory):
@@ -373,14 +377,21 @@ def test_the_principal_of_a_verified_request_is_on_the_request_state(env_factory
 # ============================================================ mode gateway
 def test_mode_gateway_refuses_bearer_everywhere(env_factory):
     env = make_env(env_factory, "gateway", bot_token=BOT_TOKEN, **HOOK_URL)
+
+    def unauthorized(r: httpx.Response) -> None:
+        assert r.status_code == 401 and r.json() == {"error": "unauthorized"}, (r.request.method, r.request.url, r.text)
+        assert r.headers["www-authenticate"] == GATEWAY_CHALLENGE, (r.request.method, r.request.url)
+
     for payload in (LIST, INIT, CALL, PING):
-        r = post(env, payload, headers=bearer(env))
-        assert r.status_code == 401 and r.json() == {"error": "unauthorized"}, payload
-        assert post(env, payload).status_code == 401
-    r = httpx.get(f"{env.base}/mcp", headers={**bearer(env), "Accept": "text/event-stream"})
-    assert r.status_code == 401
-    assert httpx.delete(f"{env.base}/mcp", headers=bearer(env)).status_code == 401
-    assert post(env, LIST, headers={"Authorization": "Bearer its_" + "x" * 43}).status_code == 401
+        unauthorized(post(env, payload, headers=bearer(env)))
+        unauthorized(post(env, payload))  # no gateway header and no token
+    for path in ("/mcp", "/"):
+        for headers in (bearer(env), {}):
+            unauthorized(httpx.get(f"{env.base}{path}", headers={**headers, "Accept": "text/event-stream"}, timeout=10))
+            unauthorized(httpx.delete(f"{env.base}{path}", headers=headers, timeout=10))
+    unauthorized(post(env, LIST, headers={"Authorization": "Bearer its_" + "x" * 43}))
+    unauthorized(reply(env))
+    unauthorized(reply(env, {"Authorization": f"Bearer {BOT_TOKEN}"}))
 
 
 def test_mode_gateway_still_serves_a_signed_request(env_factory):
@@ -413,9 +424,10 @@ def test_mode_gateway_admin_api_is_unchanged(env_factory):
     env = make_env(env_factory, "gateway", admin_token_sha256=ADMIN_HASH, admin_allowed_networks=parse_networks("127.0.0.0/8"))
     r = httpx.get(f"{env.base}/admin/operators", headers={"Authorization": f"Bearer {ADMIN}"}, timeout=10)
     assert r.status_code == 200
-    assert httpx.get(f"{env.base}/admin/operators", timeout=10).status_code == 401
-    # a gateway identity is not the admin credential
-    assert httpx.get(f"{env.base}/admin/operators", headers=GW.signed("GET", "/admin/operators", b""), timeout=10).status_code == 401
+    # a gateway identity is not the admin credential, and /admin keeps its own plain Bearer challenge in this mode too
+    for headers in ({}, GW.signed("GET", "/admin/operators", b"")):
+        r = httpx.get(f"{env.base}/admin/operators", headers=headers, timeout=10)
+        assert r.status_code == 401 and r.headers["www-authenticate"] == 'Bearer realm="it-support"'
 
 
 def test_no_keys_refuses_every_gateway_request_and_logs_an_error_at_start(env_factory, caplog):
@@ -465,7 +477,8 @@ def test_bot_reply_modes(env_factory):
 def test_bot_reply_gateway_header_never_falls_back_to_the_bot_token(env_factory):
     env = make_env(env_factory, "bearer,gateway", bot_token=BOT_TOKEN, **HOOK_URL)
     r = reply(env, {"X-ABT-Identity-Token": "garbage"})
-    assert r.status_code == 401 and r.json()["error"] == "gateway_identity_refused" and "www-authenticate" not in r.headers
+    assert r.status_code == 401 and r.json()["error"] == "gateway_identity_refused"
+    assert r.headers["www-authenticate"] == GATEWAY_CHALLENGE  # the gateway challenge, not the bot token's Bearer one
     refused(reply(env, {"X-ABT-Identity-Token": GW.operator(), "Authorization": f"Bearer {BOT_TOKEN}"}), 400, "mixed_credentials")
     refused(reply(env, {"X-ABT-Identity-Token": "garbage", "Authorization": f"Bearer {BOT_TOKEN}"}), 400, "mixed_credentials")
     # a gateway request is not a bot-token request: the endpoint does not even need the bot token to be configured

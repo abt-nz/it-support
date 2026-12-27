@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- Every `401` of the gateway path, and every `401` of `/mcp`, `/` and `POST /bot/reply` on a relay whose `auth_modes`
+  has no `bearer`, now carries `WWW-Authenticate: Gateway-Identity realm="it-support"`. On `/mcp` and `/`, the answer to
+  a bearer token that was not accepted now also says `error="invalid_token"`.
 - **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM
   or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
   used). When that is not so, during the trial of a self-update the agent goes back to its previous version and reports

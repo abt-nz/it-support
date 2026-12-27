@@ -88,15 +88,27 @@ def _post(env, headers: dict, body: dict = LIST_PCS) -> httpx.Response:
     return httpx.post(f"{env.base}/mcp", headers=headers, json=body, timeout=10)
 
 
-def test_missing_and_bad_tokens_get_401_with_challenge(env):
+@pytest.mark.parametrize("public_url", [True, False], ids=["public_url", "no_public_url"])
+def test_missing_and_bad_tokens_get_401_with_challenge(env_factory, public_url):
+    env = env_factory() if public_url else env_factory(settings={"public_url": ""})
+    pointer = f', resource_metadata="{env.base}/.well-known/oauth-protected-resource"' if public_url else ""
+    missing = 'Bearer realm="it-support"' + pointer
+    invalid = 'Bearer realm="it-support", error="invalid_token"' + pointer
     good = env.token_for(OP_ALICE)
-    for h in ({}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer"}, {"Authorization": "Bearer its_wrong"},
-              {"Authorization": "Bearer " + good + "x"}, {"Authorization": "Bearer " + "y" * 600}, {"X-It-Support-User-Id": OP_ALICE}):
-        r = _post(env, h)
-        assert r.status_code == 401, h
-        assert r.headers["www-authenticate"] == challenge(env.settings.public_url)
-        assert r.headers["www-authenticate"] == f'Bearer realm="it-support", resource_metadata="{env.base}/.well-known/oauth-protected-resource"'
-        assert r.json() == {"error": "unauthorized"}
+    tid, revoked = env.relay.auth.create_token(OP_ALICE, "revoked")
+    assert env.relay.auth.revoke_token(tid)
+    disabled = env.token_for("22222222-2222-4222-8222-222222222222")
+    assert env.relay.auth.disable_operator("22222222-2222-4222-8222-222222222222")
+    cases = [(missing, h) for h in ({}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer"}, {"X-It-Support-User-Id": OP_ALICE})]
+    cases += [(invalid, {"Authorization": "Bearer " + t}) for t in ("its_wrong", good + "x", "y" * 600, revoked, disabled)]
+    for path in ("/mcp", "/"):
+        for method in ("POST", "GET", "DELETE"):
+            for expected, h in cases:
+                r = httpx.request(method, f"{env.base}{path}", headers={"Accept": "application/json, text/event-stream", **h},
+                                  json=LIST_PCS if method == "POST" else None, timeout=10)
+                assert r.status_code == 401, (method, path, h)
+                assert r.headers["www-authenticate"] == expected, (method, path, h)
+                assert r.json() == {"error": "unauthorized"}
 
 
 def test_challenge_without_public_url_has_no_metadata_pointer():

@@ -108,7 +108,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 | started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
 | `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
 | `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role. Never used by the quick-support exe |
-| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights). `--install-service` only accepts an exe in a folder of its own below the 64-bit `Program Files` that no ordinary account may change (see "Place of the service program" below); the program files and the folder for uploaded programs stay |
+| `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights). A service that is already running is registered but not restarted. `--install-service` only accepts an exe in a folder of its own below the 64-bit `Program Files` that no ordinary account may change (see "Place of the service program" below); the program files and the folder for uploaded programs stay |
 | `--version` | prints the build stamp |
 
 Off Windows, the default mode runs the service logic in the foreground. That is the headless dev build, which uses the
@@ -369,7 +369,9 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   the rights cannot be read, nothing is changed, the exit code is 1 and the message names the file or folder, the reason
   and the account. No switch overrides it, and it is not checked when the service starts. The service is registered with
   the real path. A service that is already running gets the new path but is not restarted, so the old exe runs until the
-  next start: to move a service, run `--uninstall-service` with the old exe first. Copy the exe there, do not move it: a
+  next start; the command then prints the registered path, says that the service was not restarted and gives the
+  command that restarts it (a restart ends running support sessions). To move a service, run `--uninstall-service` with
+  the old exe first. Copy the exe there, do not move it: a
   moved file keeps its owner and rights. To repair a moved exe, after checking that the file is yours, set the owner
   first and then the rights (with your path):
   `icacls "C:\Program Files\IT Support\it-support.exe" /setowner *S-1-5-32-544`, then

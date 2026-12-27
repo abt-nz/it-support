@@ -2,8 +2,9 @@
 # Copyright (c) 2026 Andrei Shvechkov
 #
 # Installs the MSIs of tools/ci/windows_msis.py on a Windows machine and checks which repairs are refused, what stays of the
-# exe, the product and the folder for uploaded programs, and runs --install-service from several folders. It changes the machine (services, products, folders under Program Files): only for a CI runner that is thrown
-# away (job msi-windows), elevated. -Python runs server/tests/protected_folder_cli.py, the relay's side of that folder.
+# exe, the product and the folder for uploaded programs, and runs --install-service from several folders, also while the service
+# runs. It changes the machine (services, products, folders under Program Files): only for a CI runner that is thrown away
+# (job msi-windows), elevated. -Python runs server/tests/protected_folder_cli.py, the relay's side of that folder.
 param([Parameter(Mandatory)][string]$MsiDir, [Parameter(Mandatory)][string]$LogDir, [Parameter(Mandatory)][string]$Python)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -891,6 +892,53 @@ try {
         RemovePlace $second
     }
 
+    # A running service is registered anew and not restarted; the command says so and names the restart.
+    Step 'service install: a running service' {
+        $first = Join-Path $ProgramFiles 'its-ci-running-first'
+        $second = Join-Path $ProgramFiles 'its-ci-running-second'
+        $firstExe = NewPlace $first
+        $secondExe = NewPlace $second
+        Accepted $firstExe $firstExe
+        $old = (Service).ProcessId
+
+        $want = @(
+            "$($m.service) service registered with `"$secondExe`"",
+            'The service was already running and was not restarted: a changed exe is used only after a restart.',
+            "To restart it (this ends running support sessions): powershell -Command `"Restart-Service $($m.service)`"") -join "`n"
+        foreach ($run in 'first', 'second') { # the text is the same when the path is registered already
+            $r = Agent $secondExe '--install-service' 0
+            $text = $r.Out.Replace("`r`n", "`n").TrimEnd("`n")
+            Assert ($text -ceq $want) "the $run run says that the service was not restarted: $text"
+            Assert (-not $text.Contains('installed and started')) 'it does not report a start'
+            Start-Sleep -Seconds 5
+            $s = Service
+            Assert ($s.PathName -ceq "`"$secondExe`"") "the service is registered with $secondExe (path $($s.PathName))"
+            Assert ($s.State -eq 'Running') "the service is running (state $($s.State))"
+            Assert ($s.ProcessId -eq $old) "it is the same process ($old, found $($s.ProcessId))"
+            $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$old"
+            Assert ($null -ne $p -and $p.ExecutablePath -eq $firstExe) "the process still runs $firstExe"
+        }
+
+        # The command exactly as printed, from a command prompt.
+        $command = ($want -split "`n")[2] -replace '^[^:]*: ', ''
+        $batch = Join-Path $Work 'restart.cmd'
+        [IO.File]::WriteAllText($batch, "@$command`r`n")
+        # PowerShell 7 leaves its module path to the child.
+        $r = Capture $CmdExe @('/d', '/c', $batch) '' 90 @('PSModulePath')
+        Assert (-not $r.TimedOut -and $r.Code -eq 0) "$command succeeds (exit code $($r.Code): $($r.Err.Trim()))"
+        $limit = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $limit -and ((Service).State -ne 'Running' -or (Service).ProcessId -eq $old)) { Start-Sleep -Seconds 1 }
+        $s = Service
+        Assert ($s.State -eq 'Running') "the service is running (state $($s.State))"
+        Assert ($s.ProcessId -gt 0 -and $s.ProcessId -ne $old) "it is a new process ($old before, now $($s.ProcessId))"
+        $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($s.ProcessId)"
+        Assert ($null -ne $p -and $p.ExecutablePath -eq $secondExe) "the new process runs $secondExe"
+
+        Unregister $secondExe
+        RemovePlace $first
+        RemovePlace $second
+    }
+
     # The repair of the documentation (page install-agent): first the owner, then the rights.
     Step 'service install: a moved exe is repaired' {
         Refused $script:movedExe @("`"$script:movedExe`" is owned by ", "($OtherAccount)")
@@ -909,7 +957,7 @@ try {
         'properties on the command line change nothing', 'the Ctrl+Alt+Del policy',
         'a replacing mode at install, upgrade and uninstall', 'service install: refused places',
         'service install: the folder of the MSI', 'service install: a folder made by hand',
-        'service install: a moved exe is repaired')
+        'service install: a running service', 'service install: a moved exe is repaired')
     Assert (($script:done -join '|') -ceq ($expected -join '|')) "all $($expected.Count) steps ran"
     # every start on this machine accepted its own state directory, so what one start sealed there the next one read
     $aside = @(Get-ChildItem -LiteralPath $env:ProgramData -Filter 'it-support.untrusted-*' -Force)

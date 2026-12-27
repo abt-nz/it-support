@@ -943,7 +943,7 @@ func TestWindowsInstallServiceRefusesTheTestBinary(t *testing.T) {
 	if os.Getenv(wintest.EnvRequire) != "1" {
 		t.Skipf("set %s=1 on a machine that is thrown away", wintest.EnvRequire)
 	}
-	err := InstallService()
+	_, err := InstallService()
 	if err == nil {
 		_ = exec.Command("sc.exe", "stop", ServiceName).Run()
 		_ = exec.Command("sc.exe", "delete", ServiceName).Run()

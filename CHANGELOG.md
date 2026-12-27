@@ -4,6 +4,21 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM
+  or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
+  used). When that is not so, during the trial of a self-update the agent goes back to its previous version and reports
+  it (`update_report` in `support_list_pcs`, `UPDATE_ROLLED_BACK` in the journal); otherwise it renames the directory
+  and starts with an empty one; once the install key has left the registry, the PC then has to be installed again.
+  A PC that went back is as vulnerable as before and counts as possibly compromised until somebody has examined it.
+  After the rollout, check every PC that stayed on the old version. The
+  agent connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain `ws://`. A
+  file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
+  destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path
+  naming this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not
+  recognised. The relay's folder for uploaded programs works as before. **Update the relay before you publish the new agent:** an older relay offers the update again at every
+  login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
+  relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
+  moved to another host needs a new MSI.
 - **An agent can see the screen in the answer.** `support_screenshot image=true` returns the picture itself (long side at most 1920 px)
   next to `executor_path`; `support_find_text image=true` does the same with the matches drawn. Without it nothing changes. A
   returned picture goes to the agent's model provider.

@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/abt-nz/it-support/daemon/brand"
@@ -41,6 +42,7 @@ import (
 	"github.com/abt-nz/it-support/daemon/core/link"
 	"github.com/abt-nz/it-support/daemon/core/quick"
 	"github.com/abt-nz/it-support/daemon/core/svchost"
+	"github.com/abt-nz/it-support/daemon/core/update"
 	"github.com/abt-nz/it-support/daemon/helper"
 )
 
@@ -154,14 +156,39 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 	if stateDir == "" {
 		stateDir = link.DefaultStateDir()
 	}
-	if err := link.EnsureStateDir(stateDir); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	service := svchost.IsService()
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "" // no trial without the path
+	}
+	enrollURL, key, regErr := link.ReadMSIRegistry()
+	// An update on trial has a previous version to go back to: it changes nothing in a directory that fails the check.
+	// Everything else moves such a directory aside.
+	trial := onTrial(service, exe, key, regErr)
+	var dir link.StateDirResult
+	if trial {
+		if err := link.CheckStateDirOnTrial(stateDir); err != nil {
+			return rollBackTrial(stateDir, exe, enrollURL, allowInsecure, err)
+		}
+	} else if dir, err = link.PrepareStateDir(stateDir); err != nil {
+		// The log file lives in that directory, so this goes to the Windows event log.
+		text := stateDirFailedText(stateDir, dir, err)
+		fmt.Fprintln(os.Stderr, text)
+		if service {
+			svchost.ReportEvent(svchost.EventStateDirFailed, text)
+		}
 		return 1
 	}
 	logf := svchost.NewFileLog(stateDir).Logf
-	enrollURL, _, err := link.ReadMSIRegistry()
-	if err != nil {
-		logf("main: read the MSI settings: %v", err)
+	if len(dir.MovedTo) > 0 {
+		text := stateDirMovedText(stateDir, dir)
+		logf("main: %s", text)
+		if service {
+			svchost.ReportEvent(svchost.EventStateDirMoved, text)
+		}
+	}
+	if regErr != nil {
+		logf("main: read the MSI settings: %v", regErr)
 	}
 	agent, err := svchost.NewAgent(svchost.Options{
 		Version:   core.Version,
@@ -172,9 +199,13 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 			return key
 		},
 		AllowInsecure: allowInsecure,
+		Installed:     service,
 		Logf:          logf,
 	})
 	if err != nil {
+		if trial && errors.Is(err, link.ErrStateDir) {
+			return rollBackTrial(stateDir, exe, enrollURL, allowInsecure, err)
+		}
 		logf("main: %v", err)
 		return 1
 	}
@@ -183,7 +214,7 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		logf("main: a failed update was rolled back; exiting for the SCM restart")
 		return 1
 	}
-	if svchost.IsService() {
+	if service {
 		if err := svchost.RunService(agent, logf); err != nil {
 			logf("main: service: %v", err)
 			return 1 // non-zero: SCM recovery restarts the (swapped) binary
@@ -197,4 +228,69 @@ func runDaemon(stateDir string, allowInsecure bool) int {
 		return 1
 	}
 	return 0
+}
+
+// onTrial reports whether this start is the trial of a self-update: the service manager started it, the previous binary
+// lies next to the exe, and the registry was read and holds no install key (an MSI installation writes one, and it stays
+// there until a start has accepted the state directory and sealed the key into it).
+func onTrial(service bool, exe, installKey string, regErr error) bool {
+	return service && exe != "" && regErr == nil && strings.TrimSpace(installKey) == "" && update.PreviousBinary(exe)
+}
+
+// rollBackTrial ends a trial that cannot use the state directory. It never opens the log file, which lies there.
+func rollBackTrial(stateDir, exe, enrollURL string, allowInsecure bool, cause error) int {
+	r := &svchost.TrialRollback{
+		Text:     trialRolledBackText(stateDir, core.Version, cause),
+		Rollback: func() error { return update.RollbackTrial(exe) },
+		Report: func(ctx context.Context) error {
+			hostname, err := os.Hostname() // the name the hello sends
+			if err != nil {
+				return err
+			}
+			report := trialReport(hostname, core.Version, cause)
+			return link.SendUpdateReport(ctx, nil, enrollURL, report, allowInsecure)
+		},
+		Event: svchost.ReportEvent,
+	}
+	stderrLogf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
+	if err := svchost.RunService(r, stderrLogf); err != nil && !errors.Is(err, svchost.ErrRestart) {
+		stderrLogf("main: service: %v", err)
+	}
+	return 1 // the SCM recovery starts the binary now in place
+}
+
+// trialReport is what the relay is told about a trial that was rolled back because of cause.
+func trialReport(hostname, version string, cause error) link.UpdateReport {
+	reason := link.ReasonStateDirUnchecked
+	if errors.Is(cause, link.ErrStateDirUntrusted) {
+		reason = link.ReasonStateDirUntrusted
+	}
+	return link.UpdateReport{Hostname: hostname, Version: version, Reason: reason}
+}
+
+func trialRolledBackText(dir, version string, err error) string {
+	result := "failed or could not be checked"
+	if errors.Is(err, link.ErrStateDirUntrusted) {
+		result = "failed the check"
+	}
+	return fmt.Sprintf("The update to %s was rolled back: %v. The state directory %s %s and was not changed. The previous "+
+		"version runs again: one from before this check does not have it; one that has it then applies the strict rule. The PC is as "+
+		"vulnerable as before the update and counts as possibly compromised until somebody has examined it. Check who owns the "+
+		"directory and who may change it. The update is tried again.",
+		version, err, dir, result)
+}
+
+func stateDirMovedText(dir string, r link.StateDirResult) string {
+	return fmt.Sprintf("The state directory %s was not trusted: %s. It was renamed to %s and nothing in it is used. The service starts "+
+		"with an empty state directory. If the PC stays offline, uninstall the agent and install it with a current MSI from the relay.",
+		dir, r.Reason, strings.Join(r.MovedTo, ", "))
+}
+
+func stateDirFailedText(dir string, r link.StateDirResult, err error) string {
+	text := fmt.Sprintf("The agent did not start: %v. Nothing in %s is used. An administrator has to check the owner of that directory and of "+
+		"everything in it (SYSTEM or Administrators), or remove the directory, and then start the service.", err, dir)
+	if len(r.MovedTo) > 0 {
+		text += " Renamed before: " + strings.Join(r.MovedTo, ", ") + "."
+	}
+	return text
 }

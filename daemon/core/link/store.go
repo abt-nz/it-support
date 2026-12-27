@@ -18,7 +18,7 @@ import (
 )
 
 // On-disk state, all inside the state dir (Windows: %ProgramData%\<brand state dir> with a protected DACL for
-// SYSTEM and Administrators, see EnsureStateDir). Secrets are sealed with DPAPI (machine scope) on
+// SYSTEM and Administrators, see PrepareStateDir). Secrets are sealed with DPAPI in the service account's scope on
 // Windows; on other OS they are plain 0600 files (dev / CI only).
 const (
 	deviceKeyFile  = "device_ed25519.key" // sealed 32-byte ed25519 seed

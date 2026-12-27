@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -181,12 +182,78 @@ func StreamGet(ctx context.Context, path string, size int64, transferID string, 
 // PutRequest is the §A file_put request.
 type PutRequest struct {
 	TransferID string
-	Path       string
+	Path       string // absolute; "" = the Desktop of the session's user, the file is then called Name
+	Name       string
 	Size       int64
 	SHA256     string
 	Overwrite  bool
 	// Owner names who began the upload (the support session id); CancelOwner aborts only that owner's uploads.
 	Owner string
+	// WinSession and TargetSID name the session's user as in ExecRequest; Self (quick mode) = the process's own rights.
+	WinSession uint32
+	TargetSID  string
+	Self       bool
+}
+
+// uploadFile is one open upload (upload_windows.go, upload_other.go). Its calls never overlap. After Commit or Abort it
+// holds nothing.
+type uploadFile interface {
+	Write(p []byte) (int, error)
+	Sync() error
+	Commit() (path string, err error) // the synced file gets its final name; without Overwrite an existing one stays
+	Abort()                           // the partial file is removed
+}
+
+func partName(name string) string {
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	return "." + name + ".part-" + hex.EncodeToString(rnd[:])
+}
+
+// isThisHost reports a host name that means this PC (me = its own name).
+func isThisHost(host, me string) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if i := strings.IndexByte(h, '@'); i >= 0 {
+		h = h[:i]
+	}
+	if h == "localhost" || h == "" || strings.HasPrefix(h, "127.") || h == "--1.ipv6-literal.net" {
+		return true
+	}
+	short, _, _ := strings.Cut(h, ".")
+	return me != "" && strings.EqualFold(short, me)
+}
+
+// isLocalAddress reports a share host that is an IP address, written plainly or as a name under ipv6-literal.net, of
+// one of the interfaces in local (loopback addresses always count).
+func isLocalAddress(host string, local []net.Addr) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if i := strings.IndexByte(h, '@'); i >= 0 {
+		h = h[:i]
+	}
+	if v6, ok := strings.CutSuffix(h, ".ipv6-literal.net"); ok {
+		v6, _, _ = strings.Cut(v6, "s") // the zone
+		h = strings.ReplaceAll(v6, "-", ":")
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, a := range local {
+		switch a := a.(type) {
+		case *net.IPNet:
+			if a.IP.Equal(ip) {
+				return true
+			}
+		case *net.IPAddr:
+			if a.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Uploads receives R→D CHUNKs of file_put transfers. Begin must be called
@@ -197,20 +264,19 @@ type Uploads struct {
 	byID map[[16]byte]*upload
 	// IdleTimeout aborts a transfer that receives no chunk for this long.
 	IdleTimeout time.Duration
+	open        func(PutRequest) (uploadFile, error)
 
 	// Set by NewUploads; tests wrap them to act at an exact step of an upload.
 	beforeRegister func()
-	write          func(*os.File, []byte) (int, error)
-	sync           func(*os.File) error
+	write          func(uploadFile, []byte) (int, error)
+	sync           func(uploadFile) error
 	beforeRename   func()
 }
 
 type upload struct {
 	ctx   context.Context // the owner's session
 	req   PutRequest
-	dest  string
-	tmp   string
-	f     *os.File
+	f     uploadFile
 	h     hash.Hash
 	got   int64
 	done  func(path string, err error)
@@ -223,8 +289,8 @@ type upload struct {
 
 // NewUploads returns an empty registry.
 func NewUploads() *Uploads {
-	return &Uploads{byID: map[[16]byte]*upload{}, IdleTimeout: 60 * time.Second,
-		beforeRegister: func() {}, write: (*os.File).Write, sync: (*os.File).Sync, beforeRename: func() {}}
+	return &Uploads{byID: map[[16]byte]*upload{}, IdleTimeout: 60 * time.Second, open: openUpload,
+		beforeRegister: func() {}, write: uploadFile.Write, sync: uploadFile.Sync, beforeRename: func() {}}
 }
 
 func errSessionEnded() error { return errf("session_ended", "the support session ended") }
@@ -238,9 +304,12 @@ func (u *Uploads) Begin(ctx context.Context, req PutRequest, done func(path stri
 	if err != nil {
 		return errf("bad_request", "bad transfer_id")
 	}
-	dest, err := cleanAbs(req.Path)
-	if err != nil {
-		return err
+	if req.Path != "" {
+		if req.Path, err = cleanAbs(req.Path); err != nil {
+			return err
+		}
+	} else if req.Name == "" {
+		return errf("bad_request", "empty or invalid path")
 	}
 	if req.Size < 0 || req.Size > MaxTransferBytes {
 		return errf("too_large", fmt.Sprintf("the transfer limit is %d bytes", MaxTransferBytes))
@@ -253,22 +322,11 @@ func (u *Uploads) Begin(ctx context.Context, req PutRequest, done func(path stri
 		return errf("bad_request", "sha256 must be 64 hex characters")
 	}
 	req.SHA256 = want
-	if st, err := os.Stat(dest); err == nil {
-		if st.IsDir() {
-			return errf("is_a_directory", "destination is a folder")
-		}
-		if !req.Overwrite {
-			return errf("exists", "file exists")
-		}
-	}
-	var rnd [6]byte
-	_, _ = rand.Read(rnd[:])
-	tmp := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".part-"+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := u.open(req)
 	if err != nil {
-		return mapFSErr(err)
+		return err
 	}
-	up := &upload{ctx: ctx, req: req, dest: dest, tmp: tmp, f: f, h: sha256.New(), done: done}
+	up := &upload{ctx: ctx, req: req, f: f, h: sha256.New(), done: done}
 	u.beforeRegister()
 	u.mu.Lock()
 	// Checked under mu: a session's context is cancelled before CancelOwner takes mu.
@@ -280,8 +338,7 @@ func (u *Uploads) Begin(ctx context.Context, req PutRequest, done func(path stri
 	}
 	if refused != nil {
 		u.mu.Unlock()
-		_ = f.Close()
-		_ = os.Remove(tmp)
+		f.Abort()
 		return refused
 	}
 	u.byID[[16]byte(tid)] = up
@@ -342,10 +399,9 @@ func (u *Uploads) removeLocked(id [16]byte, up *upload) {
 	up.timer.Stop()
 }
 
-// discard closes and removes the temporary file of a removed upload and reports err.
+// discard removes the partial file of a removed upload and reports err.
 func (up *upload) discard(err error) {
-	_ = up.f.Close()
-	_ = os.Remove(up.tmp)
+	up.f.Abort()
 	up.done("", err)
 }
 
@@ -403,23 +459,13 @@ func (u *Uploads) step(id [16]byte, up *upload, op func() error) (alive bool, er
 // cancelled, until the rename begins.
 func (u *Uploads) finish(id [16]byte, up *upload) {
 	up.timer.Stop() // all data is here
-	alive, err := u.step(id, up, func() error {
-		err := u.sync(up.f)
-		_ = up.f.Close()
-		return err
-	})
+	alive, err := u.step(id, up, func() error { return u.sync(up.f) })
 	if !alive {
 		return
 	}
 	if err != nil {
 		u.fail(id, mapFSErr(err))
 		return
-	}
-	if !up.req.Overwrite {
-		if _, err := os.Lstat(up.dest); err == nil {
-			u.fail(id, errf("exists", "file exists"))
-			return
-		}
 	}
 	u.beforeRename()
 	u.mu.Lock()
@@ -433,11 +479,7 @@ func (u *Uploads) finish(id [16]byte, up *upload) {
 		up.discard(errSessionEnded())
 		return
 	}
-	if err := replaceFile(up.tmp, up.dest); err != nil {
-		up.discard(mapFSErr(err))
-		return
-	}
-	up.done(up.dest, nil)
+	up.done(up.f.Commit())
 }
 
 // CancelAll aborts every open upload (session end).
@@ -474,7 +516,3 @@ func (u *Uploads) Pending() int {
 	defer u.mu.Unlock()
 	return len(u.byID)
 }
-
-// replaceFile moves the finished temp file into place. os.Rename replaces an
-// existing file on both platforms (MoveFileEx REPLACE_EXISTING on Windows).
-func replaceFile(tmp, dest string) error { return os.Rename(tmp, dest) }

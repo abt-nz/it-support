@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, pcjson, targets, wsguard
+from . import frames, pcjson, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -129,6 +129,11 @@ class Tunnel:
     def consent_required(self) -> bool:
         """The PC itself requires its user's consent (PROTOCOL.md "Consent required by the PC"): a hint, the daemon's refusals are the authority."""
         return targets.CONSENT_REQUIRED in self.features
+
+    @property
+    def upload_desktop(self) -> bool:
+        """The daemon finds the Desktop itself: a ``file_put`` may carry ``name`` instead of ``path``."""
+        return targets.UPLOAD_DESKTOP in self.features
 
     @property
     def multi_session(self) -> bool:
@@ -385,15 +390,23 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             await asyncio.sleep(0)
         try:
             relay.store.touch_pc(pc_id, hostname=tunnel.hostname or None, os_info=tunnel.os, version=tunnel.daemon_version,
-                                 user_name=tunnel.user_name)
+                                 user_name=tunnel.user_name, ip=ip)
+            if not is_quick(row):
+                update_report.on_login(relay, row, tunnel.daemon_version)
         except Exception:  # noqa: BLE001 — the PC's stored row is informational: the login goes on
             relay.failure_log.exception(pc_id, "tunnel %s: the PC's stored row was not updated", pc_id)
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
+        update = checked_update if relay.dist.release_keys else relay.dist.update_for(tunnel.version_received)
+        offer = f"{pc_id}:{update['version']}" if update else ""
+        if update and relay.update_offer_limiter.blocked(offer):
+            update = None  # offered within the last 24 h; the agent's own periodic check goes on
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
-            "update": checked_update if relay.dist.release_keys else relay.dist.update_for(tunnel.version_received),
+            "update": update,
             **({"features": [SUPPORT_REQUESTS]} if agree else {}),
         })
+        if update:
+            relay.update_offer_limiter.hit(offer)  # counted only when the welcome is out
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it
     except BaseException as exc:
         if tunnel is not None:  # the login failed after registry.put: do not leave a dead tunnel counted and bound

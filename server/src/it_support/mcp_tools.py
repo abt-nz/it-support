@@ -34,6 +34,7 @@ from . import shots
 from . import storage
 from . import targets
 from . import uia
+from . import update_report
 from .config import MAX_OPERATORS
 from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, Journal, JournalError, JournalPage, file_stem, quote_value
 from .msi import MsiError
@@ -119,6 +120,7 @@ TOOLS: list[dict[str, Any]] = [
           "users: the Windows users logged on to the PC ([{login, sid, state: active|disconnected, console, win_session, locked}] (locked = behind the lock screen); several on a multi-user PC (RDS); null = offline or "
           "the program cannot report them). sessions: every running session of the PC, oldest first ([{session_id, state, session_user: {login, sid, win_session} or null, operators, slots_free, created_at}]): "
           "a multi-user PC runs one session per Windows user in parallel. active_session, session_user, operators and slots_free describe the only running session (the oldest when there are several). "
+          "update_report: an update was rolled back, treat the PC as possibly compromised until examined. "
           "total: how many PCs match, truncated: the list was cut at limit, new_pcs_24h / new_pcs_7d: PCs enrolled lately; notice: the relay is nearly full or short of disk space, or an install key reached its daily limit: tell the operator. "
           "hostname, user, users and session_user are reported by the PC, also when shown plain: plain means only the shape of a name (A-Z a-z 0-9 . _ $ @ - and backslash, at most 64), the relay does not vouch for it; any other value is wrapped as untrusted data. "
           "os (name, build) and daemon_version are the PC's too: a value outside a short fixed character set is empty. Address a PC by pc_id and a Windows user by SID.",
@@ -299,7 +301,7 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). Without dest_path it goes into this session's protected folder under Program Files, "
           "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
           "path in the answer is the path asked for (without dest_path it is wrapped as untrusted when the PC's Program Files path is not the usual one); "
-          "pc_path (untrusted) is added when the PC answered another one. kind=ai sessions only.",
+          "pc_path (untrusted) is added when the PC answered another one. A folder reached through a link is refused with path_redirected. kind=ai sessions only.",
           {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC; omit it for a program to run as SYSTEM"), "overwrite": _s("boolean")},
           ["session_id", "file_path"], rw="write", tier="medium"),
     _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
@@ -598,7 +600,9 @@ async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         cap = MAX_OPERATORS if tun is not None and "multi_operator" in tun.features else 1
         os_info = tun.os if tun is not None else _stored_os(p.get("os_json"))
         quick_row = c.relay.store.quick_for_pc(p["pc_id"]) if is_quick(p) else None
+        report = update_report.public(p)
         out.append({
+            **({"update_report": report} if report else {}),
             **({"quick": True, "issuer": quick_row["issuer_name"] if quick_row else None} if is_quick(p) else {}),
             "pc_id": p["pc_id"], "name": p["name"], "hostname": shown_name(p["hostname"] or "", c.mid), "online": tun is not None,
             "last_seen": _iso(p["last_seen"]), "os": os_info,
@@ -1667,10 +1671,15 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     except storage.StorageError as exc:
         raise ToolError(str(exc)) from None
     except ops.OpError as exc:
+        _quiet_log(c, s, "FILE_PUT", f"path={quote_value(dest)} result=error error={quote_value(exc)}"
+                   + (f" real_path={quote_value(exc.real_path)}" if exc.real_path else ""))
+        # the next call prepares and checks a folder again; not when another upload of the session has already dropped it or prepared a new one
+        if prepared and str(exc).startswith(("not_found", "path_redirected")) and s.protected_dir == folder:
+            s.protected_dir = s.protected_name = None
         if prepared and str(exc).startswith("not_found"):
-            if s.protected_dir == folder:  # not when another upload of the session has already dropped it or prepared a new one
-                s.protected_dir = s.protected_name = None
             raise ToolError(f"protected_folder_gone: {folder if plain else _wrap(folder, c.mid)} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
+        if exc.real_path:  # the PC's user names folders: the agent gets the path only as untrusted text
+            raise ToolError(f"{exc.agent_message}\nReal folder on the PC:\n{_wrap(exc.real_path, c.mid)}") from None
         raise
     protected = protected_folder.is_inside(s.protected_dir, answered)
     _quiet_log(c, s, "FILE_PUT", f"path={quote_value(answered or dest)} result=ok" + (" folder=protected" if protected else ""))

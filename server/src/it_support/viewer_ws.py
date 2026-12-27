@@ -677,10 +677,10 @@ async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.
         raise ops.OpError("too many files wait for the PC's confirmation: try again later")
     p.uploads += 1  # no await since the check. Given back once: by _confirm, by whoever aborts the upload, or here
     try:
-        directory = dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s)
-        path = ops.join_win(directory, name)
+        by_pc = dest is None and s.tunnel.upload_desktop  # the PC finds the user's Desktop itself
+        path = ops.join_win("<Desktop>" if by_pc else dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s), name)
         s.log("FILE_PUT", f"path={quote_value(path)} size={size} sha256={sha} via=viewer", who=p)
-        up = await ops.Upload.start(s, tid, path, size, sha, overwrite=False)
+        up = await ops.Upload.start(s, tid, None if by_pc else path, size, sha, overwrite=False, name=name)
         if size:
             uploads[key] = up
             return
@@ -709,8 +709,10 @@ async def _upload_done(s: Session, v: Viewer, up: ops.Upload) -> None:
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": True, "path": path})
         _safe_log(s, "FILE_PUT", f"path={quote_value(path)} result=ok", v.participant)
     except ops.OpError as exc:
-        v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)[:ERROR_TEXT_MAX]})
-        _safe_log(s, "FILE_PUT", f"path={quote_value(up.dest_path)} result=error error={quote_value(exc)}", v.participant)
+        real = f" ({exc.real_path})" if exc.real_path else ""  # one checked line of bounded length
+        v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)[:ERROR_TEXT_MAX] + real})
+        _safe_log(s, "FILE_PUT", f"path={quote_value(up.dest_path)} result=error error={quote_value(exc)}"
+                  + (f" real_path={quote_value(exc.real_path)}" if exc.real_path else ""), v.participant)
 
 
 def _safe_log(s: Session, event: str, detail: str, who: Participant | None = None) -> None:

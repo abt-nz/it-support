@@ -19,6 +19,9 @@ import "errors"
 type Error struct {
 	Code string
 	Msg  string
+	// RealPath goes with path_redirected: where the named folder really is ("" = it could not be told). It is text from
+	// the PC, so it is never part of Msg.
+	RealPath string
 }
 
 func (e *Error) Error() string {

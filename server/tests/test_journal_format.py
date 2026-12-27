@@ -458,7 +458,8 @@ def test_file_put_by_the_agent_paths_and_source(env):
         d.files["C:\\drop\\taken now"] = b"x"
         r = await env.tool("support_file_push", {**args, "dest_path": "C:\\drop\\taken now"})
         assert r["isError"]
-        assert details(env, "FILE_PUT")[2:] == [f'path="C:\\drop\\taken now" size=3 sha256={sha} via=agent source="my file=1.bin"']
+        assert details(env, "FILE_PUT")[2:] == [f'path="C:\\drop\\taken now" size=3 sha256={sha} via=agent source="my file=1.bin"',
+                                                'path="C:\\drop\\taken now" result=error error="exists: file exists"']
         await d.close()
     run(go())
 

@@ -7,4 +7,6 @@ package link
 
 // "job_stall": the daemon detects stalled background jobs (a job idle for a minute that owns a visible window) and serves
 // job_report / job_shot. Only Windows builds have the job accounting and the window probes, so only they advertise it.
-func init() { DefaultFeatures = append(DefaultFeatures, "job_stall") }
+//
+// "upload_desktop": file_put without a path puts the file on the user's Desktop, which this program finds itself.
+func init() { DefaultFeatures = append(DefaultFeatures, "job_stall", "upload_desktop") }

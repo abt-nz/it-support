@@ -14,8 +14,8 @@ from ._vendor.untrusted import new_marker_id, wrap_untrusted
 CAPABILITY = "support"
 # The codes an `error` of the PC's program starts with (daemon/core/ops, daemon/core/session), and the relay's own `bad_answer`.
 ERROR_CODES = frozenset({
-    "access_denied", "bad_answer", "bad_request", "busy", "denied", "exec_error", "exists", "failed", "helper_failed", "helper_lost",
-    "io_error", "is_a_directory", "no_session", "no_user", "not_a_file", "not_active", "not_found", "screenshot_failed", "session_ended",
+    "access_denied", "bad_answer", "bad_request", "busy", "denied", "desktop_unknown", "exec_error", "exists", "failed", "helper_failed", "helper_lost",
+    "io_error", "is_a_directory", "no_session", "no_user", "not_a_file", "not_active", "not_found", "path_redirected", "screenshot_failed", "session_ended",
     "sha256_mismatch", "timeout", "too_large", "unsupported"})
 ERROR_TEXT_MAX = 300  # characters of the PC's part of an error
 _NAME_RE = re.compile(r"[A-Za-z0-9._$@\\-]{1,64}")  # always with fullmatch: `$` would accept a trailing newline

@@ -216,12 +216,12 @@ func TestUploadSessionEndDuringAStep(t *testing.T) {
 						}
 					}
 					write, syncFile := u.write, u.sync
-					u.write = func(f *os.File, b []byte) (int, error) {
+					u.write = func(f uploadFile, b []byte) (int, error) {
 						writes++
 						end("write")
 						return write(f, b)
 					}
-					u.sync = func(f *os.File) error {
+					u.sync = func(f uploadFile) error {
 						syncs++
 						end(stepSync)
 						return syncFile(f)
@@ -278,11 +278,11 @@ func TestUploadChunkAfterSessionContextDone(t *testing.T) {
 			defer cancel()
 			tid, done := beginIn(t, u, ctx, "s_a", filepath.Join(dir, "f"), dataA, false)
 			write, syncFile := u.write, u.sync
-			u.write = func(f *os.File, b []byte) (int, error) {
+			u.write = func(f uploadFile, b []byte) (int, error) {
 				t.Error("a write started")
 				return write(f, b)
 			}
-			u.sync = func(f *os.File) error {
+			u.sync = func(f uploadFile) error {
 				t.Error("a sync started")
 				return syncFile(f)
 			}
@@ -313,20 +313,21 @@ func TestUploadCancelDoesNotWaitForARunningStep(t *testing.T) {
 				var once sync.Once
 				unblock := func() { once.Do(func() { close(release) }) }
 				defer unblock()
-				hold := func(f *os.File) {
-					if filepath.Dir(f.Name()) == filepath.Clean(dirA) {
+				var held uploadFile // the file of s_a
+				hold := func(f uploadFile) {
+					if f == held {
 						close(entered)
 						<-release
 					}
 				}
 				write, syncFile := u.write, u.sync
 				if step == stepSync {
-					u.sync = func(f *os.File) error {
+					u.sync = func(f uploadFile) error {
 						hold(f)
 						return syncFile(f)
 					}
 				} else {
-					u.write = func(f *os.File, b []byte) (int, error) {
+					u.write = func(f uploadFile, b []byte) (int, error) {
 						hold(f)
 						return write(f, b)
 					}
@@ -335,6 +336,7 @@ func TestUploadCancelDoesNotWaitForARunningStep(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				tidA, doneA := beginIn(t, u, ctx, "s_a", filepath.Join(dirA, "f"), dataA, false)
+				held = u.byID[[16]byte(tidA)].f
 				tidB, doneB := beginIn(t, u, context.Background(), "s_b", filepath.Join(dirB, "f"), dataB, false)
 				feed(t, u, tidB, 0, dataB[:5], false)
 				c := chunkOf(t, tidA, 0, dataA, true)
@@ -396,10 +398,10 @@ func TestUploadOneAnswerAndNoTemporaryFile(t *testing.T) {
 		{name: "wrong offset", data: dataA, send: dataA, off: 3, code: "*"},
 		{name: "idle timeout", data: dataA, set: func(u *Uploads) { u.IdleTimeout = 20 * time.Millisecond }, code: "*"},
 		{name: "write error", data: dataA, send: dataA, code: "*", set: func(u *Uploads) {
-			u.write = func(*os.File, []byte) (int, error) { return 0, errors.New("write failed") }
+			u.write = func(uploadFile, []byte) (int, error) { return 0, errors.New("write failed") }
 		}},
 		{name: "sync error", data: dataA, send: dataA, code: "*", set: func(u *Uploads) {
-			u.sync = func(*os.File) error { return errors.New("sync failed") }
+			u.sync = func(uploadFile) error { return errors.New("sync failed") }
 		}},
 	}
 	for _, tc := range cases {

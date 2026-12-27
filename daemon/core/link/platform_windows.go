@@ -50,7 +50,11 @@ func seal(plain []byte) ([]byte, error) {
 	return blobBytes(&out), nil
 }
 
+// unseal opens a blob that was sealed in the calling account's own scope; a machine-scope blob is refused.
 func unseal(sealed []byte) ([]byte, error) {
+	if machineScopeBlob(sealed) {
+		return nil, errors.New("the blob is sealed for the whole machine, not for this account")
+	}
 	var out windows.DataBlob
 	if err := windows.CryptUnprotectData(blobOf(sealed), nil, blobOf(dpapiEntropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, fmt.Errorf("CryptUnprotectData: %w", err)
@@ -58,9 +62,6 @@ func unseal(sealed []byte) ([]byte, error) {
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	return blobBytes(&out), nil
 }
-
-// stateDirSDDL: protected DACL, full control for SYSTEM and Administrators only, inherited by children.
-const stateDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
 // renameDurable replaces newPath with oldPath and returns only once the move is on disk
 // (MOVEFILE_WRITE_THROUGH, which os.Rename does not set).
@@ -75,26 +76,6 @@ func renameDurable(oldPath, newPath string) error {
 	}
 	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
 		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: err}
-	}
-	return nil
-}
-
-// EnsureStateDir creates dir and applies the protected SYSTEM+Administrators DACL.
-func EnsureStateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("link: create state dir %q: %w", dir, err)
-	}
-	sd, err := windows.SecurityDescriptorFromString(stateDirSDDL)
-	if err != nil {
-		return fmt.Errorf("link: state dir SDDL: %w", err)
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return fmt.Errorf("link: state dir DACL: %w", err)
-	}
-	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("link: set state dir ACL: %w", err)
 	}
 	return nil
 }

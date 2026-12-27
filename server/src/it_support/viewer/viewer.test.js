@@ -569,6 +569,41 @@ tdom('download: file_get, then fetch with the resume header and a saved blob', a
   assert.deepEqual(clicked, [['win.ini', 'blob:x']])
 })
 
+const NOT_LOCAL = {
+  en: "Only files on the PC's own drives can be downloaded. Copy the file to the PC, then download it.",
+  ru: 'Скачать можно только файлы с дисков самого ПК. Скопируйте файл на ПК, затем скачайте его.',
+}
+
+test('the text of a refused download path, in both languages', () => {
+  assert.equal(core.TEXTS.en.downloadNotLocal, NOT_LOCAL.en)
+  assert.equal(core.TEXTS.ru.downloadNotLocal, NOT_LOCAL.ru)
+})
+
+tdom('download refused with path_not_local: the own text, as an error, every time', async () => {
+  for (const lang of ['en', 'ru']) {
+    const env = boot({ local: { 'it-support-viewer-lang': lang } })
+    const ws = await attach(env, { state: 'active' })
+    const items = () => Array.from(env.d.getElementById('transfers').children)
+    for (const times of [1, 2]) { // the same refusal twice is listed twice
+      env.d.getElementById('downloadPath').value = '\\\\server\\share\\a.txt'
+      env.d.getElementById('downloadGo').click()
+      assert.deepEqual(ws.json().pop(), { t: 'file_get', path: '\\\\server\\share\\a.txt' })
+      ws.push({ t: 'error', reason: 'path_not_local', ref: 'file_get' })
+      assert.equal(items().filter((li) => li.textContent === NOT_LOCAL[lang] && li.getAttribute('data-level') === 'error').length, times, lang)
+    }
+    assert.equal(items().some((li) => li.textContent.includes('path_not_local')), false, lang)
+  }
+})
+
+tdom('download refused for another reason does not show the text of path_not_local', async () => {
+  const env = boot()
+  const ws = await attach(env, { state: 'active' })
+  ws.push({ t: 'error', reason: 'not_found: no such file', ref: 'file_get' })
+  const text = env.d.getElementById('transfers').textContent
+  assert.match(text, /not_found: no such file/)
+  assert.equal(text.includes(NOT_LOCAL.ru), false)
+})
+
 tdom('AI session shows the badge; the remote cursor is placed in percent of the screen', async () => {
   const env = boot()
   const ws = await attach(env, { kind: 'ai', state: 'active' })

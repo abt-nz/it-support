@@ -25,6 +25,7 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from . import frames
+from . import localpath
 from . import ops
 from . import private_files
 from . import sessions
@@ -749,6 +750,11 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
     dest = None
     try:
         s.log("FILE_GET", f"path={quote_value(path)} via=viewer", who=v.participant)
+        s.require_active()  # a session that is not active answers so, whatever the path
+        if not localpath.is_local(path):  # before the temp file and the PC; the slot is given back below
+            _safe_log(s, "FILE_GET", f"path={quote_value(path)} result=error error={quote_value(localpath.REFUSAL)}", v.participant)
+            _err(v, localpath.REASON, ref="file_get")
+            return
         private_files.make_private_dirs(tdir)
         tid = str(uuid.uuid4())
         dest = tdir / f"{tid}.part"

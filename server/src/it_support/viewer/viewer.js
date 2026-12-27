@@ -526,6 +526,7 @@
       downloading: 'downloading…',
       downloaded: (n) => 'downloaded (' + n + ' bytes)',
       downloadError: 'download failed',
+      downloadNotLocal: "Only files on the PC's own drives can be downloaded. Copy the file to the PC, then download it.",
     },
     ru: {
       title: 'Сеанс поддержки',
@@ -659,6 +660,7 @@
       downloading: 'скачивание…',
       downloaded: (n) => 'скачан (' + n + ' байт)',
       downloadError: 'ошибка скачивания',
+      downloadNotLocal: 'Скачать можно только файлы с дисков самого ПК. Скопируйте файл на ПК, затем скачайте его.',
     },
   }
 
@@ -1208,6 +1210,10 @@
         el.monitor.value = String(m.monitor)
         sendScreenConfig() // its tiles were dropped meanwhile: naming the current monitor brings a whole picture again
         addTransfer(T.monitorRefused(reasonText(reason)), 'error')
+        return
+      }
+      if (m.ref === 'file_get' && reason === 'path_not_local') {
+        addTransfer(T.downloadNotLocal, 'error') // answers one request: never folded into the line before
         return
       }
       const line = (t) => (reason === 'sas_failed' ? t.sasFailed(m.detail) : t.errorLine(reason))

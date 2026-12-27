@@ -481,18 +481,8 @@ func TestE2EEnrollAskSessionJournalAndClose(t *testing.T) {
 		t.Errorf("clipboard round trip: %s", b)
 	}
 
-	// files: the daemon lists a directory of the PC
-	marker := filepath.Join(t.TempDir(), "marker-dir")
-	if err := os.MkdirAll(marker, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(marker, "e2e-found-me.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fl := e.mcpOK("support_file_list", jm{"session_id": sid, "path": marker})
-	if b, _ := json.Marshal(fl); !strings.Contains(string(b), "e2e-found-me.txt") {
-		t.Errorf("file_list: %s", b)
-	}
+	// files: the relay takes a local path with a drive letter only, whatever the PC's system is
+	refusedAsNotLocal(e, sid, t.TempDir())
 
 	// tiles flow daemon -> relay -> recorder while the session is up
 	time.Sleep(2 * time.Second)
@@ -730,39 +720,24 @@ func TestE2ETunnelLossEndsTheSessionOnThePC(t *testing.T) {
 	})
 }
 
-// The relay gets these names from the real Go encoder: raw UTF-8, escaped < > & U+2028 U+2029, U+FFFD for bytes
-// that are not UTF-8, and literal backslashes that look like an escape.
-func TestE2EFileNamesReachTheAgentUnchanged(t *testing.T) {
+// refusedAsNotLocal lists a folder by its unix path: the relay refuses it and journals the refusal. (Listings and odd file names are
+// tested in server/tests/test_local_paths.py and in core/ops.)
+func refusedAsNotLocal(e *relayEnv, sid any, dir string) {
+	e.t.Helper()
+	isErr, data := e.mcp("support_file_list", jm{"session_id": sid, "path": dir}, op1)
+	if text := fmt.Sprint(data); !isErr || !strings.Contains(text, "path_not_local") {
+		e.t.Errorf("file_list of %q: err=%v %v", dir, isErr, data)
+	}
+	if !hasEvent(journalEvents(e.t, e.journal()), "FILE_LIST", "result=error") {
+		e.t.Errorf("the refused listing is not journaled")
+	}
+}
+
+func TestE2EListingOfAUnixPathIsRefusedByTheRelay(t *testing.T) {
 	e := startRelay(t)
 	d := startDaemon(t, e, e.installKey())
 	pc := e.waitOnline(d)
 	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "file names", "mode": "ask", "kind": "ai"})
-
-	dir := filepath.Join(t.TempDir(), `C:\uD8 folder`)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	names := map[string]string{ // on disk -> as the agent reads it
-		"report \U0001F4C4.txt": "report \U0001F4C4.txt",
-		"a<b>&c.txt":            "a<b>&c.txt",
-		`C:\udata`:              `C:\udata`,
-		"line\u2028\u2029end":   "line\u2028\u2029end",
-		"bad\xffname":           "bad\ufffdname",
-	}
-	for name := range names {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fl := e.mcpOK("support_file_list", jm{"session_id": open["session_id"], "path": dir})
-	listing, _ := fl["listing"].(string)
-	for _, want := range names {
-		if !strings.Contains(listing, "\t"+want) {
-			t.Errorf("name %q is missing from the listing %q", want, listing)
-		}
-	}
-	if fl["path"] != dir {
-		t.Errorf("path: %q, want %q", fl["path"], dir)
-	}
+	refusedAsNotLocal(e, open["session_id"], t.TempDir())
 	e.mcpOK("support_session_close", jm{"session_id": open["session_id"]})
 }

@@ -28,7 +28,8 @@ import (
 // Paths are NOT confined to a folder (support
 // needs C:\ProgramData and the like). Every transfer is journaled by the
 // relay before it is sent here. A path must be absolute; nothing is resolved
-// against the service's working directory.
+// against the service's working directory. On Windows, listing and download
+// (not uploads) also reach only the PC's own drives (read_windows.go).
 
 // Entry is one §A file_list entry.
 type Entry struct {
@@ -69,6 +70,9 @@ func mapFSErr(err error) error {
 // List returns up to MaxListEntries entries of dir, folders first, then by
 // name. truncated reports that more existed.
 func List(dir string) (entries []Entry, truncated bool, err error) {
+	if err := checkRead(dir); err != nil {
+		return nil, false, err
+	}
 	p, err := cleanAbs(dir)
 	if err != nil {
 		return nil, false, err
@@ -103,6 +107,9 @@ func List(dir string) (entries []Entry, truncated bool, err error) {
 // returns its size and sha256 (for the §A file_get res, which precedes the
 // CHUNKs).
 func PrepareGet(path string, maxBytes int64) (clean string, size int64, sum string, err error) {
+	if err := checkRead(path); err != nil {
+		return "", 0, "", err
+	}
 	p, err := cleanAbs(path)
 	if err != nil {
 		return "", 0, "", err
@@ -146,6 +153,9 @@ func StreamGet(ctx context.Context, path string, size int64, transferID string, 
 	tid, err := uuid.Parse(transferID)
 	if err != nil {
 		return errf("bad_request", "bad transfer_id")
+	}
+	if err := checkRead(path); err != nil { // the file is opened again: the drive letter may mean something else by now
+		return err
 	}
 	f, err := os.Open(path)
 	if err != nil {

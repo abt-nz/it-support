@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Listing and download of PC files reach only the PC's own drives.** `support_file_list`, `support_file_pull` and the
+  web viewer's download take a local path with a drive letter; network paths, device paths and reserved Windows device
+  names are refused (`path_not_local`), whatever system the PC reports. The Windows agent applies the same rule and also
+  refuses a letter that is not a fixed, removable, CD-ROM or RAM disk drive. To fetch a file from elsewhere, copy it to
+  the PC first. On a quick-support PC the user's own mapped network drives are therefore no longer read. Uploads are
+  unchanged.
 - **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM
   or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
   used). When that is not so, during the trial of a self-update the agent goes back to its previous version and reports

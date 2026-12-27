@@ -23,7 +23,7 @@ from test_pools_admin import pool_daemon
 from test_tools import _mock_ocr, session
 
 IMAGE_KEYS = {"width", "height", "scale", "origin", "mime", "note"}
-SHOT_KEYS = ["executor_path", "width", "height", "grid"]
+SHOT_KEYS = ["executor_path", "width", "height", "grid", "file_note"]
 MONITOR_4K = [{"i": 0, "x": 0, "y": 0, "w": 3840, "h": 2160, "primary": True}]
 
 
@@ -59,7 +59,7 @@ def test_without_image_the_answer_is_as_before(env, args):
         d, _, sid = await session(env)
         res = await raw(env, "support_screenshot", {"session_id": sid, **args})
         data = payload(res)
-        assert list(data) == SHOT_KEYS and len(res["content"]) == 1
+        assert sorted(data) == sorted(SHOT_KEYS) and len(res["content"]) == 1
         assert res["content"][0] == srv._mcp_text(data)["content"][0]  # byte for byte the text answer of any tool
         assert details(env, "SCREENSHOT") == ["monitor=0 region=None overlay=grid"]
         await d.close()
@@ -71,7 +71,7 @@ def test_image_true_adds_the_picture_and_keeps_the_file_and_the_grid(env):
         d, _, sid = await session(env)
         res = await raw(env, "support_screenshot", {"session_id": sid, "image": True})
         data = payload(res)
-        assert list(data) == [*SHOT_KEYS, "image"]
+        assert sorted(data) == sorted([*SHOT_KEYS, "image"])
         assert [c["type"] for c in res["content"]] == ["text", "image"]
         item = res["content"][1]
         assert item["mimeType"] == "image/png" and picture_of(item).size == (640, 360)

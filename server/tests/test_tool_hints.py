@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""What tools/list says about each tool (readOnlyHint, destructiveHint, the _meta tag), and consent: the built-in default stays
+"""What tools/list says about each tool (readOnlyHint, destructiveHint, openWorldHint, the _meta tag), and consent: the built-in default stays
 off, deploy/.env.example switches it on, and the start log says so when it is off."""
 from __future__ import annotations
 
@@ -111,6 +111,21 @@ def test_an_unclassified_write_tool_is_announced_destructive(monkeypatch, requir
     monkeypatch.setattr(mcp_tools, "TOOLS", [*mcp_tools.TOOLS, new])
     monkeypatch.setattr(mcp_tools, "TOOLS_CONSENT", [*mcp_tools.TOOLS_CONSENT, new])
     assert hints(listed(require_consent)["support_unclassified"]) == DESTRUCTIVE
+
+
+@CONSENT
+def test_the_open_world_hint_of_every_tool(require_consent):
+    # support_responsibles_list is the only read tool whose answer holds no text of a PC or its user
+    tools = listed(require_consent)
+    assert {name: t["annotations"]["openWorldHint"] for name, t in tools.items()} == {name: name != "support_responsibles_list" for name in HINTS}
+
+
+@CONSENT
+def test_an_unclassified_read_tool_is_announced_open_world(monkeypatch, require_consent):
+    new = mcp_tools._tool("support_unclassified", "A read tool nobody classified.", {}, [], rw="read", tier="low")
+    monkeypatch.setattr(mcp_tools, "TOOLS", [*mcp_tools.TOOLS, new])
+    monkeypatch.setattr(mcp_tools, "TOOLS_CONSENT", [*mcp_tools.TOOLS_CONSENT, new])
+    assert listed(require_consent)["support_unclassified"]["annotations"]["openWorldHint"] is True
 
 
 # ------------------------------------------------------------------ the start log

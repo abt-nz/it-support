@@ -950,6 +950,8 @@ class JobManager:
                                           **({"executor_path": x["path"]} if owner and x.get("path") else {}),
                                           **({"not_saved": x["not_saved"]} if x.get("not_saved") else {})} for x in st.get("shots", [])],
                                "detail": f"resources/read {job.uri} has the windows, control texts and the pictures"}
+        if out["shots"]:
+            out["file_note"] = storage.FILE_NOTE
         if st.get("removed"):
             out["pictures_removed"] = st["removed"]
         if wrap is not None:
@@ -1046,6 +1048,8 @@ class JobManager:
         doc["shots"] = [{"index": x["index"], "station": wrap(x["station"]), "desktop": wrap(x["desktop"]), "width": x["w"], "height": x["h"], "size": x["size"],
                          "sha256": x["sha256"], "uri": f"{job.uri}/stall/{st['seq']}/shot/{x['index']}.png",
                          **({"not_saved": x["not_saved"]} if x.get("not_saved") else {})} for x in st.get("shots", [])]
+        if doc["shots"]:
+            doc["file_note"] = storage.FILE_NOTE
         if rep.get("shot_error"):
             doc["shot_error"] = wrap(rep["shot_error"])
         if rep.get("probe_error"):

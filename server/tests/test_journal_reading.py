@@ -488,7 +488,7 @@ def exported(env) -> list[str]:
     return sorted(p.name for p in export_dir(env).iterdir()) if export_dir(env).is_dir() else []
 
 
-READ_KEYS = {"path", "total", "returned", "omitted", "next_before", "limited_by", "journal"}
+READ_KEYS = {"path", "total", "returned", "omitted", "next_before", "limited_by", "journal", "file_note"}
 
 
 def test_journal_read_with_nothing_left_out(env):
@@ -601,7 +601,8 @@ def test_journal_export_holds_the_lines(env):
         pc, pc_id = await pc_with(env, CONTENT + b"torn")
         stem = file_stem(pc["name"], pc_id)
         data = await ok(env, "support_journal_export", {"pc": pc_id})
-        assert data == {"executor_path": f"storage/tmp/{OP_ALICE}/support/export/{stem}.log", "lines": 30, "omitted": 0, "next_before": None}
+        assert data == {"executor_path": f"storage/tmp/{OP_ALICE}/support/export/{stem}.log", "lines": 30, "omitted": 0, "next_before": None,
+                        "file_note": mcp_tools.FILE_NOTE}
         assert (env.root / data["executor_path"]).read_bytes() == CONTENT
         dated = await ok(env, "support_journal_export", {"pc": pc_id, "date": "2026-01-02"})
         assert dated["executor_path"].endswith(f"/export/{stem}_2026-01-02.log") and dated["lines"] == 10
@@ -619,7 +620,7 @@ def test_journal_export_of_the_older_part_is_a_file_of_its_own(env, monkeypatch)
         parts, before, names = [], None, []
         for omitted in (18, 6, 0):
             data = await ok(env, "support_journal_export", {"pc": pc_id, "before": before})
-            assert set(data) == {"executor_path", "lines", "omitted", "next_before"}
+            assert set(data) == {"executor_path", "lines", "omitted", "next_before", "file_note"}
             assert data["omitted"] == omitted and data["next_before"] == (omitted * WIDTH if omitted else None)
             names.append(f"{stem}_before_{before}.log" if before else f"{stem}.log")
             assert data["executor_path"].endswith(f"/export/{names[-1]}")

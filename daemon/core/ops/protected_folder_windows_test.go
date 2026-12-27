@@ -30,6 +30,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/abt-nz/it-support/daemon/core/internal/wintest"
 	"github.com/abt-nz/it-support/daemon/core/link"
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
@@ -228,8 +229,19 @@ func wantClosedFile(t *testing.T, path string) {
 	}
 }
 
-// uploadFile sends data through the agent's real upload path.
-func uploadFile(t *testing.T, dest string, data []byte) string {
+// isSystem reports whether this process is SYSTEM, as the agent's service is. Only SYSTEM can take the token of the
+// signed-in user; a run as administrator uploads with its own rights, like a quick run.
+func isSystem(t *testing.T) bool {
+	t.Helper()
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
+}
+
+// sendFile sends data through the agent's real upload path.
+func sendFile(t *testing.T, dest string, data []byte) string {
 	t.Helper()
 	u := NewUploads()
 	id := uuid.New()
@@ -239,7 +251,7 @@ func uploadFile(t *testing.T, dest string, data []byte) string {
 		err  error
 	}
 	done := make(chan end, 1)
-	if err := u.Begin(context.Background(), PutRequest{TransferID: id.String(), Path: dest, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])},
+	if err := u.Begin(context.Background(), PutRequest{TransferID: id.String(), Path: dest, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Self: !isSystem(t)},
 		func(p string, err error) { done <- end{p, err} }); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +281,7 @@ func prepareAndUpload(t *testing.T, product, mode string) (folder, file string) 
 	second := folderCmd(t, product, first.Folder)
 	v := runFolder(t, second)
 	wantPrepared(t, v, second, mode)
-	file = uploadFile(t, filepath.Join(v.Path, "tool.exe"), []byte("MZ test"))
+	file = sendFile(t, filepath.Join(v.Path, "tool.exe"), []byte("MZ test"))
 	if file != filepath.Join(v.Path, "tool.exe") {
 		t.Fatalf("the agent named %q", file)
 	}
@@ -359,6 +371,43 @@ func TestProtectedFolderAsSystem(t *testing.T) {
 		t.Fatalf("the run as SYSTEM: exit %q, %v\n%s", code, err, out)
 	}
 	t.Logf("%s", out)
+}
+
+// With a user signed in, the prepared folder lies outside every profile: the service writes there, the file gets the
+// folder's closed rights, and the longest name the relay makes fits. A folder that is no longer the prepared one but
+// leads elsewhere is refused.
+func TestProtectedFolderWithAUserSignedIn(t *testing.T) {
+	needFolderRunner(t)
+	p := newWinPC(t)
+	product, _ := newProduct(t)
+	c := folderCmd(t, product)
+	v := runFolder(t, c)
+	wantPrepared(t, v, c, "FullLanguage")
+
+	long := strings.Repeat("n", 196) + ".exe" // FILE_NAME_MAX of the relay's protected_folder.py
+	for _, name := range []string{"tool.exe", long} {
+		dest := filepath.Join(v.Path, name)
+		if got := p.mustPut(PutRequest{Path: dest}, "MZ test"); got != dest {
+			t.Fatalf("the agent named %q, want %q", got, dest)
+		}
+		winHolds(t, dest, "MZ test")
+		p.ownedByUser(dest, false)
+		wantClosedFile(t, dest)
+		if err := p.user.Do(t, func() error { return os.WriteFile(dest, []byte("x"), 0o600) }); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("the signed-in user, overwriting %s: %v", name, err)
+		}
+	}
+	winNames(t, v.Path, long, "tool.exe")
+
+	if err := os.Rename(v.Path, v.Path+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	wintest.Junction(t, v.Path, p.desktop)
+	_, err := p.put(PutRequest{Path: filepath.Join(v.Path, "tool.exe")}, "MZ test")
+	if Code(err) != "path_redirected" || p.u.Pending() != 0 {
+		t.Fatalf("%v, pending %d", err, p.u.Pending())
+	}
+	winNames(t, p.desktop)
 }
 
 func TestProtectedFolderCleaning(t *testing.T) {

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Andrei Shvechkov
 """support-mcp: the relay of the Support daemon.
 
-South: `WS /tunnel` (the PC's service dials in), `POST /enroll`, `GET /dist/*`. East: `GET /view*`, `WS /viewer/ws`,
+South: `WS /tunnel` (the PC's service dials in), `POST /enroll`, `GET /dist/*`, `POST /dist/update-report`. East: `GET /view*`, `WS /viewer/ws`,
 `GET /viewer/download/<id>` (the web viewer). North: `POST /mcp` (the MCP tools, bearer token per operator),
 the built-in OAuth 2.1 server for MCP connectors (`/.well-known/oauth-*`, `/oauth/*`; auth/oauth.py).
 Contract: PROTOCOL.md. `GET /healthz` is a liveness probe; a reverse proxy may restrict `/mcp` and `/healthz` to trusted networks."""
@@ -37,6 +37,7 @@ from . import ops
 from . import pcjson
 from . import quick
 from . import storage  # noqa: F401  (re-exported for tests)
+from . import update_report
 from . import wsguard
 from .auth import AuthStore, Operator
 from .auth import admin, gate, oauth
@@ -294,6 +295,11 @@ class Relay:
         self.admin_fail_limiter = Limiter(admin.ADMIN_FAIL_LIMIT, admin.ADMIN_FAIL_WINDOW_S)  # wrong/missing admin bearers only
         self.bot_fail_limiter = Limiter(support_bot.BOT_FAIL_LIMIT, support_bot.BOT_FAIL_WINDOW_S)  # wrong/missing bot bearers of POST /bot/reply only
         self.admin_network_log_limiter = Limiter(1, 60)  # admin_network_refused log + audit: once a minute per client IP
+        # per client address: room for an office of about 200 PCs behind one address in one update wave, with tries again
+        self.update_report_limiter = Limiter(600, 600, max_keys=1000)
+        self.update_report_log_limiter = Limiter(1, 60)  # a report that matches no PC: once a minute per client address
+        # one `welcome.update` per PC and published version in 24 h
+        self.update_offer_limiter = Limiter(1, 86400, max_keys=max(5000, 2 * settings.max_tunnels))
         self.oauth_key = secrets.token_bytes(32)  # signs the login pages' CSRF tokens and tickets; per process
         self.bulk_key = secrets.token_bytes(32)  # signs the confirm_token of support_pc_remove_bulk; per process
 
@@ -646,6 +652,10 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         return {"pc_id": pc_id, "project_num": r.settings.instance_id, "ws_url": _ws_url(r, request), "heartbeat_s": int(r.settings.heartbeat_s)}
 
     # -- dist
+    @app.post("/dist/update-report")
+    async def dist_update_report(request: Request) -> Any:
+        return await update_report.handle(R(request), request)
+
     @app.get("/dist/manifest.json")
     async def dist_manifest(request: Request) -> Any:
         raw = R(request).dist.manifest_bytes()

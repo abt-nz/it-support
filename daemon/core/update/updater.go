@@ -202,9 +202,13 @@ func (u *Updater) Boot() (BootResult, error) {
 		return BootNormal, fmt.Errorf("update: hash own executable: %w", err)
 	}
 	if self != p.SHA256 {
-		// Not the binary on trial: the swap never happened, or an MSI (re)install replaced the exe.
+		// Not the binary on trial: the swap never happened, the new version put the previous one back before it read this
+		// file, or an MSI (re)install replaced the exe.
 		u.cfg.Logf("update: pending %s is not the running binary; trial dropped", p.Version)
 		u.st.Pending = nil
+		if self == p.FromSHA { // the previous binary is back without a record of it: not at once again
+			u.st.BadSHA, u.st.BadAt = p.SHA256, u.cfg.Now()
+		}
 		err := u.saveLocked()
 		cleanupLeftovers(exe, u.cfg.Logf)
 		return BootNormal, err

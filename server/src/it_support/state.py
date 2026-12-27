@@ -21,6 +21,7 @@ from .conversation import conversation_id, old_conversation_id
 from .private_files import prepare_sqlite_file, secure_sqlite_files
 
 _LOG = logging.getLogger("support")
+JOURNAL_EVERY_S = 86400  # one UPDATE_ROLLED_BACK journal line per PC and version in this time
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS pcs (
   os_json TEXT NOT NULL DEFAULT '{}', pubkey TEXT NOT NULL, daemon_version TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'active', revoked_key_version INTEGER, created_at REAL NOT NULL,
   last_seen REAL, user_name TEXT, ip TEXT, pool_id TEXT, former_agent_id TEXT, key_version INTEGER,
+  update_report TEXT,
   UNIQUE(pool_id, machine_id)
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -117,7 +119,7 @@ _NEVER_ATTEMPTED = (
     "FROM support_request_messages m JOIN support_requests r ON r.request_id=m.request_id "
     "WHERE m.sender='user' AND m.bot_state IN ('hold','queued') AND m.bot_delivery_id IS NULL ORDER BY m.request_id, m.id")
 
-# Columns of the support-request tables added by the support-bot feature: (table, column, declaration). Added by `ALTER TABLE` to a
+# Columns added later: (table, column, declaration), of the support-request tables (support-bot feature) and `pcs`. Added by `ALTER TABLE` to a
 # database made by an earlier version; the indexes over them (_BOT_INDEXES) are created after that step.
 _SUPPORT_MIGRATIONS = (
     ("support_requests", "company", "TEXT NOT NULL DEFAULT ''"),
@@ -142,6 +144,9 @@ _SUPPORT_MIGRATIONS = (
     ("support_request_messages", "bot_accepted", "INTEGER"),
     # 1: the id names the request's PC and Windows account. An earlier release leaves NULL, also when it runs again after a downgrade.
     ("support_request_convs", "names_account", "INTEGER"),
+    # JSON {at, version, reason, from, journal_at, open}: the agent's unproven report of a rolled back update (update_report.py). A cleared
+    # report keeps {version, journal_at, open: false} only; open: a rollback line is in the journal and no cleared line after it
+    ("pcs", "update_report", "TEXT"),
 )
 # Run once, when `bot_accepted` is added to a database from before it: a user message that was in the bot queue is accepted in bot mode, whether
 # it was stored `queued` or flushed there (`bot_backlog`, set by the flush only): it has a delivery state past `hold`, or a delivery id, or the
@@ -634,7 +639,8 @@ class Store:
             row = self._db.execute("SELECT p.agent_id FROM pcs c JOIN pools p ON p.pool_id=c.pool_id WHERE c.pc_id=? AND p.state<>?", (pc_id, POOL_CLOSED)).fetchone()
         return row["agent_id"] if row else None
 
-    def touch_pc(self, pc_id: str, *, hostname: str | None = None, os_info: dict | None = None, version: str | None = None, user_name: str | None = None) -> None:
+    def touch_pc(self, pc_id: str, *, hostname: str | None = None, os_info: dict | None = None, version: str | None = None, user_name: str | None = None,
+                 ip: str | None = None) -> None:
         sets, args = ["last_seen=?"], [time.time()]
         if hostname:
             sets.append("hostname=?"); args.append(hostname)
@@ -644,8 +650,45 @@ class Store:
             sets.append("daemon_version=?"); args.append(version)
         if user_name is not None or hostname:
             sets.append("user_name=?"); args.append(user_name)
+        if ip is not None:
+            sets.append("ip=?"); args.append(ip)
         with self._lock:
             self._db.execute(f"UPDATE pcs SET {', '.join(sets)} WHERE pc_id=?", (*args, pc_id))
+
+    def pcs_for_update_report(self, hostname: str, since: float) -> list[dict[str, Any]]:
+        """The active installed (not quick) PCs of this host name seen at or after ``since``, in every pool."""
+        with self._lock:
+            # GLOB, not LIKE: LIKE ignores case, and only the exact prefix marks a quick-support PC (`is_quick`)
+            rows = self._db.execute("SELECT * FROM pcs WHERE state='active' AND hostname=? AND last_seen>=? AND machine_id NOT GLOB ?",
+                                    (hostname, since, QUICK_MACHINE_PREFIX + "*")).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_update_report(self, pc_id: str, version: str, reason: str) -> bool:
+        """Keep the PC's report (one per PC, overwritten). True when a journal line is due: none yet, another version, or JOURNAL_EVERY_S
+        over since the last one, also when the report was cleared in between."""
+        now = time.time()
+        with self._lock:
+            row = self._db.execute("SELECT daemon_version, update_report FROM pcs WHERE pc_id=?", (pc_id,)).fetchone()
+            if row is None:
+                return False
+            old = json.loads(row["update_report"]) if row["update_report"] else None
+            due = old is None or old["version"] != version or now - old["journal_at"] >= JOURNAL_EVERY_S
+            mark = {"at": now, "version": version, "reason": reason, "from": row["daemon_version"],
+                    "journal_at": now if due else old["journal_at"], "open": due or old["open"]}
+            self._db.execute("UPDATE pcs SET update_report=? WHERE pc_id=?", (json.dumps(mark), pc_id))
+        return due
+
+    def clear_update_report(self, pc_id: str, version: str) -> bool:
+        """Drop the report when the PC runs another version than at the report; the time of the last journal line stays. True when a
+        journal line is due: a report was dropped, and a rollback line was written since the last cleared line."""
+        with self._lock:
+            row = self._db.execute("SELECT update_report FROM pcs WHERE pc_id=?", (pc_id,)).fetchone()
+            mark = json.loads(row["update_report"]) if row and row["update_report"] else None
+            if mark is None or "from" not in mark or mark["from"] == version:
+                return False
+            kept = {"version": mark["version"], "journal_at": mark["journal_at"], "open": False}
+            self._db.execute("UPDATE pcs SET update_report=? WHERE pc_id=?", (json.dumps(kept), pc_id))
+        return mark["open"]
 
     def revoke(self, pc_id: str) -> bool:
         """Revoke a PC, stamped with the install-key version of ITS pool (the global one for a PC without a pool)."""
@@ -653,7 +696,7 @@ class Store:
             row = self._db.execute("SELECT pool_id FROM pcs WHERE pc_id=?", (pc_id,)).fetchone()
             if row is None:
                 return False
-            cur = self._db.execute("UPDATE pcs SET state='revoked', revoked_key_version=? WHERE pc_id=? AND state!='revoked'",
+            cur = self._db.execute("UPDATE pcs SET state='revoked', revoked_key_version=?, update_report=NULL WHERE pc_id=? AND state!='revoked'",
                                    (self.key_version(row["pool_id"]), pc_id))
             return cur.rowcount > 0
 
@@ -676,7 +719,7 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 cur = self._db.execute(
-                    "UPDATE pcs SET state='revoked', revoked_key_version=? WHERE state='active' AND pool_id IS ? AND former_agent_id IS NULL "
+                    "UPDATE pcs SET state='revoked', revoked_key_version=?, update_report=NULL WHERE state='active' AND pool_id IS ? AND former_agent_id IS NULL "
                     "AND pc_id IN (SELECT value FROM json_each(?))", (self.key_version(pool_id), pool_id, json.dumps(pc_ids)))
                 if cur.rowcount != len(pc_ids):
                     raise RemovalChanged

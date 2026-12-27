@@ -64,6 +64,7 @@ ALLOWED = [
     "/viewer/download/3f2b8c1e-9a4d-4e6b-8f10-2c5d7a9b0e13",
     "/dist/manifest.json",
     "/dist/file?name=it-support-daemon.exe&v=1.2.3",
+    "/dist/update-report",
     "/oauth/authorize?redirect_uri=https%3A%2F%2Fclient.example.com%2Fcb&state=a.b",
     "/.well-known/oauth-protected-resource/support/mcp",
     "/view?x=/../%2e%2e//y",

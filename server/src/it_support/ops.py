@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import unicodedata
 import uuid
 from typing import Any, Callable, Iterable
 
@@ -27,6 +28,7 @@ class OpError(Exception):
     refused), so the PC may have acted."""
 
     maybe_sent = False
+    real_path = ""  # path_redirected: where the folder really is (text from the PC, checked; "" when the PC gave none)
 
     def __init__(self, message: str, agent_message: str | None = None) -> None:
         super().__init__(message)
@@ -107,16 +109,42 @@ async def job_release(s: Session, job_id: str) -> None:
 DESKTOP_CMD = ("try { [Environment]::GetFolderPath('Desktop') } catch { (Get-ItemProperty -LiteralPath "
                "'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders').Desktop }")
 WIN_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|\\\\[^\\\r\n]+\\[^\\\r\n]+)[^\r\n]*")  # one line: X:\... or \\server\share...
+PC_PATH_MAX = 2048
+REAL_PATH_MAX = 1024
+
+
+def _shown(c: str) -> bool:
+    return c.isprintable() or unicodedata.category(c) == "Zs"  # Windows names may hold a non-breaking space
+
+
+def _pc_path(value: Any, fallback: str) -> str:
+    """The path the PC reports for a written file, when it is a plain one-line Windows path of a sane length; else ``fallback``."""
+    if isinstance(value, str) and len(value) <= PC_PATH_MAX and all(map(_shown, value)) and WIN_PATH_RE.fullmatch(value):
+        return value
+    return fallback
+
+
+def _put_fail(res: dict[str, Any]) -> OpError:
+    exc = _fail(res, "file_put failed")
+    real = res.get("real_path")
+    if isinstance(real, str):
+        real = "".join(c if _shown(c) else " " for c in real[:PC_PATH_MAX]).strip()[:REAL_PATH_MAX]
+        if WIN_PATH_RE.fullmatch(real):
+            exc.real_path = real
+    return exc
 
 
 async def resolve_desktop(s: Session) -> str:
     if s.desktop_dir:
         return s.desktop_dir
+    target = s.target
     s.log("EXEC", "internal: resolve the logged-on user's Desktop folder")
     # An older agent prints the whole wrapper script on stderr before the CLM error id: a small max_output would cut the id off.
     res = await _req(s, "exec", 30, shell="powershell", command=DESKTOP_CMD, run_as="user", timeout_s=15, max_output=uia.CLM_SCAN_MAX)
     if not res.get("ok"):
         raise _fail(res, "exec failed")
+    if s.target != target:  # the answer may belong to the user who was there before
+        raise OpError("desktop_unknown: the user of this session changed; send the file again")
     out = str(res.get("stdout") or "").strip()
     if res.get("exit_code") or len(out) > 1024 or not WIN_PATH_RE.fullmatch(out):
         why = " (PowerShell on the PC is restricted: Constrained Language Mode)" if uia.clm_blocked(res.get("stdout"), res.get("stderr")) else ""
@@ -257,7 +285,7 @@ async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Itera
     finally:
         tun.drop_request(rid)
     if not res.get("ok"):
-        raise _fail(res, "file_put failed")
+        raise _put_fail(res)
     path = res.get("path")
     return path if isinstance(path, str) and path else None
 
@@ -273,13 +301,16 @@ class Upload:
         self.finished = False
 
     @classmethod
-    async def start(cls, s: Session, transfer_id: str, dest_path: str, size: int, sha256: str, overwrite: bool) -> "Upload":
+    async def start(cls, s: Session, transfer_id: str, dest_path: str | None, size: int, sha256: str, overwrite: bool, name: str = "") -> "Upload":
+        """Without ``dest_path`` the PC gets ``name`` and picks the Desktop of the session's user itself (feature upload_desktop)."""
         tun = s.require_active()
+        where = {"path": dest_path} if dest_path is not None else {"name": name}
         try:
-            rid, fut = await tun.send_request("file_put", session_id=s.id, transfer_id=transfer_id, path=dest_path, size=size, sha256=sha256, overwrite=overwrite)
+            rid, fut = await tun.send_request("file_put", session_id=s.id, transfer_id=transfer_id, size=size, sha256=sha256, overwrite=overwrite, **where)
         except TunnelClosed:
             raise OpError("PC went offline") from None
-        return cls(s, transfer_id, dest_path, size, rid, fut)
+        # without a path of our own this is only the journal's and the viewer's text until the PC names the file
+        return cls(s, transfer_id, dest_path if dest_path is not None else join_win("<Desktop>", name), size, rid, fut)
 
     async def forward(self, raw: bytes, chunk: frames.Chunk) -> bool:
         """Forward one viewer chunk. Returns True when it was the last one."""
@@ -310,8 +341,8 @@ class Upload:
         finally:
             self.s.tunnel.drop_request(self.rid)
         if not res.get("ok"):
-            raise _fail(res, "file_put failed")
-        return str(res.get("path") or self.dest_path)
+            raise _put_fail(res)
+        return _pc_path(res.get("path"), self.dest_path)
 
     def abort(self) -> None:
         self.s.tunnel.drop_request(self.rid)

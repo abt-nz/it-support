@@ -714,6 +714,11 @@ try {
         'properties on the command line change nothing', 'the Ctrl+Alt+Del policy',
         'a replacing mode at install, upgrade and uninstall')
     Assert (($script:done -join '|') -ceq ($expected -join '|')) "all $($expected.Count) steps ran"
+    # every start on this machine accepted its own state directory, so what one start sealed there the next one read
+    $aside = @(Get-ChildItem -LiteralPath $env:ProgramData -Filter 'it-support.untrusted-*' -Force)
+    Assert ($aside.Count -eq 0) 'no start moved the state directory aside'
+    $stateOwner = (Get-Acl -LiteralPath (Join-Path $env:ProgramData 'it-support')).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    Assert (@('S-1-5-32-544', 'S-1-5-18') -ccontains $stateOwner) "the state directory is owned by Administrators or SYSTEM: $stateOwner"
     Write-Host "$($script:checks) checks passed"
 } finally {
     $daemonLog = Join-Path $env:ProgramData 'it-support\daemon.log'

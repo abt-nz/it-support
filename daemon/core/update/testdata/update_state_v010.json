@@ -1,0 +1,10 @@
+{
+  "pending": {
+    "sha256": "13aa5ffa634daf01fc841f2e9c5cfeff0fd78e1bbc057a36a81bcab21d9c05f8",
+    "version": "v2",
+    "from_sha256": "535864ae89c64c0d9ffb2fe73cc04877d72d63727b6ff4e411f705d21bb84bff",
+    "swapped_at": "2027-01-15T08:00:00Z",
+    "starts": 0
+  },
+  "bad_at": "0001-01-01T00:00:00Z"
+}

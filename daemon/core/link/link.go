@@ -237,6 +237,9 @@ type Config struct {
 	// AllowInsecure permits ws:// and http:// to a non-loopback host (dev/test only). Off by default:
 	// the tunnel carries exec as SYSTEM, so the relay must be authenticated by TLS.
 	AllowInsecure bool
+	// Installed is set by the Windows service: the tunnel address must be on the host of the enroll URL, and plain
+	// ws:// or http:// is refused even for a loopback host (AllowInsecure still permits it).
+	Installed bool
 	// Store replaces the on-disk state dir (quick mode: NewMemoryStore). nil = files in StateDir.
 	Store StateStore
 	// QuickTicket switches the link to quick mode (core/quick): enroll once with this one-time ticket
@@ -263,6 +266,7 @@ type Link struct {
 	state          *enrollState
 	forceEnroll    bool
 	pcExistsLogged bool    // the pc_exists recovery hint is logged once per process
+	noKeyLogged    bool    // the same for "no install key"
 	quickEnrolled  bool    // quick mode: the one-time ticket was spent (a second enrollment is never tried)
 	cur            *wsConn // live connection (nil when down)
 	dialed         *wsConn // connected by Dial, not yet served by Run
@@ -370,6 +374,14 @@ func New(cfg Config) (*Link, error) {
 	if dirty {
 		if err := st.saveState(es); err != nil {
 			return nil, err
+		}
+	}
+	if es.WSURL != "" {
+		if err := l.checkRelay(es.WSURL, es.EnrollURL); err != nil {
+			// Dropped in memory only: link.json gets the new address when the enrollment succeeds. Until then an update on
+			// trial that has to be rolled back leaves the previous version what it had.
+			cfg.Logf("%v; enrolling again at %s", err, es.EnrollURL)
+			es.WSURL = ""
 		}
 	}
 	if err := l.importInstallKey(); err != nil {
@@ -522,6 +534,11 @@ func (l *Link) ensureEnrolled(ctx context.Context) error {
 		if err := l.importInstallKey(); err != nil {
 			return err
 		}
+		if base != "" {
+			if err := l.checkScheme(base, "https", "http"); err != nil {
+				return fmt.Errorf("%w: enroll URL: %v", ErrRelayAddress, err)
+			}
+		}
 		h := l.hello()
 		res, err = postEnroll(ctx, l.cfg.HTTPClient, base, enrollRequest{
 			InstallKey:    l.store.installKey(),
@@ -532,8 +549,14 @@ func (l *Link) ensureEnrolled(ctx context.Context) error {
 			DaemonVersion: l.cfg.Version,
 		}, l.cfg.AllowInsecure)
 	}
+	if l.cfg.Installed && errors.Is(err, errAnswerWSURL) {
+		return fmt.Errorf("%w: %w", ErrRelayAddress, err)
+	}
 	if err != nil {
 		return err
+	}
+	if err := l.checkRelay(res.WSURL, base); err != nil {
+		return err // nothing is stored
 	}
 	l.mu.Lock()
 	res.MachineID, res.EnrollURL = machineID, base
@@ -562,8 +585,11 @@ func (l *Link) Dial(ctx context.Context) (*Welcome, error) {
 	l.mu.Lock()
 	st := *l.state
 	l.mu.Unlock()
-	if err := checkURL(st.WSURL, "wss", "ws", l.cfg.AllowInsecure); err != nil {
-		return nil, fmt.Errorf("link: ws_url: %w", err)
+	if err := l.checkRelay(st.WSURL, st.EnrollURL); err != nil {
+		l.mu.Lock()
+		l.state.WSURL = "" // the next attempt enrolls again
+		l.mu.Unlock()
+		return nil, err
 	}
 	c, _, err := l.cfg.Dialer.DialContext(ctx, st.WSURL, nil)
 	if err != nil {
@@ -824,6 +850,9 @@ func (l *Link) Run(ctx context.Context, h Handler) error {
 		if errors.Is(err, ErrPCExists) {
 			l.logPCExists()
 		}
+		if errors.Is(err, ErrNoInstallKey) {
+			l.logNoInstallKey()
+		}
 		l.cfg.Logf("link: tunnel down: %v; retrying in %s", err, delay.Round(time.Millisecond))
 		t := time.NewTimer(delay)
 		select {
@@ -871,7 +900,7 @@ func (l *Link) retryDelay(err error, backoff *time.Duration) time.Duration {
 		return keyWaitDelay + jitter(keyWaitDelay)
 	case errors.Is(err, ErrPCExists):
 		return pcExistsDelay + jitter(pcExistsDelay)
-	case errors.Is(err, ErrNoInstallKey), errors.Is(err, ErrNoEnrollURL):
+	case errors.Is(err, ErrNoInstallKey), errors.Is(err, ErrNoEnrollURL), errors.Is(err, ErrRelayAddress):
 		return noKeyDelay + jitter(noKeyDelay)
 	case errors.As(err, &rj):
 		switch rj.Reason {
@@ -908,6 +937,19 @@ func (l *Link) logPCExists() {
 	l.cfg.Logf("link: PC OFFLINE (pc_exists): the relay already holds machine_id %s (pc %s) with another device "+
 		"key, so this PC cannot enroll. Recovery: the operator removes the PC (support_pc_remove) and rotates the "+
 		"install key, then the MSI is reinstalled on this PC. Retrying once an hour.", machineID, pcID)
+}
+
+// logNoInstallKey logs once per process what brings this PC back; the retries only log the one-line "tunnel down".
+func (l *Link) logNoInstallKey() {
+	l.mu.Lock()
+	first := !l.noKeyLogged
+	l.noKeyLogged = true
+	l.mu.Unlock()
+	if first {
+		l.cfg.Logf("link: PC OFFLINE (no install key): this PC is not enrolled and neither the state directory nor the registry " +
+			"holds an install key. Recovery: uninstall the agent, then install it with a current MSI from the relay. A key that an " +
+			"install or repair writes is taken from the registry within about 15 seconds and used at the next attempt, within 6 minutes.")
+	}
 }
 
 // jitter is up to 10% of d plus up to 1 s, so many PCs do not redial in lockstep after a relay restart.

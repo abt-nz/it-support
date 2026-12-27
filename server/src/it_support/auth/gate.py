@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 
 from ..bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, declared_length, read_limited
 from ..rpc_response import RpcResponse
-from .bearer import log_text
+from .bearer import REALM, log_text
 from .gateway_identity import (
     OPERATOR_TOKEN_HEADER, SIGNATURE_HEADER, DELEGATED_TOKEN_HEADER, USE_PUSH, IdentityError, SignedRequest, VerifiedToken,
     has_gateway_headers, header_values,
@@ -63,10 +63,14 @@ def _body(error: str, detail: str, *, rpc: bool, rpc_id: Any = None, code: int =
     return {"error": error, **({"error_description": detail} if detail else {})}
 
 
+# The challenge of every 401 here. Not Bearer: that would ask for a token the gateway path does not accept.
+_CHALLENGE = {"WWW-Authenticate": f'Gateway-Identity realm="{REALM}"'}
+
+
 def refusal(reason: str, *, rpc: bool = False, rpc_id: Any = None, error: str | None = None) -> JSONResponse:
     """The answer to a gateway request that did not verify. ``reason`` is an IdentityError reason (no claim value, no key)."""
     status = _STATUS.get(reason, 401)
-    headers = {**_NOSTORE, **({"Retry-After": "5"} if status == 503 else {})}
+    headers = {**_NOSTORE, **({"Retry-After": "5"} if status == 503 else {}), **(_CHALLENGE if status == 401 else {})}
     if error is None:
         error = "gateway_identity_refused"
     return RpcResponse(_body(error, reason, rpc=rpc, rpc_id=rpc_id), status_code=status, headers=headers)
@@ -102,7 +106,7 @@ def route(request: Request) -> str | JSONResponse:
         return ROUTE_GATEWAY
     if "bearer" not in modes:
         r.audit("auth_refused", reason="bearer_disabled", ip=r.client_ip(request))
-        return JSONResponse({"error": "unauthorized"}, status_code=401, headers=_NOSTORE)
+        return JSONResponse({"error": "unauthorized"}, status_code=401, headers={**_NOSTORE, **_CHALLENGE})
     return ROUTE_BEARER
 
 

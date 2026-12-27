@@ -86,7 +86,7 @@ def test_missing_or_wrong_bearer_gets_401_with_challenge(adm):
     for token, h in ((None, {}), (None, {"Authorization": "Basic abc"}), ("wrong", {}), (ADMIN + "x", {}), ("y" * 600, {})):
         r = call(adm, "GET", "/admin/operators", token=token, headers=h)
         assert r.status_code == 401 and r.json() == {"error": "unauthorized"}, (token, h)
-        assert r.headers["www-authenticate"].startswith("Bearer") and r.headers["cache-control"] == "no-store"
+        assert r.headers["www-authenticate"] == 'Bearer realm="it-support"' and r.headers["cache-control"] == "no-store"
 
 
 def test_ten_wrong_tokens_then_429_and_the_right_one_still_works(adm):

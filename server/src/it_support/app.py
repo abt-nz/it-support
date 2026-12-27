@@ -813,7 +813,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             r.audit("auth_refused", reason=exc.reason, ip=r.client_ip(request))
             if exc.reason == "unavailable":
                 return unavailable_response()
-            return unauthorized(r.settings.public_url)
+            return unauthorized(r.settings.public_url, error="invalid_token" if exc.reason == "invalid" else "")
         request.state.principal = Principal(KIND_BEARER, op.user_id, "", op.name)
         return op
 

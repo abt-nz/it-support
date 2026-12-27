@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- When you sign an MCP client in with OAuth, the relay now tells the client which authorization server answered: the
+  redirect back to it, after Allow or Deny, carries `iss` (RFC 9207), and the server metadata says so.
 - **Listing and download of PC files reach only the PC's own drives.** `support_file_list`, `support_file_pull` and the
   web viewer's download take a local path with a drive letter; network paths, device paths and reserved Windows device
   names are refused (`path_not_local`), whatever system the PC reports. The Windows agent applies the same rule and also

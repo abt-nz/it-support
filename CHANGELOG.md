@@ -10,6 +10,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   download, journal and recording tools say the same. File contents are unchanged.
 - Every read tool except `support_responsibles_list` is now announced with `openWorldHint: true`, as its answer carries
   text of a PC or its user.
+- **`--install-service` says when it did not restart the service.** If the service is already running, the command
+  registers the exe as before but no longer reports "installed and started": it prints the registered path, says that a
+  changed exe is used only after a restart, and gives the command that restarts the service (this ends running support
+  sessions).
 - When you sign an MCP client in with OAuth, the relay now tells the client which authorization server answered: the
   redirect back to it, after Allow or Deny, carries `iss` (RFC 9207), and the server metadata says so.
 - **Listing and download of PC files reach only the PC's own drives.** `support_file_list`, `support_file_pull` and the

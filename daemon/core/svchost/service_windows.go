@@ -170,17 +170,19 @@ func ensureRecovery(logf func(string, ...any)) {
 }
 
 // InstallService registers (or re-points) the branded service (brand.ServiceName) at the
-// running executable and starts it. MSI fallback; the MSI is the normal path.
+// running executable and starts it; a service that is already running is not restarted. MSI fallback; the MSI is the
+// normal path.
 // The place of the executable is checked first (place_windows.go): when it is refused, nothing is changed. The service
 // is registered with the real path of the executable.
-func InstallService() error {
+func InstallService() (InstallResult, error) {
+	var none InstallResult
 	exe, err := servicePath()
 	if err != nil {
-		return err
+		return none, err
 	}
 	m, err := mgr.Connect()
 	if err != nil {
-		return fmt.Errorf("connect to the service manager (run as administrator): %w", err)
+		return none, fmt.Errorf("connect to the service manager (run as administrator): %w", err)
 	}
 	defer m.Disconnect()
 	cfg := mgr.Config{DisplayName: DisplayName, Description: Description, StartType: mgr.StartAutomatic, ErrorControl: mgr.ErrorNormal}
@@ -196,25 +198,25 @@ func InstallService() error {
 		}
 		if err != nil {
 			s.Close()
-			return fmt.Errorf("update service: %w", err)
+			return none, fmt.Errorf("update service: %w", err)
 		}
 	} else {
 		s, err = m.CreateService(ServiceName, exe, cfg)
 		if err != nil {
-			return fmt.Errorf("create service: %w", err)
+			return none, fmt.Errorf("create service: %w", err)
 		}
 	}
 	defer s.Close()
 	if err := setRecovery(s); err != nil {
-		return fmt.Errorf("recovery actions: %w", err)
+		return none, fmt.Errorf("recovery actions: %w", err)
 	}
 	if st, err := s.Query(); err == nil && st.State == svc.Running {
-		return nil
+		return InstallResult{Exe: exe, WasRunning: true}, nil
 	}
 	if err := s.Start(); err != nil {
-		return fmt.Errorf("start service: %w", err)
+		return none, fmt.Errorf("start service: %w", err)
 	}
-	return nil
+	return InstallResult{Exe: exe}, nil
 }
 
 // UninstallService stops and deletes the service. MSI fallback.

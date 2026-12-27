@@ -131,8 +131,9 @@ can be restored): `mcp-publisher login github`, then
 ## Dependency scan
 
 `.github/workflows/dependency-scan.yml` looks for known vulnerabilities in what we depend on: every day, on every push to
-`main`, on pull requests that change a dependency file, and by hand (`workflow_dispatch`). It has `permissions: contents:
-read`, uses no secrets and is not a required status check.
+`main`, on pull requests that change a dependency file or the daemon's Go code (so that a new call into a vulnerable
+function shows before the merge), and by hand (`workflow_dispatch`). It has `permissions: contents: read`, uses no
+secrets and is not a required status check.
 
 | Job | What it scans | Red when |
 |---|---|---|

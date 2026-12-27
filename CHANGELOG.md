@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Listing and download of PC files reach only the PC's own drives.** `support_file_list`, `support_file_pull` and the
+  web viewer's download take a local path with a drive letter; network paths, device paths and reserved Windows device
+  names are refused (`path_not_local`), whatever system the PC reports. The Windows agent applies the same rule and also
+  refuses a letter that is not a fixed, removable, CD-ROM or RAM disk drive. To fetch a file from elsewhere, copy it to
+  the PC first. On a quick-support PC the user's own mapped network drives are therefore no longer read. Uploads are
+  unchanged.
 - Every `401` of the gateway path, and every `401` of `/mcp`, `/` and `POST /bot/reply` on a relay whose `auth_modes`
   has no `bearer`, now carries `WWW-Authenticate: Gateway-Identity realm="it-support"`. On `/mcp` and `/`, the answer to
   a bearer token that was not accepted now also says `error="invalid_token"`.

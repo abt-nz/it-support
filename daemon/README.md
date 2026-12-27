@@ -381,6 +381,9 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   PC is **as vulnerable as before the update and counts as possibly compromised until somebody has examined it**. The report is not proven and can be missing, so also look for PCs that stay on an old `daemon_version`.
   The update is tried again: versions from before this check try every 6 to 7 hours, later ones once a day. After the examination:
   uninstall, move the directory away, install a current MSI.
+- **Listing and download.** On Windows they take a local path with a drive letter only, and only of a fixed, removable,
+  CD-ROM or RAM disk drive (`PROTOCOL.md` "Local paths"); a mapped network drive is refused, the user's own on a
+  quick-support PC too. Links on the way are not checked.
 - **Uploads.** A file for the user's Desktop (which the agent finds itself) or for a folder in the user's profile is
   written with that user's rights; elsewhere the service writes it, the folder for uploaded programs under
   `Program Files` included. A quick run writes with its own rights. A folder

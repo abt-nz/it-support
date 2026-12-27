@@ -25,6 +25,7 @@ from typing import Any, Callable
 from . import findtext
 from . import grid as gridmod
 from . import keys as keysmod
+from . import localpath
 from . import ops
 from . import pcjson
 from . import pcnames
@@ -297,14 +298,16 @@ TOOLS: list[dict[str, Any]] = [
           {"session_id": _SID, "keys": _s(["string", "array"], "Chords: one string, or a list of chord strings", items={"type": "string"}), "look": _LOOK}, ["session_id", "keys"], rw="write", tier="medium"),
     _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). " + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "dy": _s("integer"), "look": _LOOK}, ["session_id", "x", "y", "dy"], rw="write", tier="medium"),
-    _tool("support_file_list", "List a folder on the PC. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
+    _tool("support_file_list", "List a folder on the PC, given by a local path with a drive letter. kind=ai sessions only.",
+          {"session_id": _SID, "path": _s(desc="Local path with a drive letter")}, ["session_id", "path"], rw="read", tier="medium"),
     _tool("support_file_push", "Copy a server storage file to the PC (<=100 MiB). Without dest_path it goes into this session's protected folder under Program Files, "
           "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
           "path in the answer is the path asked for (without dest_path it is wrapped as untrusted when the PC's Program Files path is not the usual one); "
           "pc_path (untrusted) is added when the PC answered another one. A folder reached through a link is refused with path_redirected. kind=ai sessions only.",
           {"session_id": _SID, "file_path": _s(desc="Server storage path (inbox/outbox/tmp of yours)"), "dest_path": _s(desc="Full destination path on the PC; omit it for a program to run as SYSTEM"), "overwrite": _s("boolean")},
           ["session_id", "file_path"], rw="write", tier="medium"),
-    _tool("support_file_pull", "Copy a PC file into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.", {"session_id": _SID, "path": _s(desc="Windows path")}, ["session_id", "path"], rw="read", tier="medium"),
+    _tool("support_file_pull", "Copy a PC file, given by a local path with a drive letter, into your tmp storage (<=100 MiB); returns executor_path. kind=ai sessions only.",
+          {"session_id": _SID, "path": _s(desc="Local path with a drive letter")}, ["session_id", "path"], rw="read", tier="medium"),
     _tool("support_clipboard_get", "Read the PC clipboard text. kind=ai sessions only.", {"session_id": _SID}, ["session_id"], rw="read", tier="medium"),
     _tool("support_clipboard_set", "Set the PC clipboard text (<=1 MiB). kind=ai sessions only.", {"session_id": _SID, "text": _s()}, ["session_id", "text"], rw="write", tier="medium"),
     _tool("support_journal_read", "Read the forced journal of a PC (newest lines last): the newest `tail` lines, at most 256 KiB of lines per call. "
@@ -1603,12 +1606,21 @@ async def t_support_scroll(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return await _with_look(c, s, look, res)
 
 
+def _require_local(c: Ctx, s: Session, event: str, path: str) -> None:
+    """Listing and download reach only the PC's own drives: any other path gets its result line and is refused before anything goes to
+    the PC."""
+    if not localpath.is_local(path):
+        _quiet_log(c, s, event, f"path={quote_value(path)} result=error error={quote_value(localpath.REFUSAL)}")
+        raise ToolError(localpath.REFUSAL)
+
+
 async def t_support_file_list(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_file_list")
     path = _str(a, "path", max_len=2048)
     s.require_active(c.who)
     c.log(s, "FILE_LIST", f"path={quote_value(path)}")
+    _require_local(c, s, "FILE_LIST", path)
     entries = await ops.file_list(s, path)
     lines = [f"{'d' if e.get('dir') else 'f'}\t{e.get('size', '')}\t{e.get('mtime', '')}\t{e.get('name', '')}" for e in entries[:2000]]
     return {"path": path, "count": len(entries), "listing_columns": "type(d|f)\tsize\tmtime\tname", "listing": _wrap("\n".join(lines), c.mid)}
@@ -1715,6 +1727,7 @@ async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     path = _str(a, "path", max_len=2048)
     s.require_active(c.who)
     c.log(s, "FILE_GET", f"path={quote_value(path)} via=agent")
+    _require_local(c, s, "FILE_GET", path)
     name = storage.clean_leaf(path, "download.bin")
     try:
         writer = storage.TmpWriter(c.relay.settings.storage_dir, c.op.user_id, s.id, name, c.agent)

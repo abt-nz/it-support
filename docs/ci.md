@@ -162,6 +162,13 @@ Before each scan the same scanner runs on a small input that is known to be vuln
 does not apply, and an expiry at most 90 days ahead. The file is public: the reason never describes a weakness of it-support.
 An `osv-scanner.toml` is not read: only this file hides a hit.
 
+**Dependabot alerts.** GitHub's Dependabot alerts watch the same Python lock files (`server/uv.lock` and its exports), so
+one advisory can appear as several alerts, one per file. GitHub does not read `vuln-exceptions.toml`: an exception makes
+the scan green while the alert stays open, which is why the two can differ. Whoever adds an exception for a Python package
+also dismisses the matching Dependabot alerts with the same reason, and names the exception's expiry date in the
+dismissal comment. When the exception expires the scan turns red; a dismissed alert does not come back by itself, so the
+check at expiry covers both.
+
 **Scanners.** govulncheck and osv-scanner, pinned in `tools/ci/install-scanner.sh`: change a version and its checksum together.
 govulncheck is built with the Go version pinned there, but it must analyse with the version of `daemon/go.mod`; the scan
 fails when the two differ. The result holds for the Go version that CI uses.

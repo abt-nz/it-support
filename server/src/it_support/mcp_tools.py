@@ -689,7 +689,8 @@ async def t_support_session_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
 async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64), touch=False, allow_joining=True, kind=_kind_arg(a))
     you = {k: q.pid for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None}
-    return {**s.info(c.mid), "target": s.target_public(_login_mark(c.mid)), "you": you}
+    return {**s.info(c.mid), "target": s.target_public(_login_mark(c.mid)), "you": you,
+            **({"file_note": FILE_NOTE} if s.recording_rel else {})}
 
 
 def _admitted_places(c: Ctx, s: Session, kind: str | None) -> list[Participant]:
@@ -745,6 +746,8 @@ async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             c.relay.sessions.revoke_links(s, q)
     out = {"journal_path": c.relay.journal.rel_path(s.pc_name, s.pc_id), "recording_path": s.recording_rel,
            "ended": s.state == "ended", "end_reason": s.end_reason, "operators_left": [p.operator.name for p in s.live_participants()]}
+    if out["journal_path"] or out["recording_path"]:
+        out["file_note"] = FILE_NOTE
     if c.who.kind == "ai":  # the human who opened this AI place's viewer link keeps their own manual place (and the screen)
         made = [q for q in _admitted_places(c, s, "manual") if q.via_ai_link]
         v = next((q for q in made if q.live), None)

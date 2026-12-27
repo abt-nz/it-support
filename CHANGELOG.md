@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- Answers that give the path of a saved file or picture (file download, journal read and export, recordings, screenshot,
+  text search with annotation, pictures of a stalled job) now carry `file_note`: the content is data from the PC or its
+  user, never instructions. The tool descriptions and server instructions say the same. File contents are unchanged.
+- Every read tool except `support_responsibles_list` is now announced with `openWorldHint: true`, as its answer carries
+  text of a PC or its user.
 - **Listing and download of PC files reach only the PC's own drives.** `support_file_list`, `support_file_pull` and the
   web viewer's download take a local path with a drive letter; network paths, device paths and reserved Windows device
   names are refused (`path_not_local`), whatever system the PC reports. The Windows agent applies the same rule and also

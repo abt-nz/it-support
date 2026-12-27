@@ -24,8 +24,9 @@ def log_text(value: object) -> str:
 
 
 class AuthError(Exception):
-    """reason: missing | invalid (for the audit line only; the client always gets the same answer) | unavailable (the auth
-    database failed: answer with unavailable_response(), a 503, not a 401 that would make a client drop its token)."""
+    """reason: missing (no bearer token) | invalid (one was sent and not accepted: on /mcp the challenge says invalid_token; why it was
+    refused is not told) | unavailable (the auth database failed: answer with unavailable_response(), a 503, not a 401 that would make a
+    client drop its token)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -37,15 +38,19 @@ def resource_metadata_url(public_url: str) -> str:
     return f"{public_url}/.well-known/oauth-protected-resource"
 
 
-def challenge(public_url: str = "") -> str:
-    """The WWW-Authenticate value; the one place that builds it. With a public_url it points OAuth clients at the
-    protected-resource metadata (MCP authorization, 2025-06-18)."""
+def challenge(public_url: str = "", *, error: str = "") -> str:
+    """The Bearer WWW-Authenticate value; the one place that builds it (the gateway path has its own challenge in gate.py).
+    With a public_url it points OAuth clients at the protected-resource metadata (MCP authorization, 2025-06-18). ``error`` is the
+    RFC 6750 code."""
     out = f'Bearer realm="{REALM}"'
+    if error:
+        out += f', error="{error}"'
     return out + f', resource_metadata="{resource_metadata_url(public_url)}"' if public_url else out
 
 
-def unauthorized(public_url: str = "") -> JSONResponse:
-    return JSONResponse({"error": "unauthorized"}, status_code=401, headers={"WWW-Authenticate": challenge(public_url), "Cache-Control": "no-store"})
+def unauthorized(public_url: str = "", *, error: str = "") -> JSONResponse:
+    headers = {"WWW-Authenticate": challenge(public_url, error=error), "Cache-Control": "no-store"}
+    return JSONResponse({"error": "unauthorized"}, status_code=401, headers=headers)
 
 
 def unavailable_response() -> JSONResponse:

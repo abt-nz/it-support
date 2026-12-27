@@ -866,7 +866,7 @@ def test_missing_wrong_and_other_credentials_are_401(benv):
         for tok, h in cases:
             r = await breply(env, body, tok, headers=h)
             assert r.status_code == 401 and r.json() == {"error": "unauthorized"}, (tok, h, r.text)
-            assert r.headers["www-authenticate"].startswith("Bearer") and r.headers["cache-control"] == "no-store"
+            assert r.headers["www-authenticate"] == 'Bearer realm="it-support"' and r.headers["cache-control"] == "no-store"
         # the bot token is not an operator token
         async with httpx.AsyncClient() as c:
             r = await c.post(f"{env.base}/mcp", headers={"Authorization": f"Bearer {BOT_TOKEN}", "Content-Type": "application/json"},

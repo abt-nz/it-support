@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from ..bodies import CLOSE, BadContentLength, BodyTimeout, BodyTooLarge, read_limited
 from ..clientip import rate_key
+from ..surrogates import has_surrogate
 from .bearer import network_refusal
 from .store import Operator, OAuthClient
 
@@ -48,6 +49,7 @@ CSRF_TTL_S = 600
 TICKET_TTL_S = 300
 _CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # base64url of a sha256
 _VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+_SECONDS_RE = re.compile(r"[0-9]{1,12}")  # a time in a cookie or a ticket: ASCII digits, bounded
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 _HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")  # ASCII LDH labels
 _NOSTORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -220,9 +222,14 @@ def _new_cookie() -> str:
     return f"{int(time.time())}.{secrets.token_urlsafe(16)}"
 
 
+def _seconds(text: str) -> int | None:
+    return int(text) if _SECONDS_RE.fullmatch(text) else None
+
+
 def _cookie_fresh(cookie: str) -> bool:
     ts, _, nonce = cookie.partition(".")
-    return ts.isdigit() and bool(nonce) and 0 <= time.time() - int(ts) <= CSRF_TTL_S
+    at = _seconds(ts)
+    return at is not None and bool(nonce) and 0 <= time.time() - at <= CSRF_TTL_S
 
 
 def _csrf_ok(r: Any, request: Request, form: dict[str, list[str]]) -> str | None:
@@ -244,7 +251,8 @@ def _ticket_login(r: Any, cookie: str, ticket: str) -> tuple[Operator, str] | No
     oid, _, rest = ticket.partition(".")
     tid, _, rest = rest.partition(".")
     exp, _, sig = rest.partition(".")
-    if not exp.isdigit() or int(exp) < time.time() or not _eq(_sig(r.oauth_key, "login", cookie, oid, tid, exp), sig):
+    until = _seconds(exp)
+    if until is None or until < time.time() or not _eq(_sig(r.oauth_key, "login", cookie, oid, tid, exp), sig):
         return None
     op = r.auth.operator(oid)
     return (op, tid) if op else None
@@ -309,10 +317,13 @@ async def register(request: Request) -> Response:
         return _err("invalid_client_metadata", "token_endpoint_auth_method: only public clients (none) are supported")
     for key, allowed in (("grant_types", {"authorization_code", "refresh_token"}), ("response_types", {"code"})):
         v = meta.get(key)
-        if v is not None and (not isinstance(v, list) or not set(v) <= allowed):
+        if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) and x in allowed for x in v)):
             return _err("invalid_client_metadata", f"{key}: only {sorted(allowed)}")
     name = meta.get("client_name")
-    client = r.auth.create_client(name if isinstance(name, str) else "", list(dict.fromkeys(uris)), r.settings.oauth_max_clients)
+    name = name if isinstance(name, str) else ""
+    if has_surrogate(name):  # the whole name, before the registry is touched
+        return _err("invalid_client_metadata", "client_name: surrogate code points are not allowed")
+    client = r.auth.create_client(name, list(dict.fromkeys(uris)), r.settings.oauth_max_clients)
     if client is None:
         return JSONResponse({"error": "temporarily_unavailable", "error_description": "client registry is full"}, status_code=503, headers=_NOSTORE)
     r.audit("oauth_register", client=client.client_id, ip=ip)

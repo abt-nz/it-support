@@ -264,7 +264,7 @@ TOOLS: list[dict[str, Any]] = [
            "limit": _s("integer", f"Lines returned, 1..{READ_LIMIT_MAX} (default {READ_LIMIT})", minimum=1, maximum=READ_LIMIT_MAX)},
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_find",
-          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. kind=ai sessions only.",
+          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = only the window frame was read (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. kind=ai sessions only.",
           {"session_id": _SID, "window": _s(desc="Part of the window title; omit to list windows", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
            "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=32),
@@ -274,7 +274,7 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_act",
           "Act on one control via UI Automation, no click: invoke (button, menu item, link); toggle to `state` on|off (checkbox, switch; `after` = state read back); select (radio, list item, tab); expand/collapse; focus. "
-          "Target: `window` (part of title) + `name` or `automation_id` (+ `control_type`; `index` if several). no_pattern/elevated_window: support_click the returned `click`. uia_unavailable: use support_find_text. " + _LOOK_HELP + "kind=ai sessions only. "
+          "Target: `window` (part of title) + `name` or `automation_id` (+ `control_type`; `index` if several). no_pattern/elevated_window: support_click the returned `click`. uia_unavailable: use support_find_text. page=not_visible = the web page of this browser/Electron window could not be read, only its frame. " + _LOOK_HELP + "kind=ai sessions only. "
           "Result `changed` {control, from, to} (+ container {control, from, to} for a ComboBox/list item) says what the action changed (null = unknown); absent = nothing readable changed; absent with changed_note=not_read = the action ran but its effect was not read. "
           "invoke/toggle/select change the PC (selecting a list item changes the setting): never use them to read a value, read selection from support_ui_find.",
           {"session_id": _SID, "window": _s(desc="Part of the window title", maxLength=uia.ARG_STRING_MAX),
@@ -1241,6 +1241,24 @@ _UIA_TIMEOUT_HINT = {
     "find": "the PC script did not finish in time and was stopped; retry with a larger timeout_s (up to 60) or a narrower window/name/automation_id",
     "act": "the PC script did not finish in time and was stopped; the action may already have happened: check with support_ui_find before repeating it",
 }
+_UIA_PAGE_NOTE = ("only the frame of this window was read, not the web page in it. Call support_ui_find once more; if the page stays not_visible, bring the "
+                  "window to the front (a minimized or covered window may not show its page), or use support_read_text and support_click")
+
+
+def _uia_page(out: dict[str, Any]) -> str:
+    """The script's word about the web page of a Chromium window, "" when it said none or the word is not the relay's own."""
+    v = out.get("page")
+    return v if isinstance(v, str) and v in uia.PAGE_STATES else ""
+
+
+def _uia_page_note(out: dict[str, Any]) -> dict[str, Any]:
+    return {"page": "not_visible", "page_note": _UIA_PAGE_NOTE} if _uia_page(out) == "not_visible" else {}
+
+
+def _page_text(out: dict[str, Any]) -> str:
+    """The end of a journal end line: nothing without a word about the page."""
+    p = _uia_page(out)
+    return f" page={p}" if p else ""
 
 
 def _tok(v: Any, words: frozenset[str]) -> str:
@@ -1329,6 +1347,7 @@ def _uia_error(c: Ctx, out: dict[str, Any], mons: list[dict[str, Any]], scale: f
         extra["detail"] = _wrap(out["detail"], c.mid)
     if out.get("truncated"):
         extra["truncated"] = True
+    extra.update(_uia_page_note(out))
     msg = f"{code}: {_UIA_HINTS[code]}"
     return ToolError(msg + ("; " + json.dumps(extra, ensure_ascii=False) if extra else ""))
 
@@ -1365,7 +1384,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         command = uia.build_command(op, {**args, "timeout_s": timeout_s})
     except uia.UiaError as exc:
         raise ToolError(str(exc)) from None
-    sha = uia.script_sha256()
+    sha = uia.script_sha256(op)
     c.log(s, "AI_UI", f"phase=start op={op} window={args.get('window', '')!r} name={args.get('name', '')!r} type={args.get('control_type', '')!r} "
                         f"automation_id={args.get('automation_id', '')!r} action={args.get('action', '')} state={args.get('state', '')} script_sha256={sha}{note}")
     try:
@@ -1380,7 +1399,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         timed_out = bool(res.get("timed_out"))  # the daemon answers ok with partial output when it had to kill the command
         if not exc.data and not timed_out and uia.clm_blocked(stdout, stderr):
             exc = uia.UiaError("uia_unavailable", data={"ok": False, "error": "uia_unavailable", "detail": "language mode ConstrainedLanguage"})
-        _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={quote_value('timeout' if timed_out and not exc.data else exc.code)} exit_code={res.get('exit_code')}")
+        _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={quote_value('timeout' if timed_out and not exc.data else exc.code)} exit_code={res.get('exit_code')}{_page_text(exc.data)}")
         if exc.data:  # an error the script itself reported, or the CLM answer above
             mons, scale = _uia_geo(s, exc.data)
             raise _uia_error(c, exc.data, mons, scale, str(args.get("name") or "")) from None
@@ -1389,7 +1408,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         why = f"exit_code={res.get('exit_code')}" + (f", stderr: {_wrap(stderr[:300], c.mid)}" if stderr.strip() else "")
         raise ToolError(f"uia_failed: {_UIA_HINTS['uia_failed']} ({why})") from None
     _quiet_log(c, s, "AI_UI", f"phase=end op={op} ok={bool(out.get('ok'))} error={quote_value(out.get('error') if isinstance(out.get('error'), str) else '')} "
-                              f"dpi={quote_value(out.get('dpi') if isinstance(out.get('dpi'), str) else '')} exit_code={res.get('exit_code')}")
+                              f"dpi={quote_value(out.get('dpi') if isinstance(out.get('dpi'), str) else '')} exit_code={res.get('exit_code')}{_page_text(out)}")
     return out
 
 
@@ -1426,6 +1445,7 @@ async def t_support_ui_find(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     else:
         res["window"] = _uia_win(c, out.get("window"), mons, scale)
         res["elements"] = [_uia_el(c, e, mons, scale) for e in (out.get("elements") or [])]
+        res.update(_uia_page_note(out))
     return res
 
 
@@ -1453,6 +1473,7 @@ async def t_support_ui_act(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     mons, scale = _uia_geo(s, out)
     res: dict[str, Any] = {"done": True, "action": action, "window": _uia_win(c, out.get("window"), mons, scale),
                            "element": _uia_el(c, out.get("element"), mons, scale), "coords": "exact" if scale == 1.0 else "estimated"}
+    res.update(_uia_page_note(out))
     for k in ("before", "after"):
         if out.get(k) in ("on", "off", "indeterminate", "collapsed", "expanded", "partiallyexpanded", "leafnode"):
             res[k] = out[k]

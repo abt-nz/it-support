@@ -27,6 +27,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **An action can show its effect.** `support_click`, `support_type`, `support_keys`, `support_scroll` and `support_ui_act` take `look`:
   after a delay (500 ms by default) the answer also has the text or a picture of the screen. A look that fails is a field of the
   answer; the action counts as sent.
+- **Controls inside browsers and Electron apps are found at the first try.** Such an app shows the controls of its page only after
+  something has asked for them, so the first `support_ui_find` on a fresh window returned just the title bar buttons and
+  `support_ui_act` answered `element_not_found`. Both now wait for the page, at most 6 seconds within their time limit; an
+  action still runs once. If the page does not appear, the answer has `page: "not_visible"` and a hint. The app is not
+  restarted or reconfigured, but its accessibility support may stay on until it closes; the journal line of the call ends with
+  `page=woken`. Pages may also be nested deeper than before (25 levels of their own).
 - **`support_keys` takes the signs `, . / ; ' [ ] - = \` and the backquote**, alone and in chords such as `ctrl+,`; they mean US key positions.
   A chord with an empty key (`ctrl++`, `ctrl+`) is now refused: plus is `shift+equal`. The `keys` of an `AI_KEYS` journal line are
   now quoted when they hold a space, `=` or a quote.

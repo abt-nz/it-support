@@ -1,9 +1,9 @@
 # UIA helper of support_ui_find/act. In: $uiaArgs=base64(UTF-8 JSON). Out: one line @@UIA@@<json>. Never reads Value.
 $Dpi="unaware"; $LM=[string]$ExecutionContext.SessionState.LanguageMode
 function Emit($o){ $j="@@UIA@@"+(ConvertTo-Json -InputObject $o -Compress -Depth 7); if($LM -ne "FullLanguage"){Write-Output $j; exit 0}; try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; [Environment]::Exit(0) }
-function Rc($r){ if($r.IsEmpty){return $null}; return @{x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height} }
+function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height} }
 function Fin($h){
-  $h["dpi"]=$Dpi
+  $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}
   try{$h["desktop"]=Rc ($AE::RootElement.Current.BoundingRectangle)}catch{}
   Emit $h
 }
@@ -13,16 +13,18 @@ try{
   $T0=[Diagnostics.Stopwatch]::StartNew()
   $a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($uiaArgs))|ConvertFrom-Json
   Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-  $null=[Windows.Automation.AutomationElement]::RootElement
+  $AE=[Windows.Automation.AutomationElement]; $null=$AE::RootElement; $DL=[double]$a.timeout_s-3
 }catch{ Fail "uia_unavailable" @{detail=[string]$_.Exception.Message} }
 try{
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
   if([Sup.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4)) -ne [IntPtr]::Zero){$Dpi="per_monitor_v2"}
 }catch{}
-$AE=[Windows.Automation.AutomationElement]; $TW=[Windows.Automation.TreeWalker]::ControlViewWalker; $NR=@{}
+$TW=[Windows.Automation.TreeWalker]::ControlViewWalker; $NR=@{}
+# never @(NL): Windows PowerShell 5.1 throws on @() of a List[object] made by New-Object
+function NL{ ,(New-Object Collections.Generic.List[object]) }
 function N($s){ if($null -eq $s){return ""}; ([string]$s).ToLowerInvariant().Replace([string][char]0x451,[string][char]0x435).Replace("&","") }
 function Tn($e){ ([string]$e.Current.ControlType.ProgrammaticName) -replace "^ControlType\.","" }
-function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); return $e.GetCurrentPattern($y::Pattern)}catch{return $null} }
+function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); return $e.GetCurrentPattern($y::Pattern)}catch{} }
 function St($v){ ([string]$v).ToLowerInvariant() }
 function Tog($e,$t){
   if($t -eq "RadioButton"){ $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){return "on"}else{return "off"} } }
@@ -33,6 +35,7 @@ function Sel($e,$t,$h){
   $p=Pat $e "SelectionItem"; if($p -and $t -ne "RadioButton" -and $p.Current.IsSelected){$h["selected"]=$true}
   $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null;$h["selection_note"]="not_reported"} }
 }
+#[act
 # item state for the act result of select/invoke: radio on|off, item selected|not selected
 function Ss($e,$t){
   $s=Tog $e $t; if($s){return $s}
@@ -43,11 +46,12 @@ function Cs($e){
   $p=$TW.GetParent($e)
   for($i=0;$i -lt 4 -and $p;$i++){ if(Pat $p "Selection"){ $h=@{}; Sel $p "" $h; return @{name=[string]$p.Current.Name;sel=$h["selection"]} }; $p=$TW.GetParent($p) }
 }
+#]
 function EI($e){
   $c=$e.Current; $t=Tn $e; $pt=@()
   try{ foreach($x in $e.GetSupportedPatterns()){ $pt+=([string]$x.ProgrammaticName).Replace("PatternIdentifiers.Pattern","") } }catch{}
   $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=@($pt)}
-  try{$s=Tog $e $t; if($s){$h["toggle"]=$s}}catch{}
+  try{$s=Tog $e $t; if($s){$h.toggle=$s}}catch{}
   if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
   $h
 }
@@ -57,26 +61,27 @@ function WI($e){
   @{title=[string]$c.Name;process=$p;pid=[int]$c.ProcessId;rect=(Rc $c.BoundingRectangle);offscreen=[bool]$c.IsOffscreen;state=$s}
 }
 function Wins(){
-  $o=New-Object Collections.Generic.List[object]
-  $all=$AE::RootElement.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
+  $o=NL
+  $all=$AE::RootElement.FindAll("Children",[Windows.Automation.Condition]::TrueCondition)
   foreach($e in $all){ try{ $t=Tn $e; if(($t -eq "Window" -or $t -eq "Pane") -and $e.Current.Name){$o.Add($e)} }catch{} }
-  return ,$o
+  ,$o
 }
 function Elev($e){
   try{ if($TW.GetFirstChild($e)){return $false} }catch{}
-  try{$null=[Diagnostics.Process]::GetProcessById($e.Current.ProcessId).Handle; return $false}catch{return $true}
+  try{$null=[Diagnostics.Process]::GetProcessById($e.Current.ProcessId).Handle; $false}catch{$true}
 }
-# DFS, ControlView: depth<=25, nodes<=3000, budget timeout_s-3
+# DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web page (RootWebArea) with content sets page and counts its depth from 0
 function Walk($root,$max){
   $nm=N $a.name; $ty=[string]$a.control_type; $id=[string]$a.automation_id
-  $st=New-Object Collections.Generic.Stack[object]; $st.Push([object[]]@($root,0))
-  $hit=New-Object Collections.Generic.List[object]; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false
+  $st=New-Object Collections.Stack; $st.Push(@($root,0))
+  $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
   while($st.Count -gt 0){
-    if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt ([double]$a.timeout_s-3)){$tr=$true;break}
+    if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
     $it=$st.Pop(); $e=$it[0]; $d=[int]$it[1]; $n++
     if($d -gt 0){
       try{
         $nn=[string]$e.Current.Name; $tn=Tn $e
+        if($tn -eq "Document" -and $e.Current.AutomationId -eq "RootWebArea" -and $TW.GetFirstChild($e)){$pg=$true;$d=0}
         if($nn -and $seen.Count -lt 40){$seen.Add($nn)}
         $ok=$true
         if($nm -and -not (N $nn).Contains($nm)){$ok=$false}
@@ -86,20 +91,40 @@ function Walk($root,$max){
       }catch{continue}
     }
     if($d -lt 25){
-      $kids=New-Object Collections.Generic.List[object]
+      $kids=NL
       try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{}
-      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push([object[]]@($kids[$i],($d+1))) }
+      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1))) }
     }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
   }
-  @{hit=$hit;seen=$seen;truncated=$tr}
+  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg}
+}
+# Chromium / Electron: the first query switches the page's tree on, it comes a little later. While no page has content: wait 0.3 s and walk again
+# (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. Only reads: act acts after this
+function Page($max){
+  $r=Walk $win $max
+  try{
+    if($win.Current.ClassName -like "Chrome_WidgetWin_*"){
+      $q=[Math]::Min($T0.Elapsed.TotalSeconds+6,$DL); $l=0
+      while(-not $r.truncated -and $wi.state -ne "minimized" -and (-not $r.page -or ($l -and $r.n -gt $l)) -and $T0.Elapsed.TotalSeconds -lt $q){
+        $l=$r.n; sleep -m 300
+        $y=Walk ($AE::FromHandle([IntPtr]$win.Current.NativeWindowHandle)) $max
+        if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
+        $r=$y
+      }
+      if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"}
+    }
+  }catch{}
+  $r
 }
 try{
+  #[find
   $op=[string]$a.op; $lim=[int]$a.limit
   if($op -eq "find" -and -not $a.window){
     $ws=Wins; $out=@(); $tr=$false
     foreach($e in $ws){ if($out.Count -ge $lim){$tr=$true;break}; try{$out+=,(WI $e)}catch{} }
     Fin @{ok=$true;op=$op;windows=@($out);truncated=$tr}
   }
+  #]
   # title substring; exact wins
   $nw=N $a.window; $m=@()
   foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
@@ -108,19 +133,21 @@ try{
   if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=@($c)} }
   $win=$m[0]; $wi=WI $win
   if(Elev $win){ Fail "elevated_window" @{window=$wi} }
+  #[find
   if($op -eq "find"){
-    $r=Walk $win $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt ([double]$a.timeout_s+6)){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
-    Fin @{ok=$true;op=$op;window=$wi;elements=@($els);truncated=[bool]$r.truncated}
+    $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
+    Fin @{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}
   }
-  # act
-  function Fe($c,$d){ $h=@{window=$wi;element=$ei}; if($d){$h["detail"]=$d}; Fail $c $h }
-  $r=Walk $win 51
+  #]
+  #[act
+  function Fe($c,$d){ $h=@{window=$wi;element=$ei}; if($d){$h.detail=$d}; Fail $c $h }
+  $r=Page 51
   if($r.hit.Count -eq 0){
-    Fail "element_not_found" @{window=$wi;near=@($r.seen);truncated=[bool]$r.truncated}
+    Fail "element_not_found" @{window=$wi;near=@($r.seen);truncated=$r.truncated}
   }
   $ix=$a.index
   if($null -eq $ix){
-    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h["index"]=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=@($c);count=$r.hit.Count} }
+    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=@($c);count=$r.hit.Count} }
     $ix=0
   }
   if([int]$ix -lt 0 -or [int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range";count=$r.hit.Count} }
@@ -136,29 +163,29 @@ try{
         $p=Pat $el "Invoke"; if(-not $p){ Fe "no_pattern" }
         # run aside: Invoke blocks on a modal
         $ps=[powershell]::Create(); $null=$ps.AddScript('param($p) $p.Invoke()').AddArgument($p); $hd=$ps.BeginInvoke()
-        if($hd.AsyncWaitHandle.WaitOne(1500)){ $null=$ps.EndInvoke($hd) }else{ $res["pending"]=$true }
+        if($hd.AsyncWaitHandle.WaitOne(1500)){ $null=$ps.EndInvoke($hd) }else{ $res.pending=$true }
       }
       "toggle"{
         $b=Tog $el $t; if(-not $b){ Fe "no_pattern" }
-        $res["before"]=$b; $af=$b
+        $res.before=$b; $af=$b
         if($b -ne $want){
           $p=Pat $el "Toggle"
           if($p){ for($i=0;$i -lt 2 -and $af -ne $want -and -not $NR.x;$i++){ $p.Toggle(); sleep -m 120; try{$af=Tog $el $t}catch{$NR.x=1;$af=$null} } }
           elseif($t -eq "RadioButton" -and $want -eq "on"){ (Pat $el "SelectionItem").Select(); sleep -m 120; try{$af=Tog $el $t}catch{$NR.x=1;$af=$null} }
           else{ Fe "no_pattern" ("cannot switch this control "+$want) }
         }
-        $res["after"]=$af
+        $res.after=$af
         if($af -ne $want -and -not $NR.x){ Fail "toggle_failed" @{window=$wi;element=$ei;before=$b;after=$af} }
       }
       "select"{
         $p=Pat $el "SelectionItem"; if(-not $p){ Fe "no_pattern" }
-        $p.Select(); sleep -m 100; try{$res["after"]=$(if($p.Current.IsSelected){"on"}else{"off"})}catch{$NR.x=1}
+        $p.Select(); sleep -m 100; try{$res.after=$(if($p.Current.IsSelected){"on"}else{"off"})}catch{$NR.x=1}
       }
       {$_ -eq "expand" -or $_ -eq "collapse"}{
         $p=Pat $el "ExpandCollapse"; if(-not $p){ Fe "no_pattern" }
-        $res["before"]=St $p.Current.ExpandCollapseState
+        $res.before=St $p.Current.ExpandCollapseState
         if($act -eq "expand"){$p.Expand()}else{$p.Collapse()}
-        sleep -m 100; try{$res["after"]=St $p.Current.ExpandCollapseState}catch{$NR.x=1}
+        sleep -m 100; try{$res.after=St $p.Current.ExpandCollapseState}catch{$NR.x=1}
       }
       "focus"{ try{$el.SetFocus()}catch{ Fe "no_pattern" "not focusable" } }
     }
@@ -173,4 +200,5 @@ try{
   }
   if($NR.x){$res["changed_note"]="not_read"}
   Fin $res
+  #]
 }catch{ Fail "uia_failed" @{detail=[string]$_.Exception.Message} }

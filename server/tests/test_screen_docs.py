@@ -45,6 +45,13 @@ def test_the_ai_place_list_and_the_journal_events():
         assert words in events, words
 
 
+def test_the_page_of_a_chromium_window_is_described():
+    for tool in ("support_ui_find", "support_ui_act"):
+        assert "not_visible" in _row(tool), tool
+    assert "page=woken" in _line("- Journal events written by the relay:")
+    assert "not_visible" in _text("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+
+
 def test_the_changelog_of_the_next_release():
     unreleased = _text("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
     for words in ("support_read_text", "image=true", "`look`", "ctrl+,", "ctrl++"):

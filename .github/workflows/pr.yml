@@ -198,6 +198,15 @@ jobs:
           go test ./core/ops -run '^TestJobStatsOfARunningCommand$' -count=1 -v -timeout 5m 2>&1 | tee "$log"
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
           grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
+      - name: The UI Automation script in Windows PowerShell 5.1 against a fake UI Automation (a skipped test fails the job)
+        working-directory: .
+        env:
+          IT_SUPPORT_TEST_POWERSHELL: powershell.exe
+        run: |
+          python -m pip install --require-hashes -r server/requirements-test.lock.txt
+          log="$(cygpath -u "$RUNNER_TEMP")/uia-run.log"
+          python -m pytest --noconftest -q -rs -p no:cacheprovider server/tests/test_uia_run.py 2>&1 | tee "$log"
+          if grep -Eq '[0-9]+ skipped' "$log"; then echo "::error::a test was skipped"; exit 1; fi
 
   viewer:
     runs-on: ubuntu-24.04

@@ -144,8 +144,9 @@ def test_the_word_lists_hold_every_documented_word(name, words):
 
 
 def test_script_is_small_and_checks_language_mode_before_touching_any_type():
+    for op in uia.OPS:
+        assert len(uia.script(op).encode("utf-8")) <= 9250, op
     src = uia.script()
-    assert len(src.encode("utf-8")) <= 9250
     # constrained language mode blocks static calls on non-core types: the check comes before Stopwatch / Add-Type / [Windows.Automation...]
     first_try = src.index("try{\nif($LM -ne \"FullLanguage\")")
     head = src[:first_try]
@@ -272,10 +273,73 @@ def test_command_line_margin_and_ceiling_case():
 
 
 def test_a_command_over_the_limit_is_still_refused(monkeypatch):
-    monkeypatch.setattr(uia, "MAX_ENCODED", 20000)
+    # the limit is taken from the command itself, so the size of the script does not matter: exactly at it passes, one under is refused
+    size = uia.encoded_length(uia.build_command("find", {"window": "w"}))
+    monkeypatch.setattr(uia, "MAX_ENCODED", size)
+    uia.build_command("find", {"window": "w"})
+    monkeypatch.setattr(uia, "MAX_ENCODED", size - 1)
     with pytest.raises(uia.UiaError) as e:
         uia.build_command("find", {"window": "w"})
     assert e.value.code == "args_too_long"
+
+
+# -- each op gets only its part of the script
+
+def test_each_op_gets_only_its_parts():
+    raw = (Path(uia.__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
+    opened = None
+    for ln in (x.strip() for x in raw.splitlines()):
+        if ln.startswith("#["):
+            assert opened is None and ln[2:] in ("find", "act"), ln
+            opened = ln
+        elif ln == "#]":
+            assert opened is not None, "#] without an opening marker"
+            opened = None
+    assert opened is None, "a part is not closed"
+    whole, find, act = uia.script(), uia.script("find"), uia.script("act")
+    for part in (find, act):
+        assert "#[" not in part and "#]" not in part
+        rest = iter(whole.splitlines())
+        assert all(ln in rest for ln in part.splitlines())  # the lines of the whole script, in its order
+        code = uia._PS_LITERAL.sub("L", part)
+        assert code.count("{") == code.count("}")
+    assert "switch($act)" not in find and not re.search(r"\b(?:Ss|Cs)(?:\(| \$)", find)
+    assert "$op" not in act and "$lim" not in act and "windows=" not in act
+
+
+def test_build_command_sends_the_part_of_its_op():
+    for op in ("find", "act"):
+        assert uia.build_command(op, _args(op, "Setup")).endswith(uia.script(op))
+    assert uia.script_sha256("find") != uia.script_sha256("act")
+
+
+def _function(src, name):
+    """The text of one function of the script: from its header to the brace that closes it (braces in literals do not count)."""
+    start = src.index(f"function {name}(")
+    masked = uia._PS_LITERAL.sub(lambda m: "L" * len(m.group()), src)
+    depth = 0
+    for i in range(masked.index("{", start), len(masked)):
+        depth += {"{": 1, "}": -1}.get(masked[i], 0)
+        if not depth:
+            return src[start:i + 1]
+    raise AssertionError(f"function {name} is not closed")
+
+
+def test_script_waits_for_a_chromium_page_before_it_acts():
+    src = uia.script("act")
+    assert src.count("$r=Page 51") == 1 and src.index("$r=Page 51") < src.index("switch($act)")
+    page = _function(src, "Page")
+    for call in (".Invoke(", ".Toggle(", ".Select(", "SetFocus"):
+        assert call not in page, call
+    for text in ('"Chrome_WidgetWin_*"', '$wi.state -ne "minimized"', "TotalSeconds+6,$DL"):
+        assert text in page, text
+    assert src.count("Walk $win") == page.count("Walk $win") > 0
+
+
+def test_script_never_wraps_an_object_list_in_an_array():
+    src = uia.script()
+    assert "$seen=New-Object Collections.Generic.List[string]" in src
+    assert "@(NL" not in src and "@($r.hit)" not in src
 
 
 # -- the minifier: shipped = uia.ps1 without comments / layout, string literals untouched

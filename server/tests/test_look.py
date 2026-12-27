@@ -263,7 +263,7 @@ def test_one_journal_line_written_before_the_action_names_the_look(env, monkeypa
         lines = details(env, event)
         if name == "ui_act":
             assert len(lines) == 2 and lines[0].startswith("phase=start ") and lines[1].startswith("phase=end ")
-            assert lines[0].endswith(f"script_sha256={uia.script_sha256()} {NOTE}") and "look" not in lines[1]
+            assert lines[0].endswith(f"script_sha256={uia.script_sha256("act")} {NOTE}") and "look" not in lines[1]
             assert at_action == [lines[:1]]
         else:
             assert lines == [f"{DETAIL[name]} {NOTE}"] and at_action == [lines]

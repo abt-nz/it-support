@@ -15,7 +15,7 @@ PY="${PY:-python}"
 # --- preflight: the environment must be complete, nothing may be skipped for lack of it -------------------------
 "$PY" -c 'import fastapi, cryptography, websockets, PIL, httpx, jsonschema' ||
 	{ echo "::error::the Python environment lacks a dependency (fastapi, cryptography, websockets, PIL, httpx, jsonschema)"; exit 1; }
-for tool in ffmpeg ffprobe go wixl tesseract; do
+for tool in ffmpeg ffprobe go wixl tesseract pwsh; do
 	command -v "$tool" >/dev/null || { echo "::error::$tool is missing: its tests would be skipped, not run"; exit 1; }
 done
 # support_find_text: the real-OCR test needs the eng and rus language packs and the DejaVu Sans font

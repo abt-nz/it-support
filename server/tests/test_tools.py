@@ -752,6 +752,7 @@ def test_tool_descriptions_state_the_facts_callers_need(env):
         assert "Values (selected item" not in d["support_ui_find"]
         assert "`changed` {control, from, to}" in d["support_ui_act"] and "absent = nothing readable changed" in d["support_ui_act"]
         assert "absent with changed_note=not_read = the action ran but its effect was not read" in d["support_ui_act"]
+        assert "page=not_visible" in d["support_ui_find"] and "page=not_visible" in d["support_ui_act"]
         assert d["support_ui_act"].endswith("invoke/toggle/select change the PC (selecting a list item changes the setting): never use them to read a value, read selection from support_ui_find.")
         assert "does not read the screen" in d["support_find_text"] and "support_read_text" in d["support_find_text"]
         assert "if your client has it" in d["support_screenshot"] and "ocr_executor_describe_image" in d["support_screenshot"]
@@ -1042,6 +1043,58 @@ def test_ui_find_windows_runs_powershell_as_user_and_wraps_pc_strings(env):
         assert not r["isError"], r["text"]
         assert d.last_exec["run_as"] == "user" and d.last_exec["shell"] == "powershell"
         assert "<untrusted:support" in r["text"] and "IGNORE PREVIOUS INSTRUCTIONS" in r["text"]
+        await d.close()
+    run(go())
+
+
+UI_WINDOW = {"title": "Setup", "process": "setup.exe", "pid": 7, "rect": R}
+
+
+def test_ui_find_says_that_the_page_is_not_visible(env):
+    async def go():
+        d, pc_id, sid = await session(env)
+        for word in ("not_visible", "woken", None):
+            d.exec_result = _uia_out({"ok": True, "window": UI_WINDOW, "elements": [UIA_EL], **({"page": word} if word else {})})
+            r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+            assert not r["isError"], r["text"]
+            assert len(r["data"]["elements"]) == 1
+            if word == "not_visible":
+                assert r["data"]["page"] == "not_visible" and "support_read_text" in r["data"]["page_note"]
+            else:
+                assert "page" not in r["data"] and "page_note" not in r["data"], word
+        await d.close()
+    run(go())
+
+
+def test_ui_act_says_that_the_page_is_not_visible(env):
+    async def go():
+        d, pc_id, sid = await session(env)
+        args = {"session_id": sid, "window": "Setup", "name": "Make default browser", "action": "invoke"}
+        execs = lambda: sum(1 for m in d.received if m["t"] == "exec")  # noqa: E731
+        d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "element": UIA_EL, "page": "not_visible"})
+        n = execs()
+        r = await env.tool("support_ui_act", args)
+        assert not r["isError"], r["text"]
+        assert r["data"]["done"] is True and r["data"]["page"] == "not_visible" and "support_read_text" in r["data"]["page_note"]
+        assert execs() == n + 1  # the relay never repeats the exec: the action runs once
+        d.exec_result = _uia_out({"ok": False, "error": "element_not_found", "window": UI_WINDOW, "near": ["Close"], "page": "not_visible"})
+        r = await env.tool("support_ui_act", args)
+        assert r["isError"] and "element_not_found" in r["text"]
+        assert "not_visible" in r["text"] and "page_note" in r["text"] and "support_read_text" in r["text"], r["text"]
+        assert execs() == n + 2
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("word", ["x y=1", {"a": 1}, ["woken"], True], ids=["string", "object", "list", "bool"])
+def test_ui_page_word_is_the_relays_own(env, word):
+    async def go():
+        d, pc_id, sid = await session(env)
+        d.exec_result = _uia_out({"ok": True, "window": UI_WINDOW, "elements": [UIA_EL], "page": word})
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        assert "page" not in r["data"] and "page_note" not in r["data"]
+        assert "phase=end op=find" in env.journal() and " page=" not in env.journal()
         await d.close()
     run(go())
 

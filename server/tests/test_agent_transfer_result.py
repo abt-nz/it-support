@@ -66,7 +66,7 @@ def failed(path: str, error: str) -> str:
 def says(r: dict, error: str) -> bool:
     """An agent's answer to the PC's error "<code>: <detail>": the code is plain, the detail is marked as data."""
     code, _, detail = error.partition(": ")
-    return r["isError"] and r["text"].startswith(f"{code}: ") and detail in r["text"]
+    return r["isError"] and r["text"].startswith(f"Tool Access Error: {code}: ") and detail in r["text"]
 
 
 def got_ok() -> str:
@@ -195,7 +195,8 @@ def test_a_pull_with_a_storage_error_has_one_line(env, monkeypatch, step):
         monkeypatch.setattr(storage.TmpWriter, step, broken)
         r = await call(env, "pull", sid)
         assert r["isError"] and DISK in r["text"], r["text"]
-        assert one_result(env, sid, "FILE_GET")[4] == failed(PATH, DISK)
+        error = f"transfer failed: {DISK}" if step == "write" else DISK  # a chunk that cannot be written fails the transfer
+        assert one_result(env, sid, "FILE_GET")[4] == failed(PATH, error)
         assert pulled(env) == []
         await d.close()
     run(go())

@@ -45,10 +45,10 @@ def agent_files(env) -> list:
     return [p for p in (env.root / "storage" / "tmp" / OP_ALICE).rglob("*") if p.is_file()]
 
 
-def check_agent_refused(env, r, text):
-    assert r["isError"] and text in r["text"], r["text"]
+def check_agent_refused(env, r, reason):
+    assert r["isError"] and reason in r["text"], r["text"]
     assert agent_files(env) == []
-    assert details(env, "FILE_GET") == [f"path={PATH} via=agent"]
+    assert details(env, "FILE_GET") == [f"path={PATH} via=agent", f'path={PATH} result=error error="{reason}"']
 
 
 def check_agent_empty_file(env, r):
@@ -151,5 +151,5 @@ def test_agent_pull_accepts_an_empty_file(env, chunks, res):
 
 def test_agent_pull_with_size_0_of_a_failed_transfer(env):
     async def go():
-        check_agent_refused(env, await agent_pull(env, [(5, b"abc", True)]), "transfer failed")
+        check_agent_refused(env, await agent_pull(env, [(5, b"abc", True)]), "transfer failed: chunk offset 5 != expected 0")
     run(go())

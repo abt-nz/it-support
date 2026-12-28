@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **`daemon.log` on the PC no longer holds the login of the Windows user.** The three kinds of lines that held it (the
+  tray is up, a support session is pinned, a user signed in) give the Windows session number only. The operator's name
+  stays in the log. There is nothing to set; lines written before the update stay until the log rotates.
 - **The reason for a missing screen image is shown.** When the program on the PC cannot make the picture (Windows does
   not list the screen, gives no access to the desktop, does not let it copy the screen, or the picture cannot be
   encoded), the web viewer says so with the step and the Windows error number, the session journal gets a `SCREEN_ERROR`

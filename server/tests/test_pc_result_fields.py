@@ -617,7 +617,7 @@ def test_a_pull_with_a_bad_size_fails_at_once(env, size, chunks):
         assert r["isError"] and r["text"] == ERR + BAD_ANSWER_TEXT, r["text"]
         assert time.monotonic() - began < FAST_S
         assert [p for p in (env.root / "storage" / "tmp").rglob("*") if p.is_file()] == []
-        assert details(env, "FILE_GET") == [f"path={PATH} via=agent"]
+        assert details(env, "FILE_GET") == [f"path={PATH} via=agent", f'path={PATH} result=error error="{BAD_ANSWER_TEXT}"']
         await d.close()
     run(go())
 

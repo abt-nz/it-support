@@ -44,7 +44,7 @@ from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id,
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
 from .surrogates import has_surrogate
 from .pcnames import clean_os, clean_version, shown_name, unwrap_user
-from .sessions import Participant, Session, SessionError
+from .sessions import Participant, Session, SessionError, TransferLine
 from .storage import FILE_NOTE
 from .state import NEW_PC_WINDOW_S, PoolError, RemovalChanged, is_quick, pcid8, safe_name
 from .tunnel import TunnelClosed, kick_revoked
@@ -1705,13 +1705,15 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         dest = ops.join_win(folder, protected_folder.file_name(src.name))
     plain = not prepared or protected_folder.usual_folder(folder)  # else the prepared path is marked in what the agent gets
     c.log(s, "FILE_PUT", f"path={quote_value(dest)} size={size} sha256={digest} via=agent source={quote_value(src.name)}")
+    line = TransferLine(s, c.who, "FILE_PUT", dest)  # no await since the start line: from here on every end finds it
+    line.tail = lambda path: " folder=protected" if protected_folder.is_inside(s.protected_dir, path) else ""
     try:
-        answered = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite)
+        answered = await ops.push(s, dest, size, digest, src.chunks(st.file_max_bytes), overwrite, line=line)
     except storage.StorageError as exc:
+        line.failed(str(exc))
         raise ToolError(str(exc)) from None
     except ops.OpError as exc:
-        _quiet_log(c, s, "FILE_PUT", f"path={quote_value(dest)} result=error error={quote_value(exc)}"
-                   + (f" real_path={quote_value(exc.real_path)}" if exc.real_path else ""))
+        line.failed(str(exc), exc.real_path)
         # the next call prepares and checks a folder again; not when another upload of the session has already dropped it or prepared a new one
         if prepared and str(exc).startswith(("not_found", "path_redirected")) and s.protected_dir == folder:
             s.protected_dir = s.protected_name = None
@@ -1720,8 +1722,16 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         if exc.real_path:  # the PC's user names folders: the agent gets the path only as untrusted text
             raise ToolError(f"{exc.agent_message}\nReal folder on the PC:\n{_wrap(exc.real_path, c.mid)}") from None
         raise
+    except SessionError as exc:
+        line.failed(str(exc))
+        raise
+    except BaseException as exc:
+        line.broken(exc)
+        raise
+    if line.error is not None:  # the place left or the session ended meanwhile: the answer agrees with the line
+        raise ToolError(f"{line.error}: the journal has this upload as failed; the file may be on the PC")
     protected = protected_folder.is_inside(s.protected_dir, answered)
-    _quiet_log(c, s, "FILE_PUT", f"path={quote_value(answered or dest)} result=ok" + (" folder=protected" if protected else ""))
+    line.ok(answered)
     return {"path": dest if plain else _wrap(dest, c.mid), **({"pc_path": _wrap(answered[:PC_PATH_MAX], c.mid)} if answered and answered != dest else {}),
             "size": size, "sha256": digest, "folder": "protected" if protected else "not_checked",
             "note": _PROTECTED if protected else _NOT_CHECKED + ("" if on_quick else _NOT_CHECKED_ADVICE)}
@@ -1734,21 +1744,28 @@ async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s.require_active(c.who)
     c.log(s, "FILE_GET", f"path={quote_value(path)} via=agent")
     _require_local(c, s, "FILE_GET", path)
-    name = storage.clean_leaf(path, "download.bin")
+    line = TransferLine(s, c.who, "FILE_GET", path)  # no await since the start line: from here on every end finds it
     try:
+        name = storage.clean_leaf(path, "download.bin")
         writer = storage.TmpWriter(c.relay.settings.storage_dir, c.op.user_id, s.id, name, c.agent)
+        try:
+            size, sha = await ops.pull(s, path, writer.write, c.relay.settings.file_max_bytes, line=line)
+            if line.failure is not None:  # the place left or the session ended meanwhile: the file is dropped
+                raise ToolError(line.failure)
+            rel = writer.commit()
+        except BaseException:
+            writer.abort()
+            raise
     except storage.StorageError as exc:
+        line.failed(str(exc))
         raise ToolError(str(exc)) from None
-    try:
-        size, sha = await ops.pull(s, path, writer.write, c.relay.settings.file_max_bytes)
-        rel = writer.commit()
-    except storage.StorageError as exc:
-        writer.abort()
-        raise ToolError(str(exc)) from None
-    except BaseException:
-        writer.abort()
+    except (ops.OpError, SessionError) as exc:
+        line.failed(str(exc))
         raise
-    _quiet_log(c, s, "FILE_GET", f"path={quote_value(path)} size={size} sha256={sha} result=ok")
+    except BaseException as exc:
+        line.broken(exc)
+        raise
+    line.ok(path, before=f" size={size} sha256={sha}")
     return {"executor_path": rel, "size": size, "sha256": sha, "name": name, "file_note": FILE_NOTE}
 
 

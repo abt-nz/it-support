@@ -489,7 +489,8 @@ def test_file_get_by_the_agent_path(env):
         assert r["isError"]
         assert details(env, "FILE_GET") == ['path="C:\\my dir\\a=b.txt" via=agent',
                                             f'path="C:\\my dir\\a=b.txt" size=3 sha256={hashlib.sha256(b"abc").hexdigest()} result=ok',
-                                            'path="C:\\no such" via=agent']
+                                            'path="C:\\no such" via=agent',
+                                            'path="C:\\no such" result=error error="not_found: no such file"']
         await d.close()
     run(go())
 

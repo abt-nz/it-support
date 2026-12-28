@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable
 
 from . import frames, uia
 from .pcnames import agent_error
-from .sessions import Participant, PutLine, Session
+from .sessions import Participant, Session, TransferLine
 from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
@@ -48,10 +48,18 @@ def _unanswered(msg: str) -> OpError:
     return e
 
 
-async def _req(s: Session, t_name: str, timeout: float, **fields: Any) -> dict[str, Any]:
+def _arrived(fut: asyncio.Future) -> dict[str, Any] | None:
+    """The PC's res when it is here already, waited for or not."""
+    if not fut.done() or fut.cancelled() or fut.exception() is not None:
+        return None
+    return fut.result()
+
+
+async def _req(s: Session, t_name: str, timeout: float, pending: Callable[[str, asyncio.Future], None] | None = None,
+               **fields: Any) -> dict[str, Any]:
     tun = s.require_active()
     try:
-        return await tun.request(t_name, timeout, session_id=s.id, **fields)
+        return await tun.request(t_name, timeout, pending, session_id=s.id, **fields)
     except asyncio.TimeoutError:
         raise _unanswered("timeout: the PC did not answer (asleep, busy or offline)") from None
     except TunnelClosed:
@@ -226,13 +234,21 @@ async def job_shot(s: Session, job_id: str, stall_seq: int, index: int, max_byte
     return await _fetch_png(s, "job_shot", max_bytes, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
 
 
-async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int) -> tuple[int, str]:
-    """file_get: stream the PC file into ``sink``; verifies size and sha256 against the daemon's res."""
+async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int, line: TransferLine | None = None) -> tuple[int, str]:
+    """file_get: stream the PC file into ``sink``; verifies size and sha256 against the daemon's res. ``line`` learns of a refusal by
+    the PC as soon as it is here; a download that the PC accepted settles only when this returns."""
     tun = s.require_active()
     tid = str(uuid.uuid4())
     tr = tun.expect_transfer(tid, sink, max_bytes)
+
+    def pending(rid: str, fut: asyncio.Future) -> None:
+        def refusal() -> tuple[str, OpError] | None:
+            res = _arrived(fut)
+            return None if res is None or res.get("ok") else (path, _fail(res, "file_get failed"))
+        if line is not None:
+            line.answered = refusal
     try:
-        res = await _req(s, "file_get", 60, transfer_id=tid, path=path, max_bytes=max_bytes)
+        res = await _req(s, "file_get", 60, pending, transfer_id=tid, path=path, max_bytes=max_bytes)
         if not res.get("ok"):
             raise _fail(res, "file_get failed")
         size = _stated_size(res)
@@ -256,12 +272,29 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         tun.transfers.pop(tid, None)
 
 
-async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool) -> str | None:
-    """file_put: send the request, stream CHUNKs (R->D), wait for the res. Returns the path the PC answered, None when it named none."""
+def _named_path(res: dict[str, Any]) -> str | None:
+    path = res.get("path")
+    return path if isinstance(path, str) and path else None
+
+
+async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool,
+               line: TransferLine | None = None) -> str | None:
+    """file_put: send the request, stream CHUNKs (R->D), wait for the res. Returns the path the PC answered, None when it named none.
+    ``line`` learns of the PC's answer as soon as it is here."""
     tun = s.require_active()
     tid = str(uuid.uuid4())
+
+    def pending(rid: str, fut: asyncio.Future) -> None:
+        def answered() -> tuple[str | None, OpError | None] | None:
+            res = _arrived(fut)
+            if res is None:
+                return None
+            return (_named_path(res), None) if res.get("ok") else (dest_path, _put_fail(res))
+        if line is not None:
+            line.answered = answered
     try:
-        rid, fut = await tun.send_request("file_put", session_id=s.id, transfer_id=tid, path=dest_path, size=size, sha256=sha256, overwrite=overwrite)
+        rid, fut = await tun.send_request("file_put", pending, session_id=s.id, transfer_id=tid, path=dest_path, size=size, sha256=sha256,
+                                          overwrite=overwrite)
     except TunnelClosed:
         raise OpError("PC went offline") from None
     try:
@@ -280,14 +313,15 @@ async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Itera
             raise OpError("timeout: the PC did not confirm the file") from None
         except TunnelClosed:
             raise OpError("PC went offline") from None
-    except TunnelClosed:
-        raise OpError("PC went offline") from None
+    except TunnelClosed:  # a send that was still held: the PC may have answered already, and the journal then has that answer
+        res = _arrived(fut)
+        if res is None:
+            raise OpError("PC went offline") from None
     finally:
         tun.drop_request(rid)
     if not res.get("ok"):
         raise _put_fail(res)
-    path = res.get("path")
-    return path if isinstance(path, str) and path else None
+    return _named_path(res)
 
 
 class Upload:
@@ -299,11 +333,11 @@ class Upload:
         self.rid, self.fut = rid, fut
         self.offset = 0
         self.finished = False
-        self.line: PutLine | None = None  # the journal's result line, of the viewer that wrote the start line
+        self.line: TransferLine | None = None  # the journal's result line, of the viewer that wrote the start line
 
     @classmethod
     async def start(cls, s: Session, transfer_id: str, dest_path: str | None, size: int, sha256: str, overwrite: bool, name: str = "",
-                    line: PutLine | None = None) -> "Upload":
+                    line: TransferLine | None = None) -> "Upload":
         """Without ``dest_path`` the PC gets ``name`` and picks the Desktop of the session's user itself (feature upload_desktop).
         ``line`` gets the upload as soon as the PC can answer it, which may be before this returns."""
         tun = s.require_active()
@@ -315,7 +349,7 @@ class Upload:
         def pending(rid: str, fut: asyncio.Future) -> None:
             up = cls(s, transfer_id, shown, size, rid, fut)
             if line is not None:
-                up.line, line.upload = line, up
+                up.line, line.answered = line, up.answered
             made.append(up)
         try:
             await tun.send_request("file_put", pending, session_id=s.id, transfer_id=transfer_id, size=size, sha256=sha256, overwrite=overwrite, **where)
@@ -357,9 +391,9 @@ class Upload:
 
     def answered(self) -> tuple[str, OpError | None] | None:
         """The PC's answer when it is here already, waited for or not: the file's path and the error, if it is one. None without."""
-        if not self.fut.done() or self.fut.cancelled() or self.fut.exception() is not None:
+        res = _arrived(self.fut)
+        if res is None:
             return None
-        res = self.fut.result()
         if not res.get("ok"):
             return self.dest_path, _put_fail(res)
         return _pc_path(res.get("path"), self.dest_path), None

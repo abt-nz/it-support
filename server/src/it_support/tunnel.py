@@ -191,12 +191,16 @@ class Tunnel:
                     pass
                 raise TunnelClosed("PC is offline (tunnel closed)") from None
 
-    async def request(self, t: str, timeout: float, **fields: Any) -> dict[str, Any]:
-        """Send ``{t, id, ...}`` and wait for the daemon's ``res``. Returns the res dict (``ok`` may be false)."""
+    async def request(self, t: str, timeout: float, pending: Callable[[str, asyncio.Future], None] | None = None,
+                      **fields: Any) -> dict[str, Any]:
+        """Send ``{t, id, ...}`` and wait for the daemon's ``res``. Returns the res dict (``ok`` may be false). ``pending`` as in
+        send_request()."""
         rid = str(uuid.uuid4())
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
+            if pending is not None:
+                pending(rid, fut)
             await self.send_json({"t": t, "id": rid, **fields})
             return await asyncio.wait_for(fut, timeout)
         finally:

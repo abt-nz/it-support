@@ -8,6 +8,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   stay without one when the upload broke off (the PC went offline, the tab was closed, a chunk was refused, the session
   ended). Now there is exactly one, `result=ok` or `result=error` with the reason, and it comes before the
   `PARTICIPANT_LEAVE` or `SESSION_END` line. A relay crash can still leave a start line alone.
+- **The same for every other file transfer.** An agent's `support_file_push` and `support_file_pull` and a download
+  through the web viewer now always end with one result line, also after a relay disk error, a cancelled call, or when
+  the operator leaves or the session ends. A download not finished by then is dropped with an error.
 
 ## [0.1.1]
 

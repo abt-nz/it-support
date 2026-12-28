@@ -39,6 +39,7 @@ UID2 = "tg:2002"
 RNAME = "Мария Петрова"
 COMPANY = "ООО Ромашка"
 NOTICE_TAIL = "Set the responsible operators for support requests"
+MARK = r'<untrusted:support id="(?P<id>[0-9a-f]+)">\n(?P<body>.*?)\n</untrusted:support id="(?P=id)">'
 
 
 def cvid(pc_id: str, company: str, full_name: str, sid: str = SID) -> str:
@@ -391,13 +392,13 @@ def test_responsibles_list_add_upsert_remove(benv):
         assert r["mode"] == "agents" and r["responsibles"] == [] and r["held"] == 0 and r["failed"] == 0
         assert r["webhook_configured"] is True and r["bot_reply_endpoint"] is True
         a = await add_resp(env, UID, "  Мария   Петрова ")
-        assert a["user_id"] == UID and a["name"] == "Мария Петрова" and a["added"] is True and a["mode"] == "bot" and a["backlog"] == 0
+        assert a["user_id"] == UID and unmarked(a["name"])[0] == "Мария Петрова" and a["added"] is True and a["mode"] == "bot" and a["backlog"] == 0
         assert [x["user_id"] for x in a["responsibles"]] == [UID]
         lst = await ok(env, "support_responsibles_list", {})
-        assert lst["mode"] == "bot" and lst["responsibles"][0]["user_id"] == UID and lst["responsibles"][0]["name"] == "Мария Петрова"
+        assert lst["mode"] == "bot" and lst["responsibles"][0]["user_id"] == UID and unmarked(lst["responsibles"][0]["name"])[0] == "Мария Петрова"
         assert set(lst["responsibles"][0]) >= {"user_id", "name", "added_at", "added_by"} and lst["responsibles"][0]["added_at"]
         again = await add_resp(env, UID, "Мария П.")  # upsert: the name is updated
-        assert again["added"] is False and again["name"] == "Мария П." and len(again["responsibles"]) == 1
+        assert again["added"] is False and unmarked(again["name"])[0] == "Мария П." and len(again["responsibles"]) == 1
         no_name = await ok(env, "support_responsible_add", {"user_id": UID2})
         assert no_name["name"] == "" and {x["user_id"] for x in no_name["responsibles"]} == {UID, UID2}
         # another operator sees the same list (it is per relay)
@@ -407,6 +408,57 @@ def test_responsibles_list_add_upsert_remove(benv):
         assert (await ok(env, "support_responsible_remove", {"user_id": UID}))["removed"] is False
         last = await ok(env, "support_responsible_remove", {"user_id": UID2})
         assert last["removed"] is True and last["mode"] == "agents" and last["responsibles"] == []
+    run(go())
+
+
+def unmarked(value: str) -> tuple[str, str]:
+    """(name, marker id) of a value that is exactly one untrusted wrapper."""
+    m = re.fullmatch(MARK, value, re.DOTALL)
+    assert m and "untrusted" not in m["body"], repr(value)
+    return m["body"], m["id"]
+
+
+def names_of(answer: dict) -> tuple[dict[str, str], set[str]]:
+    """The names of one answer by user_id, unwrapped ("" stays ""), and the marker ids they carry; the other fields are plain."""
+    names, ids = {}, set()
+    for x in answer["responsibles"]:
+        assert "untrusted" not in x["user_id"] + x["added_by"]
+        name = x["name"]
+        if name:
+            name, mid = unmarked(name)
+            ids.add(mid)
+        names[x["user_id"]] = name
+    return names, ids
+
+
+def test_every_responsible_name_in_an_answer_is_marked_as_untrusted(benv):
+    env = benv
+    both = {UID: RNAME, UID2: "Olya"}  # Cyrillic with a space, and a plain Latin name: every non-empty name is wrapped
+
+    def top(answer):
+        """The top-level name of an add answer, wrapped once, under the same marker id as the list."""
+        name, mid = unmarked(answer["name"])
+        names, ids = names_of(answer)
+        assert names[answer["user_id"]] == name and ids == {mid} and answer["user_id"] in both
+        return name
+
+    async def go():
+        assert top(await add_resp(env, UID, RNAME)) == RNAME
+        added = await add_resp(env, UID2, "Olya")
+        assert top(added) == "Olya" and added["user_id"] == UID2
+        for answer in (added, await ok(env, "support_responsibles_list", {})):
+            names, ids = names_of(answer)
+            assert names == both and len(ids) == 1
+            assert {x["added_by"] for x in answer["responsibles"]} == {OP_ALICE}
+        assert {r["user_id"]: r["name"] for r in env.relay.requests.store.responsibles()} == both  # stored plain
+        nameless = await ok(env, "support_responsible_add", {"user_id": "u3"})
+        assert nameless["user_id"] == "u3" and nameless["name"] == ""
+        for answer in (nameless, await ok(env, "support_responsibles_list", {})):
+            names, ids = names_of(answer)
+            assert names == {**both, "u3": ""} and len(ids) == 1
+        removed = await ok(env, "support_responsible_remove", {"user_id": UID})
+        names, ids = names_of(removed)
+        assert names == {UID2: "Olya", "u3": ""} and len(ids) == 1
     run(go())
 
 

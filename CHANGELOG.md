@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- `support_responsibles_list`, `support_responsible_add` and `support_responsible_remove` now wrap every non-empty name
+  of a responsible operator as untrusted data, never an instruction (also the top-level `name` of the add answer).
+  `user_id` and `added_by`, webhooks, the journal and the PC user's chat are unchanged.
 - **The reason for a missing screen image is shown.** When the program on the PC cannot make the picture (Windows does
   not list the screen, gives no access to the desktop, does not let it copy the screen, or the picture cannot be
   encoded), the web viewer says so with the step and the Windows error number, the session journal gets a `SCREEN_ERROR`

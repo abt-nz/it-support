@@ -225,7 +225,7 @@ func (m *Manager) followReconcile(s *sess) {
 		}
 		s.targetSID, s.targetLogin = u.SID, u.Login
 		m.mu.Unlock()
-		m.logf("session %s: a user signed in to Windows session %d (%s)", s.id, win, cleanText(u.Login, 80))
+		m.logf("session %s: a user signed in to Windows session %d", s.id, win)
 		m.sendTarget(s, false)
 		return
 	}

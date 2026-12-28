@@ -13,7 +13,8 @@ import (
 
 // FileLog is a small size-capped log file (daemon.log, one rotation to
 // daemon.log.1) in the state directory. It never logs secrets: callers log
-// events, not keys or command output.
+// events, not keys or command output, and not the login, name or company of a
+// PC user.
 type FileLog struct {
 	mu   sync.Mutex
 	path string

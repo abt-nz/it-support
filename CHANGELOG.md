@@ -15,10 +15,10 @@ A security update for the Windows agent. If you update:
   (https://abt.nz/it-support/en/docs/deploy/#upgrades).
 - **Check for PCs with older Windows before you publish the agent to your PCs.** The agent needs Windows 10, Windows
   Server 2016 or newer, 64-bit: the exe built with the new Go does not start on older Windows, and the MSI refuses to
-  install there. An older PC that updates itself does not come back and needs a manual reinstall of the old build, with
-  an MSI that your relay made before its update: save one before you update the relay, as an MSI of the new relay
-  refuses older Windows. A reinstalled PC stays on the old build only while the new agent is not published for it. Do
-  not publish the new agent to a relay with such a PC enrolled.
+  install there. An older PC that updates itself does not come back and needs a manual reinstall: uninstall the agent
+  first, then install the old build with an MSI that your relay made before its update. Save one before you update the
+  relay, as an MSI of the new relay refuses older Windows. A reinstalled PC stays on the old build only while the new
+  agent is not published for it. Do not publish the new agent to a relay with such a PC enrolled.
 - **After the rollout, check the PCs** as the item "Security update for the Windows agent" below says.
 - **Relay image:** `ghcr.io/abt-nz/it-support:0.1.1` (Linux amd64).
 - **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
@@ -345,6 +345,10 @@ All changes:
   (16384; on a quick-support PC `quick_recording_max_mb`, 4096) and keeps fewer frames after half of it. A session over a limit
   ends with `screen_too_large`, `relay_busy` or `recording_limit`, and a switch to a monitor that does not fit is refused. When
   the relay cannot keep up with recording, the pictures from that PC slow down.
+- **A long recording keeps more disk free.** A recording over 1 GiB now ends, with `recording_limit`, when the free
+  space on the recordings disk falls below ten times `min_free_mb`, at most `min_free_mb` plus 2 GB: below 2000 MB with
+  the default 200. Before, such a recording ended only below a quarter of `min_free_mb` (at least 10 MB; 50 MB with the
+  default), a floor that still holds for every recording. With `min_free_mb` 0 there is no such reserve.
 - **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a
   PC) or 64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; after it 16 MiB (a PC) or 8 MiB (a
   viewer). At most 20 PC logins are in progress per client address and `max_preauth` in all, and at most 200 viewers
@@ -366,8 +370,6 @@ All changes:
   by default.
 - **The viewer page tells a left place from an ended session.** When your place ends while the session goes on for other
   participants, the page says so instead of "Session ended". After the end the participants list and the badges disappear.
-- **The free space kept for recordings has a ceiling.** Recordings over 1 GiB end when the free space falls below ten
-  times `min_free_mb`, now at most `min_free_mb` plus 2 GB. With the default nothing changes.
 - **`daemon/build.sh` gives `SUPPORT_SIGN_PASS` to `osslsigncode` in a private file.** There is nothing to set.
 
 ## [0.1.0]

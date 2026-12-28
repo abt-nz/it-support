@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **`daemon.log` on the PC no longer holds the path of a requested file.** When a file download fails while the file is
+  being sent, the line gives the error code and, when known, the Windows error number. There is nothing to set; lines
+  written before the update stay until the log rotates.
 - **`daemon.log` on the PC no longer holds the login of the Windows user.** The three kinds of lines that held it (the
   tray is up, a support session is pinned, a user signed in) give the Windows session number only. The operator's name
   stays in the log. There is nothing to set; lines written before the update stay until the log rotates.

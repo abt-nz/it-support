@@ -12,7 +12,10 @@
 // the journal and the recording).
 package ops
 
-import "errors"
+import (
+	"errors"
+	"syscall"
+)
 
 // Error is a coded failure. Its text is the `error` field of the §A `res`,
 // in the relay's "<code>: <detail>" form (e.g. "exists: file exists").
@@ -22,6 +25,9 @@ type Error struct {
 	// RealPath goes with path_redirected: where the named folder really is ("" = it could not be told). It is text from
 	// the PC, so it is never part of Msg.
 	RealPath string
+	// Errno is the operating system's error number behind a failed file call (0 = not known). It is for daemon.log
+	// and never part of Msg.
+	Errno syscall.Errno
 }
 
 func (e *Error) Error() string {
@@ -32,6 +38,13 @@ func (e *Error) Error() string {
 }
 
 func errf(code, msg string) error { return &Error{Code: code, Msg: msg} }
+
+// osErrf is errf for a failure the operating system reported: it keeps cause's error number.
+func osErrf(cause error, code, msg string) error {
+	var errno syscall.Errno
+	errors.As(cause, &errno) // stays 0 when cause carries none
+	return &Error{Code: code, Msg: msg, Errno: errno}
+}
 
 // Code returns the error code of err ("" for nil, "internal" for an uncoded error).
 func Code(err error) string {

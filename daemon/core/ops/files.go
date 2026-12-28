@@ -54,17 +54,17 @@ func mapFSErr(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, fs.ErrNotExist):
-		return errf("not_found", "no such file or folder")
+		return osErrf(err, "not_found", "no such file or folder")
 	case errors.Is(err, fs.ErrPermission):
-		return errf("access_denied", "access denied")
+		return osErrf(err, "access_denied", "access denied")
 	case errors.Is(err, fs.ErrExist):
-		return errf("exists", "file exists")
+		return osErrf(err, "exists", "file exists")
 	}
 	var e *Error
 	if errors.As(err, &e) {
 		return err
 	}
-	return errf("io_error", err.Error())
+	return osErrf(err, "io_error", err.Error())
 }
 
 // List returns up to MaxListEntries entries of dir, folders first, then by
@@ -174,7 +174,7 @@ func StreamGet(ctx context.Context, path string, size int64, transferID string, 
 		}
 		n, rerr := io.ReadFull(f, buf[:want])
 		if rerr != nil {
-			return errf("io_error", "file changed while it was read")
+			return osErrf(rerr, "io_error", "file changed while it was read")
 		}
 		last := off+int64(n) >= size
 		frame, err := link.EncodeChunk([16]byte(tid), uint64(off), buf[:n], last)

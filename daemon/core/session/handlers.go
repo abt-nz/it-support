@@ -372,8 +372,21 @@ func (m *Manager) fileGet(req request) {
 	}
 	m.reply(req.ID, map[string]any{"size": size, "sha256": sum})
 	if err := ops.StreamGet(s.ctx, path, size, req.TransferID, m.up.SendBinary); err != nil {
-		m.logf("session %s: file_get stream: %v", s.id, err)
+		m.logf("session %s: file_get stream: %s", s.id, logText(err))
 	}
+}
+
+// logText is err as daemon.log may hold it. The text of an *ops.Error can name a file, so only its code and error
+// number are given; any other error here is a failed send, which names no file.
+func logText(err error) string {
+	var e *ops.Error
+	if !errors.As(err, &e) {
+		return err.Error()
+	}
+	if e.Errno == 0 {
+		return e.Code
+	}
+	return fmt.Sprintf("%s errno=%d", e.Code, uintptr(e.Errno))
 }
 
 func (m *Manager) filePut(req request) {

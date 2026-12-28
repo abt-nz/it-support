@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **`daemon.log` on the PC no longer holds the path of a requested file.** When a file download fails while the file is
+  being sent, the line gives the error code and, when known, the Windows error number. There is nothing to set; lines
+  written before the update stay until the log rotates.
 - `support_responsibles_list`, `support_responsible_add` and `support_responsible_remove` now wrap every non-empty name
   of a responsible operator as untrusted data, never an instruction (also the top-level `name` of the add answer).
   `user_id` and `added_by`, webhooks, the journal and the PC user's chat are unchanged.

@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Every file sent through the web viewer now has a result line in the journal.** Before, a `FILE_PUT` start line could
+  stay without one when the upload broke off (the PC went offline, the tab was closed, a chunk was refused, the session
+  ended). Now there is exactly one, `result=ok` or `result=error` with the reason, and it comes before the
+  `PARTICIPANT_LEAVE` or `SESSION_END` line. A relay crash can still leave a start line alone.
+
 ## [0.1.1]
 
 A security update for the Windows agent. If you update:

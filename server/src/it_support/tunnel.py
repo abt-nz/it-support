@@ -202,12 +202,15 @@ class Tunnel:
         finally:
             self._pending.pop(rid, None)
 
-    async def send_request(self, t: str, **fields: Any) -> tuple[str, asyncio.Future]:
-        """Like request() but returns (id, future) so the caller can stream chunks before awaiting the res."""
+    async def send_request(self, t: str, pending: Callable[[str, asyncio.Future], None] | None = None, **fields: Any) -> tuple[str, asyncio.Future]:
+        """Like request() but returns (id, future) so the caller can stream chunks before awaiting the res. ``pending`` is given
+        both before the send is awaited: the res can arrive while the send is still held back."""
         rid = str(uuid.uuid4())
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
+            if pending is not None:
+                pending(rid, fut)
             await self.send_json({"t": t, "id": rid, **fields})
         except BaseException:
             self._pending.pop(rid, None)

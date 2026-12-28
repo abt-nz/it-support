@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable
 
 from . import frames, uia
 from .pcnames import agent_error
-from .sessions import Participant, Session
+from .sessions import Participant, PutLine, Session
 from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
@@ -299,18 +299,29 @@ class Upload:
         self.rid, self.fut = rid, fut
         self.offset = 0
         self.finished = False
+        self.line: PutLine | None = None  # the journal's result line, of the viewer that wrote the start line
 
     @classmethod
-    async def start(cls, s: Session, transfer_id: str, dest_path: str | None, size: int, sha256: str, overwrite: bool, name: str = "") -> "Upload":
-        """Without ``dest_path`` the PC gets ``name`` and picks the Desktop of the session's user itself (feature upload_desktop)."""
+    async def start(cls, s: Session, transfer_id: str, dest_path: str | None, size: int, sha256: str, overwrite: bool, name: str = "",
+                    line: PutLine | None = None) -> "Upload":
+        """Without ``dest_path`` the PC gets ``name`` and picks the Desktop of the session's user itself (feature upload_desktop).
+        ``line`` gets the upload as soon as the PC can answer it, which may be before this returns."""
         tun = s.require_active()
         where = {"path": dest_path} if dest_path is not None else {"name": name}
+        # without a path of our own this is only the journal's and the viewer's text until the PC names the file
+        shown = dest_path if dest_path is not None else join_win("<Desktop>", name)
+        made: list[Upload] = []
+
+        def pending(rid: str, fut: asyncio.Future) -> None:
+            up = cls(s, transfer_id, shown, size, rid, fut)
+            if line is not None:
+                up.line, line.upload = line, up
+            made.append(up)
         try:
-            rid, fut = await tun.send_request("file_put", session_id=s.id, transfer_id=transfer_id, size=size, sha256=sha256, overwrite=overwrite, **where)
+            await tun.send_request("file_put", pending, session_id=s.id, transfer_id=transfer_id, size=size, sha256=sha256, overwrite=overwrite, **where)
         except TunnelClosed:
             raise OpError("PC went offline") from None
-        # without a path of our own this is only the journal's and the viewer's text until the PC names the file
-        return cls(s, transfer_id, dest_path if dest_path is not None else join_win("<Desktop>", name), size, rid, fut)
+        return made[0]
 
     async def forward(self, raw: bytes, chunk: frames.Chunk) -> bool:
         """Forward one viewer chunk. Returns True when it was the last one."""
@@ -343,6 +354,15 @@ class Upload:
         if not res.get("ok"):
             raise _put_fail(res)
         return _pc_path(res.get("path"), self.dest_path)
+
+    def answered(self) -> tuple[str, OpError | None] | None:
+        """The PC's answer when it is here already, waited for or not: the file's path and the error, if it is one. None without."""
+        if not self.fut.done() or self.fut.cancelled() or self.fut.exception() is not None:
+            return None
+        res = self.fut.result()
+        if not res.get("ok"):
+            return self.dest_path, _put_fail(res)
+        return _pc_path(res.get("path"), self.dest_path), None
 
     def abort(self) -> None:
         self.s.tunnel.drop_request(self.rid)

@@ -26,7 +26,7 @@ from test_jobs import until
 from test_link_reuse import attach as link_attach, first_open
 from test_pc_event_lines import clock, details, due, late, on_loop, session_lines, session_of  # noqa: F401 (clock: a fixture)
 from test_quick import add_notify_route, launch, live_session, publish
-from test_target_user_spec import LFEATS, open_ok, tdaemon
+from test_target_user_spec import LFEATS, U, open_ok, tdaemon
 from test_viewer import Viewer, attach, send_png_as_tile, ticket_of
 
 FEATS = DEFAULT_FEATURES + ["screen_errors"]
@@ -526,7 +526,8 @@ def test_a_type_the_relay_does_not_know_is_ignored(env):
                          ids=["old_agent", "old_agent_with_the_logon_screen"])
 def test_a_pc_without_the_feature_is_ignored_and_its_end_says_the_program_is_too_old(env, features):
     async def go():
-        d, _, data, s = await no_picture(env, features=features)
+        # one signed-in user: a `target_user` PC that lists nobody is refused; without that feature the list is not sent
+        d, _, data, s = await no_picture(env, features=features, win_users=[U(2, 1004, "EXAMPLE\\alice", console=True)])
         v = await attached(env, data)
         await d.send(report(s.id))
         await d.send(bad_report(s.id, {"code": "gpu"}))

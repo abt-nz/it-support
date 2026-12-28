@@ -139,7 +139,7 @@ func screenSession(t *testing.T, up Uplink, fu *fakeUp, tm Timeouts) (*Manager, 
 }
 
 func streamMsg(t *testing.T, sid string, monitor int) link.Message {
-	return msg(t, map[string]any{"t": "stream_start", "session_id": sid, "monitor": monitor, "fps_max": 10, "quality": 60, "keyframe": true})
+	return msg(t, map[string]any{"t": "screen_config", "session_id": sid, "monitor": monitor, "fps_max": 10, "quality": 60, "keyframe": true})
 }
 
 func stopMsg(t *testing.T, sid string) link.Message {

@@ -27,6 +27,11 @@ def _line(start: str) -> str:
     return line
 
 
+def _release_notes() -> str:
+    """The section of the release that brought the screen tools."""
+    return _text("CHANGELOG.md").split("## [0.1.1]", 1)[1].split("\n## ", 1)[0]
+
+
 def test_section_h_describes_the_picture_the_reading_and_the_look():
     for tool in ("support_screenshot", "support_find_text"):
         assert "image" in _row(tool), tool
@@ -49,10 +54,10 @@ def test_the_page_of_a_chromium_window_is_described():
     for tool in ("support_ui_find", "support_ui_act"):
         assert "not_visible" in _row(tool), tool
     assert "page=woken" in _line("- Journal events written by the relay:")
-    assert "not_visible" in _text("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+    assert "not_visible" in _release_notes()
 
 
-def test_the_changelog_of_the_next_release():
-    unreleased = _text("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
+def test_the_changelog_of_the_release():
+    notes = _release_notes()
     for words in ("support_read_text", "image=true", "`look`", "ctrl+,", "ctrl++"):
-        assert words in unreleased, words
+        assert words in notes, words

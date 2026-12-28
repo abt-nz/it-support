@@ -311,7 +311,7 @@ func (m *trayMgr) runOnce(ctx context.Context, s *traySlot) error {
 	}
 	ref := m.rt.Attach(id, host, stored, storedCompany)
 	m.setHost(s, host)
-	m.logf("svchost: tray host pid %d of session %d is up for %s", proc.PID(), s.wts, id.Login)
+	m.logf("svchost: tray host pid %d of session %d is up", proc.PID(), s.wts)
 	defer func() {
 		m.setHost(s, nil)
 		m.rt.Detach(ref)

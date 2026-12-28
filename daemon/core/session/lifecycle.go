@@ -358,7 +358,7 @@ func (m *Manager) start(req startReq) {
 			m.replyErrDetail(req.ID, "busy", fmt.Sprintf("windows session %d already has a support session", u.WinSession))
 			return
 		}
-		m.logf("session %s: pinned to Windows session %d (%s)", s.id, u.WinSession, cleanText(u.Login, 80))
+		m.logf("session %s: pinned to Windows session %d", s.id, u.WinSession)
 	}
 	// A pinned target is active (or reached with no_prompt) by the pick; otherwise somebody must be there to
 	// answer the consent prompt.

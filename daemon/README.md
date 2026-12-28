@@ -354,7 +354,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
 
 - The state directory is `%ProgramData%\it-support\` (the brand's `StateDirName`) (SYSTEM and Administrators only). It holds the
   DPAPI-sealed device key, the enrollment state, the update state and `daemon.log`. The log holds
-  events only: no keys and no command output.
+  events only: no keys and no command output. It holds the name of the operator who connects, but no login, name or
+  company of a PC user. An error line can quote a file path or the SID of an account.
 - **State directory check.** At start the agent uses the directory only when SYSTEM or Administrators (in a manual run
   also the user running it) own it and everything in it AND no other account may change it, and nothing in it is a link
   or a file with a second name. Keys sealed by another account are not used. Otherwise, except during the trial of a

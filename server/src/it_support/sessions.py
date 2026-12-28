@@ -29,6 +29,7 @@ from typing import Any, Callable, Coroutine
 
 from . import frames
 from . import quick
+from . import screen_errors
 from . import targets
 from .clientip import normalise_ip, parse_ip_ok, same_ip
 from .config import MAX_OPERATORS, MAX_PC_SESSIONS, Brand
@@ -704,6 +705,13 @@ class Session:
         # The last asynchronous error the PC reported for this session (D->R `error`, today only `sas_failed`): {error, detail, at}. The agent reads it
         # in support_session_status (and in the support_keys answer); cleared when a new Ctrl+Alt+Del is sent.
         self.last_error: dict[str, str] | None = None
+        # Why the PC sends no picture now (D->R `screen_error`): {code, step, errno, at}, of the relay's fixed lists. A field of its own, not
+        # last_error: the first accepted picture clears it, a Ctrl+Alt+Del does not.
+        self.screen_error: dict[str, Any] | None = None
+        self.reports_refused = 0  # screen_error reports that were not of the lists
+        self.cursor_seen = False  # the PC sent a cursor position: its helper's stream loop ran
+        self.unrouted_before = 0  # tunnel.tiles_unrouted when this session became active
+        self.end_cause: str | None = None  # of an end no_screen_stream: reported | none_reported | agent_too_old
         # The journal lines of PC events (pc_event): the limit of each kind, and the newest event of a kind that waits for it, in
         # the order of those events' arrival, oldest first.
         self.event_limits: dict[str, PCEventLimit] = {}
@@ -861,10 +869,10 @@ class Session:
         if w is not None:
             self._write_line(event, _late_detail(w), name)
 
-    def pc_event(self, event: str, detail: str) -> None:
-        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE), at most PC_EVENT_BURST in a row and then one per
-        PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
-        JournalError as log()."""
+    def pc_event(self, event: str, detail: str) -> bool:
+        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR), at most PC_EVENT_BURST in a row and
+        then one per PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
+        True when the line was written now. JournalError as log()."""
         limit = self.event_limits.setdefault(event, PCEventLimit())
         before = self.events_waiting.pop(event, None)
         skipped = before.skipped + 1 if before else 0
@@ -872,9 +880,10 @@ class Session:
         if limit.wait_s(now) > 0:
             self.events_waiting[event] = WaitingEvent(detail, now_iso(), skipped)
             self._arm_event(event, limit, now)
-            return
+            return False
         limit.take(now)
         self.log(event, _late_detail(WaitingEvent(detail, now_iso(), skipped)) if skipped else detail)
+        return True
 
     def _arm_event(self, event: str, limit: PCEventLimit, now: float) -> None:
         if limit.timer is None:
@@ -1033,6 +1042,17 @@ class Session:
         for v in list(self.viewers):
             v.send_encoded(data)
 
+    def screen_report(self) -> dict[str, Any] | None:
+        """The standing cause of no picture as the viewers get it: {code, step, errno}, or None."""
+        return self.screen_error and {k: self.screen_error[k] for k in ("code", "step", "errno")}
+
+    def end_view(self) -> dict[str, Any]:
+        """What the final message to a viewer says besides the reason: empty unless the session ended without a picture."""
+        if self.end_cause is None:
+            return {}
+        report = self.screen_report()  # there is one exactly when the cause is `reported`: no picture can come after the end
+        return {"cause": self.end_cause, **({"screen_error": report} if report else {})}
+
     def stats(self) -> dict[str, Any]:
         """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters."""
         return {"session_id": self.id, "tiles": self.tiles, "viewers": [v.stats() for v in list(self.viewers)]}
@@ -1051,6 +1071,7 @@ class Session:
             "viewers": len(self.viewers), "monitor": self.monitor,
             "end_reason": self.end_reason, "recording_path": self.recording_rel, "target": self.target_public(),
             "screen": self.screen, "last_error": last_error, "recorder_code": self.recorder_code,
+            "screen_error": self.screen_error and dict(self.screen_error), "end_cause": self.end_cause,  # our own words and a number
         }
 
     def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
@@ -1502,6 +1523,7 @@ class SessionManager:
             s.opener.state = "active"
             s.started_at = time.time()
             s.active_since = time.monotonic()
+            s.unrouted_before = tunnel.tiles_unrouted
             s.touch(s.opener)
             self.relay.store.session_update(s.id, state="active")
             self.relay.store.participant_update(s.id, s.opener.pid, state="active")
@@ -1670,6 +1692,9 @@ class SessionManager:
             s.state = "ended"
             s.end_reason = reason
             s.ended_at = time.time()
+            if reason == "no_screen_stream":
+                s.end_cause = (screen_errors.REPORTED if s.screen_error
+                               else screen_errors.NONE_REPORTED if s.tunnel.screen_errors else screen_errors.AGENT_TOO_OLD)
             if s.recorder is not None:
                 with self._step(s, "recorder signal_stop"):
                     s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer
@@ -1689,6 +1714,12 @@ class SessionManager:
                 extra = f" pc_reason={quote_value(pc_reason)}" if pc_reason else ""
                 if s.recorder_code and s.recorder_code != reason:
                     extra += f" code={s.recorder_code}"  # our constants, never PC text
+                if s.end_cause:  # ended without a picture: what the PC said and what the relay saw itself
+                    extra += f" cause={s.end_cause}"
+                    if s.screen_error:
+                        extra += f" screen_error={s.screen_error['code']}/{s.screen_error['step']} errno={s.screen_error['errno']}"
+                    extra += (f" tiles_refused={s.tiles_refused} tiles_unrouted={s.tunnel.tiles_unrouted - s.unrouted_before}"
+                              f" reports_refused={s.reports_refused} cursor_seen={int(s.cursor_seen)}")
                 self.relay.journal.append(s.pc_name, s.pc_id, s.id, name, "SESSION_END", f"by={by} reason={quote_value(reason)}{extra}")
             with self._step(s, "session DB row"):
                 self.relay.store.session_update(s.id, state="ended", end_reason=reason)
@@ -1709,7 +1740,7 @@ class SessionManager:
                         del self.by_pc[s.pc_id]
             for v in list(s.viewers):
                 with self._step(s, "viewer close"):
-                    v.close(1000, {"t": "state", "state": "ended", "reason": reason})
+                    v.close(1000, {"t": "state", "state": "ended", "reason": reason, **s.end_view()})
             s.viewers.clear()
             for p in list(s.participants.values()):
                 p.viewers.clear()
@@ -1795,6 +1826,30 @@ class SessionManager:
         s.last_error = {"error": "sas_failed", "detail": detail, "at": _iso(time.time())}
         s.broadcast({"t": "error", "reason": "sas_failed", "detail": detail})
 
+    def on_screen_error(self, t: Tunnel, m: dict[str, Any]) -> None:
+        """D->R `screen_error {session_id, code, step, errno}` (PROTOCOL.md section A): why the PC sends no picture. A new cause is
+        journaled as SCREEN_ERROR (a PC event: limited), kept as `Session.screen_error` and, when its line was written now, told to the
+        viewers. The PC repeats a report while the failure lasts: the cause that stands already changes nothing. A report that is not
+        of the lists is counted; one for a session that is unknown, not active or of another connection is dropped."""
+        s = self._tunnel_session(t, m.get("session_id"))
+        if s is None or s.state != "active":
+            return
+        report = screen_errors.parse(m)
+        if report is None:
+            s.reports_refused += 1
+            if s.reports_refused == 1:
+                self.relay.log.warning("session %s: a screen_error report that is not valid was dropped (counted from now on)", s.id)
+            return
+        if s.screen_error is not None and all(s.screen_error[k] == v for k, v in report.items()):
+            return
+        try:
+            written = s.pc_event("SCREEN_ERROR", f"code={report['code']} step={report['step']} errno={report['errno']}")
+        except JournalError:
+            return  # the journal write already ended the session (fail closed)
+        s.screen_error = {**report, "at": _iso(time.time())}
+        if written:
+            s.broadcast({"t": "screen_error", **report})
+
     async def on_daemon_session_target(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `session_target {session_id, target, screen}` (PROTOCOL.md "Logon screen"): the helper moved to another Windows session, a user
         signed in or out, or the screen changed between logon, lock and desktop. Updates the session's target and screen, journals
@@ -1831,7 +1886,10 @@ class SessionManager:
 
     async def on_cursor(self, t: Tunnel, m: dict[str, Any]) -> None:
         s = self._tunnel_session(t, m.get("session_id"))
-        if s is None or s.state != "active" or not s.viewers:
+        if s is None or s.state != "active":
+            return
+        s.cursor_seen = True
+        if not s.viewers:
             return
         x, y = m.get("x"), m.get("y")
         if not all(type(v) is int and abs(v) <= CURSOR_MAX for v in (x, y)):  # type(): a bool is not a position
@@ -1868,6 +1926,7 @@ class SessionManager:
         tunnel its end-of-frame tile is still acked (without a session_id) so the daemon's shared flow-control window does not stall."""
         s = t.streams.get(tile.stream)
         if s is None or s.state != "active":
+            t.tiles_unrouted += 1
             if tile.eof and t.multi_session:
                 await self._ack(t, tile.seq)
             return
@@ -1877,6 +1936,7 @@ class SessionManager:
                 self.relay.log.warning("session %s: a tile that is not a JPEG was refused (counted from now on)", s.id)
         else:
             s.tiles += 1
+            s.screen_error = None  # a picture arrives: the cause no longer stands
             if s.first_tile_at is None:
                 s.first_tile_at = time.monotonic()
             recorded = True

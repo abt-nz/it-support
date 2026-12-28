@@ -29,7 +29,9 @@ func (m *Manager) startStream(s *sess, hc *helperConn, cfg streamCfg, keyframe b
 // onTile handles one SCREEN_TILE from the helper. It is dropped unless the
 // session is active with a confirmed indicator.
 func (m *Manager) onTile(s *sess, hc *helperConn, frame []byte) {
+	s.pics.in.Add(1)
 	if len(frame) < link.TileHeaderLen || !m.current(s, hc, true) {
+		s.pics.dropped.Add(1)
 		return
 	}
 	frame[3] = s.stream // the relay routes by this byte (the helper writes 0)
@@ -48,10 +50,14 @@ func (m *Manager) tilePump() {
 			ok := q.s.state == stActive && q.s.indicatorOK && m.sessions[q.s.id] == q.s
 			m.mu.Unlock()
 			if !ok {
+				q.s.pics.dropped.Add(1)
 				continue // ended, aborted or respawning: nothing more leaves the PC
 			}
 			if err := m.up.SendBinary(q.frame); err != nil {
+				q.s.pics.failed.Add(1)
 				q.s.gate.requestKey() // the frame was lost; the next one must be complete
+			} else {
+				q.s.pics.sent.Add(1)
 			}
 		}
 	}
@@ -138,6 +144,7 @@ func (g *tileGate) emitLocked(f []byte) {
 		}
 	}
 	if g.dropping {
+		g.s.pics.dropped.Add(1)
 		if eof {
 			g.dropping = false
 			g.inFrame = false
@@ -149,6 +156,7 @@ func (g *tileGate) emitLocked(f []byte) {
 		g.inFrame = !eof
 	default:
 		// queue full mid-frame: drop the rest of this frame, ask for a keyframe
+		g.s.pics.dropped.Add(1)
 		g.dropping = !eof
 		g.inFrame = false
 		g.askKeyLocked()
@@ -180,7 +188,7 @@ func (g *tileGate) restart() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.stopTimerLocked()
-	g.pending = nil
+	g.dropPendingLocked()
 	g.inFrame, g.dropping = false, false
 	g.needKey, g.keySince, g.keyAsked = true, time.Now(), true
 }
@@ -189,8 +197,16 @@ func (g *tileGate) reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.stopTimerLocked()
-	g.pending = nil
+	g.dropPendingLocked()
 	g.inFrame, g.dropping, g.needKey, g.keyAsked = false, false, false, false
+}
+
+// dropPendingLocked throws away the held-back tile, if any.
+func (g *tileGate) dropPendingLocked() {
+	if g.pending != nil {
+		g.s.pics.dropped.Add(1)
+		g.pending = nil
+	}
 }
 
 func (m *Manager) restartStream(s *sess) {

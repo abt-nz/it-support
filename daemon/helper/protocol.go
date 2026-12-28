@@ -203,6 +203,16 @@ type DesktopMsg struct {
 	Desktop string `json:"desktop"` // "default" | "winlogon"
 }
 
+// ScreenErrorMsg is H→S `screen_error`: the stream has made no frame for some seconds, and why (a pair of
+// link.ScreenErrorSteps, the Windows error number, 0 = not given). Additive: a service that does not know it
+// ignores it. Errno is deliberately NOT omitempty: 0 must reach the wire.
+type ScreenErrorMsg struct {
+	T     string `json:"t"` // "screen_error"
+	Code  string `json:"code"`
+	Step  string `json:"step"`
+	Errno uint32 `json:"errno"`
+}
+
 type ConsentResultMsg struct {
 	T      string `json:"t"`      // "consent_result"
 	Result string `json:"result"` // "granted" | "denied" | "timeout"

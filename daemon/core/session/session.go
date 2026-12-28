@@ -32,6 +32,8 @@
 //     logon or lock screen of a PC with nobody at it as a no_prompt session, FOLLOWS the console (a user signing
 //     in, another session taking the console, a logoff: the helper goes there) and reports where it is
 //     (session_target, res.screen); Ctrl+Alt+Del ({k:"sas"} in input) is stripped and sent by the service itself.
+//   - no screen image (screenerror.go): the helper's screen_error goes to the relay as a code, a step and a Windows
+//     error number; the PC's own log gets the context and, at the end, the tile counters.
 //   - a user logoff, a console switch, the service stopping, or the tunnel
 //     dropping ends the session; nothing keeps running without the relay
 //     (which owns the forced journal and recording).
@@ -470,6 +472,13 @@ type sess struct {
 	moving    bool
 	desktop   string
 	endNote   string
+
+	// monitors is the helper's last list (hello, monitors); screenErrLog and screenErrIn are the cause and the tile
+	// count of the last logged screen_error. All three are guarded by Manager.mu. pics counts the tiles.
+	monitors     json.RawMessage
+	screenErrLog string
+	screenErrIn  uint64
+	pics         pictureCount
 
 	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
 	tgtMu   sync.Mutex

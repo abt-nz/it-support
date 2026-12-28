@@ -149,6 +149,9 @@ type runner struct {
 	streamCur    *streamHandle // the running stream (nil when none), for in-place fps/quality changes
 	seq          uint32
 
+	// screenFail is how long the stream has made no frame (screenerror.go).
+	screenFail screenFailure
+
 	// indicatorUp is true only between a successful ShowIndicator and the
 	// next indicator_hide. Fail closed: while it is false, stream_start,
 	// input, screenshot and clipboard messages are ignored, so nothing is
@@ -190,9 +193,15 @@ func (r *runner) deskPost(fn func()) {
 	r.desk.Post(fn)
 }
 
-// capture is Backend.CaptureMonitor on the desktop worker thread.
+// capture is Backend.CaptureMonitor on the desktop worker thread. A failed capture after a failed attach to the
+// input desktop returns the attach error, the root cause; an attach failure with a good capture is not an error.
 func (r *runner) capture(monitor int) (img *image.RGBA, err error) {
-	if !r.deskDo(func() { img, err = r.backend.CaptureMonitor(monitor) }) {
+	if !r.deskDo(func() {
+		img, err = r.backend.CaptureMonitor(monitor)
+		if err != nil && r.desk != nil && r.desk.attachErr != nil {
+			err = r.desk.attachErr
+		}
+	}) {
 		return nil, errDeskStopped
 	}
 	return img, err

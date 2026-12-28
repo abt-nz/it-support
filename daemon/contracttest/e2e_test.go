@@ -625,6 +625,47 @@ func TestE2EBuiltInHelperStubOpensAnAskSession(t *testing.T) {
 	}
 }
 
+// A helper that cannot give a picture says why: the relay journals it, shows it in the session status, and the end of
+// the session (no picture for stream_start_s) names it.
+func TestE2ENoPictureTellsTheCause(t *testing.T) {
+	e := startRelay(t)
+	d := startDaemon(t, e, e.installKey(), "CONFHELPER_STREAM=fail")
+	pc := e.waitOnline(d)
+	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "no picture", "mode": "ask"})
+	sid, _ := open["session_id"].(string)
+	if sid == "" || open["consent"] != "granted" {
+		t.Fatalf("open: %v", open)
+	}
+
+	// the field stays after the end, so a slow run finds it too
+	var st jm
+	var cause map[string]any
+	waitFor(t, 30*time.Second, "screen_error in the session status", func() bool {
+		st = e.mcpOK("support_session_status", jm{"session_id": sid})
+		cause, _ = st["screen_error"].(map[string]any)
+		return cause != nil
+	})
+	if cause["code"] != "capture" || cause["step"] != "bitblt" || cause["errno"] != float64(5) {
+		t.Fatalf("status screen_error = %v", cause)
+	}
+
+	var ev [][]string
+	waitFor(t, 60*time.Second, "SESSION_END in the journal", func() bool {
+		ev = journalEvents(t, e.journal())
+		return hasEvent(ev, "SESSION_END", "")
+	})
+	if !hasEvent(ev, "SCREEN_ERROR", "code=capture step=bitblt errno=5") {
+		t.Errorf("no SCREEN_ERROR line: %v", ev)
+	}
+	if !hasEvent(ev, "SESSION_END", "reason=no_screen_stream cause=reported screen_error=capture/bitblt errno=5") {
+		t.Errorf("SESSION_END does not name the cause: %v", ev)
+	}
+	st = e.mcpOK("support_session_status", jm{"session_id": sid})
+	if st["end_reason"] != "no_screen_stream" || st["end_cause"] != "reported" {
+		t.Errorf("status after the end: end_reason=%v end_cause=%v", st["end_reason"], st["end_cause"])
+	}
+}
+
 func TestE2EConsentDeniedByTheUserRefusesAndIsJournaled(t *testing.T) {
 	e := startRelay(t)
 	d := startDaemon(t, e, e.installKey(), "CONFHELPER_CONSENT=denied")

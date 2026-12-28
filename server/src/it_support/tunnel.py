@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, pcjson, targets, update_report, wsguard
+from . import frames, pcjson, screen_errors, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -116,6 +116,7 @@ class Tunnel:
         self.sessions: dict[str, Any] = {}
         self.streams: dict[int, Any] = {}
         self._stream_seq = 0
+        self.tiles_unrouted = 0  # screen tiles of this connection that reached no session (a bad header, no live session of the stream)
         self.hb_task: asyncio.Task | None = None
         self.held_acks: collections.deque = collections.deque()  # screen_ack held back while a recorder is behind (sessions._ack)
         self.ack_flusher: asyncio.Task | None = None
@@ -139,6 +140,11 @@ class Tunnel:
     def multi_session(self) -> bool:
         """Parallel support sessions, one per Windows user (PROTOCOL.md "Parallel sessions"): both features in the hello (a quick PC has it stripped)."""
         return targets.MULTI_SESSION in self.features and targets.FEATURE in self.features
+
+    @property
+    def screen_errors(self) -> bool:
+        """The daemon can say why it sends no picture (PROTOCOL.md section A `screen_error`)."""
+        return screen_errors.FEATURE in self.features
 
     def alloc_stream(self) -> int:
         """A stream number for a new session of this multi_session tunnel (unique among its live sessions)."""
@@ -593,6 +599,9 @@ async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:
     elif typ == "error":  # D->R `error {session_id, error:"sas_failed", detail}` (PROTOCOL.md "Logon screen"); ignored without the feature
         if t.logon_screen:
             relay.sessions.on_daemon_error(t, m)
+    elif typ == "screen_error":  # why there is no picture (PROTOCOL.md section A); ignored without its own feature, logon screen or not
+        if t.screen_errors:
+            relay.sessions.on_screen_error(t, m)
     elif typ == "hello_update":
         pass
     elif typ in ("request_msg", "request_sync", "request_shown"):
@@ -606,6 +615,7 @@ async def _on_binary(relay: Any, t: Tunnel, raw: bytes) -> None:
         try:
             tile = frames.decode_tile(raw)
         except frames.FrameError:
+            t.tiles_unrouted += 1
             return
         await relay.sessions.on_tile(t, tile, raw)
     elif k == frames.T_CHUNK:

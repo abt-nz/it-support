@@ -184,6 +184,14 @@ Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `p
 only while the indicator is up; `probe_shot` is a `screenshot` (CHUNK frames) the service keeps in memory until the relay asks
 for it with `job_shot`. The window walk is `core/winprobe`; the thresholds are `ops.DefaultStallConfig`.
 
+A stream that makes no frame says why with H→S `screen_error {code, step, errno}` (PROTOCOL.md §A, §E): a pair of
+`link.ScreenErrorSteps` and the Windows error number of the failing call (0 = not given), no text. The helper sends it
+after 3 s of unbroken failure and then every 5 s while it lasts, keeps trying at the frame rate, and sends a keyframe
+as the first good frame after a report. The service adds the session id and forwards it, only from the live helper
+with a confirmed indicator. `daemon.log` gets `no picture: <code>/<step> errno=N` with the monitors, the Windows
+session, the input desktop and the tile counters (no user name), and `pictures: ...` with the counters when a session
+ends.
+
 ## Service ↔ tray host pipe
 
 `--tray` hosts speak `PROTOCOL.md` "Service ↔ tray host pipe" on `\\.\pipe\<ProductName>-tray-<wts_session_id>-<32 hex random>` (framing as §E).

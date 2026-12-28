@@ -11,6 +11,7 @@
 //	CONFHELPER_INDICATOR   shown (default) | hidden | silent
 //	CONFHELPER_ABORT_FILE  when this file appears the helper sends `abort` (the PC user pressed Abort)
 //	CONFHELPER_LOG         file that receives one line per message the service sent
+//	CONFHELPER_STREAM      tiles (default) | fail: answer stream_start with screen_error and send no tile
 package main
 
 import (
@@ -118,6 +119,11 @@ func main() {
 		case "stream_start":
 			if stop != nil {
 				close(stop)
+				stop = nil
+			}
+			if env("CONFHELPER_STREAM", "tiles") == "fail" {
+				_ = conn.Send(map[string]any{"t": "screen_error", "code": "capture", "step": "bitblt", "errno": 5})
+				continue
 			}
 			stop = make(chan struct{})
 			fps, _ := m["fps_max"].(float64)

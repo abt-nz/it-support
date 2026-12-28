@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 
-from it_support import frames  # noqa: E402
+from it_support import frames, screen_errors  # noqa: E402
 from it_support.pop import pop_message  # noqa: E402
 
 
@@ -49,10 +49,19 @@ def frame_vectors() -> dict:
     }
 
 
+def screen_error_vectors() -> dict:
+    return {
+        "doc": "D->R screen_error: the codes, the steps of each and the largest errno, PROTOCOL.md section A",
+        "errno_max": screen_errors.ERRNO_MAX,
+        "steps": {code: list(steps) for code, steps in screen_errors.STEPS.items()},
+    }
+
+
 def main() -> None:
     (HERE / "vectors").mkdir(exist_ok=True)
     (HERE / "vectors" / "pop_v1.json").write_text(json.dumps(pop_vectors(), indent=2) + "\n")
     (HERE / "vectors" / "frames_v1.json").write_text(json.dumps(frame_vectors(), indent=2) + "\n")
+    (HERE / "vectors" / "screen_errors_v1.json").write_text(json.dumps(screen_error_vectors(), indent=2) + "\n")
 
 
 if __name__ == "__main__":

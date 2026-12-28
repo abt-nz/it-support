@@ -6,7 +6,7 @@
 package helper
 
 import (
-	"fmt"
+	"errors"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -30,6 +30,16 @@ const (
 	uoiName           = 2 // UOI_NAME
 	desktopGenericAll = 0x10000000
 )
+
+// callErrno is the Windows error number in the third result of LazyProc.Call (0 = the call set none). Go clears the
+// last error before each call, so it is of that very call.
+func callErrno(err error) uint32 {
+	var e syscall.Errno
+	if errors.As(err, &e) {
+		return uint32(e)
+	}
+	return 0
+}
 
 // monEnum is one EnumDisplayMonitors call in flight.
 type monEnum struct{ out []Monitor }
@@ -70,12 +80,12 @@ func enumMonitors() ([]Monitor, error) {
 	e := &monEnum{}
 	token := monEnums.register(e)
 	defer monEnums.release(token)
-	ret, _, _ := procEnumDisplayMonitors.Call(0, 0, enumMonitorsCB, token)
+	ret, _, err := procEnumDisplayMonitors.Call(0, 0, enumMonitorsCB, token)
 	if ret == 0 {
-		return nil, fmt.Errorf("helper: EnumDisplayMonitors failed")
+		return nil, &ScreenError{Code: "monitors", Step: "enum", Errno: callErrno(err)}
 	}
 	if len(e.out) == 0 {
-		return nil, fmt.Errorf("helper: no monitors enumerated")
+		return nil, &ScreenError{Code: "monitors", Step: "none"}
 	}
 	return MarkPrimary(e.out), nil
 }
@@ -121,9 +131,9 @@ func attachInputDesktop() error {
 	deskMu.Lock()
 	defer deskMu.Unlock()
 
-	h, _, _ := procOpenInputDesktop.Call(0, 0, desktopGenericAll)
+	h, _, err := procOpenInputDesktop.Call(0, 0, desktopGenericAll)
 	if h == 0 {
-		return fmt.Errorf("helper: OpenInputDesktop failed")
+		return &ScreenError{Code: "desktop", Step: "open", Errno: callErrno(err)}
 	}
 	name, named := desktopObjectName(h)
 	if deskCur != 0 && (!named || name == deskCurName) {
@@ -131,14 +141,14 @@ func attachInputDesktop() error {
 		// Same desktop as the one already held: drop the fresh handle (it was leaked on every frame before) and
 		// re-apply the held one, because the caller's goroutine may now run on another OS thread.
 		procCloseDesktop.Call(h)
-		if ok, _, _ := procSetThreadDesktop.Call(deskCur); ok == 0 {
-			return fmt.Errorf("helper: SetThreadDesktop failed")
+		if ok, _, err := procSetThreadDesktop.Call(deskCur); ok == 0 {
+			return &ScreenError{Code: "desktop", Step: "attach", Errno: callErrno(err)}
 		}
 		return nil
 	}
-	if ok, _, _ := procSetThreadDesktop.Call(h); ok == 0 {
+	if ok, _, err := procSetThreadDesktop.Call(h); ok == 0 {
 		procCloseDesktop.Call(h)
-		return fmt.Errorf("helper: SetThreadDesktop failed")
+		return &ScreenError{Code: "desktop", Step: "attach", Errno: callErrno(err)}
 	}
 	// The thread desktop now refers to h: it must stay open while it is in use, so the PREVIOUS handle is closed
 	// only now, after the switch. CloseDesktop refuses a handle some thread still uses (returns 0, harmless: that

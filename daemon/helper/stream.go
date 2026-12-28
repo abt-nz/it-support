@@ -5,6 +5,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"image"
 	"runtime"
 	"sync/atomic"
@@ -105,17 +106,29 @@ func (r *runner) streamLoop(ctx context.Context, h *streamHandle) {
 
 	frame := func() {
 		cur, err := r.capture(monitor)
+		if err == nil && cur.Bounds().Empty() {
+			err = &ScreenError{Code: "monitors", Step: "empty"}
+		}
+		if err == nil {
+			var tiles []image.Rectangle
+			key := prev == nil || prev.Bounds() != cur.Bounds()
+			if key {
+				tiles = KeyframeStrips(cur.Bounds(), keyframeStripH)
+			} else {
+				tiles = DiffTiles(prev, cur, 64)
+			}
+			err = r.sendTiles(ctx, monitor, key, cur, tiles, h.params.Load().quality)
+		}
+		if ctx.Err() != nil || errors.Is(err, errDeskStopped) {
+			return // a cancelled loop or the end of the run: not a failure to report
+		}
 		if err != nil {
-			return
+			if r.screenFailed(err) {
+				prev = nil // the next good frame is a keyframe: a picture arrives even if the screen has not changed
+			}
+			return // prev stays otherwise: an unsent frame is not the base of the next
 		}
-		var tiles []image.Rectangle
-		key := prev == nil || prev.Bounds() != cur.Bounds()
-		if key {
-			tiles = KeyframeStrips(cur.Bounds(), keyframeStripH)
-		} else {
-			tiles = DiffTiles(prev, cur, 64)
-		}
-		r.sendTiles(ctx, monitor, key, cur, tiles, h.params.Load().quality)
+		r.screenFail.ok()
 		prev = cur
 	}
 
@@ -153,10 +166,11 @@ type encodedTile struct {
 // sendTiles JPEG-encodes the tiles of one frame on a bounded worker pool and
 // sends them in the order of `tiles` (results are awaited in order, so the
 // wire order and the seq numbers do not depend on which encode finishes first).
-// The last tile that encoded successfully carries the end-of-frame flag.
-func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur *image.RGBA, tiles []image.Rectangle, quality int) {
+// The last tile that encoded successfully carries the end-of-frame flag. The error is encode/jpeg when there were
+// tiles and none could be encoded; a frame with some bad tiles, or a cancelled ctx, is no error.
+func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur *image.RGBA, tiles []image.Rectangle, quality int) error {
 	if len(tiles) == 0 {
-		return
+		return nil
 	}
 	b := cur.Bounds()
 	results := make([]chan encodedTile, len(tiles))
@@ -209,7 +223,7 @@ func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur 
 		select {
 		case res = <-results[i]:
 		case <-ctx.Done():
-			return
+			return nil
 		}
 		if res.err != nil {
 			continue
@@ -221,7 +235,12 @@ func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur 
 	}
 	if held != nil {
 		emit(held, true)
+		return nil
 	}
+	if ctx.Err() != nil {
+		return nil // the encoders gave up, they did not fail
+	}
+	return &ScreenError{Code: "encode", Step: "jpeg"}
 }
 
 func (r *runner) nextSeq() uint32 {

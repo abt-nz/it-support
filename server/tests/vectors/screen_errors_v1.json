@@ -1,0 +1,28 @@
+{
+  "doc": "D->R screen_error: the codes, the steps of each and the largest errno, PROTOCOL.md section A",
+  "errno_max": 4294967295,
+  "steps": {
+    "monitors": [
+      "enum",
+      "none",
+      "missing",
+      "empty"
+    ],
+    "desktop": [
+      "open",
+      "attach"
+    ],
+    "capture": [
+      "get_dc",
+      "create_dc",
+      "create_bitmap",
+      "select_bitmap",
+      "bitblt",
+      "get_dibits",
+      "other"
+    ],
+    "encode": [
+      "jpeg"
+    ]
+  }
+}

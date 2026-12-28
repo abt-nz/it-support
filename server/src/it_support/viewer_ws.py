@@ -32,7 +32,8 @@ from . import sessions
 from . import wsguard
 from .clientip import rate_key
 from .journal import JournalError, quote_value
-from .sessions import LINK_REOPEN_COOLDOWN_S, Participant, Session, SessionError, Viewer, ViewerLink, ViewerSeat, encode_message, link_key
+from .sessions import (LINK_REOPEN_COOLDOWN_S, PUT_PC_OFFLINE, PUT_SESSION_ENDED, Participant, PutLine, Session, SessionError, Viewer,
+                       ViewerLink, ViewerSeat, encode_message, link_key)
 from .storage import clean_leaf
 from .surrogates import may_hold_surrogate, replace_surrogates
 from .tunnel import TunnelClosed
@@ -51,6 +52,10 @@ MAX_WAITING_UPLOADS = 256  # of one place: uploads not confirmed by the PC yet, 
 VIEWER_ABORT_S = 5.0  # from a viewer's close to the abort of its connection
 READER_LAST_RESORT_S = 35.0  # longer than the timeouts of one action
 ERROR_TEXT_MAX = 300  # of an error text sent to a viewer; the journal keeps the whole text
+# of the journal's result line of an upload, besides the texts of sessions.py and ops.py
+PUT_VIEWER_CLOSED = "viewer connection closed"
+PUT_NOT_ACTIVE = "session not active"
+PUT_UNCONFIRMED = "the relay could not confirm the file"
 
 
 def _err(v: Viewer, reason: str, ref: str | None = None, **extra: Any) -> None:
@@ -546,6 +551,7 @@ async def _reader(relay: Any, ws: WebSocket, s: Session, v: Viewer) -> None:
         for up in uploads.values():
             up.abort()
             v.participant.uploads -= 1
+            up.line.cut(PUT_PC_OFFLINE if s.tunnel.closed else PUT_VIEWER_CLOSED)
 
 
 async def _on_incoming(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.Upload], msg: Any) -> None:
@@ -684,17 +690,31 @@ async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.
     try:
         by_pc = dest is None and s.tunnel.upload_desktop  # the PC finds the user's Desktop itself
         path = ops.join_win("<Desktop>" if by_pc else dest.strip() if isinstance(dest, str) else await ops.resolve_desktop(s), name)
+        if s.state == "ended" or not p.live:  # gone while the Desktop was looked up: no start line after the place's last line
+            raise ops.OpError(PUT_SESSION_ENDED)
         s.log("FILE_PUT", f"path={quote_value(path)} size={size} sha256={sha} via=viewer", who=p)
-        up = await ops.Upload.start(s, tid, None if by_pc else path, size, sha, overwrite=False, name=name)
-        if size:
-            uploads[key] = up
-            return
-        try:  # an empty file is complete at once and is never open: the tab's own empty chunk finds nothing
-            await up.forward(frames.encode_chunk(tid, 0, b"", True), frames.Chunk(frames.FLAG_LAST, key, 0, b""))
+        line = PutLine(s, p, path)  # no await since the start line: from here on every end finds it
+        try:
+            up = await ops.Upload.start(s, tid, None if by_pc else path, size, sha, overwrite=False, name=name, line=line)
+            if size:
+                uploads[key] = up
+                return
+            try:  # an empty file is complete at once and is never open: the tab's own empty chunk finds nothing
+                await up.forward(frames.encode_chunk(tid, 0, b"", True), frames.Chunk(frames.FLAG_LAST, key, 0, b""))
+            except BaseException:
+                up.abort()
+                raise
+            _spawn_action(relay, s, v, _confirm(s, v, up))
+        except (ops.OpError, SessionError) as exc:  # the PC is offline or the session is not active
+            _err(v, getattr(exc, "message", None) or str(exc), ref="file_put")  # first: a line that fails ends the session
+            if isinstance(exc, ops.OpError):
+                line.cut(str(exc))
+            else:
+                line.cut({"pc_offline": PUT_PC_OFFLINE, "session_ended": PUT_SESSION_ENDED}.get(exc.code, PUT_NOT_ACTIVE))
+            p.uploads -= 1
         except BaseException:
-            up.abort()
+            line.cut(PUT_PC_OFFLINE if s.tunnel.closed else PUT_VIEWER_CLOSED)
             raise
-        _spawn_action(relay, s, v, _confirm(s, v, up))
     except BaseException:
         p.uploads -= 1
         raise
@@ -703,21 +723,23 @@ async def _file_put(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops.
 async def _confirm(s: Session, v: Viewer, up: ops.Upload) -> None:
     """Wait for the PC's word on an upload, then give its place in the count back."""
     try:
-        await _upload_done(s, v, up)
+        await _upload_done(s, v, up, up.line)
     finally:
         v.participant.uploads -= 1
+        up.line.cut(PUT_UNCONFIRMED)  # nothing is left to do unless an unexpected error ended the wait
 
 
-async def _upload_done(s: Session, v: Viewer, up: ops.Upload) -> None:
+async def _upload_done(s: Session, v: Viewer, up: ops.Upload, line: PutLine | None = None) -> None:
     try:
         path = await up.result()
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": True, "path": path})
-        _safe_log(s, "FILE_PUT", f"path={quote_value(path)} result=ok", v.participant)
+        if line is not None:
+            line.ok(path)
     except ops.OpError as exc:
         real = f" ({exc.real_path})" if exc.real_path else ""  # one checked line of bounded length
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)[:ERROR_TEXT_MAX] + real})
-        _safe_log(s, "FILE_PUT", f"path={quote_value(up.dest_path)} result=error error={quote_value(exc)}"
-                  + (f" real_path={quote_value(exc.real_path)}" if exc.real_path else ""), v.participant)
+        if line is not None:
+            line.failed(str(exc), exc.real_path)
 
 
 def _safe_log(s: Session, event: str, detail: str, who: Participant | None = None) -> None:
@@ -747,6 +769,7 @@ async def _on_binary(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, ops
         up.abort()
         v.participant.uploads -= 1
         v.send_json({"t": "file_done", "transfer_id": up.transfer_id, "ok": False, "error": str(exc)[:ERROR_TEXT_MAX]})
+        up.line.cut(str(exc))  # after file_done: a line that fails ends the session, which drops what is queued later
 
 
 async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:

@@ -1750,8 +1750,8 @@ async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         writer = storage.TmpWriter(c.relay.settings.storage_dir, c.op.user_id, s.id, name, c.agent)
         try:
             size, sha = await ops.pull(s, path, writer.write, c.relay.settings.file_max_bytes, line=line)
-            if line.error is not None:  # the place left or the session ended meanwhile: the file is dropped
-                raise ToolError(line.error)
+            if line.failure is not None:  # the place left or the session ended meanwhile: the file is dropped
+                raise ToolError(line.failure)
             rel = writer.commit()
         except BaseException:
             writer.abort()

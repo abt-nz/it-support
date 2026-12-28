@@ -171,7 +171,10 @@ class SourceFile:
         try:
             total = 0
             while True:
-                data = os.read(fd, chunk)
+                try:
+                    data = os.read(fd, chunk)
+                except OSError as exc:
+                    raise StorageError(f"cannot read the file ({exc.__class__.__name__})") from None
                 if not data:
                     return
                 total += len(data)

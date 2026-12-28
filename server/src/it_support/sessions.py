@@ -405,7 +405,8 @@ class TransferLine:
 
     def __init__(self, s: "Session", who: "Participant", event: str, path: str) -> None:
         self.s, self.who, self.event, self.path = s, who, event, path  # the path of the start line
-        self.error: str | None = None  # of the line, once it is written as a failure
+        self.failure: str | None = None  # the error the transfer was settled with as a failure, whether or not the line could be written
+        self.error: str | None = None  # the same, only when that line is in the journal
         # set from when the PC can answer: (path it named, error if it is one) when its answer settles the transfer, else None
         self.answered: Callable[[], tuple[str | None, Any] | None] | None = None
         self.tail: Callable[[str | None], str] = lambda path: ""  # more fields of an ok line, from the path the PC named
@@ -415,6 +416,9 @@ class TransferLine:
         self._write(f"path={quote_value(path or self.path)}{before} result=ok{self.tail(path)}")
 
     def failed(self, error: str, real_path: str = "") -> None:
+        if self not in self.who.lines:
+            return
+        self.failure = error
         if self._write(f"path={quote_value(self.path)} result=error error={quote_value(error)}"
                        + (f" real_path={quote_value(real_path)}" if real_path else "")):
             self.error = error
@@ -434,13 +438,15 @@ class TransferLine:
         self.cut(LINE_CANCELLED if isinstance(exc, asyncio.CancelledError) else LINE_UNEXPECTED)
 
     def _write(self, detail: str) -> bool:
-        """Tried once: a line that cannot be written ends the session (Session.log) and stops nothing else. False when the line
-        was written (or tried) before."""
+        """Tried once: a line that cannot be written ends the session (Session.log) and stops nothing else. True when this call
+        put the line in the journal."""
         if self not in self.who.lines:
             return False
         del self.who.lines[self]
-        with contextlib.suppress(JournalError):
+        try:
             self.s.log(self.event, detail, who=self.who)
+        except JournalError:
+            return False
         return True
 
 

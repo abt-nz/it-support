@@ -313,8 +313,10 @@ async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Itera
             raise OpError("timeout: the PC did not confirm the file") from None
         except TunnelClosed:
             raise OpError("PC went offline") from None
-    except TunnelClosed:
-        raise OpError("PC went offline") from None
+    except TunnelClosed:  # a send that was still held: the PC may have answered already, and the journal then has that answer
+        res = _arrived(fut)
+        if res is None:
+            raise OpError("PC went offline") from None
     finally:
         tun.drop_request(rid)
     if not res.get("ok"):

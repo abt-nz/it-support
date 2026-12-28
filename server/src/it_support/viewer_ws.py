@@ -769,6 +769,8 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
     tdir = relay.settings.data_dir / "transfers"
     dest = line = None
     try:
+        if s.state == "ended" or not v.participant.live:  # gone before this task began: no start line after the place's last line
+            raise ops.OpError(LINE_SESSION_ENDED)
         s.log("FILE_GET", f"path={quote_value(path)} via=viewer", who=v.participant)
         line = TransferLine(s, v.participant, "FILE_GET", path)  # no await since the start line: from here on every end finds it
         s.require_active()  # a session that is not active answers so, whatever the path
@@ -791,8 +793,8 @@ async def _file_get(relay: Any, s: Session, v: Viewer, path: str) -> None:
             raise ops.OpError("session ended")
         name = clean_leaf(path, "download.bin")
         v.participant.downloads[tid] = {"path": str(final), "name": name, "size": size}
+        v.send_json({"t": "file_ready", "transfer_id": tid, "name": name, "size": size})  # first: a line that fails ends the session
         line.ok(path, before=f" size={size} sha256={sha}")
-        v.send_json({"t": "file_ready", "transfer_id": tid, "name": name, "size": size})
         dest = None
     except (ops.OpError, SessionError) as exc:
         _drop_partial(dest)

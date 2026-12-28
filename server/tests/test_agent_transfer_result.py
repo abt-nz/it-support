@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import MEMBERS, OP_ALICE, OP_BOB, run
-from it_support import mcp_tools, ops, private_files, storage
+from it_support import mcp_tools, ops, private_files, storage, viewer_ws
 from it_support.journal import JournalError, quote_value
 from it_support.sessions import LINE_PC_OFFLINE, LINE_PLACE_LEFT, LINE_SESSION_ENDED, LINE_UNEXPECTED
+from it_support.tunnel import TunnelClosed
 from test_multi_operator import two
 from test_prelogin_raw import until
 from test_tools import session, tmp_slot
@@ -58,6 +61,12 @@ def one_result(env, sid: str, event: str, name: str = ALICE) -> list[str]:
 
 def failed(path: str, error: str) -> str:
     return f"path={quote_value(path)} result=error error={quote_value(error)}"
+
+
+def says(r: dict, error: str) -> bool:
+    """An agent's answer to the PC's error "<code>: <detail>": the code is plain, the detail is marked as data."""
+    code, _, detail = error.partition(": ")
+    return r["isError"] and r["text"].startswith(f"{code}: ") and detail in r["text"]
 
 
 def got_ok() -> str:
@@ -156,7 +165,7 @@ def test_a_pull_that_the_pc_refuses_has_one_line(env):
         d, _, sid = await session(env)
         d.files.clear()
         r = await call(env, "pull", sid)
-        assert r["isError"] and MISSING in r["text"], r["text"]
+        assert says(r, MISSING), r["text"]
         assert one_result(env, sid, "FILE_GET")[4] == failed(PATH, MISSING)
         assert pulled(env) == []
         await d.close()
@@ -249,7 +258,7 @@ def test_a_push_that_the_pc_refuses_has_one_line(env):
         d, _, sid = await session(env)
         d.put_error = {"error": EXISTS}
         r = await call(env, "push", sid)
-        assert r["isError"] and EXISTS in r["text"], r["text"]
+        assert says(r, EXISTS), r["text"]
         assert one_result(env, sid, "FILE_PUT")[4] == failed(DEST, EXISTS)
         await d.close()
     run(go())
@@ -267,18 +276,38 @@ def test_a_push_whose_source_cannot_be_read_has_one_line(env, monkeypatch):
     run(go())
 
 
-@pytest.mark.parametrize("error", [KeyError(UNEXPECTED), OSError(5, UNEXPECTED)], ids=["any_exception", "os_error_of_the_read"])
-def test_a_push_that_raises_an_unexpected_exception_has_one_line(env, monkeypatch, error):
+def test_a_push_whose_source_read_fails_on_disk_has_one_line(env, monkeypatch):
     async def go():
         d, _, sid = await session(env)
-        break_source(monkeypatch, error)
-        with pytest.raises(type(error)):
-            await direct(env, "push", sid)
-        line = one_result(env, sid, "FILE_PUT")[4]
-        assert line.startswith(f"path={quote_value(DEST)} result=error error="), line
+        real_open, opened = storage.SourceFile.open_fd, []
+
+        def open_fd(self):
+            opened.append(1)
+            return real_open(self)
+
+        def read(fd, n):
+            if len(opened) > 1:  # the read for the upload, after the one for the hash
+                raise OSError(5, UNEXPECTED)
+            return os.read(fd, n)
+        monkeypatch.setattr(storage.SourceFile, "open_fd", open_fd)
+        monkeypatch.setattr(storage, "os", SimpleNamespace(**{**vars(os), "read": read}))
+        text = "cannot read the file (OSError)"
+        r = await call(env, "push", sid)
+        assert r["isError"] and text in r["text"], r["text"]
+        assert one_result(env, sid, "FILE_PUT")[4] == failed(DEST, text)
         assert UNEXPECTED not in env.journal()
-        if isinstance(error, KeyError):
-            assert line == failed(DEST, LINE_UNEXPECTED)
+        await d.close()
+    run(go())
+
+
+def test_a_push_that_raises_an_unexpected_exception_has_one_line(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env)
+        break_source(monkeypatch, KeyError(UNEXPECTED))
+        with pytest.raises(KeyError):
+            await direct(env, "push", sid)
+        assert one_result(env, sid, "FILE_PUT")[4] == failed(DEST, LINE_UNEXPECTED)
+        assert UNEXPECTED not in env.journal()
         await d.close()
     run(go())
 
@@ -372,8 +401,37 @@ def test_a_push_the_pc_has_answered_when_the_session_ends_keeps_that_answer(env,
         r = await task
         assert r["isError"] == (answer == "error"), r["text"]
         if answer == "error":
-            assert EXISTS in r["text"], r["text"]
+            assert says(r, EXISTS), r["text"]
         assert one_result(env, sid, "FILE_PUT") == line
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("answer", ["ok", "error"])
+def test_a_push_the_pc_has_answered_before_its_held_send_fails_keeps_that_answer(env, monkeypatch, answer):
+    async def go():
+        d, _, sid = await session(env)
+        if answer == "error":
+            d.put_error = {"error": EXISTS}
+        s = env.relay.sessions.get(sid)
+        real, gate = s.tunnel.send_bytes, asyncio.Event()
+
+        async def held(data):
+            await real(data)
+            await gate.wait()
+            raise TunnelClosed("PC is offline (tunnel closed)")
+        monkeypatch.setattr(s.tunnel, "send_bytes", held)
+        sent = answered(d, "file_put")
+        task = asyncio.create_task(call(env, "push", sid))
+        await until(lambda: sent)
+        await end_session("pc", env, d, None, sid)  # on the same socket: the relay reads the answer first
+        env.loop.call_soon_threadsafe(gate.set)
+        r = await task
+        if answer == "ok":
+            assert not r["isError"], r["text"]
+        else:
+            assert says(r, EXISTS), r["text"]
+        assert one_result(env, sid, "FILE_PUT")[4] == (put_ok() if answer == "ok" else failed(DEST, EXISTS))
         await d.close()
     run(go())
 
@@ -399,7 +457,7 @@ def test_a_pull_the_pc_has_refused_when_the_session_ends_keeps_that_answer(env, 
         before_the_end(env, sid, line)
         env.loop.call_soon_threadsafe(gate.set)
         r = await task
-        assert r["isError"] and MISSING in r["text"], r["text"]
+        assert says(r, MISSING), r["text"]
         assert one_result(env, sid, "FILE_GET") == line and pulled(env) == []
         await d.close()
     run(go())
@@ -521,6 +579,36 @@ def test_a_viewer_download_under_way_has_its_line_before_the_place_is_gone(env, 
     run(go())
 
 
+@pytest.mark.parametrize("how", ["operator", "leave"])
+def test_a_viewer_download_that_starts_after_the_place_is_gone_writes_no_line(env, how):
+    async def go():
+        if how == "leave":
+            d, _pc, _a, b = await two(env)
+            sid = b["session_id"]
+            v = await attach(env, ticket_of(b))
+            await v.wait(lambda: v.of("attached"), 10)
+            s = session_of(env, b)
+            p = s.participants[v.of("attached")[0]["participant_id"]]
+            await leave(env, sid)
+        else:
+            d, data, v, p = await watching(env)
+            sid = data["session_id"]
+            s = session_of(env, data)
+            await end_session(how, env, d, v, sid)
+        got: list[dict] = []
+        late = SimpleNamespace(participant=p, send_json=got.append)
+
+        async def start():
+            p.pulling += 1  # as the reader does before it spawns the download
+            await viewer_ws._file_get(env.relay, s, late, PATH)
+        await env.on_relay_loop(start)
+        assert [(m["ref"], m["reason"]) for m in got] == [("file_get", LINE_SESSION_ENDED)] and p.pulling == 0
+        assert lines_of(env, sid, "FILE_GET") == [] and transfers(env) == []
+        await v.ws.close()
+        await d.close()
+    run(go())
+
+
 # ------------------------------------------------------------------ a result line that cannot be written
 
 def refuse_results(env, monkeypatch) -> list[str]:
@@ -556,10 +644,33 @@ def test_an_agent_transfer_whose_line_cannot_be_written_keeps_its_answer(env, mo
         r = await call(env, tool, sid)
         assert r["isError"] == (answer == "error"), r["text"]
         if answer == "error":
-            assert text in r["text"], r["text"]
+            assert says(r, text), r["text"]
         elif tool == "pull":
             assert (env.root / r["data"]["executor_path"]).read_bytes() == BODY
         await ended_by_the_journal(env, s, refused)
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool", ["pull", "push"])
+def test_a_transfer_under_way_when_the_journal_fails_answers_by_what_was_written(env, monkeypatch, tool):
+    """The line of the ending could not be written: a push keeps the PC's own answer, an unfinished download is still dropped."""
+    async def go():
+        d, _, sid = await session(env)
+        held, release = hold_answer(d, "file_get" if tool == "pull" else "file_put")
+        s = env.relay.sessions.get(sid)
+        refused = refuse_results(env, monkeypatch)
+        task = asyncio.create_task(call(env, tool, sid))
+        await until(lambda: held)
+        await env.on_relay_loop(lambda: env.relay.sessions.end(s, "relay", "journal_failed"))
+        await release()
+        r = await task
+        if tool == "push":
+            assert not r["isError"], r["text"]
+        else:
+            assert r["isError"] and LINE_SESSION_ENDED in r["text"], r["text"]
+            assert pulled(env) == []
+        assert len(refused) == 1, refused
         await d.close()
     run(go())
 
@@ -578,6 +689,7 @@ def test_a_viewer_download_whose_line_cannot_be_written_keeps_its_answer(env, mo
         else:
             assert errors(v, "file_get") == [MISSING]
         await ended_by_the_journal(env, s, refused)
+        await until(lambda: transfers(env) == [])  # the end of the session deletes what was ready
         await v.ws.close()
         await d.close()
     run(go())

@@ -8,6 +8,29 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   stay without one when the upload broke off (the PC went offline, the tab was closed, a chunk was refused, the session
   ended). Now there is exactly one, `result=ok` or `result=error` with the reason, and it comes before the
   `PARTICIPANT_LEAVE` or `SESSION_END` line. A relay crash can still leave a start line alone.
+
+## [0.1.1]
+
+A security update for the Windows agent. If you update:
+
+- **Update the relay first, then publish the new agent.** An older relay offers the update again at every login, so a PC
+  that goes back to its previous version would download it, go back and log in again and again; it also does not take
+  the report. If you use the deploy example, read the item "The deploy example trusts one proxy address" below before
+  that: an overlapping Docker network can stop the relay at the update
+  (https://abt.nz/it-support/en/docs/deploy/#upgrades).
+- **Check for PCs with older Windows before you publish the agent to your PCs.** The agent needs Windows 10, Windows
+  Server 2016 or newer, 64-bit: the exe built with the new Go does not start on older Windows, and the MSI refuses to
+  install there. An older PC that updates itself does not come back and needs a manual reinstall: uninstall the agent
+  first, then install the old build with an MSI that your relay made before its update. Save one before you update the
+  relay, as an MSI of the new relay refuses older Windows. A reinstalled PC stays on the old build only while the new
+  agent is not published for it. Do not publish the new agent to a relay with such a PC enrolled.
+- **After the rollout, check the PCs** as the item "Security update for the Windows agent" below says.
+- **Relay image:** `ghcr.io/abt-nz/it-support:0.1.1` (Linux amd64).
+- **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
+  [releases](https://abt.nz/it-support/en/docs/releases/).
+
+All changes:
+
 - **`daemon.log` on the PC no longer holds the path of a requested file.** When a file download fails while the file is
   being sent, the line gives the error code and, when known, the Windows error number. There is nothing to set; lines
   written before the update stay until the log rotates.
@@ -22,7 +45,7 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   encoded), the web viewer says so with the step and the Windows error number, the session journal gets a `SCREEN_ERROR`
   line, and `support_session_status` has `screen_error`. A session that ends `no_screen_stream` says whether the PC
   reported a cause, reported none, or has a program too old to report it (`end_cause`, the `SESSION_END` line, the
-  viewer). This needs the new relay and the new agent on the PC, updated in any order. It does not repair the capture.
+  viewer). This needs both the new relay and the new agent on the PC. It does not repair the capture.
 - `support_request_read` and the resource `it-support://request/<id>` now wrap the text of every message as untrusted
   data, support replies included (before, only the PC user's messages), and the `operator` name of a `kind=bot` message.
   A support reply shows what the user was told and is not an instruction to the reading agent. The tray, webhooks and the
@@ -41,28 +64,22 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   redirect back to it, after Allow or Deny, carries `iss` (RFC 9207), and the server metadata says so.
 - **Listing and download of PC files reach only the PC's own drives.** `support_file_list`, `support_file_pull` and the
   web viewer's download take a local path with a drive letter; network paths, device paths and reserved Windows device
-  names are refused (`path_not_local`), whatever system the PC reports. The Windows agent applies the same rule and also
-  refuses a letter that is not a fixed, removable, CD-ROM or RAM disk drive. To fetch a file from elsewhere, copy it to
-  the PC first. On a quick-support PC the user's own mapped network drives are therefore no longer read. Uploads are
-  unchanged.
+  names are refused (`path_not_local`). The Windows agent applies the same rule and also refuses a letter that is not a
+  fixed, removable, CD-ROM or RAM disk drive. To fetch a file from elsewhere, copy it to the PC first. On a
+  quick-support PC the user's own mapped network drives are therefore no longer read.
 - Every `401` of the gateway path, and every `401` of `/mcp`, `/` and `POST /bot/reply` on a relay whose `auth_modes`
   has no `bearer`, now carries `WWW-Authenticate: Gateway-Identity realm="it-support"`. On `/mcp` and `/`, the answer to
   a bearer token that was not accepted now also says `error="invalid_token"`.
-- **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM
-  or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
-  used). When that is not so, during the trial of a self-update the agent goes back to its previous version and reports
-  it (`update_report` in `support_list_pcs`, `UPDATE_ROLLED_BACK` in the journal); otherwise it renames the directory
-  and starts with an empty one; once the install key has left the registry, the PC then has to be installed again.
-  A PC that went back is as vulnerable as before and counts as possibly compromised until somebody has examined it.
-  After the rollout, check every PC that stayed on the old version. The
-  agent connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain `ws://`. A
-  file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
-  destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path
-  naming this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not
-  recognised. The relay's folder for uploaded programs works as before. **Update the relay before you publish the new agent:** an older relay offers the update again at every
-  login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
-  relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
-  moved to another host needs a new MSI.
+- **Security update for the Windows agent. Please update your PCs.** The agent now checks its state directory before it
+  uses it. When the check fails during the trial of a self-update the agent goes back to its previous version and
+  reports it (`update_report` in `support_list_pcs`, `UPDATE_ROLLED_BACK` in the journal); otherwise it renames the
+  directory and starts with an empty one; once the install key has left the registry, the PC then has to be installed
+  again. A PC that went back still runs the old agent and counts as possibly compromised until somebody has examined it.
+  After the rollout, check every PC that stayed on the old version. The agent connects only to the host of the MSI's
+  enroll URL, and the installed service no longer accepts plain `ws://`. A file sent to the user's Desktop or profile is
+  written with that user's rights; the agent finds the Desktop itself. Some redirected upload destinations
+  (`path_redirected`) and share paths that point back to the PC are refused. The relay now announces an update to a PC
+  at login at most once in 24 h per version. A PC whose relay moved to another host needs a new MSI.
 - **The relay no longer serves API documentation pages.** `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
   answer 404 like any unknown path.
 - **`--install-service` registers the exe only from a protected folder.** The exe has to lie in a folder of its own
@@ -204,16 +221,17 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   line, at most one a minute. While a request waits for the answer to the one before it, the relay reads no further from that
   connection. A WebSocket upgrade request sent before the previous answer is complete is not taken, and the connection is closed
   after its answer. See "Answers and requests sent ahead" in `PROTOCOL.md`.
-- **Limits of a connection after its login.** Holds for PCs and viewers: a message has at most 16384 fragments, input is read
-  no further than the relay processes it, and a close that is not done in 5 s ends the connection. A viewer's message is at
-  most 8 MiB (was 16). A link and a place take at most 8 viewer connections each, waiting ones included. A page that
-  reconnects by itself is stopped after 5 short connections in a row that the relay had to end. Per place at most 8 downloads
-  and 256 unconfirmed uploads, per connection at most 8 uploads being sent. The folder of pulled files is private and is
-  emptied when the relay starts (a folder that is a symbolic link is left as it is). An unexpected error of a viewer action closes that viewer with 1011. See "Limits after
-  login" and "Viewer WS additions" in `PROTOCOL.md`.
+- **Limits of a connection after its login.** Holds for PCs and viewers: a message has at most 16384 fragments, input is
+  read no further than the relay processes it, and a close that is not done in 5 s ends the connection. A viewer's
+  message is at most 8 MiB (was 16). A link and a place take at most 8 viewer connections each, waiting ones included. A
+  page that reconnects by itself is stopped after 5 short connections in a row that the relay had to end. Per place at
+  most 8 downloads and 256 unconfirmed uploads, per connection at most 8 uploads being sent. The folder of pulled files
+  is private and is emptied when the relay starts (a folder that is a symbolic link is left as it is). An unexpected
+  error of a viewer action closes that viewer with 1011. See "Limits after login" and "Viewer WS additions" in
+  `PROTOCOL.md`.
 - **An upgrade the relay does not take ends its connection.** A request that asks for an upgrade other than WebSocket is
-  answered and the connection is closed; anything sent after its headers is ignored. If it announces a body, the
-  answer is `400 upgrade_with_body`. See "Request headers" in `PROTOCOL.md`.
+  answered and the connection is closed. If it announces a body, the answer is `400 upgrade_with_body`. See "Request
+  headers" in `PROTOCOL.md`.
 - **Limits on request headers.** The headers of an HTTP request have 30 s to arrive and are at most 64 KiB; over the size
   the answer is `431 headers_too_large`. When the relay answers before the body is complete, the rest has 30 s. A connection
   that runs out of time is closed without an answer. See "Request headers" in `PROTOCOL.md`.
@@ -332,11 +350,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   (16384; on a quick-support PC `quick_recording_max_mb`, 4096) and keeps fewer frames after half of it. A session over a limit
   ends with `screen_too_large`, `relay_busy` or `recording_limit`, and a switch to a monitor that does not fit is refused. When
   the relay cannot keep up with recording, the pictures from that PC slow down.
-- **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a PC) or
-  64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; 16 MiB after it. At most 20 PC logins are in
-  progress per client address and `max_preauth` in all, and at most 200 viewers wait to log in: an office with more than 20 PCs
-  behind one address comes back in turns after a relay restart, there is nothing to configure. The request bodies of `/enroll`,
-  `/admin` and `/bot/reply` are limited while they are read.
+- **A long recording keeps more disk free.** A recording over 1 GiB now ends, with `recording_limit`, when the free
+  space on the recordings disk falls below ten times `min_free_mb`, at most `min_free_mb` plus 2 GB: below 2000 MB with
+  the default 200. Before, such a recording ended only below a quarter of `min_free_mb` (at least 10 MB; 50 MB with the
+  default), a floor that still holds for every recording. With `min_free_mb` 0 there is no such reserve.
+- **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a
+  PC) or 64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; after it 16 MiB (a PC) or 8 MiB (a
+  viewer). At most 20 PC logins are in progress per client address and `max_preauth` in all, and at most 200 viewers
+  wait to log in: an office with more than 20 PCs behind one address comes back in turns after a relay restart, there is
+  nothing to configure. The request bodies of `/enroll`, `/admin` and `/bot/reply` are limited while they are read.
 - **An IPv6 /64 counts as one address** in the enrollment, tunnel and viewer limits.
 - **Start the relay with `it-support serve`.** Under another server its WebSocket endpoints are refused, and the relay does not
   start when the installed uvicorn does not apply its limits (uvicorn 0.54 or newer is required).
@@ -351,9 +373,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   the browser.
 - **The daemon build needs Go 1.27.5.** Go 1.24 gets no security fixes any more. An older Go (1.21 or newer) downloads 1.27.5 itself
   by default.
-- **The Windows agent needs Windows 10, Windows Server 2016 or newer, 64-bit.** The exe built with the new Go does not start on
-  older Windows, and the MSI refuses to install there. Do not publish this release to a relay with an older PC enrolled: its
-  self-update would leave that PC offline until it is repaired by hand.
+- **The viewer page tells a left place from an ended session.** When your place ends while the session goes on for other
+  participants, the page says so instead of "Session ended". After the end the participants list and the badges disappear.
+- **`daemon/build.sh` gives `SUPPORT_SIGN_PASS` to `osslsigncode` in a private file.** There is nothing to set.
 
 ## [0.1.0]
 

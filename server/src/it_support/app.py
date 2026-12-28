@@ -66,7 +66,7 @@ from .tunnel import Registry, TunnelClosed, serve_tunnel
 from .viewer_ws import prepare_transfers, serve_viewer
 
 APP_NAME = "support-mcp"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 PROTO_VERSION = 1
 ENROLL_BODY_MAX = 64 * 1024
 

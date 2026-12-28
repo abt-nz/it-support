@@ -69,7 +69,7 @@ class HeldPulls:
         self.env = env
         self.waiting: dict[str, asyncio.Future] = {}
 
-        async def pull(s, path, sink, max_bytes):
+        async def pull(s, path, sink, max_bytes, line=None):
             self.waiting[path] = asyncio.get_running_loop().create_future()
             outcome = await self.waiting[path]
             if isinstance(outcome, BaseException):

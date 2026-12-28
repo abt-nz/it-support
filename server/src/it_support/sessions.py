@@ -392,30 +392,36 @@ class ControlPeriod:
                 f"clicks={self.clicks} wheel={self.wheel} keys={self.keys} sas={self.sas}")
 
 
-PUT_PC_OFFLINE = "PC went offline"
-PUT_PLACE_LEFT = "the operator left the session"
-PUT_SESSION_ENDED = "session ended"
+LINE_PC_OFFLINE = "PC went offline"
+LINE_PLACE_LEFT = "the operator left the session"
+LINE_SESSION_ENDED = "session ended"
+LINE_CANCELLED = "cancelled"
+LINE_UNEXPECTED = "unexpected relay error"  # never the exception's own text: it can hold paths
 
 
-class PutLine:
-    """The result line that a viewer upload owes the journal. Made in the step that writes its FILE_PUT start line and kept in
-    ``Participant.puts`` until it is written: whatever ends the upload first writes it, and nothing writes a second one."""
+class TransferLine:
+    """The result line that a file transfer (``event``: FILE_PUT or FILE_GET) owes the journal. Made in the step that writes its start line
+    and kept in ``Participant.lines`` until it is written: whatever ends the transfer first writes it, and nothing writes a second one."""
 
-    def __init__(self, s: "Session", who: "Participant", path: str) -> None:
-        self.s, self.who, self.path = s, who, path  # the path of the start line
-        self.upload: Any = None  # the ops.Upload, from when the PC can answer it
-        who.puts[self] = None
+    def __init__(self, s: "Session", who: "Participant", event: str, path: str) -> None:
+        self.s, self.who, self.event, self.path = s, who, event, path  # the path of the start line
+        self.error: str | None = None  # of the line, once it is written as a failure
+        # set from when the PC can answer: (path it named, error if it is one) when its answer settles the transfer, else None
+        self.answered: Callable[[], tuple[str | None, Any] | None] | None = None
+        self.tail: Callable[[str | None], str] = lambda path: ""  # more fields of an ok line, from the path the PC named
+        who.lines[self] = None
 
-    def ok(self, path: str) -> None:
-        self._write(f"path={quote_value(path)} result=ok")
+    def ok(self, path: str | None, before: str = "") -> None:
+        self._write(f"path={quote_value(path or self.path)}{before} result=ok{self.tail(path)}")
 
     def failed(self, error: str, real_path: str = "") -> None:
-        self._write(f"path={quote_value(self.path)} result=error error={quote_value(error)}"
-                    + (f" real_path={quote_value(real_path)}" if real_path else ""))
+        if self._write(f"path={quote_value(self.path)} result=error error={quote_value(error)}"
+                       + (f" real_path={quote_value(real_path)}" if real_path else "")):
+            self.error = error
 
     def cut(self, error: str) -> None:
-        """The upload ends with no wait for the PC: its answer when that is here already, else the relay's ``error``."""
-        answer = self.upload.answered() if self.upload is not None else None
+        """The transfer ends with no wait for the PC: its answer when that is here already, else the relay's ``error``."""
+        answer = self.answered() if self.answered is not None else None
         if answer is None:
             self.failed(error)
         elif answer[1] is None:
@@ -423,13 +429,19 @@ class PutLine:
         else:
             self.failed(str(answer[1]), answer[1].real_path)
 
-    def _write(self, detail: str) -> None:
-        """Tried once: a line that cannot be written ends the session (Session.log) and stops nothing else."""
-        if self not in self.who.puts:
-            return
-        del self.who.puts[self]
+    def broken(self, exc: BaseException) -> None:
+        """The transfer ends by a cancelled call or by an exception that nothing expects."""
+        self.cut(LINE_CANCELLED if isinstance(exc, asyncio.CancelledError) else LINE_UNEXPECTED)
+
+    def _write(self, detail: str) -> bool:
+        """Tried once: a line that cannot be written ends the session (Session.log) and stops nothing else. False when the line
+        was written (or tried) before."""
+        if self not in self.who.lines:
+            return False
+        del self.who.lines[self]
         with contextlib.suppress(JournalError):
-            self.s.log("FILE_PUT", detail, who=self.who)
+            self.s.log(self.event, detail, who=self.who)
+        return True
 
 
 class Participant:
@@ -457,7 +469,7 @@ class Participant:
         self.watched = False  # a viewer has been attached to it
         self.pulling = 0  # downloads under way
         self.uploads = 0  # uploads not finished: sending, or waiting for the PC's confirmation
-        self.puts: dict[PutLine, None] = {}  # viewer uploads whose result line is not written yet, in the order of their start
+        self.lines: dict[TransferLine, None] = {}  # file transfers whose result line is not written yet, in the order of their start
 
     @property
     def name(self) -> str:
@@ -976,11 +988,11 @@ class Session:
             p.control_lost = True
             raise
 
-    def end_puts(self, p: Participant, error: str) -> None:
-        """Write the result line of every viewer upload of the place that has none yet, those that wait for the PC included."""
+    def end_lines(self, p: Participant, error: str) -> None:
+        """Write the result line of every file transfer of the place that has none yet, those that wait for the PC included."""
         if self.tunnel.closed or self.end_reason == "tunnel_replaced":
-            error = PUT_PC_OFFLINE
-        for line in list(p.puts):
+            error = LINE_PC_OFFLINE
+        for line in list(p.lines):
             line.cut(error)
 
     def require_active(self, who: Participant | None = None) -> Tunnel:
@@ -1463,7 +1475,7 @@ class SessionManager:
             return
         with contextlib.suppress(JournalError):  # a failed line never blocks the leave (s.log ends the session)
             s.end_control(p)
-        s.end_puts(p, PUT_PLACE_LEFT)
+        s.end_lines(p, LINE_PLACE_LEFT)
         try:
             s.log("PARTICIPANT_LEAVE", f"pid={p.pid} by={by} reason={reason}", who=p)
         except JournalError:
@@ -1759,8 +1771,8 @@ class SessionManager:
             for q in list(s.participants.values()):
                 with self._step(s, "VIEWER_CONTROL journal line"):
                     s.end_control(q)  # before SESSION_END; input still waiting to be sent is dropped
-                with self._step(s, "FILE_PUT journal line"):
-                    s.end_puts(q, PUT_SESSION_ENDED)  # before SESSION_END
+                with self._step(s, "file transfer journal lines"):
+                    s.end_lines(q, LINE_SESSION_ENDED)  # before SESSION_END
             with self._step(s, "SESSION_END journal line"):
                 extra = f" pc_reason={quote_value(pc_reason)}" if pc_reason else ""
                 if s.recorder_code and s.recorder_code != reason:

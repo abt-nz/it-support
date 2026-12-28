@@ -730,11 +730,14 @@ class RequestManager:
         return sid, login
 
     def msg_out(self, m: dict[str, Any], *, mid: str | None = None, wrap: bool = False, for_daemon: bool = False, seen_upto: int = 0) -> dict[str, Any]:
-        """One message as the agents (``wrap``: PC text marked untrusted) or the daemon see it."""
+        """One message as the agents (``wrap``: its text, the user's name and a bot's author name marked untrusted) or the daemon see it."""
         text, fn = m["text"], m.get("full_name")
-        if wrap and m["sender"] == "user":
+        operator = m.get("operator")
+        if wrap:
             text = wrap_untrusted(CAPABILITY, text, marker_id=mid)
             fn = wrap_untrusted(CAPABILITY, fn, marker_id=mid) if fn else fn
+            if operator and m.get("kind") == "bot":
+                operator = wrap_untrusted(CAPABILITY, operator, marker_id=mid)
         out: dict[str, Any] = {"id": m["id"], "from": m["sender"], "text": text, "at": _iso(m["at"])}
         if wrap and m.get("bot_state"):  # agents only (never the daemon): the delivery state towards the operator bot
             out["bot_state"] = m["bot_state"]
@@ -748,7 +751,7 @@ class RequestManager:
                 if m.get("cmid"):
                     out["cmid"] = m["cmid"]
         else:
-            out["operator"], out["kind"] = m.get("operator"), m.get("kind")
+            out["operator"], out["kind"] = operator, m.get("kind")
             out["shown"] = bool(m.get("shown"))
         return out
 

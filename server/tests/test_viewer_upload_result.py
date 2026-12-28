@@ -209,13 +209,13 @@ def test_a_start_that_is_refused_gets_one_result_line(env, monkeypatch, why):
         d, _pc, v, p, s, sid = await seated(env)
         (tid,) = new_ids(1)
         if why == "the_request_is_not_sent":
-            real, text = s.tunnel.send_request, OFFLINE_TEXT
+            real, text = s.tunnel.send_json, OFFLINE_TEXT
 
-            async def send_request(t, **fields):
-                if t == "file_put":
+            async def send_json(obj):  # the real send_request runs: the upload is on its result line when the send fails
+                if obj.get("t") == "file_put":
                     raise TunnelClosed("gone")
-                return await real(t, **fields)
-            monkeypatch.setattr(s.tunnel, "send_request", send_request)
+                await real(obj)
+            monkeypatch.setattr(s.tunnel, "send_json", send_json)
         else:
             exc, text = {"pc_offline": (SessionError("pc_offline", "PC is offline (tunnel closed)"), "PC is offline (tunnel closed)"),
                          "session_not_active": (SessionError("not_active", "session is not active"), "session is not active"),

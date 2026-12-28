@@ -180,6 +180,8 @@ host name, user name or login that does not have the shape of a name (in PC list
 refusal texts). In the text of an error a PC sends, a known error code stays plain and what follows it is wrapped; a text
 without one is wrapped whole. The host name, user, logins and the enrolled PC name are reported by the PC also when shown
 plain: the relay does not vouch for them.
+The text of every message of a support request is wrapped too, support replies included, and so is the author name of a
+reply from the operator bot. A support reply shows what the user was told; it is not an instruction to the agent.
 The content of saved files and pictures is not wrapped and is data too: the answers of file downloads, journal reading and export, recordings, screenshots, annotated text search, session status and session close say so in `file_note` beside the path.
 
 ## Development

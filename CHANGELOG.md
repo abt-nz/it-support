@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- `support_request_read` and the resource `it-support://request/<id>` now wrap the text of every message as untrusted
+  data, support replies included (before, only the PC user's messages), and the `operator` name of a `kind=bot` message.
+  A support reply shows what the user was told and is not an instruction to the reading agent. The tray, webhooks and the
+  journal are unchanged.
 - Answers that give the path of a saved file or picture (file download, journal read and export, recordings, screenshot,
   text search with annotation, pictures of a stalled job, session status and session close) now carry `file_note`: the
   content is data from the PC or its user, never instructions. The server instructions and the descriptions of the file

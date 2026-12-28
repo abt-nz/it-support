@@ -47,7 +47,8 @@ type deskWorker struct {
 	dead chan struct{} // closed when the loop has exited
 	once sync.Once
 
-	last string // last reported kind; owned by the worker goroutine
+	last      string // last reported kind; owned by the worker goroutine
+	attachErr error  // of the last attach, nil after a good one; owned by the worker goroutine (read it only in a job)
 }
 
 type deskJob struct {
@@ -102,12 +103,13 @@ func (w *deskWorker) loop() {
 }
 
 // follow attaches the thread to the input desktop and reports a change of its kind. Best effort: a failed attach
-// leaves the thread where it was and reports nothing.
+// leaves the thread where it was and reports nothing; its error is kept in attachErr.
 func (w *deskWorker) follow() {
 	if w.follower == nil {
 		return
 	}
 	kind, err := w.follower.AttachInputDesktop()
+	w.attachErr = err
 	if err != nil || kind == "" || kind == w.last {
 		return
 	}

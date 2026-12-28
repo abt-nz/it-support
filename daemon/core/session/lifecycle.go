@@ -616,6 +616,7 @@ func (m *Manager) end(s *sess, by string, notify bool) {
 
 	s.cancel()
 	s.gate.reset()
+	m.logf("session %s: pictures: %s", s.id, &s.pics)
 	// The helper teardown (stream_stop, indicator_hide, close: up to seconds when the helper is stuck) must not
 	// hold up the caller: stop() runs on the link read goroutine, and another session's input is behind it. It
 	// keeps its order. The quick EXE has one session and its callback may end the process: there it is synchronous.
@@ -791,6 +792,7 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 			m.mu.Lock()
 			if s.hc == hc && h.SessionID == s.id {
 				s.desktop = h.Desktop
+				s.monitors = h.Monitors
 			}
 			m.mu.Unlock()
 			offer(hc.hello, h)
@@ -813,7 +815,16 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		m.onProbeResult(hc, raw)
 	case "cursor":
 		m.onCursor(s, hc, env.X, env.Y)
+	case "screen_error":
+		m.onScreenError(s, hc, raw)
 	case "monitors":
+		if len(env.List) > 0 {
+			m.mu.Lock()
+			if s.hc == hc {
+				s.monitors = env.List
+			}
+			m.mu.Unlock()
+		}
 		if m.current(s, hc, true) && len(env.List) > 0 {
 			_ = m.up.Send(map[string]any{"t": "monitors", "session_id": s.id, "list": env.List})
 		}

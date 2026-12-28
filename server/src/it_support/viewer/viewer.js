@@ -482,6 +482,20 @@
         operator_revoked: "the operator's access was revoked",
         viewer_gone: 'the viewer page was closed or lost its connection',
       },
+      screenErrorNow: (why) => 'No screen image from the PC: ' + why + '. The PC keeps trying.',
+      noPicture: {
+        reported: (why) => 'no screen image came from the PC: ' + why,
+        none_reported: 'no screen image came from the PC, and the PC reported no failure',
+        agent_too_old: 'no screen image came from the PC; the program on the PC cannot report the cause, update it',
+      },
+      screenCodes: {
+        monitors: 'Windows does not list the screen to show',
+        desktop: 'the program on the PC has no access to the current Windows desktop',
+        capture: 'Windows did not let the program copy the screen',
+        encode: 'the picture could not be encoded',
+        other: 'error on the PC',
+      },
+      screenErrno: (n) => 'Windows error ' + n,
       monitorRefused: (why) => 'The screen was not switched: ' + why,
       noConnect: 'Cannot connect to the server.',
       rateLimited: 'Too many connection attempts. Wait a minute.',
@@ -616,6 +630,20 @@
         operator_revoked: 'доступ оператора отозван',
         viewer_gone: 'страница просмотра закрыта или потеряла связь',
       },
+      screenErrorNow: (why) => 'С ПК нет изображения экрана: ' + why + '. ПК продолжает попытки.',
+      noPicture: {
+        reported: (why) => 'с ПК не пришло изображение экрана: ' + why,
+        none_reported: 'с ПК не пришло изображение экрана, и ПК не сообщил об ошибке',
+        agent_too_old: 'с ПК не пришло изображение экрана; программа на ПК не умеет сообщать причину, обновите её',
+      },
+      screenCodes: {
+        monitors: 'Windows не показывает нужный экран в списке',
+        desktop: 'у программы на ПК нет доступа к текущему рабочему столу Windows',
+        capture: 'Windows не дала программе скопировать экран',
+        encode: 'не удалось сжать изображение',
+        other: 'ошибка на ПК',
+      },
+      screenErrno: (n) => 'ошибка Windows ' + n,
       monitorRefused: (why) => 'Экран не переключён: ' + why,
       noConnect: 'Не удаётся подключиться к серверу.',
       rateLimited: 'Слишком много попыток подключения. Подождите минуту.',
@@ -731,6 +759,7 @@
     let operator = ''
     let screen = ''
     let screenLogin = ''
+    let screenErr = null // why the PC sends no picture now: {code, step, errno} of the relay's `screen_error`
     let monitorList = []
 
     let ws = null
@@ -860,6 +889,15 @@
     // own keys only: a reason such as 'constructor' is not a text
     const own = (texts, key) => (Object.prototype.hasOwnProperty.call(texts, key) ? texts[key] : undefined)
     const reasonText = (reason) => own(T.reasons, reason) || String(reason)
+    // Why there is no picture, in words: the text of the code, then the code, the step and the Windows error number, if given.
+    const screenWhy = (e) => (own(T.screenCodes, e.code) || T.screenCodes.other) +
+      ' (' + e.code + '/' + e.step + (e.errno ? ', ' + T.screenErrno(e.errno) : '') + ')'
+    // The text of an end, from the message that told it: an end without a picture also names the `cause` (a newer relay).
+    const endText = (m) => {
+      const cause = m.reason === 'no_screen_stream' ? own(T.noPicture, m.cause) : undefined
+      if (typeof cause === 'string') return cause
+      return cause && m.screen_error ? cause(screenWhy(m.screen_error)) : reasonText(m.reason)
+    }
     // Only this place is gone, the session goes on for the others. An ordinary leave needs no reason.
     const placeLeftText = (reason) => T.placeLeft(reason && reason !== 'operator_close' ? reasonText(reason) : '')
 
@@ -870,7 +908,9 @@
       el.kind.classList.add('hidden')
     }
 
-    function applyState(next, reason, goesOn) {
+    function applyState(next, m) {
+      const reason = m && m.reason
+      const goesOn = !!m && m.session_continues === true
       state = next
       if (next === 'pending_consent') {
         banner(() => T.pending, 'warn')
@@ -885,7 +925,7 @@
         setEnabled(false)
         clearLive()
         if (goesOn) banner(() => placeLeftText(reason), 'warn')
-        else banner(() => (reason ? T.ended + ': ' + reasonText(reason) : T.ended), 'error')
+        else banner(() => (reason ? T.ended + ': ' + endText(m) : T.ended), 'error')
         if (linkReuse) showReopen(goesOn ? 'reopenAgain' : 'reopenBtn')
         if (ws) {
           try { ws.close() } catch (_) {}
@@ -928,6 +968,7 @@
       setScreen(m.screen, m.login)
       setSas(m.features)
       fillMonitors(m.monitors || [])
+      screenErr = null // the relay says it again when a cause still stands
       applyState(m.state || 'pending_consent')
     }
 
@@ -1126,7 +1167,7 @@
         pcName = m.pc_name || ''
         renderNames()
       }
-      banner(() => (goesOn ? placeLeftText(m.reason) : T.linkEnded(m.pc_name || '', m.reason ? reasonText(m.reason) : '')), 'warn')
+      banner(() => (goesOn ? placeLeftText(m.reason) : T.linkEnded(m.pc_name || '', m.reason ? endText(m) : '')), 'warn')
       showReopen(goesOn ? 'reopenAgain' : 'reopenBtn')
     }
 
@@ -1137,7 +1178,8 @@
           hideReopen()
           return banner(() => T.reopening, 'warn')
         case 'attached': return onAttached(m)
-        case 'state': return applyState(m.state, m.reason, m.session_continues === true)
+        case 'state': return applyState(m.state, m)
+        case 'screen_error': return onScreenError(m)
         case 'participants': return setParticipants(m.list)
         case 'screen': return setScreen(m.screen, m.login)
         case 'cursor': return moveRemoteCursor(m.x, m.y)
@@ -1224,6 +1266,14 @@
     }
 
     // -------- screen
+    // The PC says why it sends no picture; the banner stays until a picture of the shown monitor arrives.
+    function onScreenError(m) {
+      if (ended) return
+      const why = { code: m.code, step: m.step, errno: m.errno }
+      screenErr = why
+      banner(() => T.screenErrorNow(screenWhy(why)), 'warn')
+    }
+
     function moveRemoteCursor(x, y) {
       if (!sw || !sh) return
       el.cursor.classList.remove('hidden')
@@ -1276,6 +1326,10 @@
         monitor = t.monitor
       } else if (t.monitor !== expectedMonitor) {
         return
+      }
+      if (screenErr) {
+        screenErr = null
+        if (state === 'active') banner(() => T.active, 'ok')
       }
       // Decode tiles in parallel (at most MAX_DECODES in flight, FIFO), draw strictly in arrival order: the chain awaits each
       // decode in turn. A slot is held until its tile is drawn, so decoded bitmaps waiting for their turn stay bounded too.

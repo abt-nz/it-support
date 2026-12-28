@@ -6,7 +6,6 @@
 package helper
 
 import (
-	"fmt"
 	"image"
 	"os"
 )
@@ -61,7 +60,7 @@ func (b *windowsBackend) CaptureMonitor(monitor int) (*image.RGBA, error) {
 			return captureMonitor(m)
 		}
 	}
-	return nil, fmt.Errorf("helper: unknown monitor index %d", monitor)
+	return nil, &ScreenError{Code: "monitors", Step: "missing"}
 }
 
 // AttachInputDesktop makes windowsBackend a DesktopFollower: the runner's desktop worker calls it on its own

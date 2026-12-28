@@ -6,16 +6,33 @@
 package helper
 
 import (
-	"fmt"
 	"image"
 	"unsafe"
 
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 )
 
 const cursorShowing = 0x00000001 // CURSOR_SHOWING
 
 var procGetCursorInfo = modUser32.NewProc("GetCursorInfo")
+
+// The calls of a capture that can fail go through own procs: lxn/win throws the last error away.
+var (
+	modGdi32 = windows.NewLazySystemDLL("gdi32.dll")
+
+	procGetDC                  = modUser32.NewProc("GetDC")
+	procCreateCompatibleDC     = modGdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = modGdi32.NewProc("CreateCompatibleBitmap")
+	procSelectObject           = modGdi32.NewProc("SelectObject")
+	procBitBlt                 = modGdi32.NewProc("BitBlt")
+	procGetDIBits              = modGdi32.NewProc("GetDIBits")
+)
+
+// captureFailed is the error of the GDI call step, err being the third result of its LazyProc.Call.
+func captureFailed(step string, err error) error {
+	return &ScreenError{Code: "capture", Step: step, Errno: callErrno(err)}
+}
 
 // cursorInfo mirrors CURSORINFO.
 type cursorInfo struct {
@@ -61,33 +78,40 @@ func drawCursor(memDC win.HDC, m Monitor) {
 // legitimately returns a black frame, that is reported to the viewer through the `desktop` message, not treated
 // as a capture error here.
 func captureMonitor(m Monitor) (*image.RGBA, error) {
-	screenDC := win.GetDC(0)
+	r, _, err := procGetDC.Call(0)
+	screenDC := win.HDC(r)
 	if screenDC == 0 {
-		return nil, fmt.Errorf("helper: GetDC(0) failed")
+		return nil, captureFailed("get_dc", err)
 	}
 	defer win.ReleaseDC(0, screenDC)
 
-	memDC := win.CreateCompatibleDC(screenDC)
+	r, _, err = procCreateCompatibleDC.Call(uintptr(screenDC))
+	memDC := win.HDC(r)
 	if memDC == 0 {
-		return nil, fmt.Errorf("helper: CreateCompatibleDC failed")
+		return nil, captureFailed("create_dc", err)
 	}
 	defer win.DeleteDC(memDC)
 
-	bmp := win.CreateCompatibleBitmap(screenDC, int32(m.W), int32(m.H))
+	r, _, err = procCreateCompatibleBitmap.Call(uintptr(screenDC), uintptr(int32(m.W)), uintptr(int32(m.H)))
+	bmp := win.HBITMAP(r)
 	if bmp == 0 {
-		return nil, fmt.Errorf("helper: CreateCompatibleBitmap failed")
+		return nil, captureFailed("create_bitmap", err)
 	}
 	defer win.DeleteObject(win.HGDIOBJ(bmp))
 
-	old := win.SelectObject(memDC, win.HGDIOBJ(bmp))
-	defer win.SelectObject(memDC, old)
+	old, _, err := procSelectObject.Call(uintptr(memDC), uintptr(bmp))
+	if old == 0 {
+		return nil, captureFailed("select_bitmap", err) // unchecked, it would give a black picture
+	}
+	defer win.SelectObject(memDC, win.HGDIOBJ(old))
 
 	// Plain SRCCOPY: CAPTUREBLT makes Windows hide the mouse cursor during
 	// every grab (visible flicker on the PC). The cost is that layered
 	// windows (e.g. our own indicator) are not in the frame — acceptable
 	// (operator decision). The cursor is drawn by hand below.
-	if !win.BitBlt(memDC, 0, 0, int32(m.W), int32(m.H), screenDC, int32(m.X), int32(m.Y), win.SRCCOPY) {
-		return nil, fmt.Errorf("helper: BitBlt failed")
+	if ok, _, err := procBitBlt.Call(uintptr(memDC), 0, 0, uintptr(int32(m.W)), uintptr(int32(m.H)),
+		uintptr(screenDC), uintptr(int32(m.X)), uintptr(int32(m.Y)), uintptr(win.SRCCOPY)); ok == 0 {
+		return nil, captureFailed("bitblt", err)
 	}
 	drawCursor(memDC, m)
 
@@ -103,8 +127,9 @@ func captureMonitor(m Monitor) (*image.RGBA, error) {
 	}
 	buf := make([]byte, m.W*m.H*4)
 	if m.W > 0 && m.H > 0 {
-		if win.GetDIBits(memDC, bmp, 0, uint32(m.H), &buf[0], &bi, win.DIB_RGB_COLORS) == 0 {
-			return nil, fmt.Errorf("helper: GetDIBits failed")
+		if n, _, err := procGetDIBits.Call(uintptr(memDC), uintptr(bmp), 0, uintptr(uint32(m.H)),
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bi)), uintptr(win.DIB_RGB_COLORS)); n == 0 {
+			return nil, captureFailed("get_dibits", err)
 		}
 	}
 

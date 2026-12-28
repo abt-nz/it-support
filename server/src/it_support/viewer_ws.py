@@ -300,6 +300,8 @@ async def _await_reopen(relay: Any, ws: WebSocket, link: ViewerLink) -> tuple[Se
     mgr = relay.sessions
     old = mgr.get(link.session_id)
     message = {"t": "link_ended", "pc_name": link.pc_name, "reason": old.end_reason if old is not None and old.state == "ended" else ""}
+    if old is not None and old.state == "ended":
+        message.update(old.end_view())  # the page may have been opened after the end
     # Whoever gets here has shown the link's own secret (check_link): the browser of that very place, the only one to be told.
     place = old.participants.get(link.pid) if old is not None else None
     if place is not None and place.state == "left" and old.goes_on_without(place):
@@ -435,6 +437,8 @@ async def _serve_attached(relay: Any, ws: WebSocket, ip: str, s: Session, p: Par
         # viewer, so the snapshot may be older than the stream: a fresh keyframe is always requested behind it (the first viewer
         # restarts the stream, a later one asks the daemon; rate-limited).
         await _snapshot(s, viewer)
+        if s.screen_error:  # after the snapshot: it is an old picture, and a picture clears the page's banner
+            viewer.send_json({"t": "screen_error", **s.screen_report()})
         if first_viewer:
             await s.push_screen_config(keyframe=True)
         else:

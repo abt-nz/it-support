@@ -95,9 +95,10 @@ type HelloInfo struct {
 
 // DefaultFeatures is §A's feature list. "multi_operator": the daemon serves session_join / session_leave
 // (up to 3 operators on one session); a relay never sends them to a daemon without it. "jobs": the daemon serves
-// job_start / job_status / job_output / job_kill / job_release and sends job_event (background exec). 'job_stall' is added
+// job_start / job_status / job_output / job_kill / job_release and sends job_event (background exec). "screen_errors": the
+// daemon sends screen_error while it cannot make the screen image (FeatureScreenErrors). 'job_stall' is added
 // on Windows builds only (features_windows.go).
-var DefaultFeatures = []string{"exec", "screen", "input", "files", "clipboard", "multi_operator", "jobs"}
+var DefaultFeatures = []string{"exec", "screen", "input", "files", "clipboard", "multi_operator", "jobs", FeatureScreenErrors}
 
 // FeatureSupportRequests is the hello / welcome feature of the PC user <-> support request channel
 // (PROTOCOL.md "Support requests"). It is NOT in DefaultFeatures: only the installed service lists it.

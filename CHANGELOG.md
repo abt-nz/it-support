@@ -4,6 +4,24 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+## [0.1.1]
+
+A security update for the Windows agent. If you update:
+
+- **Update the relay first, then publish the new agent.** An older relay offers the update again at every login, so a PC
+  that goes back to its previous version would download it, go back and log in again and again; it also does not take
+  the report.
+- **Check for PCs with older Windows before you publish the agent to your PCs.** The agent needs Windows 10, Windows
+  Server 2016 or newer, 64-bit: the exe built with the new Go does not start on older Windows, and the MSI refuses to
+  install there. An older PC that updates itself does not come back and needs a manual reinstall of the old build. Do
+  not publish the new agent to a relay with such a PC enrolled.
+- **After the rollout, check the PCs** as the item "Security update for the Windows agent" below says.
+- **Relay image:** `ghcr.io/abt-nz/it-support:0.1.1` (Linux amd64).
+- **No Windows daemon binary is attached.** Each owner builds the daemon and signs it with their own release key: see
+  [releases](https://abt.nz/it-support/en/docs/releases/).
+
+All changes:
+
 - **`daemon.log` on the PC no longer holds the path of a requested file.** When a file download fails while the file is
   being sent, the line gives the error code and, when known, the Windows error number. There is nothing to set; lines
   written before the update stay until the log rotates.
@@ -45,18 +63,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   has no `bearer`, now carries `WWW-Authenticate: Gateway-Identity realm="it-support"`. On `/mcp` and `/`, the answer to
   a bearer token that was not accepted now also says `error="invalid_token"`.
 - **Security update for the Windows agent. Please update your PCs.** The agent uses its state directory only when SYSTEM
-  or Administrators own everything in it AND no other account may change it (keys sealed by another account are not
-  used). When that is not so, during the trial of a self-update the agent goes back to its previous version and reports
+  or Administrators own everything in it AND no other account may change it. When that is not so, during the trial of a self-update the agent goes back to its previous version and reports
   it (`update_report` in `support_list_pcs`, `UPDATE_ROLLED_BACK` in the journal); otherwise it renames the directory
   and starts with an empty one; once the install key has left the registry, the PC then has to be installed again.
-  A PC that went back is as vulnerable as before and counts as possibly compromised until somebody has examined it.
+  A PC that went back still runs the old agent and counts as possibly compromised until somebody has examined it.
   After the rollout, check every PC that stayed on the old version. The
   agent connects only to the host of the MSI's enroll URL, and the installed service no longer accepts plain `ws://`. A
   file sent to the user's Desktop or profile is written with that user's rights; the agent finds the Desktop itself. A
   destination reached through a link or a volume mounted in a folder is refused with `path_redirected`. A share path
-  naming this PC by `localhost`, its host name or its own addresses is refused; other names of this PC are not
-  recognised. The relay's folder for uploaded programs works as before. **Update the relay before you publish the new agent:** an older relay offers the update again at every
-  login, so such a PC would download it, go back and log in again and again; it also does not take the report. The
+  naming this PC by `localhost`, its host name or its own addresses is refused. The relay's folder for uploaded programs works as before. The
   relay now announces an update to a PC at login at most once in 24 h per version. A PC whose relay
   moved to another host needs a new MSI.
 - **The relay no longer serves API documentation pages.** `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
@@ -329,7 +344,7 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   ends with `screen_too_large`, `relay_busy` or `recording_limit`, and a switch to a monitor that does not fit is refused. When
   the relay cannot keep up with recording, the pictures from that PC slow down.
 - **Limits before login.** Until a PC is logged in or a viewer is attached, a WebSocket message is limited to 256 KiB (a PC) or
-  64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; 16 MiB after it. At most 20 PC logins are in
+  64 KiB (a viewer), with a budget of bytes and frames and 30 s for the login; after it 16 MiB (a PC) or 8 MiB (a viewer). At most 20 PC logins are in
   progress per client address and `max_preauth` in all, and at most 200 viewers wait to log in: an office with more than 20 PCs
   behind one address comes back in turns after a relay restart, there is nothing to configure. The request bodies of `/enroll`,
   `/admin` and `/bot/reply` are limited while they are read.
@@ -347,9 +362,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   the browser.
 - **The daemon build needs Go 1.27.5.** Go 1.24 gets no security fixes any more. An older Go (1.21 or newer) downloads 1.27.5 itself
   by default.
-- **The Windows agent needs Windows 10, Windows Server 2016 or newer, 64-bit.** The exe built with the new Go does not start on
-  older Windows, and the MSI refuses to install there. Do not publish this release to a relay with an older PC enrolled: its
-  self-update would leave that PC offline until it is repaired by hand.
+- **The viewer page tells a left place from an ended session.** When your place ends while the session goes on for other
+  participants, the page says so instead of "Session ended". After the end the participants list and the badges disappear.
+- **The free space kept for recordings has a ceiling.** Recordings over 1 GiB end when the free space falls below ten
+  times `min_free_mb`, now at most `min_free_mb` plus 2 GB. With the default nothing changes.
+- **`daemon/build.sh` gives `SUPPORT_SIGN_PASS` to `osslsigncode` in a private file.** There is nothing to set.
 
 ## [0.1.0]
 

@@ -3,7 +3,7 @@
   "name": "io.github.abt-nz/it-support",
   "title": "IT Support",
   "description": "Self-hosted remote support for Windows PCs: screen, commands and files, with user consent.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "websiteUrl": "https://abt.nz/it-support/en/docs/",
   "repository": {
     "url": "https://github.com/abt-nz/it-support",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/abt-nz/it-support:0.1.0",
+      "identifier": "ghcr.io/abt-nz/it-support:0.1.1",
       "runtimeHint": "docker",
       "runtimeArguments": [
         {

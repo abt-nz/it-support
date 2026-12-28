@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "it-support"
-version = "0.1.0"
+version = "0.1.1"
 description = "Remote support for Windows PCs: relay, web viewer, journal, recording, MSI builder"
 requires-python = ">=3.12"
 dependencies = [

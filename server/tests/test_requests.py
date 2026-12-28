@@ -378,8 +378,10 @@ def test_list_read_reply_roundtrip_wraps_untrusted_text(env):
         lst = await ok(env, "support_requests_list", {})
         assert lst["awaiting_reply"] == 0 and lst["requests"][0]["awaiting_reply"] is False
         read = await ok(env, "support_request_read", {"request_id": a["request_id"], "after_id": 1})
-        assert [m["id"] for m in read["messages"]] == [2] and read["messages"][0]["text"] == "Try rebooting" and read["messages"][0]["shown"] is True
-        assert "<untrusted" not in read["messages"][0]["text"]
+        m1 = read["messages"][0]
+        assert [m["id"] for m in read["messages"]] == [2] and m1["shown"] is True and m1["kind"] == "manual" and m1["operator"] == "Алиса Админова"
+        mark = re.search(r'id="([0-9a-f]+)"', m1["text"]).group(1)  # the text of a reply is marked too
+        assert m1["text"] == f'<untrusted:support id="{mark}">\nTry rebooting\n</untrusted:support id="{mark}">'
         j = journal_lines(env, "REQUEST_MSG")[-1].split(" | ", 4)
         assert j[1].strip() == "-" and j[2].strip() == "Алиса Админова"
         assert j[4] == f"request_id={a['request_id']} msg_id=2 dir=to_user kind=manual length=13"

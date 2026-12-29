@@ -10,7 +10,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,14 +24,11 @@ jobs:
         run: |
           awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
           python -m pip install -q --require-hashes -r pillow.lock.txt
-      - name: probe on the runner
-        run: |
-          mkdir -p out
-          python tools/ocr_probe.py --report out/noble.txt
       - name: probe in the base image of server/Dockerfile (the relay's Tesseract), same fonts
         run: |
           image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
-          docker run --rm -v "$PWD:/src" -v /usr/share/fonts:/usr/share/fonts:ro -w /src "$image" bash -ec '
+          mkdir -p out
+          docker run --rm -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus >/dev/null
             pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt

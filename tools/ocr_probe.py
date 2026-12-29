@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import io
 import itertools
+import os
 import re
 import statistics
 import subprocess
@@ -22,7 +23,8 @@ sys.path.insert(0, "server/src")
 from it_support import findtext as ft  # noqa: E402
 
 LANG = "eng+rus"
-FONTS = {"os": "/usr/share/fonts/truetype/open-sans/OpenSans-Regular.ttf", "dv": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"}
+ROOT = os.environ.get("PROBE_FONTS", "/usr/share/fonts")
+FONTS = {"os": ROOT + "/truetype/open-sans/OpenSans-Regular.ttf", "dv": ROOT + "/truetype/dejavu/DejaVuSans.ttf"}
 
 
 # ------------------------------------------------------------------ drawing
@@ -211,6 +213,10 @@ def pictures():
         if p.name not in seen:
             seen.add(p.name)
             pics.append(p)
+    for size, f, button, pad, ring in itertools.product((14, 16, 20), ("os", "dv"), ("primary", "grey"), ((2, 1), (8, 4)), RING):
+        p = page(size, f, ring, button, "light", 8, pad[0], pad[1])
+        p.group, p.name = "e", "e" + p.name[1:]
+        pics.append(p)
     pics += [low(s, f) for s, f in itertools.product((14, 16, 20), ("os", "dv"))]
     return pics
 
@@ -303,7 +309,20 @@ def two(img, psm=11):
     return [tsv_words(img, psm), tsv_words(ImageOps.invert(img), psm)]
 
 
+def gained(img):
+    return normalised(no_lines(img)).point(lambda v: max(0, 255 - (255 - v) * 2))
+
+
+def padded(img):
+    out = ImageOps.expand(normalised(no_lines(img)), 40, 255)
+    return [ft.Word(w.block, w.par, w.line, w.num, w.left - 40, w.top - 40, w.width, w.height, w.conf, w.text)
+            for w in tsv_words(out)]
+
+
 OPTIONS = {
+    "nolines_norm1_gain": lambda i: [tsv_words(gained(i))],
+    "nolines_norm1_psm6": lambda i: [tsv_words(normalised(no_lines(i)), 6)],
+    "nolines_norm1_pad": lambda i: [padded(i)],
     "psm6": lambda i: two(i, 6),
     "psm4": lambda i: two(i, 4),
     "psm3": lambda i: two(i, 3),
@@ -442,6 +461,14 @@ def found(units, t, s):
     return has([w for _i, g in units for w in g], t, s)
 
 
+def junk_words(pic, units, s):
+    """(kept words covering no drawn word, drawn words covered by two or more kept words)"""
+    ws = [w for _i, g in units for w in g]
+    junk = sum(bool(ft.normalize(w.text)) and not any(covers(w, t, s) for t in pic.tokens) for w in ws)
+    dup = sum(sum(covers(w, t, s) and bool(ft.normalize(w.text)) for w in ws) > 1 for t in pic.tokens)
+    return junk, dup
+
+
 def quality(pic, units, s):
     """(junk rows: no drawn word under it, rows with a word that is not drawn text, rows joining two panels)"""
     junk = dirty = joined = 0
@@ -515,6 +542,51 @@ def os_info():
     return f"{rel.get('PRETTY_NAME')} | {ver}"
 
 
+def rows_text(r):
+    ls = ft.merge_lines(*[ft.text_lines(ws) for ws in r["passes"]])
+    return " || ".join(x.text for x in ls)
+
+
+def symptoms(out, res):
+    out("\n== SYMPTOMS as seen live")
+
+    def state(r):
+        return {(t.item, t.text): found(r["units"], t, r["s"]) for t in r["pic"].tokens}
+
+    one = [r for r in res if r["pic"].group == "a" and any(
+        state(r)[(i, "cherry")] and not state(r)[(i, "333")] for i in [RIGHT[0]])]
+    out(f"S1 'West column cherry' read without '333': {len(one)} pictures {[r['pic'].name for r in one][:6]}")
+    for r in one[:2]:
+        out(f"S1 rows {r['pic'].name}: {rows_text(r)[:700]}")
+    a_bad = [r for r in res if r["pic"].group == "a" and r["losses"]]
+    for r in a_bad[:4]:
+        out(f"S1 bad {r['pic'].name}: {rows_text(r)[:600]}")
+    two_ = []
+    for r in res:
+        if r["pic"].group in ("c", "e"):
+            st = state(r)
+            gone = not st[("lantern", "lantern")] and not st[("Press me", "Press")] and not st[("Press me", "me")]
+            kept = st[("Test input", "Test")] and st[("Pressed: 3", "Pressed:")]
+            if gone and kept:
+                two_.append(r)
+    out(f"S2 lantern+button missing, label+'Pressed' read: {len(two_)} pictures, by ring "
+        f"{dict(Counter(r['pic'].name.split('-')[3] for r in two_))}")
+    for r in two_[:4]:
+        out(f"S2 rows {r['pic'].name}: {rows_text(r)[:300]}")
+    for g in ("c", "e", "ci"):
+        for idx, label in ((3, "ring"), (4, "button/theme"), (2, "theme/ring")):
+            n, miss = Counter(), Counter()
+            for r in res:
+                if r["pic"].group != g:
+                    continue
+                key = r["pic"].name.split("-")[idx]
+                n[key] += 1
+                for (item, word), ok in state(r).items():
+                    if not ok and word in ("lantern", "Press", "me", "Test", "input", "Pressed:"):
+                        miss[(key, word)] += 1
+            out(f"S3 {g} missed by {label}: n={dict(n)} " + " ".join(f"{k}:{w}={v}" for (k, w), v in sorted(miss.items())))
+
+
 def timing(out):
     a = panels(16, "os", "t1", 0)
     c = page(16, "os", "chrome", "primary", "light", 8, 2, 1)
@@ -560,7 +632,7 @@ def main():
     out(f"pictures={len(res)} baseline_s={time.monotonic() - t0:.0f}")
 
     out("\n== BASELINE per group: pictures, pictures with a loss, drawn words, lost by cause, words missed by the normal pass alone, junk/dirty/joined rows")
-    for g in ("a", "b", "c", "ci", "d"):
+    for g in ("a", "b", "c", "ci", "d", "e"):
         rs = [r for r in res if r["pic"].group == g]
         cnt = Counter(c for r in rs for _t, c, _i in r["losses"])
         q = [sum(x) for x in zip(*(quality(r["pic"], r["units"], r["s"]) for r in rs))]
@@ -607,7 +679,11 @@ def main():
         q = [sum(x) for x in zip(*(quality(r["pic"], u, r["s"]) for r, u in zip(res, us)))]
         new = sum(found(r["units"], t, r["s"]) and not found(idx[id(r)], t, r["s"]) for r in res for t in r["pic"].tokens)
         per = Counter(r["pic"].group for r in res for t in r["pic"].tokens if not found(idx[id(r)], t, r["s"]))
-        out(f"M {name}: lost={lost} lost_readable={lost_read} newly_lost_vs_current={new} junk={q[0]} dirty={q[1]} joined={q[2]} "
+        jw = [sum(x) for x in zip(*(junk_words(r["pic"], u, r["s"]) for r, u in zip(res, us)))]
+        fixed = sum(found(idx[id(r)], t, r["s"]) for r in res for t, c, _i in r["losses"] if c == "LOST_MERGE")
+        total_merge = sum(c == "LOST_MERGE" for r in res for _t, c, _i in r["losses"])
+        out(f"M {name}: junk_words={jw[0]} doubled={jw[1]} merge_losses_fixed={fixed}/{total_merge} lost={lost} lost_readable={lost_read} "
+            f"newly_lost_vs_current={new} junk={q[0]} dirty={q[1]} joined={q[2]} "
             f"rows={sum(len(u) for u in us)} lost_by_group={dict(per)}")
 
     out("\n== FIND_TEXT 'Press me' (c pictures)")
@@ -629,23 +705,46 @@ def main():
     out(f"\n== OPTIONS on {len(bad)} pictures with a Tesseract/confidence loss + {len(ctrl)} clean controls")
     hard = [(r, t) for r in bad for t in r["pic"].tokens if not any(has([w for g in groups(ws) for w in g], t, r["s"]) for ws in r["passes"])]
     out(f"hard words (no pass gives them past READ_MIN_CONF)={len(hard)} by_group={dict(Counter(r['pic'].group for r, _t in hard))}")
-    words_rule = MERGES["pieces1.0"]
+    merges = {"cur": lambda p: m_current(p)[0], "words": MERGES["words"]}
+    lib = {}
     for name in OPTIONS:
         with ThreadPoolExecutor(4) as pool:
-            got = list(pool.map(lambda r: read_option(name, r["img"]), sel))
-        idx = {id(r): g for r, g in zip(sel, got)}
-        alone = {id(r): m_current(idx[id(r)])[0] for r in sel}
-        extra = {id(r): words_rule(r["passes"] + idx[id(r)]) for r in sel}
-        rec = sum(found(alone[id(r)], t, r["s"]) for r, t in hard)
-        rec_x = sum(found(extra[id(r)], t, r["s"]) for r, t in hard)
-        broke = sum(found(r["units"], t, r["s"]) and not found(alone[id(r)], t, r["s"]) for r in sel for t in r["pic"].tokens)
-        junk = sum(quality(r["pic"], alone[id(r)], r["s"])[0] for r in ctrl)
-        junk_x = sum(quality(r["pic"], extra[id(r)], r["s"])[0] for r in ctrl)
-        per = Counter(r["pic"].group for r, t in hard if found(extra[id(r)], t, r["s"]))
-        per_a = Counter(r["pic"].group for r, t in hard if found(alone[id(r)], t, r["s"]))
-        word = Counter(t.text for r, t in hard if found(extra[id(r)], t, r["s"]))
-        out(f"O {name}: alone recovers={rec}/{len(hard)} {dict(per_a)} breaks={broke} junk_ctrl={junk} | as_extra(+pieces1.0) recovers={rec_x} "
-            f"{dict(per)} words={dict(word.most_common(6))} junk_ctrl={junk_x}")
+            lib[name] = dict(zip(map(id, sel), pool.map(lambda r: read_option(name, r["img"]), sel)))
+
+    def score(label, units_by_id):
+        rec = [(r, t) for r, t in hard if found(units_by_id[id(r)], t, r["s"])]
+        broke = sum(found(r["units"], t, r["s"]) and not found(units_by_id[id(r)], t, r["s"]) for r in sel for t in r["pic"].tokens)
+        jw = [sum(x) for x in zip(*(junk_words(r["pic"], units_by_id[id(r)], r["s"]) for r in sel))]
+        out(f"O {label}: recovers={len(rec)}/{len(hard)} {dict(Counter(r['pic'].group for r, _t in rec))} breaks={broke} "
+            f"junk_words={jw[0]} doubled={jw[1]} words={dict(Counter(t.text for _r, t in rec).most_common(5))}")
+
+    for m, rule in merges.items():
+        score(f"today(normal+inv) merge={m}", {id(r): rule(r["passes"]) for r in sel})
+    for name, got in lib.items():
+        for m, rule in merges.items():
+            score(f"{name} alone merge={m}", {k: rule(v) for k, v in got.items()})
+            score(f"{name} extra(normal+inv+it) merge={m}", {id(r): rule(r["passes"] + got[id(r)]) for r in sel})
+            if len(next(iter(got.values()))) == 1:
+                score(f"{name} instead-of-inv(normal+it) merge={m}", {id(r): rule(r["passes"][:1] + got[id(r)]) for r in sel})
+
+    out("\n== FIND 'Press me' exact-or-not on c pictures: pictures where a match >=0.8 over the button exists, per pass")
+    cs = [r for r in res if r["pic"].group == "c"]
+    def over_button(r, words):
+        btn = [t for t in r["pic"].tokens if t.item == "Press me"]
+        ms = [m for m in ft.match(ft.lines(words), "Press me") if "me" in normalised_text(m.text)
+              and abs((m.box[0] + m.box[2] / 2) / r["s"] - btn[0].cx) < 60]
+        return max((m.score for m in ms), default=0)
+    def normalised_text(x):
+        return ft.normalize(x)
+    with ThreadPoolExecutor(4) as pool:
+        nn = list(pool.map(lambda r: tsv_words(normalised(no_lines(r["img"]))), cs))
+    for label, vals in (("normal", [over_button(r, r["passes"][0]) for r in cs]), ("inverted", [over_button(r, r["passes"][1]) for r in cs]),
+                        ("normal|inverted", [max(over_button(r, r["passes"][0]), over_button(r, r["passes"][1])) for r in cs]),
+                        ("nolines_norm1", [over_button(r, w) for r, w in zip(cs, nn)]),
+                        ("normal|inverted|nolines_norm1", [max(over_button(r, r["passes"][0]), over_button(r, r["passes"][1]), over_button(r, w))
+                                                           for r, w in zip(cs, nn)])):
+        out(f"P2 {label}: found={sum(v >= 0.8 for v in vals)}/{len(cs)} exact={sum(v == 1.0 for v in vals)}")
+    symptoms(out, res)
     out("hard words by (group, word): " + str(dict(Counter((r['pic'].group, t.text) for r, t in hard))))
     timing(out)
     out(f"total_s={time.monotonic() - t0:.0f}")

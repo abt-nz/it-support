@@ -10,16 +10,17 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: tesseract and fonts
-        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core fonts-open-sans
+        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core fonts-liberation fonts-crosextra-carlito fonts-roboto-unhinted fonts-ubuntu fonts-noto-core fonts-noto-mono
       - name: Pillow (version and hashes of the lock)
         run: |
           awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
@@ -30,13 +31,14 @@ jobs:
           mkdir -p out
           docker run --rm -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus >/dev/null
+            apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus git >/dev/null
+            git config --global --add safe.directory /src
             pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
-            python tools/ocr_probe.py --report out/merge.txt --merge-study
+            python tools/ocr_heldout.py --out out
           '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ocr-probe
+          name: ocr-heldout
           path: out/
           retention-days: 7

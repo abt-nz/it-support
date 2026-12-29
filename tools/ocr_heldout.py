@@ -741,9 +741,7 @@ def v(**consts):
 
 
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "new": v(),
-    "onlywalls": v(EDGE_GAP_HEIGHTS=1e9), "allwalls": v(WALL_REACH=0.9), "nomarks": v(EDGE_SLACK=-10000),
-    "nostraddle": v(EDGE_INSIDE=10000), "noink": v(FULL_INK=0.0),
+    "main": ("origin/main", {}, None), "head": ("000eda0", {}, None), "new": ("6fe5c8b", {}, None),
 }
 ONLY_DEBUG = False
 DEBUG = ()
@@ -1053,6 +1051,24 @@ def one_picture(job):
     return pic.group, pic.name, stats, dict(details), []
 
 
+def merge_cost():
+    """CPU seconds of merge_lines of the new code without and with a picture full of vertical lines."""
+    mod = MODS["new"]
+    for per_row in (1, 50, mod.MAX_WORDS):
+        def reading():
+            return [mod.Word(i // per_row, 1, 1, i % per_row, 60 * (i % per_row), 40 * (i // per_row) + 40, 50, 30, 90.0, f"w{i}")
+                    for i in range(mod.MAX_WORDS)]
+        width, height = 60 * per_row, 40 * (mod.MAX_WORDS // per_row) + 80
+        picture = Image.frombytes("L", (width, height), ((b"\xff" * 6 + b"\x00" * 2) * (width // 8 + 1))[:width] * height)
+        a, b = reading(), reading()
+        for _ in range(3):
+            t0 = time.process_time()
+            mod.merge_lines(a, b, scale=2)
+            t1 = time.process_time()
+            got = mod.merge_lines(a, b, scale=2, picture=picture)
+            print(f"MERGECOST per_row={per_row} plain={t1 - t0:.3f} picture={time.process_time() - t1:.3f} lines={len(got)}", flush=True)
+
+
 def main():
     global NORM
     ap = argparse.ArgumentParser()
@@ -1062,6 +1078,8 @@ def main():
     args = ap.parse_args()
     setup()
     NORM = MODS["head"].normalize
+    if args.shard == 0:
+        merge_cost()
     jobs = [job for n, job in enumerate(all_pictures()) if n % args.shards == args.shard]
     if ONLY_DEBUG:
         jobs = [job for job in jobs if job[0].name in DEBUG]

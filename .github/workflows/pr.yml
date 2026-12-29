@@ -1,349 +1,45 @@
-# SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) 2026 Andrei Shvechkov
-# CI on GitHub-hosted runners only (see docs/ci.md). One workflow for pull requests, pushes to main and manual runs.
-# The job ids python, go, viewer, msi, windows and spdx are the required status checks of the branch protection: keep
-# them short and stable.
+# Scratch branch only: an OCR probe in place of CI. Never merged.
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# bash with -e -o pipefail: a failing command before `| tee` fails the step
-defaults:
-  run:
-    shell: bash
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  spdx:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Licence header (SPDX + copyright) in every source file
-        run: tools/ci/check-spdx.sh
-      - name: Licence header checker self-test
-        run: tools/ci/test-check-spdx.sh
-      - name: Release metadata (server.json, pyproject.toml, image label, APP_VERSION and CHANGELOG.md agree)
-        run: python3 tools/ci/release_meta.py check
-      - name: Release scripts self-test (stubbed docker, gh and curl; no network)
-        run: tools/ci/test-release.sh
-      - name: apt install script self-test (stubbed sudo and apt-get; no network)
-        run: tools/ci/test-apt-install.sh
-      - name: Dependency scan self-test (saved scanner output, stubbed tools; no network)
-        run: python3 tools/ci/test_vuln_scan.py
-      - name: The exceptions of the dependency scan are well formed
-        run: python3 tools/ci/vuln_scan.py exceptions
-
-  python:
-    runs-on: ubuntu-24.04
-    # room for both download attempts of tools/ci/apt-install.sh (3 + 8 min) on top of the tests
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: ffmpeg, wixl and tesseract (the recorder, MSI and support_find_text tests need them, and the DejaVu font of the real-OCR test; go is on the image)
-        # a slow mirror is cut off and archive.ubuntu.com is tried instead (docs/ci.md)
-        run: >-
-          tools/ci/apt-install.sh ffmpeg wixl msitools tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus
-          fonts-dejavu-core
-      - name: Lock and export are current (uv.lock matches pyproject.toml, the requirements*.lock.txt exports match uv.lock)
-        run: tools/ci/check-lock.sh
-      - name: Install the server with its test dependencies (exactly the versions of server/uv.lock)
-        run: |
-          python -m pip install --require-hashes -r server/requirements-test.lock.txt
-          python -m pip install --require-hashes -r server/requirements-build.lock.txt
-          python -m pip install --no-deps --no-build-isolation ./server
-      - name: pytest (preflight, and a skipped test fails the job unless allow-listed)
-        run: |
-          args=()
-          # parallel when pytest-xdist is installed
-          if python -c 'import xdist' 2>/dev/null; then args=(-n auto); fi
-          tools/ci/python-tests.sh "${args[@]}"
-      - name: The route filter of deploy/Caddyfile.example in a real Caddy (pinned image, docker)
-        run: python3 tools/ci/check-caddy-example.py
-      - name: The pinned network of deploy/docker-compose.yml, new and updated, in a real Docker Compose (docker)
-        run: python3 tools/ci/check-compose-network.py
-
-  go:
-    runs-on: ubuntu-24.04
-    # room for both download attempts of tools/ci/apt-install.sh (3 + 8 min) on top of the tests
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-        working-directory: daemon
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: daemon/go.mod
-          cache-dependency-path: daemon/go.sum
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: go vet
-        run: go vet ./...
-      - name: go vet (windows)
-        run: GOOS=windows go vet ./...
-      - name: Python packages of the relay (the versions of server/uv.lock; contracttest runs the relay from server/src)
-        run: python -m pip install --require-hashes -r ../server/requirements-test.lock.txt
-      - name: go test
-        # the runner image has pwsh: without it the PowerShell wrapper tests must fail, not skip
-        env:
-          IT_SUPPORT_TEST_REQUIRE_PWSH: "1"
-        # contracttest runs in the next step; a failing `go list` fails the assignment and so the step
-        run: |
-          pkgs="$(go list ./... | grep -v '/daemon/contracttest$')"
-          go test $pkgs
-      - name: go test contracttest (the agent against the real relay)
-        env:
-          IT_SUPPORT_TEST_REQUIRE_RELAY: "1"
-        # no result cache: Go does not track the relay's Python code, so a change of the relay alone could show an
-        # old green result
-        run: |
-          IT_SUPPORT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-          export IT_SUPPORT_TEST_PYTHON
-          go test ./contracttest -count=1 -v
-      - name: go build (windows)
-        run: GOOS=windows go build ./...
-      - name: Build the Windows daemon (keyless dev build, never self-updates)
-        run: ./build.sh
-      - name: Upload the daemon exe
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: it-support-daemon-windows-amd64
-          path: |
-            daemon/dist/*-windows-amd64.exe
-            daemon/dist/VERSION
-            daemon/dist/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 14
-      # after the upload: the signing test rebuilds daemon/dist
-      - name: osslsigncode (for the signing test)
-        # a slow mirror is cut off and archive.ubuntu.com is tried instead (docs/ci.md)
-        run: ../tools/ci/apt-install.sh osslsigncode
-      - name: build.sh signs the exe and keeps the certificate password to itself (throwaway certificate)
-        run: ../tools/ci/test-sign-build.sh
-
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 35
-    defaults:
-      run:
-        shell: bash
-        working-directory: daemon
-    env:
-      # a missing precondition of a TestWindows test fails it instead of skipping it
-      IT_SUPPORT_TEST_REQUIRE_WINDOWS: "1"
-      # as build.sh builds the daemon
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: daemon/go.mod
-          cache-dependency-path: daemon/go.sum
-      - name: A test account and test binaries
-        shell: pwsh
-        run: ../tools/ci/windows-tests.ps1 prepare
-      - name: State directory, service folder, uploads, file helpers and screen capture failures (a package without a TestWindows test, or a skipped test, fails)
-        run: |
-          go test -count=1 -v -run '^TestWindows' ./core/winfs ./core/link ./core/ops ./core/svchost ./helper 2>&1 | tee "$RUNNER_TEMP/win.log"
-          if grep -Eq 'no tests to run|no test files|--- SKIP' "$RUNNER_TEMP/win.log"; then
-            echo "::error::a package ran no TestWindows test, or a test was skipped"
-            exit 1
-          fi
-          grep -q -- '--- PASS: TestWindows' "$RUNNER_TEMP/win.log"
-      - name: A state directory made by the service account the way 0.1.0 made it is accepted
-        shell: pwsh
-        run: ../tools/ci/windows-tests.ps1 legacy
-      - name: The protected upload folder in Windows PowerShell 5.1 (a skipped test fails the job)
-        env:
-          IT_SUPPORT_TEST_WINDOWS_FOLDER: "1"
-        run: |
-          IT_SUPPORT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-          export IT_SUPPORT_TEST_PYTHON
-          log="$(cygpath -u "$RUNNER_TEMP")/protected-folder.log"
-          go test ./core/ops -run '^TestProtectedFolder' -count=1 -v -timeout 15m 2>&1 | tee "$log"
-          if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
-          for t in FullLanguage ConstrainedLanguage AsSystem WithAUserSignedIn Cleaning ConcurrentAndInterrupted Refusals ProgramFiles; do
-            grep -q -- "--- PASS: TestProtectedFolder$t" "$log" || { echo "::error::TestProtectedFolder$t did not run"; exit 1; }
-          done
-      - name: The job-object accounting of a running command (a skipped test fails the job)
-        run: |
-          log="$(cygpath -u "$RUNNER_TEMP")/job-stats.log"
-          go test ./core/ops -run '^TestJobStatsOfARunningCommand$' -count=1 -v -timeout 5m 2>&1 | tee "$log"
-          if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
-          grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
-      - name: The UI Automation script in Windows PowerShell 5.1 against a fake UI Automation (a skipped test fails the job)
-        working-directory: .
-        env:
-          IT_SUPPORT_TEST_POWERSHELL: powershell.exe
-        run: |
-          python -m pip install --require-hashes -r server/requirements-test.lock.txt
-          log="$(cygpath -u "$RUNNER_TEMP")/uia-run.log"
-          python -m pytest --noconftest -q -rs -p no:cacheprovider server/tests/test_uia_run.py 2>&1 | tee "$log"
-          if grep -Eq '[0-9]+ skipped' "$log"; then echo "::error::a test was skipped"; exit 1; fi
-
-  viewer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "20"
-          package-manager-cache: false
-      - name: npm ci (jsdom, from the root package-lock.json)
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: viewer tests (jsdom present, a failed or skipped test fails the job)
-        run: tools/ci/viewer-tests.sh
-
-  msi:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: daemon/go.mod
-          cache: false
-      - name: wixl and msitools
-        # a slow mirror is cut off and archive.ubuntu.com is tried instead (docs/ci.md)
-        run: |
-          tools/ci/apt-install.sh wixl msitools
-          wixl --version
-      - name: Test dependencies (cryptography for the signer, pytest; exactly the versions of server/uv.lock)
-        run: |
-          python -m pip install --require-hashes -r server/requirements-test.lock.txt
-          python -m pip install --require-hashes -r server/requirements-build.lock.txt
-          python -m pip install --no-deps --no-build-isolation ./server
-      - name: MSI tables against the contract (direct mode, wixl and msiinfo from PATH)
-        run: installer/build-msi-check.sh --direct
-      - name: Release chain, MSI builder tests (none may be skipped)
-        run: |
-          python -m pytest installer/release_check.py server/tests/test_msi.py server/tests/test_msi_build.py \
-            -q -rs -p no:cacheprovider | tee "$RUNNER_TEMP/msi-pytest.log"
-          if grep -Eq '[0-9]+ skipped' "$RUNNER_TEMP/msi-pytest.log"; then
-            echo "::error::a test was skipped (wixl, go or a dependency missing?)"
-            exit 1
-          fi
-
-  msi-image:
-    needs: go
+  probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      # unique per run and attempt, so two runs never collide
-      IMAGE: it-support-msi:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download the daemon exe that the go job built
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          name: it-support-daemon-windows-amd64
-          path: ${{ runner.temp }}/exe
-      - name: docker build
-        run: docker build -f server/Dockerfile --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE" .
-      - name: Build the MSIs in the relay image with the relay's own builder
+          python-version: "3.12"
+      - name: tesseract and fonts
+        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core fonts-open-sans
+      - name: Pillow (version and hashes of the lock)
         run: |
-          mkdir -p "$RUNNER_TEMP/msis"
-          docker run --rm --network none --user "$(id -u):$(id -g)" \
-            -v "$RUNNER_TEMP/exe:/in:ro" -v "$RUNNER_TEMP/msis:/out" \
-            -v "$PWD/tools/ci/windows_msis.py:/windows_msis.py:ro" \
-            "$IMAGE" python /windows_msis.py /in /out
-          cat "$RUNNER_TEMP/msis/msis.json"
-      - name: Upload the MSIs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: it-support-ci-msis
-          path: ${{ runner.temp }}/msis/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Remove the image
+          awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
+          python -m pip install -q --require-hashes -r pillow.lock.txt
+      - name: probe on the runner
+        run: |
+          mkdir -p out
+          python tools/ocr_probe.py --report out/noble.txt
+      - name: probe in the base image of server/Dockerfile (the relay's Tesseract), same fonts
+        run: |
+          image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
+          docker run --rm -v "$PWD:/src" -v /usr/share/fonts:/usr/share/fonts:ro -w /src "$image" bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus >/dev/null
+            pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
+            python tools/ocr_probe.py --report out/relay.txt
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        run: docker rmi "$IMAGE" || true
-
-  msi-windows:
-    needs: msi-image
-    runs-on: windows-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Download the MSIs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: it-support-ci-msis
-          path: ${{ runner.temp }}/msis
-      - name: Install, repair, upgrade and uninstall on Windows
-        shell: pwsh
-        timeout-minutes: 25
-        run: |
-          $python = python -c 'import sys; print(sys.executable)'
-          ./tools/ci/msi-windows.ps1 -MsiDir "$env:RUNNER_TEMP/msis" -LogDir "$env:RUNNER_TEMP/msi-logs" -Python $python
-      - name: Upload the installer logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: it-support-msi-windows-logs
-          path: ${{ runner.temp }}/msi-logs/
-          if-no-files-found: warn
+          name: ocr-probe
+          path: out/
           retention-days: 7
-
-  image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      # unique per run and attempt, so two runs never collide
-      IMAGE: it-support-ci:${{ github.run_id }}-${{ github.run_attempt }}
-      CONTAINER: it-support-ci-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: docker build
-        run: docker build -f server/Dockerfile --build-arg "GIT_SHA=$GITHUB_SHA" -t "$IMAGE" .
-      - name: Run the image and probe /healthz
-        run: tools/ci/image-smoke.sh "$IMAGE" "$CONTAINER"
-      - name: Remove the container and the image
-        if: always()
-        run: |
-          docker rm -f "$CONTAINER" || true
-          docker rmi "$IMAGE" || true

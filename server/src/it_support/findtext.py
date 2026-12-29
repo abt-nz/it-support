@@ -80,6 +80,10 @@ EDGE_REACH = 0.9  # the band reaches this many text heights above and below the 
 EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
 WALL_REACH = 2.0  # an edge through this taller band (a sidebar, a pane, a grid line) cuts at any distance
 EDGE_SLACK = 1  # monitor pixels: a sign or a lone letter this near an edge is what a reading made of the edge itself
+EDGE_THIN = 3  # monitor pixels: what a reading made of an edge is no wider than this, so a wider letter or digit stays
+# The band of WALL_REACH that the picture cuts to less than this many text heights (a region about one line tall) shows no
+# edge that cuts at any distance: a highlight or a button side goes through all of it.
+WALL_BAND_HEIGHTS = 3.0
 # A band that the picture cuts to less than this many text heights (a region as tall as its text) shows no edges: the stem
 # of a letter would cover it.
 EDGE_BAND_HEIGHTS = 1.5
@@ -691,24 +695,26 @@ def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> set[
 
 def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed]]:
     """A part of a row cut at the edges of controls between its texts. A text is a word with two letters or digits: a lone sign or
-    letter may be a mark of an edge, so it does not decide, and it goes to the side its middle is on. In a cut row a lone letter
-    or digit whose ink is on an edge is left out, and so is a sign without either whose box is."""
+    letter may be a mark of an edge, so it does not decide. A word goes to the side of a cut that the middle of its ink is on, a
+    sign to that of its box. In a cut row a lone letter or digit whose ink is as thin as an edge and on one is left out (its box,
+    where no ink is found), and so is a sign without either whose box is on one."""
     words = [p.word for p in part if _letters(p.word) >= 2]
     if picture is None or len(words) < 2:
         return [part]
     texts = [_ink(picture, w, scale) for w in words]
+    inked = {id(w): ink for w, ink in zip(words, texts)}
     height = statistics.median_low(w.height for w in texts)
     middle = statistics.median(w.top + w.height / 2 for w in texts)
     first, last = int(min(map(_centre, texts))), int(max(map(_centre, texts)))
 
-    def edges(reach: float) -> set[int]:
+    def edges(reach: float, least: float) -> set[int]:
         top, bottom = max(0, round(middle - reach * height)), min(picture.height, round(middle + reach * height))
-        if bottom - top < EDGE_BAND_HEIGHTS * height:
+        if bottom - top < least * height:
             return set()
         return _edges(picture, first, last, top, bottom, scale)
 
-    walls = edges(WALL_REACH)
-    found = sorted(walls | edges(EDGE_REACH))  # sorted and searched by bisection: a picture can have very many
+    walls = edges(WALL_REACH, WALL_BAND_HEIGHTS)
+    found = sorted(walls | edges(EDGE_REACH, EDGE_BAND_HEIGHTS))  # sorted and searched by bisection: a picture can have very many
 
     def crossed(w: Word) -> list[int]:
         inside = EDGE_INSIDE * scale
@@ -735,10 +741,10 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
 
     pieces: dict[int, list[_Placed]] = {}
     for p in part:
-        letters, w = _letters(p.word), p.word
+        letters, w = _letters(p.word), inked.get(id(p.word), p.word)
         if letters == 1:  # the box of a reading can be drawn out to the edges of its button
             w = _ink(picture, w, scale)
-        if letters >= 2 or not on_edge(w):
+        if letters >= 2 or not on_edge(w) or (letters == 1 and w.width > EDGE_THIN * scale):
             pieces.setdefault(bisect.bisect_right(cuts, _centre(w)), []).append(p)
     return [pieces[i] for i in sorted(pieces)]
 

@@ -741,8 +741,7 @@ def v(**consts):
 
 
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("000eda0", {}, None), "new": ("HEAD", {}, None),
-    "pil": ("5088a07", {}, None),
+    "main": ("origin/main", {}, None), "head": ("e8e9ce6", {}, None), "new": ("HEAD", {}, None),
 }
 ONLY_DEBUG = False
 DEBUG = ()

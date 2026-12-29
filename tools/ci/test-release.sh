@@ -118,7 +118,7 @@ git init -q "$REPO"
 git -C "$REPO" config user.email t@t
 git -C "$REPO" config user.name t
 git -C "$REPO" remote add origin "$ROOT/origin.git"
-mkdir -p "$REPO/tools/ci" "$REPO/server"
+mkdir -p "$REPO/tools/ci" "$REPO/server/src/it_support"
 for s in release_meta.py publish-image.sh github-release.sh check-public-image.sh install-mcp-publisher.sh; do
   cp "$SRC/$s" "$REPO/tools/ci/$s"
 done
@@ -146,6 +146,13 @@ reset_meta() { # a consistent set of release metadata, version 0.1.0
 JSON
   printf '[project]\nname = "it-support"\nversion = "0.1.0"\n' > "$REPO/server/pyproject.toml"
   printf 'FROM scratch\nLABEL io.modelcontextprotocol.server.name="%s"\n' "$NAME" > "$REPO/server/Dockerfile"
+  cat > "$REPO/server/src/it_support/app.py" <<'PY'
+from __future__ import annotations
+
+APP_NAME = "support-mcp"
+APP_VERSION = "0.1.0"
+INSTRUCTIONS = "A test relay."
+PY
   cat > "$REPO/CHANGELOG.md" <<'MD'
 # Changelog
 
@@ -246,6 +253,29 @@ echo '[]' > "$REPO/server.json"; reject "JSON array" "server.json is not a JSON 
 rm "$REPO/server.json"; reject "missing server.json" "cannot read"
 printf '[project]\nname = "it-support"\n' > "$REPO/server/pyproject.toml"
 reject "pyproject without version" "server/pyproject.toml has no [project] version"
+
+# ---- release_meta.py check: APP_VERSION of the relay ------------------------------------------------------------
+APP=server/src/it_support/app.py
+BADAPP="$APP must have exactly one line APP_VERSION = \"X.Y.Z\""
+edit "$APP" 's/^APP_VERSION = .*/APP_VERSION = "0.2.0"/'
+reject "app.py version" "$APP APP_VERSION is '0.2.0', server/pyproject.toml has '0.1.0'"
+edit "$APP" '/^APP_VERSION = /d'; reject "APP_VERSION missing" "$BADAPP"
+edit "$APP" '/^APP_VERSION = /p'; reject "APP_VERSION twice" "$BADAPP"
+edit "$APP" "s/^APP_VERSION = .*/APP_VERSION = '0.1.0'/"; reject "APP_VERSION in single quotes" "$BADAPP"
+edit "$APP" 's/^APP_VERSION = .*/& # note/'; reject "APP_VERSION with a trailing comment" "$BADAPP"
+rm "$REPO/$APP"; reject "missing app.py" "cannot read $APP"
+edit server.json 's/"version": "0.1.0"/"version": "0.2.0"/'
+edit "$APP" 's/^APP_VERSION = .*/APP_VERSION = "0.3.0"/'
+meta check
+ok "app.py and server.json disagreements are reported together" \
+  '((RC == 1)) && has "server.json version is" && has "$APP APP_VERSION is"'
+reset_meta
+edit "$APP" 's/^APP_VERSION = .*/&   /'
+meta check; ok "blanks after APP_VERSION accepted" '((RC == 0)) && [[ $OUT == version=0.1.0 ]]'; reset_meta
+printf 'APP_VERSION_NOTE = "x"\n' >> "$REPO/$APP"
+meta check; ok "APP_VERSION_NOTE is another name" '((RC == 0)) && [[ $OUT == version=0.1.0 ]]'; reset_meta
+printf 'if True:\n    APP_VERSION = "9.9.9"\n' >> "$REPO/$APP"
+meta check; ok "an indented APP_VERSION is not counted" '((RC == 0)) && [[ $OUT == version=0.1.0 ]]'; reset_meta
 
 # ---- release_meta.py check: image label -------------------------------------------------------------------------
 NOLABEL='server/Dockerfile has no line LABEL io.modelcontextprotocol.server.name='

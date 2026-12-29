@@ -69,23 +69,20 @@ ROW_GAP_APART_HEIGHTS = 1.5
 # of the screen, no word lost); a speck in a row with other text stays, and so does what the picture as it is shows.
 SPECK_CHARS = 2
 SPECK_SIDE = 7
-# A control's edge: a vertical step of grey that runs through a whole band around a row (the side of a button or an input, the
-# border of a sidebar; a stroke of a letter is shorter). Texts with such an edge between them are two lines with a click point
-# each, however near they are and whatever stray marks the readings show between them.
-EDGE_STEP = 6  # grey levels between two pixels EDGE_SPAN monitor pixels apart (a pale sidebar on white: about 12)
-EDGE_SPAN = 1
-EDGE_COVER = 0.95  # of the band's rows have the step in the same column
-EDGE_REACH = 0.75  # the band reaches this many word heights above and below the middle of the row: inside a button or an input
-EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, a highlighted word stays in its sentence
-HEIGHT_OF = "median"
-EDGE_PAIR = 0
-MARK_TOL = 1
-LONG = 4
-DBG = None
-FULL_INK = 0.95
-STRADDLE = 2
-USE_INK = True
-WALL_REACH = 2.0  # an edge that runs through this much taller a band (a sidebar, a pane, a grid line) cuts at any distance
+# A control's edge: a vertical step of grey through a whole band around a row (a side of a button or an input, the border of a
+# sidebar), in the picture as it is. Texts with such an edge between them are two lines with a click point each, however near
+# they are and whatever signs the readings show between them. Values measured with the real Tesseract on drawn pictures.
+EDGE_STEP = 6  # grey levels between two pixels one monitor pixel apart (a pale sidebar on white: about 12)
+EDGE_COVER = 0.95  # of the band's height has the step in the same column
+EDGE_REACH = 0.9  # the band reaches this many text heights above and below the middle of the row: past a letter, inside a button
+EDGE_GAP_HEIGHTS = 1.0  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
+WALL_REACH = 2.0  # an edge through this taller band (a sidebar, a pane, a grid line) cuts at any distance
+EDGE_SLACK = 1  # monitor pixels: a lone sign or letter this near an edge is what a reading made of the edge itself
+# A word box drawn further than this many monitor pixels across an edge is such a sign too, unless it has EDGE_LONG_WORD
+# letters or digits: then the edge is inside a word, and nothing is cut there.
+EDGE_INSIDE = 2
+EDGE_LONG_WORD = 4
+FULL_INK = 0.95  # a line of pixels of a word box with this share of ink is not the word's: the ground outside its button
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
@@ -623,23 +620,17 @@ def _speck(p: _Placed, scale: int) -> bool:
     return 0 not in p.seen and len(w.text) <= SPECK_CHARS and max(w.width, w.height) <= SPECK_SIDE * scale
 
 
-def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> list[int]:
-    """The columns of ``picture`` (grayscale, prepared pixels) from ``x0`` to ``x1`` where the grey steps on almost every row from
-    ``top`` to ``bottom``."""
-    from PIL import Image, ImageChops
+def _letters(w: Word) -> int:
+    return sum(ch.isalnum() for ch in w.text)
 
-    span = EDGE_SPAN * scale
-    x0, x1 = max(0, x0), min(picture.width, x1)
-    top, bottom = max(0, top), min(picture.height, bottom)
-    if x1 - x0 <= span or bottom - top < 2:
-        return []
-    strip = picture.crop((x0, top, x1, bottom))
-    step = ImageChops.difference(strip, _shift(strip, span, 0)).point([255 if v > EDGE_STEP else 0 for v in range(256)])
-    columns = step.resize((strip.width, 1), Image.BOX).tobytes()[:-span]  # the mean of each column; the last have no neighbour
-    return [x0 + x + span // 2 for x, v in enumerate(columns) if v >= EDGE_COVER * 255]
+
+def _centre(w: Word) -> float:
+    return w.left + w.width / 2
 
 
 def _ink(picture, w: Word) -> Word:
+    """``w`` with its box drawn close around its ink: a reading of the normalised picture can draw the box of a word to the edges
+    of the filled button it is on. The ground is the commonest grey of the middle half of the box."""
     from PIL import Image
 
     crop = picture.crop((w.left, w.top, w.left + w.width, w.top + w.height))
@@ -652,68 +643,63 @@ def _ink(picture, w: Word) -> Word:
     if not rows:
         return w
     top, bottom = rows[0], rows[-1] + 1
-    cols = mask.crop((0, top, w.width, bottom)).resize((w.width, 1), Image.BOX).tobytes()
-    x0, x1 = 0, w.width
-    while x0 < x1 and (cols[x0] == 0 or cols[x0] >= full):
-        x0 += 1
-    while x1 > x0 and (cols[x1 - 1] == 0 or cols[x1 - 1] >= full):
-        x1 -= 1
-    if x1 == x0:
+    inked = [x for x, v in enumerate(mask.crop((0, top, w.width, bottom)).resize((w.width, 1), Image.BOX).tobytes()) if 0 < v < full]
+    if not inked:
         return w
-    return replace(w, left=w.left + x0, top=w.top + top, width=x1 - x0, height=bottom - top)
+    return replace(w, left=w.left + inked[0], top=w.top + top, width=inked[-1] + 1 - inked[0], height=bottom - top)
+
+
+def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> set[int]:
+    """The columns of ``picture`` (grayscale, prepared pixels) from ``x0`` to ``x1`` where the grey steps on almost every row from
+    ``top`` to ``bottom``."""
+    from PIL import Image, ImageChops
+
+    x0, x1 = max(0, x0), min(picture.width, x1)
+    top, bottom = max(0, top), min(picture.height, bottom)
+    if x1 - x0 <= scale or bottom - top < 2:
+        return set()
+    strip = picture.crop((x0, top, x1, bottom))
+    step = ImageChops.difference(strip, _shift(strip, scale, 0)).point([255 if v > EDGE_STEP else 0 for v in range(256)])
+    columns = step.resize((strip.width, 1), Image.BOX).tobytes()[:-scale]  # the mean of each column; the last have no neighbour
+    return {x0 + x + scale // 2 for x, v in enumerate(columns) if v >= EDGE_COVER * 255}
 
 
 def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed]]:
-    """A row's part cut at the edges of controls between its texts. A text is a word with two letters or digits: a lone sign or
-    letter may be a mark of the edge itself, so it is not what decides, and it goes to the side its middle is on."""
-    texts = [p.word for p in part if sum(ch.isalnum() for ch in p.word.text) >= 2]
-    if picture is None or len(texts) < 2:
+    """A part of a row cut at the edges of controls between its texts. A text is a word with two letters or digits: a lone sign or
+    letter may be a mark of an edge, so it does not decide, and it goes to the side its middle is on (on an edge: left out)."""
+    words = [p.word for p in part if _letters(p.word) >= 2]
+    if picture is None or len(words) < 2:
         return [part]
-    if USE_INK:
-        texts = [_ink(picture, w) for w in texts]
-
-    def centre(w: Word) -> float:
-        return w.left + w.width / 2
-
-    heights = sorted(w.height for w in texts)
-    height = heights[0] if HEIGHT_OF == "min" else statistics.median_low(heights) if HEIGHT_OF == "median" else heights[(len(heights) - 1) // 4]
+    texts = [_ink(picture, w) for w in words]
+    height = statistics.median_low(w.height for w in texts)
     middle = statistics.median(w.top + w.height / 2 for w in texts)
-    first, last = int(min(map(centre, texts))), int(max(map(centre, texts)))
+    first, last = int(min(map(_centre, texts))), int(max(map(_centre, texts)))
 
-    def edges(reach: float) -> list[int]:
+    def edges(reach: float) -> set[int]:
         return _edges(picture, first, last, round(middle - reach * height), round(middle + reach * height), scale)
 
-    walls = set(edges(WALL_REACH))
-    cuts = []
-    every = sorted(walls.union(edges(EDGE_REACH)))
-    across = []
-    if STRADDLE >= 0:  # a "word" drawn across an edge is a mark of the edge
-        m = STRADDLE * scale
-        def inside(w):
-            return [x for x in every if w.left + m < x < w.left + w.width - m]
+    walls = edges(WALL_REACH)
+    found = walls | edges(EDGE_REACH)
 
-        whole = [x for w in texts if LONG and sum(ch.isalnum() for ch in w.text) >= LONG for x in inside(w)]
-        every = [x for x in every if x not in whole]
-        texts = [w for w in texts if not inside(w)]
-    for x in every:
-        before = max((w.left + w.width for w in texts if centre(w) < x), default=None)
-        after = min((w.left for w in texts if centre(w) >= x), default=None)
-        pair = False
-        if EDGE_PAIR and before is not None and after is not None:  # a second edge between the same two centres, apart
-            lo = max(centre(w) for w in texts if centre(w) < x)
-            hi = min(centre(w) for w in texts if centre(w) >= x)
-            pair = any(lo < y < hi and abs(y - x) >= EDGE_PAIR * scale for y in every)
-        if before is not None and after is not None and (x in walls or pair or after - before > EDGE_GAP_HEIGHTS * height):
+    def crossed(w: Word) -> set[int]:
+        return {x for x in found if w.left + EDGE_INSIDE * scale < x < w.left + w.width - EDGE_INSIDE * scale}
+
+    found -= {x for w in texts if _letters(w) >= EDGE_LONG_WORD for x in crossed(w)}
+    texts = [w for w in texts if not crossed(w)]
+    cuts = []
+    for x in sorted(found):
+        before = max((w.left + w.width for w in texts if _centre(w) < x), default=None)
+        after = min((w.left for w in texts if _centre(w) >= x), default=None)
+        if before is not None and after is not None and (x in walls or after - before > EDGE_GAP_HEIGHTS * height):
             cuts.append(x)
-    if cuts and MARK_TOL >= 0:  # a lone sign on an edge is the edge itself
-        tol = MARK_TOL * scale
-        part = [p for p in part if sum(ch.isalnum() for ch in p.word.text) >= 2
-                or not any(p.word.left - tol <= x <= p.word.left + p.word.width + tol for x in every)]
-    if DBG is not None:
-        DBG.append(f"h={height} mid={middle} walls={sorted(walls)} every={every} cuts={cuts} texts=" + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}" for w in texts) + " part=" + " ".join(f"{p.word.text!r}@{p.word.left},{p.word.top},{p.word.width}x{p.word.height}" for p in part))
+    if not cuts:
+        return [part]
+    slack = EDGE_SLACK * scale
     pieces: dict[int, list[_Placed]] = {}
     for p in part:
-        pieces.setdefault(bisect.bisect_right(cuts, centre(p.word)), []).append(p)
+        w = p.word
+        if _letters(w) >= 2 or not any(w.left - slack <= x <= w.left + w.width + slack for x in found):
+            pieces.setdefault(bisect.bisect_right(cuts, _centre(w)), []).append(p)
     return [pieces[i] for i in sorted(pieces)]
 
 
@@ -733,8 +719,8 @@ def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
                 last = p
             part.append(p)
         parts.append(part)
-    parts = [piece for part in parts for piece in _cut_at_edges(part, picture, scale)]
-    return [_line(part) for part in parts if not all(_speck(p, scale) for p in part)]
+    pieces = [piece for part in parts for piece in _cut_at_edges(part, picture, scale)]
+    return [_line(piece) for piece in pieces if not all(_speck(p, scale) for p in piece)]
 
 
 def merge_lines(*readings: list[Word], scale: int = 1, picture=None) -> list[Line]:

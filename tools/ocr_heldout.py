@@ -736,11 +736,14 @@ def v(**consts):
 
 R = dict(EDGE_REACH=0.9)
 G = dict(EDGE_REACH=0.9, EDGE_GAP_HEIGHTS=1.0)
+def v(**consts):
+    return ("HEAD", consts, None)
+
+
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "l0": v(LONG=0, **R), "new": v(**R),
-    "g10": v(**G), "g11": v(EDGE_REACH=0.9, EDGE_GAP_HEIGHTS=1.1), "g12": v(EDGE_REACH=0.9, EDGE_GAP_HEIGHTS=1.2),
-    "l3": v(LONG=3, **G), "l6": v(LONG=6, **G), "g10r11": v(EDGE_REACH=1.1, EDGE_GAP_HEIGHTS=1.0),
-    "g10w15": v(WALL_REACH=1.5, **G), "g10s10": v(EDGE_STEP=10, **G), "g10s4": v(EDGE_STEP=4, **G),
+    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "new": v(),
+    "onlywalls": v(EDGE_GAP_HEIGHTS=1e9), "allwalls": v(WALL_REACH=0.9), "nomarks": v(EDGE_SLACK=-10000),
+    "nostraddle": v(EDGE_INSIDE=10000), "noink": v(FULL_INK=0.0),
 }
 ONLY_DEBUG = False
 DEBUG = ()

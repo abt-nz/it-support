@@ -721,6 +721,9 @@ VARIANTS = {  # name: (ref, constants, speck)
     "wall15": v(WALL_REACH=1.5), "reach06": v(EDGE_REACH=0.6), "reach09": v(EDGE_REACH=0.9), "step3": v(EDGE_STEP=3),
     "step12": v(EDGE_STEP=12), "cover85": v(EDGE_COVER=0.85),
 }
+ONLY_DEBUG = True
+DEBUG = ("near_buttons:blue-carlito18-pad8", "near_buttons:blue-lib13-pad8", "near_buttons:red-noto16-pad8", "fonts_sizes:lib13",
+         "probe_e:e-os16-light-none-primary-gap8-pad8x4-row", "controls:lib18-r6-pad3", "near_buttons:outline-lib13-pad8")
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 
 
@@ -1011,6 +1014,13 @@ def one_picture(job):
                 if old.get("find", {}).get(q) and not ok:
                     st[f"find_broken_vs_{base}"] += 1
                     details[f"{tag} find broken vs {base}"].append(f"{pic.name}: {q!r}")
+    if pic.name in DEBUG:
+        mod = MODS["new"]
+        prep = mod.prepare(data, None)
+        for i, png in enumerate((prep.png, mod.normalise(prep).png)):
+            ws = mod.confident_lines(mod.parse_tsv(run_cached(png, LANG)))
+            details[f"dbg {pic.name}"] += [f"r{i} " + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}:{w.conf:.0f}" for w in line) for line in ws]
+        details[f"dbg {pic.name}"] += [f"ROW {ln.text!r} {ln.box}" for ln in mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0).lines]
     for tag in ("head", "new"):
         details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]
     return pic.group, pic.name, stats, dict(details), []
@@ -1026,6 +1036,8 @@ def main():
     setup()
     NORM = MODS["head"].normalize
     jobs = [job for n, job in enumerate(all_pictures()) if n % args.shards == args.shard]
+    if ONLY_DEBUG:
+        jobs = [job for job in jobs if job[0].name in DEBUG]
     for pic, _ in jobs:
         pic.__dict__.pop("d", None)  # an ImageDraw does not go to a worker process
     stats = defaultdict(lambda: defaultdict(Counter))  # group -> variant -> counts

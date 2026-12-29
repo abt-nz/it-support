@@ -741,11 +741,11 @@ def v(**consts):
 
 
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("000eda0", {}, None), "new": ("6fe5c8b", {}, None),
+    "main": ("origin/main", {}, None), "head": ("000eda0", {}, None), "new": ("HEAD", {}, None),
+    "g09": v(EDGE_GAP_HEIGHTS=0.9), "g08": v(EDGE_GAP_HEIGHTS=0.8), "g065": v(EDGE_GAP_HEIGHTS=0.65), "g05": v(EDGE_GAP_HEIGHTS=0.5),
 }
-ONLY_DEBUG = True
-DEBUG = ("probe_c:c-os14-light-none-primary-gap4-pad2x1-row", "probe_c:c-os16-dark-chrome-grey-gap8-pad2x1-row",
-         "probe_e:e-dv16-light-none-primary-gap8-pad2x1-row")
+ONLY_DEBUG = False
+DEBUG = ()
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 
 
@@ -1042,15 +1042,6 @@ def one_picture(job):
         for i, png in enumerate((prep.png, mod.normalise(prep).png)):
             ws = mod.confident_lines(mod.parse_tsv(run_cached(png, LANG)))
             details[f"dbg {pic.name}"] += [f"r{i} " + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}:{w.conf:.0f}" for w in line) for line in ws]
-        picture = Image.open(__import__("io").BytesIO(prep.png)).convert("L")
-        for i, png in enumerate((prep.png, mod.normalise(prep).png)):
-            for line in mod.confident_lines(mod.parse_tsv(run_cached(png, LANG))):
-                for w in line:
-                    a, b = mod._ink(picture, w, prep.scale), MODS["head"]._ink(picture, w)
-                    print("DBG", pic.name, i, repr(w.text), "raw", (w.left, w.top, w.width, w.height),
-                          "new", (a.left, a.top, a.width, a.height), "head", (b.left, b.top, b.width, b.height), flush=True)
-        for r in mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0).lines:
-            print("DBG", pic.name, "ROW", repr(r.text), r.box, flush=True)
         mod.DBG = []
         mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0)
         details[f"dbg {pic.name}"] += mod.DBG
@@ -1088,6 +1079,15 @@ def main():
     args = ap.parse_args()
     setup()
     NORM = MODS["head"].normalize
+    if args.shard == 0:
+        import cProfile
+        import pstats
+        merge_cost()
+        prof = cProfile.Profile()
+        prof.enable()
+        merge_cost()
+        prof.disable()
+        pstats.Stats(prof, stream=sys.stdout).sort_stats("tottime").print_stats(14)
     jobs = [job for n, job in enumerate(all_pictures()) if n % args.shards == args.shard]
     if ONLY_DEBUG:
         jobs = [job for job in jobs if job[0].name in DEBUG]

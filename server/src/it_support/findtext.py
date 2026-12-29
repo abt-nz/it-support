@@ -80,6 +80,7 @@ EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more 
 HEIGHT_OF = "median"
 EDGE_PAIR = 0
 MARK_TOL = 1
+DBG = None
 FULL_INK = 0.95
 STRADDLE = 2
 USE_INK = True
@@ -703,6 +704,8 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
         tol = MARK_TOL * scale
         part = [p for p in part if sum(ch.isalnum() for ch in p.word.text) >= 2
                 or not any(p.word.left - tol <= x <= p.word.left + p.word.width + tol for x in every)]
+    if DBG is not None:
+        DBG.append(f"h={height} mid={middle} walls={sorted(walls)} every={every} cuts={cuts} texts=" + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}" for w in texts) + " part=" + " ".join(f"{p.word.text!r}@{p.word.left},{p.word.top},{p.word.width}x{p.word.height}" for p in part))
     pieces: dict[int, list[_Placed]] = {}
     for p in part:
         pieces.setdefault(bisect.bisect_right(cuts, centre(p.word)), []).append(p)

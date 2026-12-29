@@ -735,9 +735,8 @@ VARIANTS = {  # name: (ref, constants, speck)
     "r075": v(), "r11": v(EDGE_REACH=1.1), "s1": v(STRADDLE=1, **R), "s4": v(STRADDLE=4, **R), "g12": v(EDGE_GAP_HEIGHTS=1.2, **R),
     "g05": v(EDGE_GAP_HEIGHTS=0.5, **R), "pair4": v(EDGE_PAIR=4, **R), "f80": v(FULL_INK=0.8, **R), "mt3": v(MARK_TOL=3, **R),
 }
-ONLY_DEBUG = False
-DEBUG = ("near_buttons:blue-carlito18-pad8", "near_buttons:blue-lib13-pad8", "near_buttons:red-noto16-pad8", "fonts_sizes:lib13",
-         "probe_e:e-os16-light-none-primary-gap8-pad8x4-row", "controls:lib18-r6-pad3", "near_buttons:outline-lib13-pad8")
+ONLY_DEBUG = True
+DEBUG = ("lines:lib20-ffffff", "lines:lib13-ffffff", "near_buttons:blue-carlito18-pad14")
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 
 
@@ -1034,6 +1033,10 @@ def one_picture(job):
         for i, png in enumerate((prep.png, mod.normalise(prep).png)):
             ws = mod.confident_lines(mod.parse_tsv(run_cached(png, LANG)))
             details[f"dbg {pic.name}"] += [f"r{i} " + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}:{w.conf:.0f}" for w in line) for line in ws]
+        mod.DBG = []
+        mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0)
+        details[f"dbg {pic.name}"] += mod.DBG
+        mod.DBG = None
         details[f"dbg {pic.name}"] += [f"ROW {ln.text!r} {ln.box}" for ln in mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0).lines]
     for tag in ("head", "new"):
         details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]

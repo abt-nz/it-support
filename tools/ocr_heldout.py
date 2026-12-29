@@ -711,9 +711,15 @@ def speck_merge(mod, state, max_h, max_w, unconfirmed_only, rows_only=False):
     return merge_lines
 
 
-VARIANTS = {  # name: (ref, constants, speck (max_h, max_w, unconfirmed_only, rows_only))
-    "main": ("origin/main", {}, None), "head": ("393f784", {}, None), "r7": ("393f784", {}, (7, 7, True, True)),
-    "new": ("origin/it-support_wt3/ocr-lost-text", {}, None),
+def v(**consts):
+    return ("HEAD", consts, None)
+
+
+VARIANTS = {  # name: (ref, constants, speck)
+    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "new": v(),
+    "gap06": v(EDGE_GAP_HEIGHTS=0.6), "gap12": v(EDGE_GAP_HEIGHTS=1.2), "nowall": v(WALL_REACH=100.0),
+    "wall15": v(WALL_REACH=1.5), "reach06": v(EDGE_REACH=0.6), "reach09": v(EDGE_REACH=0.9), "step3": v(EDGE_STEP=3),
+    "step12": v(EDGE_STEP=12), "cover85": v(EDGE_COVER=0.85),
 }
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 

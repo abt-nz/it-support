@@ -7,7 +7,8 @@
     release_meta.py [--root DIR] notes X.Y.Z
     release_meta.py is-latest X.Y.Z        (stdin: `git ls-remote --tags` output)
 
-`check` verifies that server.json, server/pyproject.toml, the image label in server/Dockerfile and CHANGELOG.md agree.
+`check` verifies that server.json, server/pyproject.toml, the image label in server/Dockerfile, APP_VERSION in
+server/src/it_support/app.py and CHANGELOG.md agree.
 `--tag` also requires a final tag vX.Y.Z of that same version; `--main-ref` requires HEAD to be an ancestor of REF.
 It prints `version=X.Y.Z` (GITHUB_OUTPUT format) on stdout. Messages go to stderr.
 Exit status: 0 ok, 1 a check failed, 2 usage.
@@ -61,6 +62,15 @@ def image_label(dockerfile: str) -> str | None:
     return found[-1] if found else None
 
 
+def app_version(source: str) -> str | None:
+    """The value of the one `APP_VERSION = "X.Y.Z"` line; None when there is no such line or more than one."""
+    lines = re.findall(r"^APP_VERSION\b.*$", source, re.MULTILINE)
+    if len(lines) != 1:
+        return None
+    found = re.fullmatch(rf'APP_VERSION = "({VERSION_RE.pattern})"[ \t]*', lines[0])
+    return found[1] if found else None
+
+
 def consistency(root: Path) -> tuple[str, list[str]]:
     """(version of server/pyproject.toml, list of disagreements)."""
     try:
@@ -104,6 +114,12 @@ def consistency(root: Path) -> tuple[str, list[str]]:
     elif label != server.get("name"):
         errors.append(f"server/Dockerfile label {LABEL} is {label!r}, server.json name is {server.get('name')!r}")
 
+    app = app_version(read(root, "server/src/it_support/app.py"))
+    if app is None:
+        errors.append('server/src/it_support/app.py must have exactly one line APP_VERSION = "X.Y.Z"')
+    elif app != version:
+        errors.append(f"server/src/it_support/app.py APP_VERSION is {app!r}, server/pyproject.toml has {version!r}")
+
     if not changelog_section(read(root, "CHANGELOG.md"), str(version)):
         errors.append(f"CHANGELOG.md has no non-empty '## [{version}]' section")
     return str(version), errors
@@ -140,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="release_meta.py", description="release metadata of it-support")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="repository root")
     sub = parser.add_subparsers(dest="command", required=True)
-    check = sub.add_parser("check", help="server.json, pyproject.toml, image label and CHANGELOG.md agree")
+    check = sub.add_parser("check", help="server.json, pyproject.toml, image label, APP_VERSION and CHANGELOG.md agree")
     check.add_argument("--tag", help="the release tag, vX.Y.Z")
     check.add_argument("--main-ref", help="require HEAD to be an ancestor of this ref")
     sub.add_parser("notes", help="print the CHANGELOG.md section of a version").add_argument("version")

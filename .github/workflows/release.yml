@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: The tag is on main and agrees with the version, server.json, the image label and CHANGELOG.md
+      - name: The tag is on main and agrees with the version, server.json, the image label, APP_VERSION and CHANGELOG.md
         id: meta
         run: python3 tools/ci/release_meta.py check --tag "$GITHUB_REF_NAME" --main-ref origin/main >>"$GITHUB_OUTPUT"
 

@@ -213,6 +213,39 @@ def test_a_wide_gap_cuts_a_row_so_two_panels_are_two_rows():
     assert _both_orders(left, right) == ["East row", "West column"]
 
 
+def test_near_words_that_were_read_apart_stay_two_lines():
+    """Two buttons: Tesseract gives two lines, the gap (70) is 2.3 word heights. One row would put the click between them."""
+    save, cancel = _line(("Save", 0, 80, 90), block=1), _line(("Cancel", 150, 110, 90), block=2)
+    assert _texts(save + cancel) == ["Save", "Cancel"]
+    assert [ln.box for ln in findtext.merge_lines(save + cancel)] == [(0, 100, 80, 30), (150, 100, 110, 30)]
+    # both readings read them apart, and each has the better copy of one of them
+    worse = _line(("Save", 0, 80, 70), block=1) + _line(("Cancel", 150, 110, 95), block=2)
+    assert _both_orders(save + cancel, worse) == ["Save", "Cancel"]
+
+
+def test_a_phrase_stays_one_line_when_its_words_are_a_space_apart_or_one_reading_has_them_together():
+    split = _line(("Save", 0, 80, 90), block=1) + _line(("changes", 90, 130, 90), block=2)
+    assert _texts(split) == ["Save changes"]
+    wide = _line(("Save", 0, 80, 90), ("changes", 150, 130, 90))  # one Tesseract line: the wider limit
+    assert _texts(wide) == ["Save changes"]
+    apart = _line(("Save", 0, 80, 95), block=1) + _line(("changes", 150, 130, 95), block=2)
+    assert _both_orders(apart, wide) == ["Save changes"]
+    assert _both_orders(_line(("Save", 0, 80, 90)), _line(("changes", 150, 130, 90))) == ["Save changes"]  # nobody saw both
+
+
+def test_a_low_sign_in_a_line_of_its_own_does_not_cut_a_row():
+    first = _line(("Save", 0, 80, 90), y=100, h=30, block=1) + _line(("-", 90, 10, 90), y=115, h=5, block=2)
+    second = _line(("changes", 110, 130, 90), y=104, h=30)
+    assert _both_orders(first, second) == ["Save - changes"]
+    assert [ln.box for ln in findtext.merge_lines(first, second)] == [(0, 100, 240, 34)]
+
+
+def test_a_sign_that_no_row_covers_is_a_row_of_its_own():
+    words = (_line(("Name", 0, 80, 90), y=100, block=1) + _line(("-", 0, 10, 90), y=150, h=5, block=2)
+             + _line(("-", 14, 10, 90), y=150, h=5, block=3) + _line(("Size", 0, 80, 90), y=200, block=4))
+    assert _texts(words) == ["Name", "- -", "Size"]
+
+
 @pytest.mark.parametrize("sure, poor, row", [
     # a purely Russian line
     ([("Сохранить", 0, 180, 88), ("на", 190, 40, 80), ("диск", 240, 90, 85)], ("ha", 190, 40, 70), "Сохранить на диск"),
@@ -489,6 +522,17 @@ def test_both_readings_share_one_budget_after_an_inexact_match():
     assert len(runner.calls) == 2 and 0 < runner.calls[1][3] < runner.calls[0][3] < 30 and found.second_skipped is False
     found, runner = _find("Press me", LOOK_ALIKE, BUTTON, timeout=30, clock=_clock(15.0))
     assert len(runner.calls) == 1 and found.second_skipped is True and [m["text"] for m in found.matches] == ["Pressed:"]
+
+
+@pytest.mark.parametrize("monitor, runs", [((640, 360), True), ((1920, 1080), False)], ids=["small", "large"])
+def test_the_cleaning_is_not_started_when_a_picture_of_that_size_could_outlast_the_deadline(monkeypatch, monitor, runs):
+    cleaned, real = [], findtext.normalise
+    monkeypatch.setattr(findtext, "normalise", lambda prep: cleaned.append(prep) or real(prep))
+    now = [0.0]
+    runner = Run(_tsv(_w("Save", 200, 100)), now=now, after=[8.5])  # 1.5 s are left after the first reading
+    got = findtext.read_lines(png(*monitor), "eng", deadline=10.0, run=runner, clock=lambda: now[0])
+    assert [ln.text for ln in got.lines] == ["Save"] and got.second_skipped is not runs
+    assert (len(cleaned), len(runner.calls)) == ((1, 2) if runs else (0, 1))
 
 
 # ------------------------------------------------------------------ the tools

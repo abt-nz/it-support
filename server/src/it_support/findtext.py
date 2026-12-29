@@ -13,6 +13,7 @@ some text of the screen as it is (light and dark panels side by side, a focused 
 unless the first one has an exact match; ``read_lines`` puts the words of both together (``merge_lines``)."""
 from __future__ import annotations
 
+import bisect
 import difflib
 import io
 import os
@@ -23,7 +24,7 @@ import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import grid as gridmod
 from .recorder import MONITOR_MAX_PIXELS
@@ -38,6 +39,10 @@ TOTAL_TIMEOUT = 30.0  # one find_text call: all Tesseract passes together
 # call; the relay may run several calls at once anyway. An explicit OMP_THREAD_LIMIT in the relay env still wins.
 OMP_THREADS = "1"
 MIN_PASS_SECONDS = 1.0  # a pass is not started with less time than this left
+# normalise() has no time bound of its own: before it, this much more is needed per million prepared pixels, or a large
+# picture would run past the deadline of the call and lose the finished first reading. A reserve on the safe side: on a CI
+# runner the whole second reading (Tesseract included) of 8 million pixels took under 3 s.
+NORMALISE_S_PER_MPIXEL = 0.2
 NEAR_MIN_SCORE = 0.5
 NEAR_COUNT = 3
 PREFIX_SCORE = 0.95
@@ -55,6 +60,9 @@ LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a but
 SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
 CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
 ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heights are two lines (two panels, far buttons)
+# The same for two words that a reading put into different Tesseract lines (and no reading into one): near buttons stay two
+# lines with a click point each. Wider than a space between words, so a phrase that Tesseract split is one line again.
+ROW_GAP_APART_HEIGHTS = 1.5
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
@@ -256,11 +264,14 @@ def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> boo
     return iw * ih * 2 > min(a[2] * a[3], b[2] * b[3])  # more than half of the smaller box
 
 
+_FREE = object()  # no taken box is there
+
+
 class _Places:
     """The boxes taken so far, filed by the grid squares they cover: a box is compared with its neighbours only."""
 
     def __init__(self) -> None:
-        self._cells: dict[tuple[int, int], list[tuple[int | None, tuple[int, int, int, int]]]] = {}
+        self._cells: dict[tuple[int, int], list[tuple[int | None, tuple[int, int, int, int], Any]]] = {}
 
     @staticmethod
     def _squares(box: tuple[int, int, int, int]) -> list[tuple[int, int]]:
@@ -268,14 +279,17 @@ class _Places:
         return [(cx, cy) for cx in range(x // PLACE_CELL, (x + w - 1) // PLACE_CELL + 1)
                 for cy in range(y // PLACE_CELL, (y + h - 1) // PLACE_CELL + 1)]
 
-    def overlaps(self, box: tuple[int, int, int, int], group: int | None = None) -> bool:
-        """A taken box overlaps ``box``; with ``group``, the boxes of that group do not count."""
-        return any((group is None or g != group) and _overlaps(box, b)
-                   for cell in self._squares(box) for g, b in self._cells.get(cell, ()))
+    def overlapping(self, box: tuple[int, int, int, int], group: int | None = None) -> Iterator[Any]:
+        """The ``item`` of every taken box that overlaps ``box``; with ``group``, the boxes of that group do not count."""
+        return (item for cell in self._squares(box) for g, b, item in self._cells.get(cell, ())
+                if (group is None or g != group) and _overlaps(box, b))
 
-    def add(self, box: tuple[int, int, int, int], group: int | None = None) -> None:
+    def overlaps(self, box: tuple[int, int, int, int], group: int | None = None) -> bool:
+        return next(self.overlapping(box, group), _FREE) is not _FREE
+
+    def add(self, box: tuple[int, int, int, int], group: int | None = None, item: Any = None) -> None:
         for cell in self._squares(box):
-            self._cells.setdefault(cell, []).append((group, box))
+            self._cells.setdefault(cell, []).append((group, box, item))
 
 
 def _best_per_place(found: list[Match], n: int) -> list[Match]:
@@ -387,8 +401,9 @@ class Found:
 
 def _second_reading(prep: Prepared, lang: str, deadline: float, run: Callable[..., str],
                     clock: Callable[[], float]) -> list[Word] | None:
-    """The words of the normalised picture; None when there was no time left for it or Tesseract failed."""
-    if deadline - clock() < MIN_PASS_SECONDS:
+    """The words of the normalised picture; None when there was not enough time left for it or Tesseract failed."""
+    mpixels = prep.width * prep.height * prep.scale ** 2 / 1e6
+    if deadline - clock() < MIN_PASS_SECONDS + NORMALISE_S_PER_MPIXEL * mpixels:
         return None
     second = normalise(prep)
     left = deadline - clock()
@@ -407,7 +422,7 @@ def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, 
     """Search ``query`` on the screenshot. ValueError for a bad region / query / image, FindTextError for a failure of the first
     reading. ``timeout`` bounds the whole search (both readings): each gets what is left of it. Only an exact match (score 1.0)
     ends the search after the first one; otherwise the normalised picture is read too and the matches of both are put together.
-    When that second reading has less than MIN_PASS_SECONDS left or fails, the first one's result is returned with
+    When that second reading has not enough time left (see ``_second_reading``) or fails, the first one's result is returned with
     ``second_skipped`` set."""
     check_lang(lang)
     q = normalize(query)
@@ -501,6 +516,7 @@ class _Placed:
     rank: float
     middle: float  # of the row it belongs to
     height: float
+    seen: dict[int, tuple[int, int, int]]  # reading -> the Tesseract line it put this word (or one at this place) into
 
 
 def _cyrillic(text: str) -> bool:
@@ -531,7 +547,7 @@ def _place(ws: list[Word], reading: int) -> list[_Placed]:
         middle, height = w.top + w.height / 2, w.height
         if abs(middle - ref_middle) < ref.height / 2:
             middle, height = ref_middle, ref.height
-        placed.append(_Placed(w, reading, _rank(w, mostly_cyrillic), middle, height))
+        placed.append(_Placed(w, reading, _rank(w, mostly_cyrillic), middle, height, {reading: (w.block, w.par, w.line)}))
     return placed
 
 
@@ -540,24 +556,57 @@ def _line(part: list[_Placed]) -> Line:
     return Line(clean_line(" ".join(w.text for w in ws)), sum(w.conf for w in ws) / len(ws), _union(ws))
 
 
-def _rows(placed: list[_Placed]) -> list[Line]:
-    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide."""
+def _bands(placed: list[_Placed]) -> list[list[_Placed]]:
+    """Words sorted by the middle of their row, cut where the next one is not at that height."""
     rows: list[list[_Placed]] = []
     for p in sorted(placed, key=lambda p: (p.middle, p.word.left)):
         if rows and p.middle - rows[-1][0].middle < min(p.height, rows[-1][0].height) / 2:
             rows[-1].append(p)
         else:
             rows.append([p])
+    return rows
+
+
+def _by_height(placed: list[_Placed]) -> list[list[_Placed]]:
+    """The words in rows. Those with a letter or a digit make the rows. A sign without one (a dash, a dot: low, often a Tesseract
+    line of its own) then goes to the row that covers its middle, so it does not cut that row in two; signs that no row covers
+    make rows of their own."""
+    words, signs = [], []
+    for p in placed:
+        (words if any(ch.isalnum() for ch in p.word.text) else signs).append(p)
+    rows = _bands(words)
+    middles = [row[0].middle for row in rows]
+    alone = []
+    for p in signs:
+        i = bisect.bisect_left(middles, p.middle)  # the nearest rows are on both sides of this place
+        near = [j for j in (i - 1, i) if 0 <= j < len(rows) and abs(p.middle - middles[j]) < rows[j][0].height / 2]
+        if near:
+            j = min(near, key=lambda j: abs(p.middle - middles[j]))
+            rows[j].append(replace(p, middle=middles[j], height=rows[j][0].height))
+        else:
+            alone.append(p)
+    return rows + _bands(alone)
+
+
+def _apart(a: _Placed, b: _Placed) -> bool:
+    """A reading saw both words, and none that did had them in one Tesseract line."""
+    shared = a.seen.keys() & b.seen.keys()
+    return bool(shared) and all(a.seen[r] != b.seen[r] for r in shared)
+
+
+def _rows(placed: list[_Placed]) -> list[Line]:
+    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide."""
     out: list[Line] = []
-    for row in rows:
+    for row in _by_height(placed):
         row.sort(key=lambda p: p.word.left)
-        part, right, height = [row[0]], row[0].word.left + row[0].word.width, row[0].height
+        part, last = [row[0]], row[0]  # last: the word of the part that reaches furthest to the right
         for p in row[1:]:
-            if p.word.left - right > ROW_GAP_HEIGHTS * min(height, p.height):
+            heights = ROW_GAP_APART_HEIGHTS if _apart(last, p) else ROW_GAP_HEIGHTS
+            if p.word.left - (last.word.left + last.word.width) > heights * min(last.height, p.height):
                 out.append(_line(part))
                 part = []
-            if not part or p.word.left + p.word.width > right:
-                right, height = p.word.left + p.word.width, p.height
+            if not part or p.word.left + p.word.width > last.word.left + last.word.width:
+                last = p
             part.append(p)
         out.append(_line(part))
     return out
@@ -567,14 +616,17 @@ def merge_lines(*readings: list[Word]) -> list[Line]:
     """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
     its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
     the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
-    The rows are then built anew by place and cut at wide gaps."""
+    The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart)."""
     placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
     places, kept = _Places(), []
     for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
         box = _union([p.word])
-        if not places.overlaps(box, p.reading):
-            places.add(box, p.reading)
+        there = next(places.overlapping(box, p.reading), None)
+        if there is None:
+            places.add(box, p.reading, p)
             kept.append(p)
+        else:
+            there.seen.setdefault(p.reading, p.seen[p.reading])  # the word that stays was in this line of that reading too
     return reading_order(_rows(kept))[:READ_MAX_LINES]
 
 

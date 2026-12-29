@@ -536,6 +536,97 @@ def find_press(r):
                 inv_pass=";".join(f"'{m.text}' {m.score}" for m in cand2) or "-")
 
 
+def cyr(t):
+    return any("\u0400" <= c <= "\u04ff" for c in t)
+
+
+def m_ranked(rank):
+    """word-level merge (lines filtered as today), the overlap winner chosen by ``rank(word, line_is_mostly_latin)``"""
+    def run(passes):
+        units, latin = [], {}
+        for i, ws in enumerate(passes):
+            for g in groups(ws):
+                mostly = sum(not cyr(w.text) for w in g) * 2 >= len(g)
+                for w in g:
+                    latin[id(w)] = mostly
+                    units.append((i, [w]))
+        return regroup(merge_units(units, lambda u: (-rank(u[1][0], latin[id(u[1][0])]), u[0])))
+    return run
+
+
+def letters(w):
+    return len(ft.normalize(w.text))
+
+
+def script(w, mostly_latin):
+    return 25 if mostly_latin and cyr(w.text) else 0
+
+
+RANKS = {
+    "w_conf": m_ranked(lambda w, m: w.conf),
+    "w_conf_x_len": m_ranked(lambda w, m: w.conf * max(1, letters(w))),
+    "w_conf_x_len4": m_ranked(lambda w, m: w.conf * max(1, min(4, letters(w)))),
+    "w_longest": m_ranked(lambda w, m: (w.conf >= 40) * 100000 + letters(w) * 1000 + w.conf),
+    "w_conf_script": m_ranked(lambda w, m: w.conf - script(w, m)),
+    "w_conf_x_len_script": m_ranked(lambda w, m: (w.conf - script(w, m)) * max(1, letters(w))),
+    "w_conf_x_len4_script": m_ranked(lambda w, m: (w.conf - script(w, m)) * max(1, min(4, letters(w)))),
+}
+
+
+def merge_study(out, res):
+    with ThreadPoolExecutor(4) as pool:
+        nl = list(pool.map(lambda r: tsv_words(normalised(no_lines(r["img"]))), res))
+    pipes = {"today(normal+inv)": lambda r, n: r["passes"], "three(normal+inv+nl)": lambda r, n: r["passes"] + [n],
+             "two(normal+nl)": lambda r, n: [r["passes"][0], n]}
+    rules = {"current": MERGES["current"], **RANKS}
+    total = sum(len(r["pic"].tokens) for r in res)
+    out(f"\n== MERGE STUDY drawn words={total}; 'readable' = some pass of the pipeline has the word")
+    for pn, pf in pipes.items():
+        for rn, rule in rules.items():
+            lost = readable = broke = jw = dup = junk = rows = 0
+            per, words = Counter(), Counter()
+            for r, n in zip(res, nl):
+                passes = pf(r, n)
+                u = rule(passes)
+                j, d = junk_words(r["pic"], u, r["s"])
+                jw, dup, rows = jw + j, dup + d, rows + len(u)
+                junk += quality(r["pic"], u, r["s"])[0]
+                for t in r["pic"].tokens:
+                    if found(u, t, r["s"]):
+                        continue
+                    lost += 1
+                    per[r["pic"].group] += 1
+                    words[(r["pic"].group, t.text)] += 1
+                    readable += any(has(ws, t, r["s"]) for ws in passes)
+                    broke += found(r["units"], t, r["s"])
+            out(f"MS {pn} {rn}: lost={lost} readable_but_lost={readable} broke_vs_today={broke} junk_words={jw} doubled={dup} "
+                f"junk_rows={junk} rows={rows} by_group={dict(per)}")
+            if pn.startswith("two") and rn in ("current", "w_conf_x_len4_script"):
+                out(f"MSW {pn} {rn}: {dict(words.most_common(20))}")
+    cs = [(r, n) for r, n in zip(res, nl) if r["pic"].group == "c"]
+    def best(r, words):
+        btn = [t for t in r["pic"].tokens if t.item == "Press me"][0]
+        return max((m.score for m in ft.match(ft.lines(words), "Press me") if "me" in ft.normalize(m.text)
+                    and abs((m.box[0] + m.box[2] / 2) / r["s"] - btn.cx) < 60), default=0)
+    v = [max(best(r, r["passes"][0]), best(r, n)) for r, n in cs]
+    out(f"P2 normal|nolines_norm1: found={sum(x >= 0.8 for x in v)}/{len(cs)} exact={sum(x == 1.0 for x in v)}")
+    cause = Counter()
+    for r in res:
+        for t, c, _i in r["losses"]:
+            if c == "NOT_RECOGNISED":
+                nothing = not any(covers(w, t, r["s"]) and ft.normalize(w.text) for ws in r["passes"] for w in ws)
+                cause[(r["pic"].group, "no_word_there" if nothing else "misread")] += 1
+    out(f"NR NOT_RECOGNISED split: {dict(cause)}")
+    pair = defaultdict(Counter)
+    for r in res:
+        if r["pic"].group == "e":
+            part = r["pic"].name.split("-")
+            for t in r["pic"].tokens:
+                pair[(part[3], part[4], t.text)][found(r["units"], t, r["s"])] += 1
+    out("E found/total by ring,button,word: " + " ".join(f"{a}/{b}/{w}={c[True]}/{c[True] + c[False]}" for (a, b, w), c in sorted(pair.items())
+                                                      if w in ("lantern", "Press")))
+
+
 def os_info():
     rel = dict(line.rstrip().split("=", 1) for line in open("/etc/os-release") if "=" in line)
     ver = subprocess.run(["tesseract", "--version"], capture_output=True, text=True).stdout.split("\n")[0]
@@ -616,6 +707,7 @@ def timing(out):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", required=True)
+    ap.add_argument("--merge-study", action="store_true")
     args = ap.parse_args()
     rep = open(args.report, "w")
 
@@ -630,6 +722,10 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         res = list(pool.map(analyse, pics))
     out(f"pictures={len(res)} baseline_s={time.monotonic() - t0:.0f}")
+    if args.merge_study:
+        merge_study(out, res)
+        out(f"total_s={time.monotonic() - t0:.0f}")
+        return
 
     out("\n== BASELINE per group: pictures, pictures with a loss, drawn words, lost by cause, words missed by the normal pass alone, junk/dirty/joined rows")
     for g in ("a", "b", "c", "ci", "d", "e"):

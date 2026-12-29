@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from conftest import run  # noqa: E402
 from fake_daemon import png  # noqa: E402
 from it_support import app as srv  # noqa: E402
-from it_support import findtext  # noqa: E402
+from it_support import findtext, mcp_tools  # noqa: E402
 from it_support.recorder import MONITOR_MAX_PIXELS  # noqa: E402
 from test_read_text import Run  # noqa: E402
 from test_tools import _font, _tesseract_langs, _tsv, _w, session  # noqa: E402
@@ -415,29 +415,87 @@ def test_the_edge_of_a_sidebar_cuts_texts_at_any_distance(left, grey, ink):
     assert [ln.text for ln in findtext.merge_lines(words, scale=2)] == ["Archived Retention"]
 
 
-def test_a_sign_read_from_an_edge_is_left_out_of_the_rows_that_are_cut():
+@pytest.mark.parametrize("mark", ["|", "l", "1"])
+def test_a_sign_read_from_an_edge_is_left_out_of_the_rows_that_are_cut(mark):
     borders = [((x, 40, x + 2, 90), 120) for x in (40, 198, 216, 374)]
     picture = _screen(*borders, *_strokes(60, 180), *_strokes(236, 356))
 
     def sign(x, block):
-        return findtext.Word(block, 1, 1, 1, x, 40, 2, 50, 90.0, "|")
+        return findtext.Word(block, 1, 1, 1, x, 40, 2, 50, 90.0, mark)
 
     first, second = _boxes(("Apply", 60, 180)), _boxes(("Remove", 236, 356))
     assert _cut(first + second + [sign(198, 2), sign(216, 3)], picture) == ["Apply", "Remove"]
-    assert _cut(first + [sign(40, 2), sign(198, 3)], picture) == ["| Apply |"]  # one text: nothing to cut, nothing left out
+    assert _cut(first + [sign(40, 2), sign(198, 3)], picture) == [f"{mark} Apply {mark}"]  # one text: nothing to cut or leave out
 
 
 def test_a_short_word_drawn_across_an_edge_does_not_hold_the_cut_off():
     buttons = [((40, 40, 200, 90), 100), ((216, 40, 376, 90), 100)]
     picture = _screen(*buttons, *_strokes(60, 180, 255), *_strokes(236, 356, 255))
     words = _boxes(("Apply", 60, 180), ("1a", 186, 232), ("Remove", 236, 356))
-    got = _cut(words, picture)
-    assert "Apply" in got and "Remove" in got, got
+    assert _cut(words, picture) == ["Apply", "1a", "Remove"]  # its middle is between the edges of the two buttons
 
 
 def test_nothing_is_cut_inside_a_long_word():
     picture = _screen(((170, 0, 172, 200), 120), *_strokes(40, 100), *_strokes(116, 160), *_strokes(186, 240))
     assert _cut(_boxes(("Test", 40, 100), ("input|lantern", 116, 240)), picture) == ["Test input|lantern"]
+
+
+@pytest.mark.parametrize("left, right", [(100, 160), (98, 162)], ids=["as-wide", "wider"])
+def test_a_one_digit_button_between_two_words_is_not_lost(left, right):
+    """The box of the digit is drawn out to the button: it is its ink that says whether it lies on an edge."""
+    picture = _screen(((100, 40, 160, 90), 100), *_strokes(20, 80), ((128, 56, 132, 74), 255), *_strokes(180, 240))
+    words = _boxes(("Previous", 20, 80), ("1", left, right), ("Next", 180, 240), y=40, h=50)
+    got = findtext.merge_lines(words, scale=2, picture=picture)
+    assert [ln.text for ln in got] == ["Previous", "1", "Next"]
+    assert got[1].box == (left, 40, right - left, 50)
+
+
+def _x_height(x0, x1):
+    """Letters without ascenders, rows 62..74: strokes of two places with ground above or below them."""
+    return [((x, 62 + 4 * (i % 2), x + 3, 70 + 4 * (i % 2)), 0) for i, x in enumerate(range(x0, x1 - 2, 7))]
+
+
+def test_a_stem_at_the_start_or_end_of_a_word_is_part_of_it():
+    """A word that ends and one that starts with a stem, full over the x-height rows, a space apart on a highlight."""
+    picture = _screen(((108, 48, 260, 82), 200), *_x_height(40, 90), ((97, 56, 100, 74), 0), ((110, 56, 113, 74), 0),
+                      *_x_height(120, 234))
+    words = _boxes(("bold", 40, 100), ("lantern", 110, 234))
+    assert [(w.left, w.top, w.width, w.height) for w in (findtext._ink(picture, w, 2) for w in words)] == [
+        (40, 62, 60, 12), (110, 62, 118, 12)]
+    assert _cut(words, picture) == ["bold lantern"]
+
+
+@pytest.mark.parametrize("y", [40, 56], ids=["as-tall-as-the-button", "as-tall-as-the-text"])
+def test_the_box_of_a_word_drawn_to_the_border_of_its_button_is_measured_without_it(y):
+    picture = _screen(((40, 40, 42, 90), 120), ((198, 40, 200, 90), 120), *_strokes(60, 180))
+    word, = _boxes(("Apply", 40, 200), y=y, h=130 - 2 * y)
+    ink = findtext._ink(picture, word, 2)
+    assert (ink.left, ink.top, ink.width, ink.height) == (60, 56, 115, 18)
+
+
+def test_a_region_as_tall_as_its_text_shows_no_edges():
+    """The stem of a letter covers the whole band then."""
+    picture = _screen(*_strokes(40, 100), ((116, 56, 119, 74), 0), *_strokes(126, 240)).crop((0, 56, 600, 74))
+    assert _cut(_boxes(("Test", 40, 100), ("lantern", 116, 240), y=0), picture) == ["Test lantern"]
+
+
+@pytest.mark.parametrize("per_row", [1, 50, findtext.MAX_WORDS], ids=["a-column", "a-page", "one-row"])
+def test_the_edges_of_a_picture_full_of_lines_cost_less_than_the_margin_of_the_reading(per_row):
+    """The merge runs after the reading's deadline, inside READ_MARGIN_S."""
+    def reading():
+        return [findtext.Word(i // per_row, 1, 1, i % per_row, 60 * (i % per_row), 40 * (i // per_row) + 40, 50, 30, 90.0, f"w{i}")
+                for i in range(findtext.MAX_WORDS)]
+    width, height = 60 * per_row, 40 * (findtext.MAX_WORDS // per_row) + 80
+    stripes = (b"\xff" * 6 + b"\x00" * 2) * (width // 8 + 1)
+    picture = Image.frombytes("L", (width, height), stripes[:width] * height)
+    a, b = reading(), reading()
+    started = time.process_time()
+    findtext.merge_lines(a, b, scale=2)
+    plain = time.process_time() - started
+    started = time.process_time()
+    got = findtext.merge_lines(a, b, scale=2, picture=picture)
+    assert time.process_time() - started - plain < mcp_tools.READ_MARGIN_S
+    assert len(got) == findtext.READ_MAX_LINES  # in the one row and on the page the lines cut the rows
 
 
 def test_read_lines_cuts_a_row_at_the_edge_that_its_picture_shows():

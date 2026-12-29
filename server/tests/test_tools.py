@@ -1096,7 +1096,8 @@ def test_ui_page_note_and_tool_texts_name_a_popup(env):
         act = await env.tool("support_ui_act", act_args)
         for r in (find, act):
             note = r["data"]["page_note"]
-            assert "popup" in note.lower() and "support_read_text" in note, note
+            assert "may not have been read" in note and "may be only" in note, note
+            assert "popup" in note.lower() and "side pane" in note and "support_read_text" in note, note
         d.exec_result = _uia_out({"ok": False, "error": "element_not_found", "window": UI_WINDOW, "near": ["Close"], "page": "not_visible"})
         r = await env.tool("support_ui_act", act_args)
         assert r["isError"] and "popup" in r["text"].lower() and "support_read_text" in r["text"], r["text"]
@@ -1106,7 +1107,7 @@ def test_ui_page_note_and_tool_texts_name_a_popup(env):
             lst = (await c.post(f"{env.base}/mcp", headers=env.headers(), json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).json()["result"]
         desc = {x["name"]: x["description"] for x in lst["tools"]}
         for tool in ("support_ui_find", "support_ui_act"):
-            assert "page=not_visible" in desc[tool] and "popup" in desc[tool].lower(), desc[tool]
+            assert "page=not_visible" in desc[tool] and "may not have been read" in desc[tool] and "popup" in desc[tool].lower(), desc[tool]
         await d.close()
     run(go())
 

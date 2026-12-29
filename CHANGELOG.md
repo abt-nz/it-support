@@ -7,8 +7,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **A browser popup is no longer taken for the web page.** With History, Downloads, Favorites or the print dialog open in
   Edge or Chrome, the first `support_ui_find` returned the popup's controls without the page's and did not say so, and
   `support_ui_act` answered `element_not_found`. Both now wait for the page, at most 6 seconds; if it does not appear the
-  answer has `page: "not_visible"` and still holds the controls that were found. A page without a title gets that answer
-  too, and such calls take longer.
+  answer has `page: "not_visible"` and still holds the controls that were found. A page without a title, or titled just
+  like the browser, gets that answer too, and such calls take longer.
 - **Every file sent through the web viewer now has a result line in the journal.** Before, a `FILE_PUT` start line could
   stay without one when the upload broke off (the PC went offline, the tab was closed, a chunk was refused, the session
   ended). Now there is exactly one, `result=ok` or `result=error` with the reason, and it comes before the

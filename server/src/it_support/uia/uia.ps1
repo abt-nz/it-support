@@ -72,20 +72,21 @@ function Elev($e){
 }
 # DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
 # sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
-# this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools)
+# this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools).
+# A document without a name, or named like the browser itself, is not: the title ends with that name (.? = a U+200B as Edge writes it)
 function Walk($root,$max){
   $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
   $st=New-Object Collections.Stack; $st.Push(@($root,0,0))
   $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
   while($st.Count -gt 0){
     if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
-    $it=$st.Pop(); $e=$it[0]; $d=[int]$it[1]; $u=$it[2]; $n++
+    $e,$d,$u=$st.Pop(); $n++
     if($d -gt 0){
       try{
         $nn=[string]$e.Current.Name; $tn=Tn $e
         if($tn -eq "Window"){$u=1}
         if($tn -eq "Document" -and $e.Current.AutomationId -eq "RootWebArea" -and $TW.GetFirstChild($e)){
-          $d=0; if($wi.process -notin "msedge","chrome" -or (-not $u -and $nn -and (" - "+(N $root.Current.Name)).Contains(" - "+(N $nn)))){$pg=$true}
+          $d=0; if($wi.process -notin "msedge","chrome" -or (-not $u -and $nn -notmatch "^(|Microsoft.? Edge|Google Chrome)$" -and (" - "+(N $root.Current.Name)).Contains(" - "+(N $nn)))){$pg=$true}
         }
         if($nn -and $seen.Count -lt 40){$seen.Add($nn)}
         if(-not (($nm -and -not (N $nn).Contains($nm)) -or ($ty -and $tn -ne $ty) -or ($id -and $e.Current.AutomationId -cne $id))){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }

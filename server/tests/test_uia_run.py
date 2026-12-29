@@ -408,6 +408,32 @@ def test_a_side_pane_named_inside_the_title_is_not_the_page(run):
     check(r, ["Pin"], "not_visible")
 
 
+EDGE_PLAIN = EDGE_TITLE.replace("\u200b", "")
+
+
+@pytest.mark.parametrize("process, name, title, window", [
+    ("msedge", "Microsoft Edge", EDGE_TITLE, "page"),
+    ("msedge", "Microsoft Edge", EDGE_PLAIN, "page"),
+    ("msedge", "Microsoft\u200b Edge", EDGE_TITLE, "page"),
+    ("msedge", "Microsoft Edge", "Microsoft Edge", "edge"),
+    ("chrome", "Google Chrome", CHROME_TITLE, "page"),
+], ids=["edge_zero_width_space", "edge_plain", "name_with_zero_width_space", "title_is_the_browser", "chrome"])
+def test_a_document_named_like_the_browser_is_not_the_page(run, process, name, title, window):
+    frames = [browser(el("Pane", doc(name, button("Continue"))), title=title)]
+    r = buttons(run, frames, process=process, window=window, timeout_s=8)
+    check(r, ["Continue"], "not_visible")
+
+
+@pytest.mark.parametrize("name, title", [
+    ("The page", EDGE_PLAIN),
+    ("Shop - The page", "Shop - The page - Profile 1 - Microsoft Edge"),
+    ("Get Microsoft Edge", "Get Microsoft Edge - Profile 1 - Microsoft Edge"),
+    ("The page - Google Chrome", "The page - Google Chrome - Google Chrome"),
+], ids=["profile_part", "dash_in_page_title", "ends_like_the_browser", "suffix_twice"])
+def test_a_page_title_that_is_not_the_browser_name_counts(run, name, title):
+    check(buttons(run, [browser(el("Pane", doc(name, button("Save"))), title=title)], window=name), ["Save"])
+
+
 @pytest.mark.parametrize("name, title", [("The PAGE", EDGE_TITLE), ("R&D page", "RD page - Microsoft Edge"), ("RD page", "R&D page - Microsoft Edge")],
                          ids=["case", "ampersand_in_name", "ampersand_in_title"])
 def test_case_and_ampersand_do_not_separate_name_and_title(run, name, title):

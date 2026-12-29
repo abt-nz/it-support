@@ -266,7 +266,7 @@ TOOLS: list[dict[str, Any]] = [
            "limit": _s("integer", f"Lines returned, 1..{READ_LIMIT_MAX} (default {READ_LIMIT})", minimum=1, maximum=READ_LIMIT_MAX)},
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_find",
-          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page was not read, only the window frame or a browser popup (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. kind=ai sessions only.",
+          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page may not have been read: maybe only the window frame or a popup, dialog or side pane (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. kind=ai sessions only.",
           {"session_id": _SID, "window": _s(desc="Part of the window title; omit to list windows", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
            "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=32),
@@ -276,7 +276,7 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_act",
           "Act on one control via UI Automation, no click: invoke (button, menu item, link); toggle to `state` on|off (checkbox, switch; `after` = state read back); select (radio, list item, tab); expand/collapse; focus. "
-          "Target: `window` (part of title) + `name` or `automation_id` (+ `control_type`; `index` if several). no_pattern/elevated_window: support_click the returned `click`. uia_unavailable: use support_find_text. page=not_visible = the web page of this browser/Electron window could not be read, only its frame or a popup. " + _LOOK_HELP + "kind=ai sessions only. "
+          "Target: `window` (part of title) + `name` or `automation_id` (+ `control_type`; `index` if several). no_pattern/elevated_window: support_click the returned `click`. uia_unavailable: use support_find_text. page=not_visible = the web page of this browser/Electron window may not have been read: the control may come from its frame or a popup, dialog or side pane. " + _LOOK_HELP + "kind=ai sessions only. "
           "Result `changed` {control, from, to} (+ container {control, from, to} for a ComboBox/list item) says what the action changed (null = unknown); absent = nothing readable changed; absent with changed_note=not_read = the action ran but its effect was not read. "
           "invoke/toggle/select change the PC (selecting a list item changes the setting): never use them to read a value, read selection from support_ui_find.",
           {"session_id": _SID, "window": _s(desc="Part of the window title", maxLength=uia.ARG_STRING_MAX),
@@ -1250,9 +1250,9 @@ _UIA_TIMEOUT_HINT = {
     "find": "the PC script did not finish in time and was stopped; retry with a larger timeout_s (up to 60) or a narrower window/name/automation_id",
     "act": "the PC script did not finish in time and was stopped; the action may already have happened: check with support_ui_find before repeating it",
 }
-_UIA_PAGE_NOTE = ("the web page in this window was not read, only the window frame or a popup, dialog or side pane of the browser. Call support_ui_find "
-                  "once more; if the page stays not_visible, close an open popup or dialog, bring the window to the front (a minimized or covered window "
-                  "may not show its page), or use support_read_text and support_click")
+_UIA_PAGE_NOTE = ("the web page in this window may not have been read: the controls may be only those of the window frame or of a popup, dialog or "
+                  "side pane of the browser. Call support_ui_find once more; if the page stays not_visible, close an open popup or dialog, bring the "
+                  "window to the front (a minimized or covered window may not show its page), or use support_read_text and support_click")
 
 
 def _uia_page(out: dict[str, Any]) -> str:

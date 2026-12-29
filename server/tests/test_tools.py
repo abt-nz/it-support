@@ -1086,6 +1086,38 @@ def test_ui_act_says_that_the_page_is_not_visible(env):
     run(go())
 
 
+def test_ui_page_note_and_tool_texts_name_a_popup(env):
+    async def go():
+        d, pc_id, sid = await session(env)
+        d.exec_result = _uia_out({"ok": True, "window": UI_WINDOW, "elements": [UIA_EL], "page": "not_visible"})
+        find = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        act_args = {"session_id": sid, "window": "Setup", "name": "Make default browser", "action": "invoke"}
+        d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "element": UIA_EL, "page": "not_visible"})
+        act = await env.tool("support_ui_act", act_args)
+        for r in (find, act):
+            note = r["data"]["page_note"]
+            assert "popup" in note.lower() and "support_read_text" in note, note
+        d.exec_result = _uia_out({"ok": False, "error": "element_not_found", "window": UI_WINDOW, "near": ["Close"], "page": "not_visible"})
+        r = await env.tool("support_ui_act", act_args)
+        assert r["isError"] and "popup" in r["text"].lower() and "support_read_text" in r["text"], r["text"]
+        ends = [ln for ln in env.journal().splitlines() if "phase=end op=" in ln and "page=not_visible" in ln]
+        assert [ln for ln in ends if "op=find" in ln] and len([ln for ln in ends if "op=act" in ln]) == 2, env.journal()
+        async with httpx.AsyncClient() as c:
+            lst = (await c.post(f"{env.base}/mcp", headers=env.headers(), json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).json()["result"]
+        desc = {x["name"]: x["description"] for x in lst["tools"]}
+        for tool in ("support_ui_find", "support_ui_act"):
+            assert "page=not_visible" in desc[tool] and "popup" in desc[tool].lower(), desc[tool]
+        await d.close()
+    run(go())
+
+
+def test_protocol_rows_of_the_ui_tools_name_a_popup():
+    text = (Path(__file__).resolve().parents[2] / "PROTOCOL.md").read_text(encoding="utf-8")
+    for tool in ("support_ui_find", "support_ui_act"):
+        row = next(ln for ln in text.splitlines() if ln.startswith(f"| `{tool}` |"))
+        assert "popup" in row.lower(), tool
+
+
 @pytest.mark.parametrize("word", ["x y=1", {"a": 1}, ["woken"], True], ids=["string", "object", "list", "bool"])
 def test_ui_page_word_is_the_relays_own(env, word):
     async def go():

@@ -730,13 +730,20 @@ def v(**consts):
 
 
 R = dict(EDGE_REACH=0.9)
+def v(**consts):
+    return ("HEAD", consts, None)
+
+
+R = dict(EDGE_REACH=0.9)
+G = dict(EDGE_REACH=0.9, EDGE_GAP_HEIGHTS=1.0)
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "nos": v(STRADDLE=-1, **R), "new": v(**R),
-    "r075": v(), "r11": v(EDGE_REACH=1.1), "s1": v(STRADDLE=1, **R), "s4": v(STRADDLE=4, **R), "g12": v(EDGE_GAP_HEIGHTS=1.2, **R),
-    "g05": v(EDGE_GAP_HEIGHTS=0.5, **R), "pair4": v(EDGE_PAIR=4, **R), "f80": v(FULL_INK=0.8, **R), "mt3": v(MARK_TOL=3, **R),
+    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "l0": v(LONG=0, **R), "new": v(**R),
+    "g10": v(**G), "g11": v(EDGE_REACH=0.9, EDGE_GAP_HEIGHTS=1.1), "g12": v(EDGE_REACH=0.9, EDGE_GAP_HEIGHTS=1.2),
+    "l3": v(LONG=3, **G), "l6": v(LONG=6, **G), "g10r11": v(EDGE_REACH=1.1, EDGE_GAP_HEIGHTS=1.0),
+    "g10w15": v(WALL_REACH=1.5, **G), "g10s10": v(EDGE_STEP=10, **G), "g10s4": v(EDGE_STEP=4, **G),
 }
-ONLY_DEBUG = True
-DEBUG = ("lines:lib20-ffffff", "lines:lib13-ffffff", "near_buttons:blue-carlito18-pad14")
+ONLY_DEBUG = False
+DEBUG = ()
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 
 

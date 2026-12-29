@@ -80,6 +80,7 @@ EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more 
 HEIGHT_OF = "median"
 EDGE_PAIR = 0
 MARK_TOL = 1
+LONG = 4
 DBG = None
 FULL_INK = 0.95
 STRADDLE = 2
@@ -688,8 +689,12 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
     across = []
     if STRADDLE >= 0:  # a "word" drawn across an edge is a mark of the edge
         m = STRADDLE * scale
-        keep = [w for w in texts if not any(w.left + m < x < w.left + w.width - m for x in every)]
-        texts = keep
+        def inside(w):
+            return [x for x in every if w.left + m < x < w.left + w.width - m]
+
+        whole = [x for w in texts if LONG and sum(ch.isalnum() for ch in w.text) >= LONG for x in inside(w)]
+        every = [x for x in every if x not in whole]
+        texts = [w for w in texts if not inside(w)]
     for x in every:
         before = max((w.left + w.width for w in texts if centre(w) < x), default=None)
         after = min((w.left for w in texts if centre(w) >= x), default=None)

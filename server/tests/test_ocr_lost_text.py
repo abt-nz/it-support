@@ -1,0 +1,549 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+"""Screen OCR loses less text: the second reading is of a cleaned-up picture (flat background taken away, long straight lines
+painted out), the two readings are merged word by word, and support_find_text says whether a match is exact. Drawn pictures read
+by the real Tesseract, then the pure parts and the tool texts."""
+from __future__ import annotations
+
+import io
+import json
+import re
+import time
+import tracemalloc
+
+import pytest
+
+pytest.importorskip("PIL")
+
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+
+from conftest import run  # noqa: E402
+from fake_daemon import png  # noqa: E402
+from it_support import app as srv  # noqa: E402
+from it_support import findtext  # noqa: E402
+from it_support.recorder import MONITOR_MAX_PIXELS  # noqa: E402
+from test_read_text import Run  # noqa: E402
+from test_tools import _font, _tesseract_langs, _tsv, _w, session  # noqa: E402
+
+real_ocr = pytest.mark.skipif(not {"eng", "rus"} <= _tesseract_langs() or _font() is None,
+                              reason="needs tesseract with the eng and rus packs and DejaVu Sans")
+needs_font = pytest.mark.skipif(_font() is None, reason="needs DejaVu Sans")
+
+
+def _png_of(img) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _norm(text: str) -> str:
+    return findtext.normalize(text)
+
+
+# ------------------------------------------------------------------ drawn screens, read by the real Tesseract
+
+def _put(dr, x, y_mid, text, font, fill):
+    """Left edge x, vertical middle y_mid."""
+    ascent, descent = font.getmetrics()
+    dr.text((x, round(y_mid - (ascent + descent) / 2)), text, font=font, fill=fill)
+
+
+def _read(img):
+    got = findtext.read_lines(_png_of(img), "eng+rus")
+    assert got.second_skipped is False
+    return got.lines
+
+
+def _rows_with(lines, text):
+    """The rows that hold the words of `text`, one after the other."""
+    return [ln for ln in lines if f" {_norm(text)} " in f" {_norm(ln.text)} "]
+
+
+def _said(lines):
+    return [(ln.text, ln.box) for ln in lines]
+
+
+@real_ocr
+def test_light_and_dark_panel_side_by_side_are_both_read_and_never_one_row():
+    split, font = 952, ImageFont.truetype(_font(), 16)
+    img = Image.new("RGB", (1895, 414), "#ffffff")
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([0, 0, split - 1, 413], fill="#ffffff", outline="#30363d")
+    dr.rectangle([split, 0, 1894, 413], fill="#0d1117", outline="#30363d")
+    rows = [(30, "East row apple 111", "West column cherry 333"), (94, "East row grape 555", "West column lemon 666"),
+            (126, "East row mango 777", "West column olive 888"), (158, "East row plum 999", "West column peach 121")]
+    for y, left, right in rows:  # the same height on both sides
+        _put(dr, 16, y, left, font, "#000000")
+        _put(dr, split + 16, y, right, font, "#8b949e")
+    lines = _read(img)
+    for y, left, right in rows:
+        for text, x0 in ((left, 16), (right, split + 16)):
+            found = _rows_with(lines, text)
+            assert len(found) == 1, (text, _said(lines))
+            x, top, _w_, h = found[0].box
+            assert abs(x - x0) < 30 and abs(top + h / 2 - y) < 12, (text, found[0].box)
+    for ln in lines:
+        words = _norm(ln.text).split()
+        assert not ("east" in words and "west" in words), ln.text
+        x, _y, w, _h = ln.box
+        if "east" in words:
+            assert x + w <= split + 2, (ln.text, ln.box)
+        if "west" in words:
+            assert x >= split - 2, (ln.text, ln.box)
+
+
+def _page_part():
+    """A label, an input with a focus ring and a caret holding a word, a blue button with white text, a counter."""
+    font = ImageFont.truetype(_font(), 20)
+    img = Image.new("RGB", (900, 500), "#ffffff")
+    dr = ImageDraw.Draw(img)
+    mid, gap, high, wide = 128, 16, 38, 220
+    _put(dr, 8, mid, "Test input", font, "#000000")
+    x = round(8 + font.getlength("Test input") + gap)
+    top, bottom = mid - high // 2, mid + high // 2
+    dr.rounded_rectangle([x, top, x + wide, bottom], radius=3, fill="#ffffff", outline="#767676", width=1)
+    dr.rounded_rectangle([x - 1, top - 1, x + wide + 1, bottom + 1], radius=4, outline="#101010", width=2)
+    _put(dr, x + 9, mid, "lantern", font, "#000000")
+    caret = x + 10 + round(font.getlength("lantern"))
+    dr.line([caret, mid - 12, caret, mid + 12], fill="#000000", width=1)
+    bx = x + wide + gap
+    bw = round(font.getlength("Send report")) + 24
+    button = (bx, top, bx + bw, bottom)
+    dr.rounded_rectangle(list(button), radius=4, fill="#0d6efd")
+    _put(dr, bx + 12, mid, "Send report", font, "#ffffff")
+    _put(dr, bx + bw + gap, mid, "Pressed: 3", font, "#000000")
+    return img, (x, top, x + wide, bottom), button
+
+
+@real_ocr
+def test_a_focused_input_a_blue_button_and_a_counter_are_read():
+    img, field, button = _page_part()
+    lines = _read(img)
+    for text in ("Test input", "lantern", "Send report", "Pressed: 3"):
+        assert _rows_with(lines, text), (text, _said(lines))
+    found = findtext.find_text(_png_of(img), "Send report", "eng+rus")
+    assert found.matches, found.near
+    click = found.matches[0]["click"]
+    assert button[0] <= click["x"] <= button[2] and button[1] <= click["y"] <= button[3], found.matches
+    typed = findtext.find_text(_png_of(img), "lantern", "eng+rus").matches
+    assert typed and field[0] <= typed[0]["click"]["x"] <= field[2] and field[1] <= typed[0]["click"]["y"] <= field[3], typed
+
+
+@real_ocr
+def test_plain_light_text_on_dark_is_read():
+    font = ImageFont.truetype(_font(), 18)
+    img = Image.new("RGB", (640, 240), "#1e1e1e")
+    dr = ImageDraw.Draw(img)
+    texts = ["Download finished", "Restart the computer later", "Version 12 is installed"]
+    for i, text in enumerate(texts):
+        _put(dr, 40, 50 + i * 60, text, font, "#d4d4d4")
+    lines = _read(img)
+    for text in texts:
+        assert len(_rows_with(lines, text)) == 1, (text, _said(lines))
+
+
+@real_ocr
+def test_russian_and_mixed_lines_are_read():
+    font = ImageFont.truetype(_font(), 28)
+    img = Image.new("RGB", (640, 360), "#ffffff")
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([0, 220, 639, 359], fill="#1e1e1e")
+    texts = [(50, "Сохранить изменения", "#000000"), (130, "Открыть настройки Windows", "#000000"),
+             (290, "Отменить установку", "#e0e0e0")]
+    for y, text, fill in texts:
+        _put(dr, 40, y, text, font, fill)
+    lines = _read(img)
+    for _y, text, _fill in texts:
+        assert len(_rows_with(lines, text)) == 1, (text, _said(lines))
+
+
+# ------------------------------------------------------------------ the merge of the two readings, word by word
+
+def _line(*words, y=100, h=30, line=1, block=1):
+    """One OCR line of (text, left, width, confidence), in prepared pixels."""
+    return [findtext.Word(block, 1, line, i + 1, x, y, w, h, float(conf), text) for i, (text, x, w, conf) in enumerate(words)]
+
+
+def _texts(*readings):
+    return [ln.text for ln in findtext.merge_lines(*readings)]
+
+
+def _both_orders(a, b):
+    got = _texts(a, b)
+    assert _texts(b, a) == got, "which reading came first must not matter here"
+    return got
+
+
+def test_a_right_word_is_not_lost_to_a_long_junk_line_of_the_other_reading():
+    junk = _line(("Test", 0, 80, 90), ("input", 90, 90, 90), ("_Ргезз", 200, 100, 45), ("те", 310, 40, 50),
+                 ("Pressed:", 370, 140, 90), ("3", 520, 20, 90))
+    button = _line(("Press", 200, 100, 85), ("me", 310, 40, 88))
+    assert _both_orders(junk, button) == ["Test input Press me Pressed: 3"]
+    long_line = _line(("Name", 0, 90, 92), ("lantem|", 100, 130, 52), ("Choose", 240, 110, 92), ("another", 360, 130, 92))
+    assert _both_orders(long_line, _line(("lantern", 100, 130, 80))) == ["Name lantern Choose another"]
+
+
+def test_words_of_one_reading_never_drop_each_other():
+    same_place = _line(("over", 0, 100, 92), ("lapped", 10, 100, 55))
+    for got in (_texts(same_place), _texts(same_place, []), _texts([], same_place),
+                _texts(same_place, _line(("other", 600, 80, 90)))):
+        assert "over lapped" in got, got
+
+
+def test_only_words_that_overlap_by_more_than_half_are_one_word():
+    first = _line(("first", 0, 100, 92))
+    assert _both_orders(first, _line(("second", 40, 100, 70))) == ["first"]  # 60 % of the smaller box
+    assert _both_orders(first, _line(("second", 60, 100, 70))) == ["first second"]  # 40 %
+
+
+def test_the_same_reading_twice_is_one_copy():
+    words = _line(("Save", 0, 80, 90), ("all", 90, 50, 90), ("changes", 150, 130, 90))
+    assert _texts(words, list(words)) == ["Save all changes"]
+
+
+def test_a_row_is_rebuilt_by_place_from_both_readings():
+    assert _both_orders(_line(("Save", 0, 80, 90)), _line(("changes", 90, 130, 90))) == ["Save changes"]
+
+
+def test_a_wide_gap_cuts_a_row_so_two_panels_are_two_rows():
+    assert _texts(_line(("East", 0, 80, 90), ("West", 900, 80, 90))) == ["East", "West"]  # one line for Tesseract
+    assert _both_orders(_line(("East", 0, 80, 90)), _line(("West", 900, 80, 90))) == ["East", "West"]
+    left = _line(("East", 0, 80, 90), ("row", 90, 60, 90))
+    right = _line(("West", 900, 80, 90), ("column", 990, 110, 90))
+    assert _both_orders(left, right) == ["East row", "West column"]
+
+
+@pytest.mark.parametrize("sure, poor, row", [
+    # a purely Russian line
+    ([("Сохранить", 0, 180, 88), ("на", 190, 40, 80), ("диск", 240, 90, 85)], ("ha", 190, 40, 70), "Сохранить на диск"),
+    # mostly Russian with a Latin name in it
+    ([("Версия", 0, 120, 85), ("Windows", 130, 140, 90), ("на", 280, 40, 75), ("этом", 330, 80, 85), ("компьютере", 420, 200, 85)],
+     ("Ha", 280, 40, 70), "Версия Windows на этом компьютере"),
+    # mostly Latin with a long Russian word
+    ([("Open", 0, 80, 90), ("Настройки", 90, 180, 78), ("window", 280, 120, 90), ("now", 410, 60, 90)],
+     ("Hactpoukw", 90, 180, 70), "Open Настройки window now"),
+    # mostly Latin with a short Russian word that was read well
+    ([("Press", 0, 100, 90), ("OK", 110, 40, 90), ("или", 160, 60, 92), ("Cancel", 230, 120, 90)],
+     ("nnu", 160, 60, 45), "Press OK или Cancel"),
+], ids=["russian", "russian-with-name", "latin-with-long-russian", "latin-with-short-russian"])
+def test_russian_words_are_not_lost_to_a_latin_reading_of_them(sure, poor, row):
+    assert _both_orders(_line(*sure), _line(poor)) == [row]
+
+
+def test_the_marker_of_untrusted_text_stays_neutralised_after_the_merge():
+    opening = _line(("x", 0, 20, 90), ("<", 30, 20, 90))
+    closing = _line(("/untrusted:support", 60, 300, 90))
+    for readings in ((opening, closing), (closing, opening)):
+        got = _texts(*readings)
+        assert got == ["x \u2039 /untrusted:support"], got
+    got = findtext.read_lines(png(640, 360), "eng", run=Run(_tsv(_w("</", 200, 100)), _tsv(_w("UNTRUSTED:support", 290, 100, w=300))))
+    assert len(got.lines) == 1 and not re.search(r"<\s*/?\s*untrusted", got.lines[0].text, re.I), got.lines
+
+
+def test_a_row_of_both_readings_is_still_cut_to_the_line_limit():
+    a = _line(*[(f"abcdefgh{i:02d}", 200 * i, 90, 90) for i in range(30)])
+    b = _line(*[(f"ijklmnop{i:02d}", 200 * i + 100, 90, 90) for i in range(30)])
+    got = _texts(a, b)
+    assert len(got) == 1 and len(got[0]) == findtext.READ_LINE_CHARS + 1 and got[0].endswith("\u2026")
+    assert got[0].startswith("abcdefgh00 ijklmnop00 abcdefgh01 ")
+
+
+def test_the_rows_of_both_readings_are_still_cut_from_the_top():
+    def column(left, first):
+        return _tsv(*[_w(f"w{i}", left, 12 * i, w=40, h=10, block=i + 1) for i in range(first, first + 700)])
+    got = findtext.read_lines(png(640, 360), "eng", run=Run(column(0, 0), column(0, 700)))
+    assert len(got.lines) == findtext.READ_MAX_LINES and got.lines[0].text == "w0" and got.lines[-1].text == "w999"
+
+
+@pytest.mark.parametrize("per_row", [1, 50, findtext.MAX_WORDS], ids=["a-column", "a-page", "one-row"])
+def test_the_merge_of_two_full_readings_is_not_quadratic(per_row):
+    def reading():
+        return [findtext.Word(i // per_row, 1, 1, i % per_row, 60 * (i % per_row), 40 * (i // per_row), 50, 30, 90.0, f"w{i}")
+                for i in range(findtext.MAX_WORDS)]
+    a, b = reading(), reading()
+    started = time.process_time()
+    got = findtext.merge_lines(a, b)
+    assert time.process_time() - started < 5.0
+    assert len(got) == min(findtext.READ_MAX_LINES, findtext.MAX_WORDS // per_row)
+    if per_row < findtext.MAX_WORDS:
+        assert all(len(ln.text.split()) == per_row for ln in got)  # one copy of every word
+
+
+# ------------------------------------------------------------------ the cleaned-up picture
+
+SIZES = {2: (640, 300), 1: (2600, 900)}  # monitor pictures read at x2 and, being too large for that, at x1
+COLOURS = {"dark-on-light": ("#000000", "#ffffff"), "light-on-dark": ("#e0e0e0", "#1e1e1e"), "on-blue": ("#ffffff", "#0d6efd")}
+
+
+def _cleaned(img, scale):
+    prep = findtext.prepare(_png_of(img), None)
+    assert prep.scale == scale
+    out = findtext.normalise(prep)
+    assert (out.scale, out.origin, out.width, out.height) == (prep.scale, prep.origin, prep.width, prep.height)
+    got = Image.open(io.BytesIO(out.png)).convert("L")
+    assert got.size == (img.width * scale, img.height * scale)
+    return got
+
+
+def _around(got, scale, x0, y0, x1, y1):
+    """(darkest, lightest) grey of a box given in monitor pixels."""
+    return got.crop((x0 * scale, y0 * scale, x1 * scale, y1 * scale)).getextrema()
+
+
+@pytest.mark.parametrize("colours", list(COLOURS))
+@pytest.mark.parametrize("scale", [2, 1])
+def test_long_straight_lines_are_painted_out_and_short_strokes_stay(scale, colours):
+    fg, bg = COLOURS[colours]
+    img = Image.new("RGB", SIZES[scale], bg)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([40, 40, 75, 41], fill=fg)  # 36 px: longer than a stroke of screen text
+    dr.rectangle([40, 70, 439, 71], fill=fg)  # a rule
+    dr.rectangle([500, 40, 501, 69], fill=fg)  # 30 px down: the side of a field
+    dr.rectangle([540, 40, 541, 199], fill=fg)
+    dr.rectangle([40, 150, 53, 152], fill=fg)  # 14 px: a stroke of a letter
+    dr.rectangle([100, 145, 102, 156], fill=fg)  # 12 px down
+    got = _cleaned(img, scale)
+    for box in ((52, 37, 64, 45), (200, 67, 280, 75), (497, 49, 505, 61), (537, 100, 545, 140)):
+        assert _around(got, scale, *box)[0] >= 200, (box, "a long line is still there")
+    for box in ((43, 149, 51, 154), (99, 148, 104, 154)):
+        assert _around(got, scale, *box)[0] < 128, (box, "a short stroke is gone")
+    assert _around(got, scale, 200, 200, 300, 260) == (255, 255)
+
+
+@pytest.mark.parametrize("scale", [2, 1])
+def test_the_ring_of_a_focused_field_goes_and_what_is_in_it_stays(scale):
+    img = Image.new("RGB", SIZES[scale], "#ffffff")
+    dr = ImageDraw.Draw(img)
+    dr.rounded_rectangle([100, 100, 360, 140], radius=4, outline="#005fcc", width=2)
+    ticks = range(115, 250, 9)
+    for x in ticks:
+        dr.rectangle([x, 114, x + 2, 126], fill="#000000")
+    got = _cleaned(img, scale)
+    for box in ((180, 97, 280, 105), (180, 136, 280, 144), (97, 112, 105, 128), (356, 112, 364, 128)):
+        assert _around(got, scale, *box)[0] >= 200, (box, "the ring is still there")
+    for x in ticks:
+        assert _around(got, scale, x, 117, x + 3, 123)[0] < 128, x
+
+
+@pytest.mark.parametrize("colours", ["dark-on-light", "light-on-dark"])
+@pytest.mark.parametrize("scale", [2, 1])
+def test_a_long_line_of_text_is_not_taken_for_a_straight_line(scale, colours):
+    fg, bg = COLOURS[colours]
+    img = Image.new("RGB", SIZES[scale], bg)
+    dr = ImageDraw.Draw(img)
+    letters = range(20, 610, 11)  # a stem and a bar each, apart from the next
+    for x in letters:
+        dr.rectangle([x, 100, x + 1, 111], fill=fg)
+        dr.rectangle([x, 100, x + 6, 101], fill=fg)
+    got = _cleaned(img, scale)
+    for x in letters:
+        assert _around(got, scale, x, 104, x + 2, 109)[0] < 128, ("stem", x)
+        assert _around(got, scale, x + 3, 100, x + 6, 102)[0] < 128, ("bar", x)
+
+
+@needs_font
+@pytest.mark.parametrize("scale", [2, 1])
+def test_drawn_text_keeps_its_ink(scale):
+    font = ImageFont.truetype(_font(), 16)
+    img = Image.new("RGB", SIZES[scale], "#ffffff")
+    dr = ImageDraw.Draw(img)
+    dr.text((10, 100), "The quick brown fox jumps over the lazy dog, then sleeps.", font=font, fill="#000000")
+    before = Image.open(io.BytesIO(findtext.prepare(_png_of(img), None).png)).convert("L")
+    after = _cleaned(img, scale)
+
+    def ink(picture):
+        return sum(picture.histogram()[:128])
+    assert ink(before) > 100 and ink(after) >= 0.9 * ink(before), (ink(before), ink(after))
+
+
+def test_flat_panels_and_a_flat_button_are_background():
+    img = Image.new("RGB", (640, 360), "#ffffff")
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([320, 0, 639, 359], fill="#0d1117")
+    dr.rectangle([60, 100, 219, 159], fill="#0d6efd")
+    got = _cleaned(img, 2)
+    for box in ((10, 10, 40, 340), (100, 115, 180, 145), (360, 20, 620, 340), (240, 10, 300, 340)):
+        assert _around(got, 2, *box)[0] >= 250, box
+
+
+@pytest.mark.parametrize("w, h", [(1, 1), (3, 200), (200, 3)])
+def test_a_sliver_of_a_region_is_still_cleaned(w, h):
+    prep = findtext.prepare(png(640, 360), {"x": 0, "y": 0, "w": w, "h": h})
+    got = Image.open(io.BytesIO(findtext.normalise(prep).png))
+    assert got.size == (w * prep.scale, h * prep.scale)
+
+
+def _largest(pattern):
+    """A prepared x1 picture of the largest monitor allowed, handed to the normaliser as it is."""
+    w = 8000
+    h = MONITOR_MAX_PIXELS // w
+    if pattern == "flat":
+        img = Image.new("L", (w, h), 40)
+        dr = ImageDraw.Draw(img)
+        dr.rectangle([w // 2, 0, w - 1, h - 1], fill=235)
+        for x in range(100, 400, 12):
+            dr.rectangle([x, 100, x + 2, 112], fill=220)
+    else:  # the most runs a picture can have
+        img = Image.frombytes("L", (w, h), (b"\x00\xff" * (w // 2)) * h)
+    return findtext.Prepared(_png_of(img), 1, (0, 0), w, h), (w, h)
+
+
+@pytest.mark.parametrize("pattern", ["flat", "stripes"])
+def test_the_largest_allowed_picture_is_cleaned_in_bounded_time(pattern):
+    prep, size = _largest(pattern)
+    started = time.monotonic()
+    out = findtext.normalise(prep)
+    assert time.monotonic() - started < 20.0  # of the 50 s of a read, on a shared runner
+    got = Image.open(io.BytesIO(out.png))
+    assert got.size == size
+    if pattern == "flat":
+        got = got.convert("L")
+        assert got.crop((2000, 2000, 3000, 3000)).getextrema() == (255, 255)
+        assert got.crop((100, 103, 103, 110)).getextrema()[0] < 128
+
+
+def test_the_cleaning_keeps_no_python_object_per_pixel():
+    w, h = 3840, 2160
+    img = Image.frombytes("L", (w, h), (b"\x00\xff" * (w // 2)) * h)
+    prep = findtext.Prepared(_png_of(img), 2, (0, 0), w // 2, h // 2)
+    tracemalloc.start()
+    try:
+        findtext.normalise(prep)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 6 * w * h, peak
+
+
+# ------------------------------------------------------------------ find_text: exact or not, and the second reading
+
+def _clock(step):
+    t = [0.0]
+
+    def clock():
+        t[0] += step
+        return t[0]
+    return clock
+
+
+def _find(query, *answers, **kw):
+    runner = Run(*answers)
+    return findtext.find_text(png(640, 360), query, "eng", run=runner, **kw), runner
+
+
+LOOK_ALIKE = _tsv(_w("Pressed:", 600, 100, w=140))  # scores 0.8 for "Press me"
+BUTTON = _tsv(_w("Press", 200, 100, w=100, word=1), _w("me", 310, 100, w=40, word=2))
+
+
+@pytest.mark.parametrize("word, query, min_score, exact, score", [
+    ("Save", "save", 0.8, True, 1.0),
+    ("SAVE:", "&Save", 0.8, True, 1.0),
+    ("Savc", "Save", 0.7, False, 0.75),
+    ("Save changes", "Save", 0.8, False, 0.95),  # a word-boundary prefix is not the text that was asked for
+    ("Pressed:", "Press me", 0.8, False, 0.8),
+], ids=["same", "case-and-signs", "fuzzy", "prefix", "look-alike"])
+def test_each_match_says_whether_it_is_exact_and_only_an_exact_one_ends_the_search(word, query, min_score, exact, score):
+    found, runner = _find(query, _tsv(_w(word, 200, 100, w=160)), _tsv(), min_score=min_score)
+    (m,) = found.matches
+    assert m["exact"] is exact and m["score"] == pytest.approx(score, abs=0.001)
+    assert len(runner.calls) == (1 if exact else 2)
+    assert found.second_skipped is False
+
+
+def test_near_candidates_are_not_exact():
+    found, runner = _find("Save", _tsv(_w("Savc", 200, 100)), _tsv(), min_score=0.95)
+    assert not found.matches and found.near and [m["exact"] for m in found.near] == [False] * len(found.near)
+    assert len(runner.calls) == 2
+
+
+def test_the_real_button_of_the_second_reading_comes_before_a_look_alike():
+    found, runner = _find("Press me", LOOK_ALIKE, BUTTON)
+    assert [(m["text"], m["exact"]) for m in found.matches] == [("Press me", True), ("Pressed:", False)]
+    assert found.matches[0]["score"] == 1.0 and found.matches[0]["click"] == {"x": 137, "y": 60}
+    assert len(runner.calls) == 2 and runner.calls[0][0] != runner.calls[1][0]
+    best, _runner = _find("Press me", LOOK_ALIKE, BUTTON, max_matches=1)
+    assert [m["text"] for m in best.matches] == ["Press me"]
+
+
+@pytest.mark.parametrize("first, second, kept", [("Savc", "Save", "Save"), ("Save changes", "Savc", "Save changes")],
+                         ids=["better-second", "better-first"])
+def test_one_place_read_twice_is_one_match_the_better_one(first, second, kept):
+    found, runner = _find("Save", _tsv(_w(first, 200, 100, w=160)), _tsv(_w(second, 204, 102, w=160)), min_score=0.7)
+    assert [m["text"] for m in found.matches] == [kept] and len(runner.calls) == 2
+
+
+def test_an_inexact_match_of_the_first_reading_stays_when_the_second_has_nothing():
+    found, _runner = _find("Press me", LOOK_ALIKE, _tsv())
+    assert [m["text"] for m in found.matches] == ["Pressed:"] and found.second_skipped is False
+
+
+@pytest.mark.parametrize("code", ["ocr_timeout", "ocr_failed", "ocr_unavailable"])
+def test_a_failed_second_reading_keeps_the_inexact_match_and_is_told(code):
+    found, runner = _find("Press me", LOOK_ALIKE, findtext.FindTextError(f"{code}: x"))
+    assert [(m["text"], m["exact"]) for m in found.matches] == [("Pressed:", False)]
+    assert found.second_skipped is True and len(runner.calls) == 2
+
+
+def test_both_readings_share_one_budget_after_an_inexact_match():
+    found, runner = _find("Press me", LOOK_ALIKE, BUTTON, timeout=30, clock=_clock(4.0))
+    assert len(runner.calls) == 2 and 0 < runner.calls[1][3] < runner.calls[0][3] < 30 and found.second_skipped is False
+    found, runner = _find("Press me", LOOK_ALIKE, BUTTON, timeout=30, clock=_clock(15.0))
+    assert len(runner.calls) == 1 and found.second_skipped is True and [m["text"] for m in found.matches] == ["Pressed:"]
+
+
+# ------------------------------------------------------------------ the tools
+
+def _ask(env, monkeypatch, *answers, **args):
+    runner = Run(*answers)
+    monkeypatch.setattr(findtext, "run_tesseract", runner)
+    got = {}
+
+    async def go():
+        d, _, sid = await session(env)
+        r = await env.tool("support_find_text", {"session_id": sid, "query": "Press me", **args})
+        assert not r["isError"], r["text"]
+        got.update(r["data"])
+        await d.close()
+    run(go())
+    return got, runner
+
+
+def test_the_answer_says_exact_for_each_match(env, monkeypatch):
+    data, _runner = _ask(env, monkeypatch, LOOK_ALIKE, BUTTON)
+    assert data["found"] == 2 and [m["exact"] for m in data["matches"]] == [True, False]
+    assert {"score", "box", "click", "left", "text"} <= set(data["matches"][0])
+    assert "hint" not in data and "why" not in data and "near" not in data
+
+
+def test_the_answer_with_inexact_matches_says_that_the_second_reading_did_not_finish(env, monkeypatch):
+    data, _runner = _ask(env, monkeypatch, LOOK_ALIKE, findtext.FindTextError("ocr_timeout: x"))
+    assert data["found"] == 1 and data["matches"][0]["exact"] is False
+    assert "second reading" in data["hint"] and "narrow" in data["hint"] and "inverted" not in data["hint"]
+    assert "why" not in data
+
+
+def test_the_answer_with_an_exact_match_has_nothing_to_add(env, monkeypatch):
+    data, runner = _ask(env, monkeypatch, BUTTON, findtext.FindTextError("ocr_timeout: x"))
+    assert data["found"] == 1 and data["matches"][0]["exact"] is True and len(runner.calls) == 1
+    assert "hint" not in data and "why" not in data
+
+
+def test_the_answer_without_a_match_has_near_marked_inexact_and_says_why(env, monkeypatch):
+    data, _runner = _ask(env, monkeypatch, LOOK_ALIKE, findtext.FindTextError("ocr_timeout: x"), min_score=0.9)
+    assert data["found"] == 0 and data["near"] and all(m["exact"] is False for m in data["near"])
+    assert "second reading" in data["why"] and "inverted" not in data["why"]
+
+
+def test_the_tool_texts_say_what_to_do_about_lost_text():
+    tools = {t["name"]: t for t in srv._tools_list()["tools"]}
+    find = tools["support_find_text"]["description"].lower()
+    assert "exact=false" in find and "do not click" in find and "without checking" in find
+    read = tools["support_read_text"]["description"].lower()
+    assert "narrow `region`" in read and "faint text may be missing" in read and "expected text" in read
+    with_look = [t for t in tools.values() if "look" in t["inputSchema"]["properties"]]
+    assert with_look
+    for tool in with_look:
+        look = json.dumps(tool["inputSchema"]["properties"]["look"]).lower()
+        for words in ("one image", "light text on dark", "focused field", "coloured button", "support_read_text"):
+            assert words in look, (tool["name"], words)
+    assert "inverted" not in json.dumps(list(tools.values())).lower()

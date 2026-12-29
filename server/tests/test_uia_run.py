@@ -169,6 +169,7 @@ def test_the_wait_is_bounded(tmp_path, timeout_s, most):
 
 
 def test_one_document_with_content_is_enough(tmp_path):
+    """Outside Edge and Chrome (these windows have no browser process)."""
     r = Run(tmp_path, "find", [window(web(), web(button("Save")))], window="fake")
     assert r.again == 0 and "Save" in r.names and "page" not in r.out
 

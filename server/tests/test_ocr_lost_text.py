@@ -400,11 +400,13 @@ def test_filled_buttons_are_two_rows_also_with_word_boxes_as_tall_as_the_buttons
     assert [ln.text for ln in findtext.merge_lines(words, scale=2)] == ["Apply Remove"]  # without the picture: by the gap only
 
 
+@pytest.mark.parametrize("top, bottom", [(0, 200), (48, 82)], ids=["a-screen", "a-region-one-line-tall"])
 @pytest.mark.parametrize("right, rows", [(112, ["Test lantern"]), (130, ["Test", "lantern"])], ids=["a-space", "further"])
-def test_an_edge_as_tall_as_a_button_cuts_only_texts_further_apart_than_a_space(right, rows):
-    """A highlighted word and an input border look alike here: the distance of the texts tells them apart."""
-    picture = _screen(((right - 2, 48, 260, 82), 200), *_strokes(40, 100), *_strokes(right, 240))
-    assert _cut(_boxes(("Test", 40, 100), ("lantern", right, 240)), picture) == rows
+def test_an_edge_as_tall_as_a_button_cuts_only_texts_further_apart_than_a_space(right, rows, top, bottom):
+    """A highlighted word and an input border look alike here: the distance of the texts tells them apart. In a region about
+    one line tall they go through all of the picture, as a sidebar would."""
+    picture = _screen(((right - 2, 48, 260, 82), 200), *_strokes(40, 100), *_strokes(right, 240)).crop((0, top, 600, bottom))
+    assert _cut(_boxes(("Test", 40, 100), ("lantern", right, 240), y=56 - top), picture) == rows
 
 
 @pytest.mark.parametrize("left, grey, ink", [(0, 243, 0), (0, 40, 255), (106, 190, 0)], ids=["pale", "dark", "grid-line"])
@@ -415,13 +417,14 @@ def test_the_edge_of_a_sidebar_cuts_texts_at_any_distance(left, grey, ink):
     assert [ln.text for ln in findtext.merge_lines(words, scale=2)] == ["Archived Retention"]
 
 
+@pytest.mark.parametrize("wide", [2, 6], ids=["1px", "3px"])
 @pytest.mark.parametrize("mark", ["|", "l", "1"])
-def test_a_sign_read_from_an_edge_is_left_out_of_the_rows_that_are_cut(mark):
+def test_a_sign_read_from_an_edge_is_left_out_of_the_rows_that_are_cut(mark, wide):
     borders = [((x, 40, x + 2, 90), 120) for x in (40, 198, 216, 374)]
     picture = _screen(*borders, *_strokes(60, 180), *_strokes(236, 356))
 
     def sign(x, block):
-        return findtext.Word(block, 1, 1, 1, x, 40, 2, 50, 90.0, mark)
+        return findtext.Word(block, 1, 1, 1, x - (wide - 2) // 2, 40, wide, 50, 90.0, mark)
 
     first, second = _boxes(("Apply", 60, 180)), _boxes(("Remove", 236, 356))
     assert _cut(first + second + [sign(198, 2), sign(216, 3)], picture) == ["Apply", "Remove"]
@@ -448,6 +451,27 @@ def test_a_one_digit_button_between_two_words_is_not_lost(left, right):
     got = findtext.merge_lines(words, scale=2, picture=picture)
     assert [ln.text for ln in got] == ["Previous", "1", "Next"]
     assert got[1].box == (left, 40, right - left, 50)
+
+
+def test_a_highlighted_letter_that_starts_next_to_the_side_of_its_highlight_is_not_lost():
+    """Its ink starts one monitor pixel inside the highlight: near an edge, but much wider than one."""
+    picture = _screen(((100, 48, 114, 82), 200), *_strokes(40, 90), *_strokes(102, 112), *_strokes(134, 240))
+    words = _boxes(("Test", 40, 90), ("a", 102, 112), ("lantern", 134, 240))
+    assert _cut(words, picture) == ["Test", "a", "lantern"]
+
+
+def test_a_digit_at_the_left_of_an_input_is_not_lost_when_its_box_is_as_wide_as_the_input():
+    """No ink is in the middle half of such a box, so the box is all there is to measure, and it lies on both sides."""
+    sides = [((x, 40, x + 2, 90), 120) for x in (100, 198)]
+    picture = _screen(*sides, *_strokes(20, 80), ((106, 56, 110, 74), 0), *_strokes(220, 280))
+    words = _boxes(("Quantity", 20, 80), ("5", 100, 200), ("units", 220, 280), y=40, h=50)
+    assert _cut(words, picture) == ["Quantity", "5", "units"]
+
+
+def test_a_word_goes_to_the_side_of_a_cut_that_its_ink_is_on():
+    """The box of the second word is drawn out to the left, past the border: its own middle is on the other side."""
+    picture = _screen(((200, 40, 202, 90), 120), *_strokes(20, 60), *_strokes(204, 324))
+    assert _cut(_boxes(("Apply", 20, 60), ("lantern", 70, 326)), picture) == ["Apply", "lantern"]
 
 
 def _x_height(x0, x1):
@@ -480,7 +504,7 @@ def test_a_region_as_tall_as_its_text_shows_no_edges():
 
 
 @pytest.mark.parametrize("per_row", [1, 50, findtext.MAX_WORDS], ids=["a-column", "a-page", "one-row"])
-def test_the_edges_of_a_picture_full_of_lines_cost_less_than_the_margin_of_the_reading(per_row):
+def test_the_edges_of_a_picture_full_of_lines_add_less_than_two_margins_of_the_reading(per_row):
     """The merge runs after the reading's deadline, inside READ_MARGIN_S. These most words cost about 0.6 s more with the
     picture on an idle CI runner; the tests run several at once there and take up to twice as long."""
     def reading():

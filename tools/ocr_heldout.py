@@ -725,11 +725,15 @@ def v(**consts):
     return ("HEAD", consts, None)
 
 
+def v(**consts):
+    return ("HEAD", consts, None)
+
+
+R = dict(EDGE_REACH=0.9)
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "m1": v(USE_INK=False), "new": v(),
-    "r06": v(EDGE_REACH=0.6), "r09": v(EDGE_REACH=0.9), "r11": v(EDGE_REACH=1.1), "g12": v(EDGE_GAP_HEIGHTS=1.2),
-    "g18": v(EDGE_GAP_HEIGHTS=1.8), "w15": v(WALL_REACH=1.5), "w30": v(WALL_REACH=3.0), "pair4": v(EDGE_PAIR=4),
-    "mt3": v(MARK_TOL=3), "c90": v(EDGE_COVER=0.9),
+    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "nos": v(STRADDLE=-1, **R), "new": v(**R),
+    "r075": v(), "r11": v(EDGE_REACH=1.1), "s1": v(STRADDLE=1, **R), "s4": v(STRADDLE=4, **R), "g12": v(EDGE_GAP_HEIGHTS=1.2, **R),
+    "g05": v(EDGE_GAP_HEIGHTS=0.5, **R), "pair4": v(EDGE_PAIR=4, **R), "f80": v(FULL_INK=0.8, **R), "mt3": v(MARK_TOL=3, **R),
 }
 ONLY_DEBUG = False
 DEBUG = ("near_buttons:blue-carlito18-pad8", "near_buttons:blue-lib13-pad8", "near_buttons:red-noto16-pad8", "fonts_sizes:lib13",

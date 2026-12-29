@@ -80,6 +80,8 @@ EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more 
 HEIGHT_OF = "median"
 EDGE_PAIR = 0
 MARK_TOL = 1
+FULL_INK = 0.95
+STRADDLE = 2
 USE_INK = True
 WALL_REACH = 2.0  # an edge that runs through this much taller a band (a sidebar, a pane, a grid line) cuts at any distance
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
@@ -643,11 +645,20 @@ def _ink(picture, w: Word) -> Word:
     counts = crop.crop(core).histogram()
     ground = counts.index(max(counts))
     mask = crop.point([255 if abs(v - ground) > INK_DIFF else 0 for v in range(256)])
-    rows = mask.crop(core).getbbox()
-    if rows is None:
+    full = FULL_INK * 255
+    rows = [y for y, v in enumerate(mask.crop(core).resize((1, w.height), Image.BOX).tobytes()) if 0 < v < full]
+    if not rows:
         return w
-    box = mask.crop((0, rows[1], w.width, rows[3])).getbbox()
-    return replace(w, left=w.left + box[0], top=w.top + rows[1], width=box[2] - box[0], height=rows[3] - rows[1])
+    top, bottom = rows[0], rows[-1] + 1
+    cols = mask.crop((0, top, w.width, bottom)).resize((w.width, 1), Image.BOX).tobytes()
+    x0, x1 = 0, w.width
+    while x0 < x1 and (cols[x0] == 0 or cols[x0] >= full):
+        x0 += 1
+    while x1 > x0 and (cols[x1 - 1] == 0 or cols[x1 - 1] >= full):
+        x1 -= 1
+    if x1 == x0:
+        return w
+    return replace(w, left=w.left + x0, top=w.top + top, width=x1 - x0, height=bottom - top)
 
 
 def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed]]:
@@ -663,7 +674,7 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
         return w.left + w.width / 2
 
     heights = sorted(w.height for w in texts)
-    height = heights[0] if HEIGHT_OF == "min" else statistics.median(heights) if HEIGHT_OF == "median" else heights[(len(heights) - 1) // 4]
+    height = heights[0] if HEIGHT_OF == "min" else statistics.median_low(heights) if HEIGHT_OF == "median" else heights[(len(heights) - 1) // 4]
     middle = statistics.median(w.top + w.height / 2 for w in texts)
     first, last = int(min(map(centre, texts))), int(max(map(centre, texts)))
 
@@ -673,6 +684,11 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
     walls = set(edges(WALL_REACH))
     cuts = []
     every = sorted(walls.union(edges(EDGE_REACH)))
+    across = []
+    if STRADDLE >= 0:  # a "word" drawn across an edge is a mark of the edge
+        m = STRADDLE * scale
+        keep = [w for w in texts if not any(w.left + m < x < w.left + w.width - m for x in every)]
+        texts = keep
     for x in every:
         before = max((w.left + w.width for w in texts if centre(w) < x), default=None)
         after = min((w.left for w in texts if centre(w) >= x), default=None)

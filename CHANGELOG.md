@@ -11,7 +11,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   and so do the texts of two controls (buttons, a sidebar and its content) when the picture shows an edge between them.
   `support_find_text` reads the second copy unless the first has an exact match, so a look-alike (`Pressed:` for
   `Press me`) no longer hides the right one, and each match now says `exact`. A search or a reading can take longer
-  than before. Faint text can still be missed, and the text `look` reads only the picture as it is unless that gives
+  than before. Faint text can still be missed, Cyrillic can still be read as Latin
+  letters, and the text `look` reads only the picture as it is unless that gives
   nothing.
 - **Every file sent through the web viewer now has a result line in the journal.** Before, a `FILE_PUT` start line could
   stay without one when the upload broke off (the PC went offline, the tab was closed, a chunk was refused, the session

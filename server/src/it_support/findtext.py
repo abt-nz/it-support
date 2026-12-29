@@ -77,6 +77,9 @@ EDGE_SPAN = 1
 EDGE_COVER = 0.95  # of the band's rows have the step in the same column
 EDGE_REACH = 0.75  # the band reaches this many word heights above and below the middle of the row: inside a button or an input
 EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, a highlighted word stays in its sentence
+HEIGHT_OF = "median"
+EDGE_PAIR = 0
+MARK_TOL = -1
 WALL_REACH = 2.0  # an edge that runs through this much taller a band (a sidebar, a pane, a grid line) cuts at any distance
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
@@ -641,7 +644,8 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
     def centre(w: Word) -> float:
         return w.left + w.width / 2
 
-    height = statistics.median(w.height for w in texts)
+    heights = sorted(w.height for w in texts)
+    height = heights[0] if HEIGHT_OF == "min" else statistics.median(heights) if HEIGHT_OF == "median" else heights[(len(heights) - 1) // 4]
     middle = statistics.median(w.top + w.height / 2 for w in texts)
     first, last = int(min(map(centre, texts))), int(max(map(centre, texts)))
 
@@ -650,11 +654,21 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
 
     walls = set(edges(WALL_REACH))
     cuts = []
-    for x in sorted(walls.union(edges(EDGE_REACH))):
+    every = sorted(walls.union(edges(EDGE_REACH)))
+    for x in every:
         before = max((w.left + w.width for w in texts if centre(w) < x), default=None)
         after = min((w.left for w in texts if centre(w) >= x), default=None)
-        if before is not None and after is not None and (x in walls or after - before > EDGE_GAP_HEIGHTS * height):
+        pair = False
+        if EDGE_PAIR and before is not None and after is not None:  # a second edge between the same two centres, apart
+            lo = max(centre(w) for w in texts if centre(w) < x)
+            hi = min(centre(w) for w in texts if centre(w) >= x)
+            pair = any(lo < y < hi and abs(y - x) >= EDGE_PAIR * scale for y in every)
+        if before is not None and after is not None and (x in walls or pair or after - before > EDGE_GAP_HEIGHTS * height):
             cuts.append(x)
+    if cuts and MARK_TOL >= 0:  # a lone sign on an edge is the edge itself
+        tol = MARK_TOL * scale
+        part = [p for p in part if sum(ch.isalnum() for ch in p.word.text) >= 2
+                or not any(p.word.left - tol <= x <= p.word.left + p.word.width + tol for x in every)]
     pieces: dict[int, list[_Placed]] = {}
     for p in part:
         pieces.setdefault(bisect.bisect_right(cuts, centre(p.word)), []).append(p)

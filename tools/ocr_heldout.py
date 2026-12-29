@@ -715,13 +715,20 @@ def v(**consts):
     return ("HEAD", consts, None)
 
 
+def v(**consts):
+    return ("HEAD", consts, None)
+
+
+M = dict(MARK_TOL=1)
+Q = dict(MARK_TOL=1, HEIGHT_OF="q", EDGE_REACH=0.5)
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "new": v(),
-    "gap06": v(EDGE_GAP_HEIGHTS=0.6), "gap12": v(EDGE_GAP_HEIGHTS=1.2), "nowall": v(WALL_REACH=100.0),
-    "wall15": v(WALL_REACH=1.5), "reach06": v(EDGE_REACH=0.6), "reach09": v(EDGE_REACH=0.9), "step3": v(EDGE_STEP=3),
-    "step12": v(EDGE_STEP=12), "cover85": v(EDGE_COVER=0.85),
+    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "new": v(), "m1": v(**M), "m4": v(MARK_TOL=4),
+    "min": v(HEIGHT_OF="min", **M), "min5": v(HEIGHT_OF="min", EDGE_REACH=0.5, **M), "q5": v(**Q),
+    "q4": v(MARK_TOL=1, HEIGHT_OF="q", EDGE_REACH=0.4), "pair4": v(EDGE_PAIR=4, **M), "qpair4": v(EDGE_PAIR=4, **Q),
+    "lm14": v(LINE_MIN_H=14, **M), "lm16": v(LINE_MIN_H=16, **M), "lm18": v(LINE_MIN_H=18, **M),
+    "lm14q": v(LINE_MIN_H=14, **Q), "lm16q": v(LINE_MIN_H=16, **Q),
 }
-ONLY_DEBUG = True
+ONLY_DEBUG = False
 DEBUG = ("near_buttons:blue-carlito18-pad8", "near_buttons:blue-lib13-pad8", "near_buttons:red-noto16-pad8", "fonts_sizes:lib13",
          "probe_e:e-os16-light-none-primary-gap8-pad8x4-row", "controls:lib18-r6-pad3", "near_buttons:outline-lib13-pad8")
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
@@ -1021,7 +1028,7 @@ def one_picture(job):
             ws = mod.confident_lines(mod.parse_tsv(run_cached(png, LANG)))
             details[f"dbg {pic.name}"] += [f"r{i} " + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}:{w.conf:.0f}" for w in line) for line in ws]
         details[f"dbg {pic.name}"] += [f"ROW {ln.text!r} {ln.box}" for ln in mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0).lines]
-    for tag in ("head", "new"):
+    for tag in ("head", "new", "m1"):
         details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]
     return pic.group, pic.name, stats, dict(details), []
 

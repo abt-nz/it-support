@@ -573,24 +573,51 @@ RANKS = {
 }
 
 
+def visual_rows(units, gapk):
+    """kept words put back into rows by place (not by pass): same row when the middles are close, cut at wide gaps"""
+    ws = sorted(((w, i) for i, g in units for w in g), key=lambda v: (v[0].top + v[0].height / 2, v[0].left))
+    rows = []
+    for w, i in ws:
+        first = rows[-1][0][0] if rows else None
+        if first and (w.top + w.height / 2) - (first.top + first.height / 2) < min(w.height, first.height) / 2:
+            rows[-1].append((w, i))
+        else:
+            rows.append([(w, i)])
+    out = []
+    for row in rows:
+        row.sort(key=lambda v: v[0].left)
+        cur = [row[0]]
+        for a, b in zip(row, row[1:]):
+            if b[0].left - (a[0].left + a[0].width) > gapk * min(a[0].height, b[0].height):
+                out.append((cur[0][1], [w for w, _i in cur]))
+                cur = []
+            cur.append(b)
+        out.append((cur[0][1], [w for w, _i in cur]))
+    return out
+
+
 def merge_study(out, res):
     with ThreadPoolExecutor(4) as pool:
         nl = list(pool.map(lambda r: tsv_words(normalised(no_lines(r["img"]))), res))
     pipes = {"today(normal+inv)": lambda r, n: r["passes"], "three(normal+inv+nl)": lambda r, n: r["passes"] + [n],
              "two(normal+nl)": lambda r, n: [r["passes"][0], n]}
+    best = RANKS["w_conf_x_len4_script"]
     rules = {"current": MERGES["current"], **RANKS}
+    for k in (1.0, 2.0, 4.0):
+        rules[f"best+rows_gap{k}"] = lambda p, k=k: visual_rows(best(p), k)
     total = sum(len(r["pic"].tokens) for r in res)
     out(f"\n== MERGE STUDY drawn words={total}; 'readable' = some pass of the pipeline has the word")
     for pn, pf in pipes.items():
         for rn, rule in rules.items():
-            lost = readable = broke = jw = dup = junk = rows = 0
+            lost = readable = broke = jw = dup = junk = rows = joined = 0
             per, words = Counter(), Counter()
             for r, n in zip(res, nl):
                 passes = pf(r, n)
                 u = rule(passes)
                 j, d = junk_words(r["pic"], u, r["s"])
                 jw, dup, rows = jw + j, dup + d, rows + len(u)
-                junk += quality(r["pic"], u, r["s"])[0]
+                q = quality(r["pic"], u, r["s"])
+                junk, joined = junk + q[0], joined + q[2]
                 for t in r["pic"].tokens:
                     if found(u, t, r["s"]):
                         continue
@@ -600,7 +627,7 @@ def merge_study(out, res):
                     readable += any(has(ws, t, r["s"]) for ws in passes)
                     broke += found(r["units"], t, r["s"])
             out(f"MS {pn} {rn}: lost={lost} readable_but_lost={readable} broke_vs_today={broke} junk_words={jw} doubled={dup} "
-                f"junk_rows={junk} rows={rows} by_group={dict(per)}")
+                f"junk_rows={junk} rows={rows} joined_panel_rows={joined} by_group={dict(per)}")
             if pn.startswith("two") and rn in ("current", "w_conf_x_len4_script"):
                 out(f"MSW {pn} {rn}: {dict(words.most_common(20))}")
     cs = [(r, n) for r, n in zip(res, nl) if r["pic"].group == "c"]

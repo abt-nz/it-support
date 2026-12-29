@@ -69,6 +69,20 @@ ROW_GAP_APART_HEIGHTS = 1.5
 # of the screen, no word lost); a speck in a row with other text stays, and so does what the picture as it is shows.
 SPECK_CHARS = 2
 SPECK_SIDE = 7
+# A control's edge: a vertical step of grey through a whole band around a row (a side of a button or an input, the border of a
+# sidebar), in the picture as it is. Texts with such an edge between them are two lines with a click point each, however near
+# they are and whatever signs the readings show between them. Values measured with the real Tesseract on drawn pictures.
+EDGE_STEP = 6  # grey levels between two pixels one monitor pixel apart (a pale sidebar on white: about 12)
+EDGE_COVER = 0.95  # of the band's height has the step in the same column
+EDGE_REACH = 0.9  # the band reaches this many text heights above and below the middle of the row: past a letter, inside a button
+EDGE_GAP_HEIGHTS = 1.0  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
+WALL_REACH = 2.0  # an edge through this taller band (a sidebar, a pane, a grid line) cuts at any distance
+EDGE_SLACK = 1  # monitor pixels: a lone sign or letter this near an edge is what a reading made of the edge itself
+# A word box drawn further than this many monitor pixels across an edge is such a sign too, unless it has EDGE_LONG_WORD
+# letters or digits: then the edge is inside a word, and nothing is cut there.
+EDGE_INSIDE = 2
+EDGE_LONG_WORD = 4
+FULL_INK = 0.95  # a line of pixels of a word box with this share of ink is not the word's: the ground outside its button
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
@@ -606,9 +620,92 @@ def _speck(p: _Placed, scale: int) -> bool:
     return 0 not in p.seen and len(w.text) <= SPECK_CHARS and max(w.width, w.height) <= SPECK_SIDE * scale
 
 
-def _rows(placed: list[_Placed], scale: int) -> list[Line]:
-    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide; a row of specks only
-    is left out."""
+def _letters(w: Word) -> int:
+    return sum(ch.isalnum() for ch in w.text)
+
+
+def _centre(w: Word) -> float:
+    return w.left + w.width / 2
+
+
+def _ink(picture, w: Word) -> Word:
+    """``w`` with its box drawn close around its ink: a reading of the normalised picture can draw the box of a word to the edges
+    of the filled button it is on. The ground is the commonest grey of the middle half of the box."""
+    from PIL import Image
+
+    crop = picture.crop((w.left, w.top, w.left + w.width, w.top + w.height))
+    core = (w.width // 4, 0, w.width - w.width // 4, w.height)
+    counts = crop.crop(core).histogram()
+    ground = counts.index(max(counts))
+    mask = crop.point([255 if abs(v - ground) > INK_DIFF else 0 for v in range(256)])
+    full = FULL_INK * 255
+    rows = [y for y, v in enumerate(mask.crop(core).resize((1, w.height), Image.BOX).tobytes()) if 0 < v < full]
+    if not rows:
+        return w
+    top, bottom = rows[0], rows[-1] + 1
+    inked = [x for x, v in enumerate(mask.crop((0, top, w.width, bottom)).resize((w.width, 1), Image.BOX).tobytes()) if 0 < v < full]
+    if not inked:
+        return w
+    return replace(w, left=w.left + inked[0], top=w.top + top, width=inked[-1] + 1 - inked[0], height=bottom - top)
+
+
+def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> set[int]:
+    """The columns of ``picture`` (grayscale, prepared pixels) from ``x0`` to ``x1`` where the grey steps on almost every row from
+    ``top`` to ``bottom``."""
+    from PIL import Image, ImageChops
+
+    x0, x1 = max(0, x0), min(picture.width, x1)
+    top, bottom = max(0, top), min(picture.height, bottom)
+    if x1 - x0 <= scale or bottom - top < 2:
+        return set()
+    strip = picture.crop((x0, top, x1, bottom))
+    step = ImageChops.difference(strip, _shift(strip, scale, 0)).point([255 if v > EDGE_STEP else 0 for v in range(256)])
+    columns = step.resize((strip.width, 1), Image.BOX).tobytes()[:-scale]  # the mean of each column; the last have no neighbour
+    return {x0 + x + scale // 2 for x, v in enumerate(columns) if v >= EDGE_COVER * 255}
+
+
+def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed]]:
+    """A part of a row cut at the edges of controls between its texts. A text is a word with two letters or digits: a lone sign or
+    letter may be a mark of an edge, so it does not decide, and it goes to the side its middle is on (on an edge: left out)."""
+    words = [p.word for p in part if _letters(p.word) >= 2]
+    if picture is None or len(words) < 2:
+        return [part]
+    texts = [_ink(picture, w) for w in words]
+    height = statistics.median_low(w.height for w in texts)
+    middle = statistics.median(w.top + w.height / 2 for w in texts)
+    first, last = int(min(map(_centre, texts))), int(max(map(_centre, texts)))
+
+    def edges(reach: float) -> set[int]:
+        return _edges(picture, first, last, round(middle - reach * height), round(middle + reach * height), scale)
+
+    walls = edges(WALL_REACH)
+    found = walls | edges(EDGE_REACH)
+
+    def crossed(w: Word) -> set[int]:
+        return {x for x in found if w.left + EDGE_INSIDE * scale < x < w.left + w.width - EDGE_INSIDE * scale}
+
+    found -= {x for w in texts if _letters(w) >= EDGE_LONG_WORD for x in crossed(w)}
+    texts = [w for w in texts if not crossed(w)]
+    cuts = []
+    for x in sorted(found):
+        before = max((w.left + w.width for w in texts if _centre(w) < x), default=None)
+        after = min((w.left for w in texts if _centre(w) >= x), default=None)
+        if before is not None and after is not None and (x in walls or after - before > EDGE_GAP_HEIGHTS * height):
+            cuts.append(x)
+    if not cuts:
+        return [part]
+    slack = EDGE_SLACK * scale
+    pieces: dict[int, list[_Placed]] = {}
+    for p in part:
+        w = p.word
+        if _letters(w) >= 2 or not any(w.left - slack <= x <= w.left + w.width + slack for x in found):
+            pieces.setdefault(bisect.bisect_right(cuts, _centre(w)), []).append(p)
+    return [pieces[i] for i in sorted(pieces)]
+
+
+def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
+    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide and, with ``picture``,
+    at the edges of controls; a row of specks only is left out."""
     parts: list[list[_Placed]] = []
     for row in _by_height(placed):
         row.sort(key=lambda p: p.word.left)
@@ -622,16 +719,17 @@ def _rows(placed: list[_Placed], scale: int) -> list[Line]:
                 last = p
             part.append(p)
         parts.append(part)
-    return [_line(part) for part in parts if not all(_speck(p, scale) for p in part)]
+    pieces = [piece for part in parts for piece in _cut_at_edges(part, picture, scale)]
+    return [_line(piece) for piece in pieces if not all(_speck(p, scale) for p in piece)]
 
 
-def merge_lines(*readings: list[Word], scale: int = 1) -> list[Line]:
+def merge_lines(*readings: list[Word], scale: int = 1, picture=None) -> list[Line]:
     """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
     its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
     the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
-    The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart). The first
-    reading is that of the picture as it is; a row of specks that it does not show is left out (``scale``: prepared pixels per
-    monitor pixel)."""
+    The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart) and at the
+    edges of controls that ``picture`` shows (the prepared picture as it is, a grayscale PIL image). The first reading is that
+    of this picture; a row of specks that it does not show is left out (``scale``: prepared pixels per monitor pixel)."""
     placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
     places, kept = _Places(), []
     for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
@@ -642,7 +740,7 @@ def merge_lines(*readings: list[Word], scale: int = 1) -> list[Line]:
             kept.append(p)
         else:
             there.seen.setdefault(p.reading, p.seen[p.reading])  # the word that stays was in this line of that reading too
-    return reading_order(_rows(kept, scale))[:READ_MAX_LINES]
+    return reading_order(_rows(kept, scale, picture))[:READ_MAX_LINES]
 
 
 def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None, both: bool = True,
@@ -665,7 +763,10 @@ def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tupl
         got = _second_reading(prep, lang, deadline, run, clock)
         second, skipped = got or [], got is None
     res = ReadResult(prep.origin, (prep.width, prep.height), second_skipped=skipped)
-    for line in merge_lines(words, second, scale=prep.scale):
+    from PIL import Image
+
+    picture = Image.open(io.BytesIO(prep.png)).convert("L")
+    for line in merge_lines(words, second, scale=prep.scale, picture=picture):
         pts = to_monitor(line.box, prep.scale, prep.origin, res.size)
         box, click = pts["box"], pts["click"]
         res.lines.append(ReadLine(line.text, round(line.conf), (box["x"], box["y"], box["w"], box["h"]), (click["x"], click["y"])))

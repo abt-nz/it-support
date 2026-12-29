@@ -157,6 +157,50 @@ def test_russian_and_mixed_lines_are_read():
         assert len(_rows_with(lines, text)) == 1, (text, _said(lines))
 
 
+def _controls_page():
+    """A sidebar 8 px from the content, filled buttons and bordered boxes side by side, an input beside its label."""
+    font = ImageFont.truetype(_font(), 16)
+    img = Image.new("RGB", (900, 420), "#ffffff")
+    dr = ImageDraw.Draw(img)
+    edge = round(16 + font.getlength("Needs attention")) + 4
+    dr.rectangle([0, 0, edge, 419], fill="#f1f3f5")
+    _put(dr, 16, 40, "Needs attention", font, "#2b2d31")
+    _put(dr, edge + 4, 40, "Retention period is ninety days", font, "#111111")
+
+    def button(x, y, text, fill, ink, border=None):
+        width = round(font.getlength(text)) + 16
+        dr.rounded_rectangle([x, y - 15, x + width, y + 15], radius=5, fill=fill, outline=border)
+        _put(dr, x + 8, y, text, font, ink)
+        return x + width
+
+    groups = []
+    for y, fill, ink, border in ((110, "#1a73e8", "#ffffff", None), (170, "#cf222e", "#ffffff", None),
+                                 (230, "#ffffff", "#111111", "#767676")):
+        x = edge + 24
+        for text in ("Discard", "Continue", "Remove"):
+            x = button(x, y, text, fill, ink, border) + 8
+        groups.append((y, ("Discard", "Continue", "Remove")))
+    _put(dr, edge + 24, 300, "Test input", font, "#000000")
+    x = round(edge + 24 + font.getlength("Test input")) + 8
+    dr.rounded_rectangle([x, 284, x + 220, 316], radius=3, fill="#ffffff", outline="#767676")
+    _put(dr, x + 8, 300, "lantern", font, "#000000")
+    groups += [(40, ("Needs attention", "Retention period")), (300, ("Test input", "lantern"))]
+    return img, groups
+
+
+@real_ocr
+def test_controls_side_by_side_are_not_one_row():
+    img, groups = _controls_page()
+    lines = _read(img)
+    for y, labels in groups:
+        here = [ln for ln in lines if abs(ln.box[1] + ln.box[3] / 2 - y) < 16]
+        assert len(here) >= 2, (y, _said(lines))
+        for ln in here:
+            assert sum(_norm(label) in _norm(ln.text) for label in labels) <= 1, _said(lines)
+    for text in ("Needs attention", "Retention period is ninety days", "Test input", "lantern"):
+        assert _rows_with(lines, text), (text, _said(lines))
+
+
 # ------------------------------------------------------------------ the merge of the two readings, word by word
 
 def _line(*words, y=100, h=30, line=1, block=1):
@@ -320,6 +364,88 @@ def test_the_merge_of_two_full_readings_is_not_quadratic(per_row):
     assert len(got) == min(findtext.READ_MAX_LINES, findtext.MAX_WORDS // per_row)
     if per_row < findtext.MAX_WORDS:
         assert all(len(ln.text.split()) == per_row for ln in got)  # one copy of every word
+
+
+# ------------------------------------------------------------------ rows are cut at the edges of controls
+
+def _screen(*shapes):
+    """A prepared picture (scale 2): white, then ((x0, y0, x1, y1), grey) rectangles, the far edges not included."""
+    img = Image.new("L", (600, 200), 255)
+    dr = ImageDraw.Draw(img)
+    for (x0, y0, x1, y1), grey in shapes:
+        dr.rectangle([x0, y0, x1 - 1, y1 - 1], fill=grey)
+    return img
+
+
+def _strokes(x0, x1, grey=0):
+    """What a word 18 px tall looks like to the pixel test: upright strokes of two heights with ground between them."""
+    return [((x, 56 + 4 * (i % 2), x + 3, 70 + 4 * (i % 2)), grey) for i, x in enumerate(range(x0, x1 - 2, 7))]
+
+
+def _boxes(*words, y=56, h=18):
+    """(text, left, right) words of one Tesseract line, as tall as the strokes."""
+    return [findtext.Word(1, 1, 1, i + 1, x0, y, x1 - x0, h, 90.0, text) for i, (text, x0, x1) in enumerate(words)]
+
+
+def _cut(words, picture):
+    return [ln.text for ln in findtext.merge_lines(words, scale=2, picture=picture)]
+
+
+def test_filled_buttons_are_two_rows_also_with_word_boxes_as_tall_as_the_buttons():
+    buttons = [((40, 40, 200, 90), 100), ((216, 40, 376, 90), 100)]
+    picture = _screen(*buttons, *_strokes(60, 180, 255), *_strokes(236, 356, 255))
+    words = _boxes(("Apply", 38, 196), ("Remove", 218, 374), y=40, h=50)
+    got = findtext.merge_lines(words, scale=2, picture=picture)
+    assert [(ln.text, ln.box) for ln in got] == [("Apply", (38, 40, 158, 50)), ("Remove", (218, 40, 156, 50))]
+    assert [ln.text for ln in findtext.merge_lines(words, scale=2)] == ["Apply Remove"]  # without the picture: by the gap only
+
+
+@pytest.mark.parametrize("right, rows", [(116, ["Test lantern"]), (130, ["Test", "lantern"])], ids=["a-space", "further"])
+def test_an_edge_as_tall_as_a_button_cuts_only_texts_further_apart_than_a_space(right, rows):
+    """A highlighted word and an input border look alike here: the distance of the texts tells them apart."""
+    picture = _screen(((right - 2, 48, 260, 82), 200), *_strokes(40, 100), *_strokes(right, 240))
+    assert _cut(_boxes(("Test", 40, 100), ("lantern", right, 240)), picture) == rows
+
+
+@pytest.mark.parametrize("left, grey, ink", [(0, 243, 0), (0, 40, 255), (106, 190, 0)], ids=["pale", "dark", "grid-line"])
+def test_the_edge_of_a_sidebar_cuts_texts_at_any_distance(left, grey, ink):
+    picture = _screen(((left, 0, 108, 200), grey), *_strokes(30, 100, ink), *_strokes(110, 200))
+    words = _boxes(("Archived", 30, 100), ("Retention", 110, 200))
+    assert _cut(words, picture) == ["Archived", "Retention"]
+    assert [ln.text for ln in findtext.merge_lines(words, scale=2)] == ["Archived Retention"]
+
+
+def test_a_sign_read_from_an_edge_is_left_out_of_the_rows_that_are_cut():
+    borders = [((x, 40, x + 2, 90), 120) for x in (40, 198, 216, 374)]
+    picture = _screen(*borders, *_strokes(60, 180), *_strokes(236, 356))
+
+    def sign(x, block):
+        return findtext.Word(block, 1, 1, 1, x, 40, 2, 50, 90.0, "|")
+
+    first, second = _boxes(("Apply", 60, 180)), _boxes(("Remove", 236, 356))
+    assert _cut(first + second + [sign(198, 2), sign(216, 3)], picture) == ["Apply", "Remove"]
+    assert _cut(first + [sign(40, 2), sign(198, 3)], picture) == ["| Apply |"]  # one text: nothing to cut, nothing left out
+
+
+def test_a_short_word_drawn_across_an_edge_does_not_hold_the_cut_off():
+    buttons = [((40, 40, 200, 90), 100), ((216, 40, 376, 90), 100)]
+    picture = _screen(*buttons, *_strokes(60, 180, 255), *_strokes(236, 356, 255))
+    words = _boxes(("Apply", 60, 180), ("1a", 186, 232), ("Remove", 236, 356))
+    got = _cut(words, picture)
+    assert "Apply" in got and "Remove" in got, got
+
+
+def test_nothing_is_cut_inside_a_long_word():
+    picture = _screen(((170, 0, 172, 200), 120), *_strokes(40, 100), *_strokes(116, 160), *_strokes(186, 240))
+    assert _cut(_boxes(("Test", 40, 100), ("input|lantern", 116, 240)), picture) == ["Test input|lantern"]
+
+
+def test_read_lines_cuts_a_row_at_the_edge_that_its_picture_shows():
+    img = Image.new("RGB", (640, 360), "#ffffff")
+    ImageDraw.Draw(img).rectangle([0, 0, 153, 359], fill="#2b2d31")
+    words = _tsv(_w("Archived", 200, 100), _w("Retention", 312, 100, word=2))
+    got = findtext.read_lines(_png_of(img), "eng", run=Run(words))
+    assert [(ln.text, ln.click) for ln in got.lines] == [("Archived", (120, 60)), ("Retention", (176, 60))]
 
 
 # ------------------------------------------------------------------ the cleaned-up picture

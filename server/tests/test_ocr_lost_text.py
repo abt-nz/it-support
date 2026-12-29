@@ -246,6 +246,26 @@ def test_a_sign_that_no_row_covers_is_a_row_of_its_own():
     assert _texts(words) == ["Name", "- -", "Size"]
 
 
+@pytest.mark.parametrize("scale", [1, 2])
+def test_a_row_of_specks_that_only_the_normalised_picture_shows_is_left_out(scale):
+    def word(text, left, side, y, block):
+        return findtext.Word(block, 1, 1, 1, left * scale, y * scale, side[0] * scale, side[1] * scale, 90.0, text)
+
+    def texts(first, second):
+        return [ln.text for ln in findtext.merge_lines(first, second, scale=scale)]
+
+    button = word("Apply", 0, (50, 12), 100, 1)
+    corners = [word("`", 70, (6, 6), 140, 2), word("|)", 200, (7, 7), 140, 3)]
+    assert texts([button], [button, *corners]) == ["Apply"]
+    assert texts([], [button, *corners]) == ["Apply"]  # the first reading gave nothing
+    assert texts([button, *corners], []) == ["Apply", "`", "|)"]  # the picture as it is shows them
+    assert texts([corners[0]], [corners[0]]) == ["`"]
+    # a short word in a text line, and what is wider or higher than a speck, or longer
+    in_line = [word("go", 0, (14, 7), 200, 4), word("к", 0, (5, 6), 300, 5), word("дому", 9, (30, 9), 298, 5)]
+    assert texts([], in_line) == ["go", "к дому"]
+    assert texts([], [word("-", 0, (8, 2), 100, 1), word("7", 40, (5, 8), 140, 2), word("...", 80, (7, 2), 180, 3)]) == ["-", "7", "..."]
+
+
 @pytest.mark.parametrize("sure, poor, row", [
     # a purely Russian line
     ([("Сохранить", 0, 180, 88), ("на", 190, 40, 80), ("диск", 240, 90, 85)], ("ha", 190, 40, 70), "Сохранить на диск"),

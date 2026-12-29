@@ -55,7 +55,7 @@ BG_REDUCE = 4  # the background is estimated on the picture reduced by this: a q
 BG_MEDIAN = 9  # median window on the reduced picture: wider than the strokes of screen text, so text is not taken as background
 INK_DIFF = 30  # grey levels from the background: a pixel further off is ink (text or a line)
 LINE_MIN_W = 24  # monitor pixels: a longer horizontal run of ink is a border, a rule or a focus ring, not a stroke of screen text
-LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a button)
+LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a button); 28 and 60 lose more words than 20
 # Putting the words of two readings together.
 SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
 CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
@@ -63,6 +63,12 @@ ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heig
 # The same for two words that a reading put into different Tesseract lines (and no reading into one): near buttons stay two
 # lines with a click point each. Wider than a space between words, so a phrase that Tesseract split is one line again.
 ROW_GAP_APART_HEIGHTS = 1.5
+# A speck: at most this many characters in a box of at most this many monitor pixels each way. The normalised picture shows
+# what is left of the rounded corners of a filled button, and Tesseract reads it as a letter or a mark, often with a high
+# confidence. A row of nothing but specks that only that picture shows is left out (about 3 junk rows in 10 on drawn pictures
+# of the screen, no word lost); a speck in a row with other text stays, and so does what the picture as it is shows.
+SPECK_CHARS = 2
+SPECK_SIDE = 7
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
@@ -594,29 +600,38 @@ def _apart(a: _Placed, b: _Placed) -> bool:
     return bool(shared) and all(a.seen[r] != b.seen[r] for r in shared)
 
 
-def _rows(placed: list[_Placed]) -> list[Line]:
-    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide."""
-    out: list[Line] = []
+def _speck(p: _Placed, scale: int) -> bool:
+    """A speck that no word of the first reading (the picture as it is) lies on."""
+    w = p.word
+    return 0 not in p.seen and len(w.text) <= SPECK_CHARS and max(w.width, w.height) <= SPECK_SIDE * scale
+
+
+def _rows(placed: list[_Placed], scale: int) -> list[Line]:
+    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide; a row of specks only
+    is left out."""
+    parts: list[list[_Placed]] = []
     for row in _by_height(placed):
         row.sort(key=lambda p: p.word.left)
         part, last = [row[0]], row[0]  # last: the word of the part that reaches furthest to the right
         for p in row[1:]:
             heights = ROW_GAP_APART_HEIGHTS if _apart(last, p) else ROW_GAP_HEIGHTS
             if p.word.left - (last.word.left + last.word.width) > heights * min(last.height, p.height):
-                out.append(_line(part))
+                parts.append(part)
                 part = []
             if not part or p.word.left + p.word.width > last.word.left + last.word.width:
                 last = p
             part.append(p)
-        out.append(_line(part))
-    return out
+        parts.append(part)
+    return [_line(part) for part in parts if not all(_speck(p, scale) for p in part)]
 
 
-def merge_lines(*readings: list[Word]) -> list[Line]:
+def merge_lines(*readings: list[Word], scale: int = 1) -> list[Line]:
     """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
     its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
     the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
-    The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart)."""
+    The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart). The first
+    reading is that of the picture as it is; a row of specks that it does not show is left out (``scale``: prepared pixels per
+    monitor pixel)."""
     placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
     places, kept = _Places(), []
     for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
@@ -627,7 +642,7 @@ def merge_lines(*readings: list[Word]) -> list[Line]:
             kept.append(p)
         else:
             there.seen.setdefault(p.reading, p.seen[p.reading])  # the word that stays was in this line of that reading too
-    return reading_order(_rows(kept))[:READ_MAX_LINES]
+    return reading_order(_rows(kept, scale))[:READ_MAX_LINES]
 
 
 def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None, both: bool = True,
@@ -650,7 +665,7 @@ def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tupl
         got = _second_reading(prep, lang, deadline, run, clock)
         second, skipped = got or [], got is None
     res = ReadResult(prep.origin, (prep.width, prep.height), second_skipped=skipped)
-    for line in merge_lines(words, second):
+    for line in merge_lines(words, second, scale=prep.scale):
         pts = to_monitor(line.box, prep.scale, prep.origin, res.size)
         box, click = pts["box"], pts["click"]
         res.lines.append(ReadLine(line.text, round(line.conf), (box["x"], box["y"], box["w"], box["h"]), (click["x"], click["y"])))

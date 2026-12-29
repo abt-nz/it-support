@@ -742,7 +742,7 @@ def v(**consts):
 
 VARIANTS = {  # name: (ref, constants, speck)
     "main": ("origin/main", {}, None), "head": ("000eda0", {}, None), "new": ("HEAD", {}, None),
-    "g09": v(EDGE_GAP_HEIGHTS=0.9), "g08": v(EDGE_GAP_HEIGHTS=0.8), "g065": v(EDGE_GAP_HEIGHTS=0.65), "g05": v(EDGE_GAP_HEIGHTS=0.5),
+    "pil": ("5088a07", {}, None),
 }
 ONLY_DEBUG = False
 DEBUG = ()
@@ -1080,14 +1080,7 @@ def main():
     setup()
     NORM = MODS["head"].normalize
     if args.shard == 0:
-        import cProfile
-        import pstats
         merge_cost()
-        prof = cProfile.Profile()
-        prof.enable()
-        merge_cost()
-        prof.disable()
-        pstats.Stats(prof, stream=sys.stdout).sort_stats("tottime").print_stats(14)
     jobs = [job for n, job in enumerate(all_pictures()) if n % args.shards == args.shard]
     if ONLY_DEBUG:
         jobs = [job for job in jobs if job[0].name in DEBUG]

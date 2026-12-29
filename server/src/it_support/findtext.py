@@ -77,7 +77,7 @@ SPECK_SIDE = 7
 EDGE_STEP = 6  # grey levels between two pixels one monitor pixel apart (a pale sidebar on white: about 12)
 EDGE_COVER = 0.95  # of the band's height has the step in the same column
 EDGE_REACH = 0.9  # the band reaches this many text heights above and below the middle of the row: past a letter, inside a button
-EDGE_GAP_HEIGHTS = 1.0  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
+EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
 WALL_REACH = 2.0  # an edge through this taller band (a sidebar, a pane, a grid line) cuts at any distance
 EDGE_SLACK = 1  # monitor pixels: a sign or a lone letter this near an edge is what a reading made of the edge itself
 # A band that the picture cuts to less than this many text heights (a region as tall as its text) shows no edges: the stem
@@ -637,40 +637,38 @@ def _centre(w: Word) -> float:
 
 
 @functools.lru_cache(maxsize=256)
-def _off_ground(ground: int) -> list[int]:
-    """The table for ``Image.point``: 255 for a grey further than INK_DIFF from ``ground``."""
-    return [255 if abs(v - ground) > INK_DIFF else 0 for v in range(256)]
+def _off_ground(ground: int) -> bytes:
+    """The table for ``bytes.translate``: 1 for a grey further than INK_DIFF from ``ground``, else 0."""
+    return bytes(abs(v - ground) > INK_DIFF for v in range(256))
 
 
 def _ink(picture, w: Word, scale: int) -> Word:
     """``w`` with its box drawn close around its ink: a reading of the normalised picture can draw the box of a word to the edges
     of the filled button it is on. The ground is the commonest grey of the middle half of the box, the word's rows are those where
     that half has ink but is not full of it. A column full of ink over these rows is the stem of a letter unless it goes on both
-    above and below them (see LINE_PAST)."""
-    from PIL import Image
-
+    above and below them (see LINE_PAST). The pixels are counted in bytes: there are very many words to a second."""
     past = LINE_PAST * scale
     over = min(past, w.top)  # rows of the picture above the box that are looked at too
     crop = picture.crop((w.left, w.top - over, w.left + w.width, min(picture.height, w.top + w.height + past)))
-    core = (w.width // 4, over, w.width - w.width // 4, over + w.height)
-    counts = crop.crop(core).histogram()
-    ground = counts.index(max(counts))
-    mask = crop.point(_off_ground(ground))
-    full = FULL_INK * 255
-    rows = [y for y, v in enumerate(mask.crop(core).resize((1, w.height), Image.BOX).tobytes()) if 0 < v < full]
+    width, tall = crop.size
+    start, end = width // 4, width - width // 4  # the middle half
+    counts = crop.crop((start, over, end, over + w.height)).histogram()
+    ink = crop.tobytes().translate(_off_ground(counts.index(max(counts))))  # row after row
+    full = FULL_INK * (end - start)
+    rows = [y for y in range(w.height) if 0 < ink.count(1, (over + y) * width + start, (over + y) * width + end) < full]
     if not rows:
         return w
     top, bottom = over + rows[0], over + rows[-1] + 1  # in the crop
 
-    def columns(y0: int, y1: int) -> bytes:  # the mean ink of each column between these rows
-        return mask.crop((0, y0, w.width, y1)).resize((w.width, 1), Image.BOX).tobytes()
+    def column(x: int, y0: int, y1: int) -> int:  # the pixels of ink of a column between these rows
+        return ink[y0 * width + x:y1 * width:width].count(1)
 
-    own = columns(top, bottom)
+    own = [column(x, top, bottom) for x in range(width)]
     lines: set[int] = set()
-    if max(own) >= full and top >= past and bottom + past <= crop.height:
-        above, below = columns(top - past, top), columns(bottom, bottom + past)
-        lines = {x for x, v in enumerate(own) if min(v, above[x], below[x]) >= full}
-    inked = [x for x, v in enumerate(own) if v and x not in lines]
+    if top >= past and bottom + past <= tall:
+        lines = {x for x, n in enumerate(own) if n >= FULL_INK * (bottom - top)
+                 and column(x, top - past, top) == past and column(x, bottom, bottom + past) == past}
+    inked = [x for x, n in enumerate(own) if n and x not in lines]
     if not inked:
         return w
     return replace(w, left=w.left + inked[0], top=w.top + rows[0], width=inked[-1] + 1 - inked[0], height=bottom - top)

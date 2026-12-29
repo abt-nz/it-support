@@ -676,16 +676,24 @@ def all_pictures():
 
 
 # ------------------------------------------------------------------ variants
-FIND_VARIANTS = ("main", "4b", "head", "h28", "h60")
+FIND_VARIANTS = ()
 
 
 def speck(word, scale, max_h, max_w):
     return len(word.text) <= 2 and word.height <= max_h * scale and (max_w is None or word.width <= max_w * scale)
 
 
-def speck_merge(mod, state, max_h, max_w, unconfirmed_only):
+def speck_merge(mod, state, max_h, max_w, unconfirmed_only, rows_only=False):
     """``mod.merge_lines`` that also drops specks: one or two characters in a box of a few monitor pixels. With
-    ``unconfirmed_only`` only those that the normalised picture alone shows."""
+    ``unconfirmed_only`` only those that the normalised picture alone shows; with ``rows_only`` only a row that has
+    nothing else (a short word in a text line stays)."""
+    def doomed(p):
+        return speck(p.word, state["scale"], max_h, max_w) and (not unconfirmed_only or set(p.seen) == {1})
+
+    if rows_only:
+        real_line = mod._line
+        mod._line = lambda part: None if all(doomed(p) for p in part) else real_line(part)
+
     def merge_lines(*readings):
         placed = [p for i, words in enumerate(readings) for ws in mod.confident_lines(words) for p in mod._place(ws, i)]
         places, kept = mod._Places(), []
@@ -697,19 +705,18 @@ def speck_merge(mod, state, max_h, max_w, unconfirmed_only):
                 kept.append(p)
             else:
                 there.seen.setdefault(p.reading, p.seen[p.reading])
-        kept = [p for p in kept if not (speck(p.word, state["scale"], max_h, max_w)
-                                        and (not unconfirmed_only or set(p.seen) == {1}))]
-        return mod.reading_order(mod._rows(kept))[:mod.READ_MAX_LINES]
+        if not rows_only:
+            kept = [p for p in kept if not doomed(p)]
+        return mod.reading_order([ln for ln in mod._rows(kept) if ln is not None])[:mod.READ_MAX_LINES]
     return merge_lines
 
 
-VARIANTS = {  # name: (ref, constants, speck (max_h, max_w, unconfirmed_only))
-    "main": ("origin/main", {}, None), "4b": ("4b57073", {}, None), "head": ("393f784", {}, None),
-    "h28": ("393f784", {"LINE_MIN_H": 28}, None), "h60": ("393f784", {"LINE_MIN_H": 60}, None),
-    "s4": ("393f784", {}, (4, None, False)), "s6": ("393f784", {}, (6, None, False)), "s8": ("393f784", {}, (8, None, False)),
-    "b6": ("393f784", {}, (6, 6, False)), "b7": ("393f784", {}, (7, 7, False)),
+VARIANTS = {  # name: (ref, constants, speck (max_h, max_w, unconfirmed_only, rows_only))
+    "main": ("origin/main", {}, None), "head": ("393f784", {}, None),
     "u6": ("393f784", {}, (6, 6, True)), "u7": ("393f784", {}, (7, 7, True)),
-    "h28u7": ("393f784", {"LINE_MIN_H": 28}, (7, 7, True)), "h60u7": ("393f784", {"LINE_MIN_H": 60}, (7, 7, True)),
+    "r6": ("393f784", {}, (6, 6, True, True)), "r7": ("393f784", {}, (7, 7, True, True)), "r8": ("393f784", {}, (8, 8, True, True)),
+    "a6": ("393f784", {}, (6, 6, False, True)), "a7": ("393f784", {}, (7, 7, False, True)),
+    "g25": ("393f784", {"ROW_GAP_HEIGHTS": 2.5}, None), "g15": ("393f784", {"ROW_GAP_HEIGHTS": 1.5}, None),
 }
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 
@@ -906,6 +913,14 @@ def layout(pic, res):
     return joins, splits
 
 
+def covered(pic, res):
+    """the drawn strings (``layout``'s numbering) that some row lies on"""
+    strings = [[((x0 + x1) / 2, y, size) for _, x0, x1, y, size in item] for item in pic.items]
+    strings += [[((x0 + x1) / 2, y, size)] for _, x0, x1, y, size in pic.shorts]
+    return {i for i, item in enumerate(strings)
+            if any(over(ln, cx, y, size) and ln.box[3] <= 2.4 * size for cx, y, size in item for ln in res.lines)}
+
+
 def pairs_in_one_row(joins):
     """every pair of strings that share a row (chains of neighbours closed)"""
     groups = []
@@ -937,6 +952,7 @@ def one_picture(job):
             joins, splits = ({}, {}) if cropped else layout(pic, res)
             pairs = pairs_in_one_row(joins)
             cur[mode] = (got, sh, pairs, set(splits), joins, splits, rows)
+            cur[mode + "_read"] = set() if cropped else covered(pic, res)
             st[f"{mode}_lost"] += len(ids - got)
             st[f"{mode}_shorts_lost"] += len(pic.shorts) - len(sh)
             if not cropped:
@@ -977,6 +993,8 @@ def one_picture(job):
                 st[f"{mode}_splits_new_vs_{base}"] += len(sp - bsp)
                 st[f"{mode}_splits_gone_vs_{base}"] += len(bsp - sp)
                 new_pairs = pairs - bpairs
+                read = old[mode + "_read"]  # strings the base had a row for: apart there, one row here
+                st[f"{mode}_joins_apart_in_{base}"] += sum(a in read and b in read for a, b in new_pairs)
                 for (a, b), (text, ok) in joins.items():
                     if (min(a, b), max(a, b)) in new_pairs:
                         details[f"{tag} {mode} new join vs {base}"].append(f"{pic.name}: {text!r} click_in_a_control={ok}")
@@ -990,22 +1008,9 @@ def one_picture(job):
                 if old.get("find", {}).get(q) and not ok:
                     st[f"find_broken_vs_{base}"] += 1
                     details[f"{tag} find broken vs {base}"].append(f"{pic.name}: {q!r}")
-    for tag in ("head", "s6", "u7", "h28"):
+    for tag in ("head", "r7"):
         details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]
-    # every short word of the head's two readings, with its size: what a speck rule would meet
-    head = MODS["head"]
-    prep = head.prepare(data, None)
-    specks = []
-    for reading, png in enumerate((prep.png, head.normalise(prep).png)):
-        for ws in head.confident_lines(head.parse_tsv(run_cached(png, LANG, 11))):
-            for w in ws:
-                if len(w.text) <= 2 and w.height <= 10 * prep.scale:
-                    s = prep.scale
-                    cx, cy = (w.left + w.width / 2) / s, (w.top + w.height / 2) / s
-                    drawn = [(t, x0, x1, y, size) for item in pic.items for t, x0, x1, y, size in item] + pic.shorts
-                    real = any(x0 - 2 <= cx <= x1 + 2 and abs(cy - y) <= size * 0.7 for t, x0, x1, y, size in drawn)
-                    specks.append([reading, round(w.width / s), round(w.height / s), int(real), w.text, pic.group])
-    return pic.group, pic.name, stats, dict(details), specks
+    return pic.group, pic.name, stats, dict(details), []
 
 
 def main():

@@ -10,7 +10,11 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,25 +24,27 @@ jobs:
         with:
           python-version: "3.12"
       - name: tesseract and fonts
-        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core fonts-liberation fonts-crosextra-carlito fonts-roboto-unhinted fonts-ubuntu fonts-noto-core fonts-noto-mono
+        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core fonts-open-sans fonts-liberation fonts-crosextra-carlito fonts-roboto-unhinted fonts-ubuntu fonts-noto-core fonts-noto-mono
       - name: Pillow (version and hashes of the lock)
         run: |
           awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
           python -m pip install -q --require-hashes -r pillow.lock.txt
       - name: probe in the base image of server/Dockerfile (the relay's Tesseract), same fonts
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
           mkdir -p out
-          docker run --rm -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
+          docker run --rm -e SHARD -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus git >/dev/null
             git config --global --add safe.directory /src
             pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
-            python tools/ocr_heldout.py --out out --junk
+            python tools/ocr_heldout.py --out out --shard "$SHARD" --shards 8
           '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ocr-heldout
+          name: ocr-heldout-${{ matrix.shard }}
           path: out/
           retention-days: 7

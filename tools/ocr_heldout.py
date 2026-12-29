@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""Scratch measurement (not for merge): the screen OCR of two refs side by side on held-out drawn pictures."""
+"""Scratch measurement (not for merge): the screen OCR of several refs and variants side by side on drawn pictures."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import importlib.util
 import json
-import math
+import multiprocessing
 import os
 import random
-import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
@@ -24,20 +24,7 @@ sys.path.insert(0, "server/src")
 import it_support  # noqa: E402,F401
 
 LANG = "eng+rus"
-REFS = {"old": "origin/main", "new": "origin/it-support_wt3/ocr-lost-text"}
 PATH = "server/src/it_support/findtext.py"
-
-
-def load(tag, tmp):
-    src = subprocess.run(["git", "show", f"{REFS[tag]}:{PATH}"], check=True, capture_output=True).stdout
-    f = Path(tmp) / f"findtext_{tag}.py"
-    f.write_bytes(src)
-    name = f"it_support.findtext_{tag}"
-    spec = importlib.util.spec_from_file_location(name, f)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
 
 
 # ------------------------------------------------------------------ fonts
@@ -67,6 +54,7 @@ class Pic:
         self.d = ImageDraw.Draw(self.img)
         self.items = []   # one list of (word, x0, x1, y_mid, size) per drawn string
         self.zones = []   # drawn punctuation runs and icons: a wordless row there is not junk
+        self.shorts = []  # lone short words and signs, scored apart: (text, x0, x1, y_mid, size)
 
     def text(self, x, y_mid, s, f, fg):
         asc, desc = f.getmetrics()
@@ -465,31 +453,321 @@ GROUPS = [g_fonts, g_themes, g_russian, g_mixed, g_tables, g_terminal, g_heading
           g_4k, g_reported]
 
 
-# ------------------------------------------------------------------ reading and scoring
-CACHE = {}
+# ------------------------------------------------------------------ new groups: controls near each other, text lines, short words
+def sign_item(p, x, y_mid, s, f, fg):
+    """a lone short word or sign: scored apart (``norm`` removes signs, so ``Pic.text`` would not count one)"""
+    w = f.getlength(s)
+    asc, desc = f.getmetrics()
+    p.d.text((x, round(y_mid - (asc + desc) / 2)), s, font=f, fill=fg)
+    p.shorts.append((s, x, x + w, y_mid, f.size))
+    return w
 
 
-def key(png, lang, psm):
-    return (hashlib.sha1(png).hexdigest(), lang, psm)
+STYLES = {  # fill, text, border
+    "outline": (None, "#1b1b1b", "#8a8a8a"), "blue": ("#1a73e8", "#ffffff", None), "grey": ("#e0e0e0", "#111111", None),
+    "red": ("#cf222e", "#ffffff", None)}
+NEAR_FONTS = (("lib", 13), ("roboto", 14), ("noto", 16), ("carlito", 18), ("ubuntu", 12), ("lib", 20), ("roboto", 12), ("noto", 14))
+GAPS = (8, 16, 24, 40)
 
 
-def recording(mod):
-    def run(png, lang, psm=11, timeout=60.0):
-        out = mod.run_tesseract(png, lang, psm, timeout)
-        CACHE[key(png, lang, psm)] = out
-        return out
-    return run
+def g_near_buttons(rng):
+    for f, size in NEAR_FONTS:
+        fo = font(f, size)
+        for style, (bg, fg, border) in STYLES.items():
+            for pad in (8, 14):
+                lh = round(size * 2.6)
+                p = Pic("near_buttons", f"{style}-{f}{size}-pad{pad}", 900, lh * len(GAPS) + 30, "#ffffff")
+                for i, gap in enumerate(GAPS):
+                    x = 24
+                    for b in rng.sample(BTN, 4):
+                        x += p.button(x, 28 + i * lh, b, fo, bg, fg, border, pad) + gap
+                yield p
 
 
-def cached(mod):
-    real = recording(mod)
+def g_near_plain(rng):
+    """labels without a border: menu words, tabs, links; the gap is between the texts themselves"""
+    words = ["File", "Edit", "View", "Tools", "Help", "Window", "Share", "Print", "Refresh", "Home", "Reports", "Admin", "Справка", "Вид"]
+    for f, size in NEAR_FONTS:
+        fo = font(f, size)
+        for bg, fg in (("#ffffff", "#1b1b1b"), ("#1e1e1e", "#e0e0e0"), ("#0969da", "#ffffff")):
+            lh = round(size * 2.6)
+            p = Pic("near_plain", f"{f}{size}-{bg[1:]}", 900, lh * len(GAPS) + 30, bg)
+            for i, gap in enumerate(GAPS):
+                x = 24
+                for b in rng.sample(words, 5):
+                    x += p.text(round(x), 28 + i * lh, b, fo, fg) + gap
+            yield p
 
-    def run(png, lang, psm=11, timeout=60.0):
-        k = key(png, lang, psm)
-        return CACHE[k] if k in CACHE else real(png, lang, psm, max(timeout, 60.0))
-    return run
+
+def g_sidebar(rng):
+    items = ["All computers", "Online now", "Needs attention", "Warehouse", "Reception", "Remote staff", "Archived", "Updates"]
+    for f, size in NEAR_FONTS:
+        fo = font(f, size)
+        for kind in ("filled", "dark", "rule"):
+            for gap in GAPS:
+                lh = round(size * 2.4)
+                names = rng.sample(items, 6)
+                edge = 16 + max(fo.getlength(n) for n in names)
+                p = Pic("sidebar", f"{kind}-{f}{size}-gap{gap}", 900, lh * 6 + 30, "#ffffff")
+                fg = "#2b2d31"
+                if kind == "rule":
+                    p.d.line([round(edge + gap / 2), 0, round(edge + gap / 2), lh * 6 + 29], fill="#c0c4cc")
+                else:
+                    p.d.rectangle([0, 0, round(edge + gap / 2), lh * 6 + 29], fill="#f1f3f5" if kind == "filled" else "#2b2d31")
+                    fg = "#2b2d31" if kind == "filled" else "#c9cbd0"
+                for i, n in enumerate(names):
+                    y = 28 + i * lh
+                    p.text(16, y, n, fo, fg)
+                    p.text(round(edge + gap), y, rng.choice(EN), fo, "#111111")
+                yield p
 
 
+def segments(p, x, y_mid, parts, fo):
+    """one text line drawn in pieces (a link, a highlighted word, bold): one drawn item. parts: (text, fg, fill behind or None)"""
+    item = []
+    space = fo.getlength(" ")
+    for s, fg, fill in parts:
+        if fill:
+            p.d.rectangle([x - 2, y_mid - fo.size * 0.75, x + fo.getlength(s) + 2, y_mid + fo.size * 0.75], fill=fill)
+        p.text(round(x), y_mid, s, fo, fg)
+        item += p.items.pop()
+        x += fo.getlength(s) + space
+    p.items.append(item)
+
+
+def g_lines(rng):
+    for f, size in NEAR_FONTS:
+        fo = font(f, size)
+        for bg, fg in (("#ffffff", "#1b1b1b"), ("#1e1e1e", "#e0e0e0")):
+            lh = round(size * 2.4)
+            p = Pic("lines", f"{f}{size}-{bg[1:]}", 1100, lh * 8 + 30, bg)
+            link = "#0969da" if bg == "#ffffff" else "#6cb6ff"
+            y = [28 + i * lh for i in range(8)]
+            segments(p, 24, y[0], [("Read the", fg, None), ("license terms", link, None), ("before you continue", fg, None)], fo)
+            segments(p, 24, y[1], [("The word", fg, None), ("certificate", "#000000", "#ffe066"), ("was found twice", fg, None)], fo)
+            segments(p, 24, y[2], [("Signed in as", fg, None), ("administrator", "#ffffff", "#1a73e8"), ("on this device", fg, None)], fo)
+            segments(p, 24, y[3], [("Press", fg, None), ("Ctrl", fg, "#8a8f98"), ("and", fg, None), ("Alt", fg, "#8a8f98"), ("to unlock", fg, None)], fo)
+            for i in (4, 5):
+                p.text(24, y[i], rng.choice(EN) + " - " + rng.choice(EN) + ", " + rng.choice(RU), fo, fg)
+            p.text(24, y[6], "Total: 7 of 9 files - 3,5 GB = done", fo, fg)
+            p.text(24, y[7], "a b c 1 2 3 и я в к о с у", fo, fg)
+            yield p
+
+
+LETTERS = ["a", "I", "в", "я", "о", "и", "с", "к", "у", "x"]
+DIGITS = ["0", "1", "3", "7", "8", "5", "42", "17"]
+PAIRS = ["OK", "No", "Да", "ок", "на", "to", "ID", "PC"]
+SIGNS = ["-", "—", "+", "=", "~", "_", "*", ".", ":", "...", "?", "!", "%", "/", "<", ">", "--", "✓"]
+
+
+def g_shorts(rng):
+    """lone short words and signs: table cells and small buttons"""
+    k = 0
+    for f in ("lib", "carlito", "roboto", "noto", "ubuntu"):
+        for size in (11, 12, 13, 14, 16, 20):
+            dark = k % 3 == 1
+            k += 1
+            bg, fg = ("#1e1e1e", "#dddddd") if dark else ("#ffffff", "#111111")
+            fo = font(f, size)
+            rh = round(size * 2.4)
+            p = Pic("shorts", f"{f}{size}", 1000, rh * 6 + 40, bg)
+            for row, pool in enumerate((LETTERS, DIGITS, PAIRS, SIGNS[:9], SIGNS[9:])):
+                y = 24 + row * rh
+                p.text(16, y, ("Letters", "Digits", "Words", "Signs", "Marks")[row], fo, fg)
+                for i, s in enumerate(rng.sample(pool, min(8, len(pool)))):
+                    sign_item(p, 130 + i * 100, y, s, fo, fg)
+            x = 130
+            for s in ("<", "1", "2", "3", ">", "OK", "+", "-"):
+                w = max(round(size * 2), round(fo.getlength(s)) + 16)
+                p.d.rounded_rectangle([x, 24 + 5 * rh - size, x + w, 24 + 5 * rh + size], radius=5, fill="#1a73e8")
+                sign_item(p, x + (w - fo.getlength(s)) / 2, 24 + 5 * rh, s, fo, "#ffffff")
+                x += w + 40
+            yield p
+
+
+def g_controls(rng):
+    """borders of 24-44 px high buttons and inputs close around their text"""
+    words = ["harbor", "walnut", "quartz", "meadow", "saffron", "boulder", "кабинет", "trolley", "Submit", "Отмена", "Illinois", "HELLO"]
+    for f, size in (("lib", 13), ("roboto", 14), ("noto", 16), ("carlito", 18), ("ubuntu", 12), ("lib", 18)):
+        fo = font(f, size)
+        for radius in (0, 3, 6):
+            for pad in (3, 8):
+                p = Pic("controls", f"{f}{size}-r{radius}-pad{pad}", 1100, 6 * 62 + 20, "#ffffff")
+                for i, h in enumerate((24, 27, 30, 34, 38, 44)):
+                    y = 34 + i * 62
+                    x = 20
+                    for j, w in enumerate(rng.sample(words, 4)):
+                        tw = round(fo.getlength(w))
+                        bw = tw + 2 * pad + (60 if j % 2 == 0 else 0)
+                        fill, fg, border = [(None, "#000000", "#767676"), ("#e5e7eb", "#111111", "#4b5563"),
+                                            (None, "#000000", "#005fcc"), ("#ffffff", "#000000", "#111111")][j]
+                        p.d.rounded_rectangle([x, y - h // 2, x + bw, y - h // 2 + h], radius=radius, fill=fill, outline=border,
+                                              width=2 if j == 2 else 1)
+                        p.text(x + pad, y, w, fo, fg)
+                        x += bw + 40
+                yield p
+
+
+def g_big(rng):
+    """large headings: the strokes of their letters are long straight runs"""
+    heads = ["Little things", "Initial Kit", "HELP DESK", "TOTAL 1475", "Billing Hill", "Юный житель", "Initial IT", "Network"]
+    for f in ("lib", "roboto", "ubuntu", "noto", "libb", "carlito"):
+        for size in (40, 52, 72, 96):
+            dark = (size + len(f)) % 3 == 1
+            bg, fg = ("#14213d", "#ffffff") if dark else ("#ffffff", "#101828")
+            p = Pic("big", f"{f}{size}", 900, size * 5, bg)
+            for i, h in enumerate(rng.sample(heads, 2)):
+                p.text(32, size + i * size * 2.2, h, font(f, size), fg)
+            yield p
+
+
+# ------------------------------------------------------------------ the pictures of tools/ocr_probe.py (the reported losses)
+def probe_pictures():
+    sys.path.insert(0, "tools")
+    import ocr_probe as probe
+
+    orig = probe.Canvas.text
+
+    def text(self, x, y_mid, s, f, fg, panel="p", ct=False):
+        n = len(self.pic.tokens)
+        w = orig(self, x, y_mid, s, f, fg, panel, ct)
+        for t in self.pic.tokens[n:]:
+            t.half, t.size = f.getlength(t.text) / 2, f.size
+        return w
+
+    def moved(t, dx, dy):
+        u = probe.Token(t.text, t.item, t.panel, t.cx - dx, t.cy - dy)
+        u.half, u.size = t.half, t.size
+        return u
+
+    def dark_alone(p):
+        return probe.Pic("b" + p.name[1:], "b", p.img.crop((952, 0, 1895, 414)), [moved(t, 952, 0) for t in p.tokens if t.panel == "R"])
+
+    def input_alone(p):
+        b = p.input_box
+        x0, y0 = b[0] - 10, (b[1] + b[3]) // 2 - 17
+        return probe.Pic("ci" + p.name[1:], "ci", p.img.crop((x0, y0, x0 + 320, y0 + 34)),
+                         [moved(t, x0, y0) for t in p.tokens if t.item == "lantern"])
+
+    probe.Canvas.text, probe.dark_alone, probe.input_alone = text, dark_alone, input_alone
+    for q in probe.pictures():
+        p = Pic.__new__(Pic)
+        p.group, p.name, p.img, p.zones, p.shorts = f"probe_{q.group}", f"probe_{q.group}:{q.name}", q.img, [], []
+        items = defaultdict(list)
+        for t in q.tokens:
+            items[(t.panel, t.item)].append((t.text, t.cx - t.half, t.cx + t.half, t.cy, t.size))
+        p.items = list(items.values())
+        yield p
+
+
+NEW_GROUPS = [g_near_buttons, g_near_plain, g_sidebar, g_lines, g_shorts, g_controls, g_big]
+CROPPED = ("probe_ci",)  # other text of the page is in the crop but not recorded: no junk, join or split counts
+
+
+def all_pictures():
+    """every picture with its find_text queries; the same in each shard"""
+    for gi, gen in enumerate(GROUPS + NEW_GROUPS):
+        rng, qrng = random.Random(7000 + gi), random.Random(9000 + gi)
+        for pic in gen(rng):
+            yield pic, queries(pic, qrng)
+    qrng = random.Random(9999)
+    for pic in probe_pictures():
+        yield pic, queries(pic, qrng)
+
+
+# ------------------------------------------------------------------ variants
+FIND_VARIANTS = ("main", "4b", "head", "h28", "h60")
+
+
+def speck(word, scale, max_h, max_w):
+    return len(word.text) <= 2 and word.height <= max_h * scale and (max_w is None or word.width <= max_w * scale)
+
+
+def speck_merge(mod, state, max_h, max_w, unconfirmed_only):
+    """``mod.merge_lines`` that also drops specks: one or two characters in a box of a few monitor pixels. With
+    ``unconfirmed_only`` only those that the normalised picture alone shows."""
+    def merge_lines(*readings):
+        placed = [p for i, words in enumerate(readings) for ws in mod.confident_lines(words) for p in mod._place(ws, i)]
+        places, kept = mod._Places(), []
+        for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
+            box = mod._union([p.word])
+            there = next(places.overlapping(box, p.reading), None)
+            if there is None:
+                places.add(box, p.reading, p)
+                kept.append(p)
+            else:
+                there.seen.setdefault(p.reading, p.seen[p.reading])
+        kept = [p for p in kept if not (speck(p.word, state["scale"], max_h, max_w)
+                                        and (not unconfirmed_only or set(p.seen) == {1}))]
+        return mod.reading_order(mod._rows(kept))[:mod.READ_MAX_LINES]
+    return merge_lines
+
+
+VARIANTS = {  # name: (ref, constants, speck (max_h, max_w, unconfirmed_only))
+    "main": ("origin/main", {}, None), "4b": ("4b57073", {}, None), "head": ("393f784", {}, None),
+    "h28": ("393f784", {"LINE_MIN_H": 28}, None), "h60": ("393f784", {"LINE_MIN_H": 60}, None),
+    "s4": ("393f784", {}, (4, None, False)), "s6": ("393f784", {}, (6, None, False)), "s8": ("393f784", {}, (8, None, False)),
+    "b6": ("393f784", {}, (6, 6, False)), "b7": ("393f784", {}, (7, 7, False)),
+    "u6": ("393f784", {}, (6, 6, True)), "u7": ("393f784", {}, (7, 7, True)),
+    "h28u7": ("393f784", {"LINE_MIN_H": 28}, (7, 7, True)), "h60u7": ("393f784", {"LINE_MIN_H": 60}, (7, 7, True)),
+}
+MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
+
+
+def load(tag, ref, tmp):
+    src = subprocess.run(["git", "show", f"{ref}:{PATH}"], check=True, capture_output=True).stdout
+    f = Path(tmp) / f"findtext_{tag}.py"
+    f.write_bytes(src)
+    name = f"it_support.findtext_{tag}"
+    spec = importlib.util.spec_from_file_location(name, f)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def setup():
+    """One module per variant; prepare, normalise and Tesseract are remembered for the picture at hand."""
+    tmp = tempfile.mkdtemp(prefix="heldout-")
+    for tag, (ref, consts, sp) in VARIANTS.items():
+        mod = load(tag, ref, tmp)
+        for n, v in consts.items():
+            assert hasattr(mod, n), (tag, n)
+            setattr(mod, n, v)
+        if sp:
+            mod.merge_lines = speck_merge(mod, STATE, *sp)
+        real_prepare = mod.prepare
+
+        def prepare(png, region, limit=None, *, _real=real_prepare, **kw):
+            k = ("prepare", hashlib.sha1(png).hexdigest())
+            if k not in MEMO:
+                MEMO[k] = _real(png, region, limit, **kw)
+            out = MEMO[k]
+            STATE["scale"] = out.scale
+            return out
+
+        mod.prepare = prepare
+        if hasattr(mod, "normalise"):
+            real_normalise, height = mod.normalise, mod.LINE_MIN_H
+
+            def normalise(prep, _real=real_normalise, _h=height):
+                k = ("normalise", _h, hashlib.sha1(prep.png).hexdigest())
+                if k not in MEMO:
+                    MEMO[k] = _real(prep)
+                return MEMO[k]
+
+            mod.normalise = normalise
+        MODS[tag] = mod
+
+
+def run_cached(png, lang, psm=11, timeout=60.0):
+    k = (hashlib.sha1(png).hexdigest(), lang, psm)
+    if k not in TSV:
+        TSV[k] = MODS["head"].run_tesseract(png, lang, psm, 120.0)
+    return TSV[k]
+
+
+# ------------------------------------------------------------------ scoring
 def score_read(pic, res):
     """(set of read drawn-word ids, junk words, junk rows)"""
     left = [Counter(norm(ln.text).split()) for ln in res.lines]
@@ -554,21 +832,6 @@ def queries(pic, rng):
     return [p for p in present if norm(p)], absent
 
 
-def find_stats(mod, pic, data, present, absent):
-    out = {"right": [], "exact_wrong": 0, "hit_absent": 0, "exact_wrong_list": []}
-    for q, is_there in [(q, True) for q in present] + [(q, False) for q in absent]:
-        res = mod.find_text(data, q, LANG, run=cached(mod), timeout=60.0, max_matches=10)
-        boxes = where(pic, norm(q)) if is_there else []
-        wrong = [m for m in res.matches if m["score"] >= 1.0 and not inside(m, boxes)]
-        out["exact_wrong"] += len(wrong)
-        out["exact_wrong_list"] += [f"{pic.name} q={q!r} got={m['text']!r}" for m in wrong]
-        if is_there:
-            out["right"].append(bool(res.matches) and inside(res.matches[0], boxes))
-        else:
-            out["hit_absent"] += bool(res.matches)
-    return out
-
-
 def png_of(img):
     import io
     out = io.BytesIO()
@@ -576,180 +839,200 @@ def png_of(img):
     return out.getvalue()
 
 
-def timed(mod, data, reps):
-    times, res = [], None
-    for _ in range(reps):
-        t = time.perf_counter()
-        res = mod.read_lines(data, LANG, run=recording(mod), deadline=time.monotonic() + 49.0)
-        times.append(time.perf_counter() - t)
-    return res, statistics.median(times)
+def norm_sign(s):
+    for a, b in (("—", "-"), ("–", "-"), ("−", "-"), ("…", "..."), ("‘", "'"), ("’", "'"), ("‹", "<"), ("›", ">"), ("«", "<"), ("»", ">")):
+        s = s.replace(a, b)
+    return s
 
 
-def why_broken(old, new, pic, data, ids):
-    """For each broken word: which stage of the new code lost it, and which single constant change brings it back."""
-    run = cached(new)
-    prep = new.prepare(data, None)
-    first = new.parse_tsv(run(prep.png, LANG, 11, 60.0))
-    second = new.parse_tsv(run(new.normalise(prep).png, LANG, 11, 60.0))
-
-    def has(words, t, conf_lines):
-        word, x0, x1, y, size = t
-        groups = new.confident_lines(words) if conf_lines else [words]
-        s = prep.scale
-        return any(norm(word) in norm(w.text).split() and w.left - 6 <= (x0 + x1) / 2 * s <= w.left + w.width + 6
-                   and w.top - size <= y * s <= w.top + w.height + size for g in groups for w in g)
-
-    stage = {}
-    for i, j in ids:
-        t = pic.items[i][j]
-        if has(first, t, True) or has(second, t, True):
-            stage[(i, j)] = "merge_dropped"
-        elif has(first, t, False) or has(second, t, False):
-            stage[(i, j)] = "under_READ_MIN_CONF"
-        else:
-            stage[(i, j)] = "not_read_by_first_or_normalised"
-    fixes = defaultdict(set)
-    variants = {"CYRILLIC_PENALTY=0": {"CYRILLIC_PENALTY": 0.0}, "ROW_GAP_HEIGHTS=1e9": {"ROW_GAP_HEIGHTS": 1e9},
-                "LINE_MIN_H=60": {"LINE_MIN_H": 60}, "LINE_MIN_W=80": {"LINE_MIN_W": 80},
-                "no_line_removal": {"LINE_MIN_W": 4000, "LINE_MIN_H": 4000}, "INK_DIFF=15": {"INK_DIFF": 15},
-                "BG_MEDIAN=15": {"BG_MEDIAN": 15}}
-    for label, change in variants.items():
-        saved = {n: getattr(new, n) for n in change}
-        try:
-            for n, v in change.items():
-                setattr(new, n, v)
-            res = new.read_lines(data, LANG, run=run, deadline=time.monotonic() + 120.0)
-            got, _, _ = score_read(pic, res)
-            fixes[label] = set(ids) & got
-        finally:
-            for n, v in saved.items():
-                setattr(new, n, v)
-    return stage, fixes
+def over(ln, cx, y, size):
+    bx, by, bw, bh = ln.box
+    return bx - 2 <= cx <= bx + bw + 2 and by - max(3, size * 0.3) <= y <= by + bh + max(3, size * 0.3)
 
 
-def junk_rows(pic, res):
-    out = []
+def read_shorts(pic, res):
+    """ids of the lone short words / signs that a row at their place holds"""
+    got = set()
+    for i, (s, x0, x1, y, size) in enumerate(pic.shorts):
+        for ln in res.lines:
+            if not over(ln, (x0 + x1) / 2, y, size):
+                continue
+            tokens = ln.text.split()
+            if (norm(s) and norm(s) in norm(ln.text).split()) or norm_sign(s) in [norm_sign(t) for t in tokens] \
+                    or (not norm(s) and norm_sign(s) in norm_sign(ln.text)):
+                got.add(i)
+                break
+    return got
+
+
+def score_junk(pic, res):
+    """(read word ids, junk words, junk rows): a short word or a sign at its place is not junk"""
+    got, junk_w, _ = score_read(pic, res)
+    junk_r, rows = 0, []
     for ln in res.lines:
+        if any(over(ln, (x0 + x1) / 2, y, size) for _, x0, x1, y, size in pic.shorts):
+            continue
         one = type(res)(res.origin, res.size, [ln])
         if score_read(pic, one)[2]:
-            out.append(f"{ln.text!r} box={tuple(ln.box)} conf={ln.conf}")
-    return out
+            junk_r += 1
+            rows.append(f"{ln.text!r} box={tuple(ln.box)} conf={ln.conf}")
+    return got, junk_w, junk_r, rows
 
 
-def junk_study(old, new, out):
-    """What the extra wordless rows are, and which single constant change removes them."""
-    variants = {"old": (old, {}), "new": (new, {}), "no_line_removal": (new, {"LINE_MIN_W": 4000, "LINE_MIN_H": 4000}),
-                "LINE_MIN_H=60": (new, {"LINE_MIN_H": 60}), "LINE_MIN_W=80": (new, {"LINE_MIN_W": 80})}
-    report = defaultdict(lambda: defaultdict(lambda: {"junk_rows": 0, "lost": 0, "samples": []}))
-    for gi, gen in enumerate(GROUPS):
-        if gen not in (g_russian, g_headings, g_selected, g_mixed):
+def layout(pic, res):
+    """joins: pairs of drawn strings that one row covers; splits: drawn strings whose words are in several rows.
+    Also lone short words count as strings of their own for the joins."""
+    strings = [[(w, (x0 + x1) / 2, y, size, x0, x1) for w, x0, x1, y, size in item] for item in pic.items]
+    strings += [[(s, (x0 + x1) / 2, y, size, x0, x1)] for s, x0, x1, y, size in pic.shorts]
+    joins, per_string = {}, defaultdict(set)
+    where_word = {}
+    for i, item in enumerate(strings):
+        for j, (w, cx, y, size, x0, x1) in enumerate(item):
+            cover = [n for n, ln in enumerate(res.lines) if over(ln, cx, y, size) and ln.box[3] <= 2.4 * size]
+            if cover:
+                key = norm(w)
+                best = min(cover, key=lambda n: (bool(key) and key not in norm(res.lines[n].text), res.lines[n].box[2] * res.lines[n].box[3]))
+                where_word[(i, j)] = best
+                per_string[i].add(best)
+    for n, ln in enumerate(res.lines):
+        here = sorted({i for (i, j), m in where_word.items() if m == n})
+        if len(here) < 2:
             continue
-        for pic in gen(random.Random(7000 + gi)):
-            data = png_of(pic.img)
-            CACHE.clear()
-            for label, (mod, change) in variants.items():
-                saved = {n: getattr(mod, n) for n in change}
-                try:
-                    for n, v in change.items():
-                        setattr(mod, n, v)
-                    res = mod.read_lines(data, LANG, run=cached(mod), deadline=time.monotonic() + 120.0)
-                finally:
-                    for n, v in saved.items():
-                        setattr(mod, n, v)
-                rows = junk_rows(pic, res)
-                st = report[pic.group][label]
-                st["junk_rows"] += len(rows)
-                st["lost"] += sum(len(i) for i in pic.items) - len(score_read(pic, res)[0])
-                st["samples"] += [f"{pic.name}: {r}" for r in rows[:3]]
-    Path(out, "junk.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+        cx, cy = ln.click
+        clicked = [i for i in here if strings[i][0][4] - 6 <= cx <= strings[i][-1][5] + 6]
+        for a, b in zip(sorted(here, key=lambda i: strings[i][0][4]), sorted(here, key=lambda i: strings[i][0][4])[1:]):
+            joins[(a, b)] = (ln.text, bool(clicked))
+    splits = {i: [res.lines[n].text for n in sorted(ns)] for i, ns in per_string.items() if len(ns) > 1}
+    return joins, splits
+
+
+def pairs_in_one_row(joins):
+    """every pair of strings that share a row (chains of neighbours closed)"""
+    groups = []
+    for a, b in joins:
+        for g in groups:
+            if a in g or b in g:
+                g |= {a, b}
+                break
+        else:
+            groups.append({a, b})
+    return {(a, b) for g in groups for a in g for b in g if a < b}
+
+
+def one_picture(job):
+    pic, (present, absent) = job
+    MEMO.clear()
+    TSV.clear()
+    data = png_of(pic.img)
+    ids = {(i, j) for i, item in enumerate(pic.items) for j in range(len(item))}
+    cropped = pic.group in CROPPED
+    seen, stats, details = {}, {}, defaultdict(list)
+    for tag, mod in MODS.items():
+        st = stats[tag] = Counter(pictures=1, words=len(ids), shorts=len(pic.shorts))
+        cur = seen[tag] = {}
+        for mode, both in (("full", True), ("look", False)):
+            res = mod.read_lines(data, LANG, both=both, run=run_cached, deadline=time.monotonic() + 600.0)
+            got, junk_w, junk_r, rows = score_junk(pic, res)
+            sh = read_shorts(pic, res)
+            joins, splits = ({}, {}) if cropped else layout(pic, res)
+            pairs = pairs_in_one_row(joins)
+            cur[mode] = (got, sh, pairs, set(splits), joins, splits, rows)
+            st[f"{mode}_lost"] += len(ids - got)
+            st[f"{mode}_shorts_lost"] += len(pic.shorts) - len(sh)
+            if not cropped:
+                st[f"{mode}_junk_words"] += junk_w
+                st[f"{mode}_junk_rows"] += junk_r
+            st[f"{mode}_joins"] += len(joins)
+            st[f"{mode}_joins_click_between"] += sum(not ok for _, ok in joins.values())
+            st[f"{mode}_splits"] += len(splits)
+        if tag in FIND_VARIANTS:
+            for q, there in [(q, True) for q in present] + [(q, False) for q in absent]:
+                res = mod.find_text(data, q, LANG, run=run_cached, timeout=600.0, max_matches=10)
+                boxes = where(pic, norm(q)) if there else []
+                st["find_exact_wrong"] += sum(m["score"] >= 1.0 and not inside(m, boxes) for m in res.matches) if there or not cropped else 0
+                if there:
+                    st["find_present"] += 1
+                    ok = bool(res.matches) and inside(res.matches[0], boxes)
+                    st["find_right"] += ok
+                    cur.setdefault("find", {})[q] = ok
+                else:
+                    st["find_absent"] += 1
+                    st["find_absent_hit"] += bool(res.matches)
+    name_of = lambda i: " ".join(t[0] for t in pic.items[i]) if i < len(pic.items) else pic.shorts[i - len(pic.items)][0]
+    for tag in MODS:
+        if tag == "main":
+            continue
+        st, cur = stats[tag], seen[tag]
+        for base in ("main", "head"):
+            if tag == base:
+                continue
+            old = seen[base]
+            for mode in ("full", "look"):
+                got, sh, pairs, sp, joins, splits, rows = cur[mode]
+                bg, bsh, bpairs, bsp, bjoins, bsplits, brows = old[mode]
+                st[f"{mode}_broken_vs_{base}"] += len(bg - got) + len(bsh - sh)
+                st[f"{mode}_gained_vs_{base}"] += len(got - bg) + len(sh - bsh)
+                st[f"{mode}_joins_new_vs_{base}"] += len(pairs - bpairs)
+                st[f"{mode}_joins_gone_vs_{base}"] += len(bpairs - pairs)
+                st[f"{mode}_splits_new_vs_{base}"] += len(sp - bsp)
+                st[f"{mode}_splits_gone_vs_{base}"] += len(bsp - sp)
+                new_pairs = pairs - bpairs
+                for (a, b), (text, ok) in joins.items():
+                    if (min(a, b), max(a, b)) in new_pairs:
+                        details[f"{tag} {mode} new join vs {base}"].append(f"{pic.name}: {text!r} click_in_a_control={ok}")
+                for i in sorted(sp - bsp):
+                    details[f"{tag} {mode} new split vs {base}"].append(f"{pic.name}: {name_of(i)!r} -> {splits[i]}")
+                for i, j in sorted(bg - got):
+                    details[f"{tag} {mode} broken vs {base}"].append(f"{pic.name}: word {pic.items[i][j][0]!r}")
+                for i in sorted(bsh - sh):
+                    details[f"{tag} {mode} broken vs {base}"].append(f"{pic.name}: short {pic.shorts[i][0]!r}")
+            for q, ok in cur.get("find", {}).items():
+                if old.get("find", {}).get(q) and not ok:
+                    st[f"find_broken_vs_{base}"] += 1
+                    details[f"{tag} find broken vs {base}"].append(f"{pic.name}: {q!r}")
+    for tag in ("head", "s6", "u7", "h28"):
+        details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]
+    # every short word of the head's two readings, with its size: what a speck rule would meet
+    head = MODS["head"]
+    prep = head.prepare(data, None)
+    specks = []
+    for reading, png in enumerate((prep.png, head.normalise(prep).png)):
+        for ws in head.confident_lines(head.parse_tsv(run_cached(png, LANG, 11))):
+            for w in ws:
+                if len(w.text) <= 2 and w.height <= 10 * prep.scale:
+                    s = prep.scale
+                    cx, cy = (w.left + w.width / 2) / s, (w.top + w.height / 2) / s
+                    drawn = [(t, x0, x1, y, size) for item in pic.items for t, x0, x1, y, size in item] + pic.shorts
+                    real = any(x0 - 2 <= cx <= x1 + 2 and abs(cy - y) <= size * 0.7 for t, x0, x1, y, size in drawn)
+                    specks.append([reading, round(w.width / s), round(w.height / s), int(real), w.text, pic.group])
+    return pic.group, pic.name, stats, dict(details), specks
 
 
 def main():
     global NORM
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="out")
-    ap.add_argument("--junk", action="store_true")
+    ap.add_argument("--shard", type=int, default=0)
+    ap.add_argument("--shards", type=int, default=1)
     args = ap.parse_args()
-    tmp = tempfile.mkdtemp(prefix="heldout-")
-    old, new = load("old", tmp), load("new", tmp)
-    NORM = new.normalize
-    shas = {k: subprocess.run(["git", "rev-parse", "--short", v], check=True, capture_output=True, text=True).stdout.strip() for k, v in REFS.items()}
+    setup()
+    NORM = MODS["head"].normalize
+    jobs = [job for n, job in enumerate(all_pictures()) if n % args.shards == args.shard]
+    for pic, _ in jobs:
+        pic.__dict__.pop("d", None)  # an ImageDraw does not go to a worker process
+    stats = defaultdict(lambda: defaultdict(Counter))  # group -> variant -> counts
+    details, specks = defaultdict(list), []
+    with ProcessPoolExecutor(os.cpu_count(), mp_context=multiprocessing.get_context("fork")) as pool:
+        for n, (group, name, st, det, sp) in enumerate(pool.map(one_picture, jobs)):
+            for tag, c in st.items():
+                stats[group][tag].update(c)
+            for k, v in det.items():
+                details[k] += v
+            specks += sp
+            if n % 50 == 0:
+                print(n, "of", len(jobs), name, flush=True)
     Path(args.out).mkdir(exist_ok=True)
-    if args.junk:
-        return junk_study(old, new, args.out)
-    stats = defaultdict(Counter)
-    details = defaultdict(lambda: defaultdict(list))
-    stages, fixes = defaultdict(Counter), defaultdict(Counter)
-    big = []
-    for gi, gen in enumerate(GROUPS):
-        rng = random.Random(7000 + gi)
-        qrng = random.Random(9000 + gi)
-        for pic in gen(rng):
-            g = pic.group
-            data = png_of(pic.img)
-            CACHE.clear()
-            large = pic.img.width >= 1900 and pic.img.height >= 1000
-            reps = 3 if large else 1
-            res, sec = {}, {}
-            for tag, mod in (("old", old), ("new", new)):
-                res[tag], sec[tag] = timed(mod, data, reps)
-            st = stats[g]
-            st["pictures"] += 1
-            ids = {(i, j) for i, item in enumerate(pic.items) for j in range(len(item))}
-            st["words"] += len(ids)
-            got = {}
-            for tag, mod in (("old", old), ("new", new)):
-                got[tag], jw, jr = score_read(pic, res[tag])
-                st[f"lost_{tag}"] += len(ids - got[tag])
-                st[f"junkw_{tag}"] += jw
-                st[f"junkr_{tag}"] += jr
-                st[f"sec_{tag}"] += sec[tag]
-                st[f"skipped_{tag}"] += bool(getattr(res[tag], "second_skipped", getattr(res[tag], "inverted_skipped", False)))
-                look = mod.read_lines(data, LANG, both=False, run=cached(mod), deadline=time.monotonic() + 120.0)
-                got[tag + "_look"], _, _ = score_read(pic, look)
-                st[f"looklost_{tag}"] += len(ids - got[tag + "_look"])
-            broken = got["old"] - got["new"]
-            st["broken"] += len(broken)
-            st["gained"] += len(got["new"] - got["old"])
-            st["lookbroken"] += len(got["old_look"] - got["new_look"])
-            for i, j in sorted(broken):
-                t = pic.items[i][j]
-                line = {tag: [ln.text for ln in res[tag].lines if ln.box[1] - 6 <= t[3] <= ln.box[1] + ln.box[3] + 6
-                              and ln.box[0] - 6 <= (t[1] + t[2]) / 2 <= ln.box[0] + ln.box[2] + 6] for tag in ("old", "new")}
-                details[g]["broken"].append(f"{pic.name} word={t[0]!r} old={line['old']} new={line['new']}")
-            if broken:
-                stage, fx = why_broken(old, new, pic, data, broken)
-                stages[g].update(stage.values())
-                for label, s in fx.items():
-                    fixes[g][label] += len(s)
-            present, absent = queries(pic, qrng)
-            st["q_present"] += len(present)
-            st["q_absent"] += len(absent)
-            fs = {tag: find_stats(mod, pic, data, present, absent) for tag, mod in (("old", old), ("new", new))}
-            for tag in ("old", "new"):
-                st[f"right_{tag}"] += sum(fs[tag]["right"])
-                st[f"exwrong_{tag}"] += fs[tag]["exact_wrong"]
-                st[f"abshit_{tag}"] += fs[tag]["hit_absent"]
-                details[g][f"exact_wrong_{tag}"] += fs[tag]["exact_wrong_list"]
-            for q, a, b in zip(present, fs["old"]["right"], fs["new"]["right"]):
-                if a and not b:
-                    st["find_broken"] += 1
-                    details[g]["find_broken"].append(f"{pic.name} q={q!r}")
-            if large:
-                row = {"pic": pic.name, "size": pic.img.size, "read_old": round(sec["old"], 2), "read_new": round(sec["new"], 2)}
-                for tag, mod in (("old", old), ("new", new)):
-                    for label, q in (("find_present", present[0]), ("find_absent", "Format partition")):
-                        t = time.perf_counter()
-                        r = mod.find_text(data, q, LANG, timeout=49.0)
-                        row[f"{label}_{tag}"] = round(time.perf_counter() - t, 2)
-                        if getattr(r, "second_skipped", getattr(r, "inverted_skipped", False)):
-                            row[f"{label}_{tag}_skipped"] = True
-                big.append(row)
-            print(f"{pic.name}: words {len(ids)} lost {len(ids - got['old'])}->{len(ids - got['new'])} broken {len(broken)} "
-                  f"sec {sec['old']:.2f}->{sec['new']:.2f}", flush=True)
-    report = {"refs": shas, "groups": {g: {k: round(v, 2) for k, v in c.items()} for g, c in stats.items()}, "large": big,
-              "stages": stages, "fixes": fixes, "details": details}
-    Path(args.out, "heldout.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    Path(args.out, f"shard{args.shard}.json").write_text(json.dumps({"stats": stats, "details": details, "specks": specks}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

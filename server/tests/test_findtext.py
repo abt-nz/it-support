@@ -269,7 +269,7 @@ def test_find_text_passes_share_one_budget():
     # the clock moves 4 s per reading: each pass gets what is left of the 30 s, never 30 s again
     f = findtext.find_text(_png(), "Save", "eng", run=run, timeout=30, clock=_clock(4.0))
     assert len(timeouts) == 2 and timeouts[0] < 30 and timeouts[1] < timeouts[0]
-    assert not f.matches and not f.inverted_skipped
+    assert not f.matches and not f.second_skipped
 
 
 def test_find_text_skips_the_inverted_pass_without_time():
@@ -279,7 +279,7 @@ def test_find_text_skips_the_inverted_pass_without_time():
         calls.append(timeout)
         return tsv(row("Cancel", 10, 10))
     f = findtext.find_text(_png(), "Save", "eng", run=run, timeout=30, clock=_clock(15.0))
-    assert len(calls) == 1 and f.inverted_skipped and not f.matches
+    assert len(calls) == 1 and f.second_skipped and not f.matches
 
 
 def test_find_text_inverted_timeout_keeps_the_normal_result():
@@ -291,7 +291,7 @@ def test_find_text_inverted_timeout_keeps_the_normal_result():
             raise findtext.FindTextError("ocr_timeout: slow")
         return tsv(row("Cancel", 10, 10))
     f = findtext.find_text(_png(), "Save", "eng", run=run)
-    assert f.inverted_skipped and not f.matches and f.words == 1
+    assert f.second_skipped and not f.matches and f.words == 1
 
 
 def test_find_text_normal_pass_timeout_is_an_error():

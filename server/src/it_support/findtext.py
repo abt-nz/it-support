@@ -8,7 +8,9 @@ thread. CPU/memory heavy and fed by untrusted PC data (the PNG), so callers run 
 
 Pipeline: ``prepare`` (crop to the region, grayscale, upscale) -> ``run_tesseract`` (TSV) -> ``parse_tsv`` -> ``lines``
 -> ``match`` (word windows of n and n+-1 words per line) -> ``to_monitor`` (undo the scale, add the region origin).
-When nothing is found, the pass is repeated once on the inverted image (light text on a dark theme)."""
+A second reading takes the ``normalise``d picture (background and long straight lines removed): Tesseract alone does not read
+some text of the screen as it is (light and dark panels side by side, a focused input, a coloured button). ``find_text`` does it
+unless the first one has an exact match; ``read_lines`` puts the words of both together (``merge_lines``)."""
 from __future__ import annotations
 
 import difflib
@@ -41,8 +43,19 @@ NEAR_COUNT = 3
 PREFIX_SCORE = 0.95
 LEFT_HEIGHTS = 1.0  # `left` = this many median line heights left of the text (a checkbox / radio of a label)
 READ_MIN_CONF = 40.0  # support_read_text: a line read with a lower mean word confidence is noise (icons, textures)
-READ_MAX_LINES = 1000  # of one pass, from the top: bounds the merge
+READ_MAX_LINES = 1000  # of one reading, from the top
 READ_LINE_CHARS = 500  # of one line's text
+# The normalised picture of the second reading (values measured with the real Tesseract on drawn pictures of the screen).
+BG_REDUCE = 4  # the background is estimated on the picture reduced by this: a quarter of the side is enough and 16 times cheaper
+BG_MEDIAN = 9  # median window on the reduced picture: wider than the strokes of screen text, so text is not taken as background
+INK_DIFF = 30  # grey levels from the background: a pixel further off is ink (text or a line)
+LINE_MIN_W = 24  # monitor pixels: a longer horizontal run of ink is a border, a rule or a focus ring, not a stroke of screen text
+LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a button)
+# Putting the words of two readings together.
+SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
+CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
+ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heights are two lines (two panels, far buttons)
+PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
 # Cyrillic letters that look like Latin ones, folded to the Latin look (both the query and the OCR text are folded).
@@ -97,21 +110,59 @@ def check_lang(lang: str) -> str:
 
 # ---------------------------------------------------------------- image
 
-def prepare(png: bytes, region: dict | None, limit: tuple[int, int] | None = None, *, invert: bool = False,
+def prepare(png: bytes, region: dict | None, limit: tuple[int, int] | None = None, *,
             max_pixels: int = MONITOR_MAX_PIXELS) -> Prepared:
     """Crop to ``region`` (gridmod.crop_and_overlay: header checks, region bounds -> ValueError), grayscale, LANCZOS x2."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     cropped, w, h, _grid, origin = gridmod.crop_and_overlay(png, region, "none", limit, max_pixels=max_pixels)
     img = Image.open(io.BytesIO(cropped)).convert("L")
     scale = UPSCALE if w * h * UPSCALE * UPSCALE <= MAX_SCALED_PIXELS else 1
     if scale > 1:
         img = img.resize((w * scale, h * scale), Image.LANCZOS)
-    if invert:
-        img = ImageOps.invert(img)
     out = io.BytesIO()
     img.save(out, "PNG")
     return Prepared(out.getvalue(), scale, origin, w, h)
+
+
+def _shift(img, dx: int, dy: int):
+    """``img`` moved by (-dx, -dy), same size; what comes from outside it is 0."""
+    return img.crop((dx, dy, img.width + dx, img.height + dy))
+
+
+def _long_runs(ink, length: int, dx: int, dy: int):
+    """The pixels of ``ink`` (0 / 255) that lie in a straight run of at least ``length`` pixels along (dx, dy): an opening with a
+    line, in about 2 * log2(length) operations on the whole picture, so time and memory depend on its size only, not on what it
+    shows."""
+    from PIL import ImageChops
+
+    for combine, sign in ((ImageChops.darker, 1), (ImageChops.lighter, -1)):  # erode, then dilate back
+        span = 1
+        while span < length:
+            step = min(span, length - span)
+            ink = combine(ink, _shift(ink, sign * step * dx, sign * step * dy))
+            span += step
+    return ink
+
+
+def normalise(prep: Prepared) -> Prepared:
+    """The picture of the second reading (same scale, origin and size): every pixel is its distance from the local background,
+    drawn dark on white, so light text on dark, dark on light and text on a coloured button look alike; long straight lines
+    (input borders, focus rings), which keep Tesseract from reading what they enclose, are painted out."""
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+
+    img = Image.open(io.BytesIO(prep.png)).convert("L")
+    bg = img.reduce(BG_REDUCE).filter(ImageFilter.MedianFilter(BG_MEDIAN)).resize(img.size, Image.BILINEAR)
+    ink = ImageChops.difference(img, bg).point([255 if v > INK_DIFF else 0 for v in range(256)])
+    mask = ImageChops.lighter(_long_runs(ink, LINE_MIN_W * prep.scale, 1, 0), _long_runs(ink, LINE_MIN_H * prep.scale, 0, 1))
+    del ink
+    for dx, dy in ((1, 0), (0, 1)):  # one pixel wider on each side: the soft edge of a line goes with it
+        mask = ImageChops.lighter(mask, ImageChops.lighter(_shift(mask, dx, dy), _shift(mask, -dx, -dy)))
+    img.paste(bg, (0, 0), mask)
+    del mask
+    out = io.BytesIO()
+    ImageOps.invert(ImageChops.difference(img, bg)).save(out, "PNG")
+    return replace(prep, png=out.getvalue())
 
 
 def run_tesseract(png: bytes, lang: str, psm: int = 11, timeout: float = 30.0) -> str:
@@ -205,6 +256,38 @@ def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> boo
     return iw * ih * 2 > min(a[2] * a[3], b[2] * b[3])  # more than half of the smaller box
 
 
+class _Places:
+    """The boxes taken so far, filed by the grid squares they cover: a box is compared with its neighbours only."""
+
+    def __init__(self) -> None:
+        self._cells: dict[tuple[int, int], list[tuple[int | None, tuple[int, int, int, int]]]] = {}
+
+    @staticmethod
+    def _squares(box: tuple[int, int, int, int]) -> list[tuple[int, int]]:
+        x, y, w, h = box
+        return [(cx, cy) for cx in range(x // PLACE_CELL, (x + w - 1) // PLACE_CELL + 1)
+                for cy in range(y // PLACE_CELL, (y + h - 1) // PLACE_CELL + 1)]
+
+    def overlaps(self, box: tuple[int, int, int, int], group: int | None = None) -> bool:
+        """A taken box overlaps ``box``; with ``group``, the boxes of that group do not count."""
+        return any((group is None or g != group) and _overlaps(box, b)
+                   for cell in self._squares(box) for g, b in self._cells.get(cell, ()))
+
+    def add(self, box: tuple[int, int, int, int], group: int | None = None) -> None:
+        for cell in self._squares(box):
+            self._cells.setdefault(cell, []).append((group, box))
+
+
+def _best_per_place(found: list[Match], n: int) -> list[Match]:
+    """One match per place, sorted by score, then closeness to ``n`` words, then top-left (equal: the earlier one of ``found``)."""
+    places, kept = _Places(), []
+    for m in sorted(found, key=lambda m: (-m.score, abs(m.n_words - n), m.box[1], m.box[0])):
+        if not places.overlaps(m.box):
+            places.add(m.box)
+            kept.append(m)
+    return kept
+
+
 def candidates(line_words: list[list[Word]], query: str, floor: float = NEAR_MIN_SCORE) -> list[Match]:
     """Every window of n-1, n and n+1 words per line scoring at least ``floor``, de-duplicated by overlap (best first),
     sorted by score, then closeness to n words, then top-left."""
@@ -212,7 +295,7 @@ def candidates(line_words: list[list[Word]], query: str, floor: float = NEAR_MIN
     if not q:
         raise ValueError("the query has no letters or digits")
     n = len(q.split())
-    raw: list[tuple[float, int, int, int, Match]] = []
+    raw: list[Match] = []
     for ws in line_words:
         kept = [(w, normalize(w.text)) for w in ws]
         kept = [(w, t) for w, t in kept if t]
@@ -225,14 +308,8 @@ def candidates(line_words: list[list[Word]], query: str, floor: float = NEAR_MIN
                     continue
                 box = _union([w for w, _t in win])
                 conf = round(sum(w.conf for w, _t in win) / k)
-                raw.append((score, abs(k - n), box[1], box[0],
-                            Match(" ".join(w.text for w, _t in win), score, conf, box, float(height), k)))
-    raw.sort(key=lambda r: (-r[0], r[1], r[2], r[3]))
-    kept_m: list[Match] = []
-    for _s, _d, _y, _x, m in raw:
-        if not any(_overlaps(m.box, o.box) for o in kept_m):
-            kept_m.append(m)
-    return kept_m
+                raw.append(Match(" ".join(w.text for w, _t in win), score, conf, box, float(height), k))
+    return _best_per_place(raw, n)
 
 
 def match(line_words: list[list[Word]], query: str, min_score: float = 0.8) -> list[Match]:
@@ -272,7 +349,7 @@ def to_monitor(box: tuple[int, int, int, int], scale: int, origin: tuple[int, in
 
 def _view(m: Match, n: int, prep: Prepared) -> dict[str, Any]:
     pts = to_monitor(m.box, prep.scale, prep.origin, (prep.width, prep.height), m.line_height)
-    return {"n": n, "text": m.text, "score": m.score, "conf": m.conf, **pts}
+    return {"n": n, "text": m.text, "score": m.score, "exact": m.score >= 1.0, "conf": m.conf, **pts}
 
 
 def annotate(png: bytes, region: dict | None, limit: tuple[int, int] | None, matches: list[dict[str, Any]], *,
@@ -305,54 +382,54 @@ class Found:
     words: int
     matches: list[dict[str, Any]] = field(default_factory=list)
     near: list[dict[str, Any]] = field(default_factory=list)
-    inverted: bool = False
-    inverted_skipped: bool = False  # nothing found and the inverted pass had no time left or timed out (the result is the normal pass only)
+    second_skipped: bool = False  # no exact match, and the second reading did not finish: the result is the first one's only
 
 
-def _pass(prep: Prepared, query: str, lang: str, min_score: float, timeout: float,
-          run: Callable[..., str]) -> tuple[int, list[Match], list[Match]]:
-    words = parse_tsv(run(prep.png, lang, 11, timeout))
-    cands = candidates(lines(words), query)
-    return len(words), [m for m in cands if m.score >= min_score], cands
+def _second_reading(prep: Prepared, lang: str, deadline: float, run: Callable[..., str],
+                    clock: Callable[[], float]) -> list[Word] | None:
+    """The words of the normalised picture; None when there was no time left for it or Tesseract failed."""
+    if deadline - clock() < MIN_PASS_SECONDS:
+        return None
+    second = normalise(prep)
+    left = deadline - clock()
+    if left < MIN_PASS_SECONDS:
+        return None
+    try:
+        return parse_tsv(run(second.png, lang, 11, left))
+    except FindTextError:
+        return None
 
 
 def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None,
               min_score: float = 0.8, max_matches: int = 5, timeout: float = TOTAL_TIMEOUT,
               run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic,
               max_pixels: int = MONITOR_MAX_PIXELS) -> Found:
-    """Search ``query`` on the screenshot. ValueError for a bad region / query / image, FindTextError for Tesseract failures.
-    ``timeout`` bounds the whole search (both Tesseract passes): each pass gets what is left of it. The inverted image is
-    read only when the normal one yields no match; when it has less than MIN_PASS_SECONDS left or times out, the normal pass's (empty) result is returned with ``inverted_skipped`` set instead of an error."""
+    """Search ``query`` on the screenshot. ValueError for a bad region / query / image, FindTextError for a failure of the first
+    reading. ``timeout`` bounds the whole search (both readings): each gets what is left of it. Only an exact match (score 1.0)
+    ends the search after the first one; otherwise the normalised picture is read too and the matches of both are put together.
+    When that second reading has less than MIN_PASS_SECONDS left or fails, the first one's result is returned with
+    ``second_skipped`` set."""
     check_lang(lang)
-    if not normalize(query):
+    q = normalize(query)
+    if not q:
         raise ValueError("the query has no letters or digits")
     run = run or run_tesseract  # looked up at call time
     deadline = clock() + timeout
     prep = prepare(png, region, limit, max_pixels=max_pixels)
-    n_words, hits, cands = _pass(prep, query, lang, min_score, max(MIN_PASS_SECONDS, deadline - clock()), run)
-    inverted = skipped = False
-    if not hits:
-        left = deadline - clock()
-        if left < MIN_PASS_SECONDS:
+    words = parse_tsv(run(prep.png, lang, 11, max(MIN_PASS_SECONDS, deadline - clock())))
+    n_words, cands, skipped = len(words), candidates(lines(words), query), False
+    if not any(m.score >= 1.0 for m in cands):
+        second = _second_reading(prep, lang, deadline, run, clock)
+        if second is None:
             skipped = True
         else:
-            iprep = prepare(png, region, limit, invert=True, max_pixels=max_pixels)
-            try:
-                n2, hits2, cands2 = _pass(iprep, query, lang, min_score, max(MIN_PASS_SECONDS, deadline - clock()), run)
-            except FindTextError as exc:
-                if not str(exc).startswith("ocr_timeout"):
-                    raise
-                skipped = True
-            else:
-                if hits2:
-                    prep, n_words, hits, cands, inverted = iprep, n2, hits2, cands2, True
-                else:
-                    n_words = max(n_words, n2)
-                    # both passes share scale and crop, so the boxes of the near candidates are in the same coordinates
-                    cands = cands + [m for m in cands2 if not any(_overlaps(m.box, o.box) for o in cands)]
+            n_words = max(n_words, len(second))
+            # both pictures share scale and crop, so the boxes are in the same coordinates
+            cands = _best_per_place(cands + candidates(lines(second), query), len(q.split()))
+    hits = [m for m in cands if m.score >= min_score]
     matches = [_view(m, i + 1, prep) for i, m in enumerate(hits[:max_matches])]
     near = [] if matches else [_view(m, i + 1, prep) for i, m in enumerate(_near(cands))]
-    return Found(prep.origin, (prep.width, prep.height), n_words, matches, near, inverted, skipped)
+    return Found(prep.origin, (prep.width, prep.height), n_words, matches, near, skipped)
 
 
 # ---------------------------------------------------------------- reading all text (support_read_text)
@@ -379,7 +456,7 @@ class ReadResult:
     origin: tuple[int, int]
     size: tuple[int, int]
     lines: list[ReadLine] = field(default_factory=list)
-    inverted_skipped: bool = False  # the inverted pass had no time left or failed (the lines are the normal pass's)
+    second_skipped: bool = False  # the second reading had no time left or failed (the lines are the first one's)
 
 
 def clean_line(text: str) -> str:
@@ -388,26 +465,6 @@ def clean_line(text: str) -> str:
     t = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
     t = _MARKER_OPEN.sub("‹", t)
     return t if len(t) <= READ_LINE_CHARS else t[:READ_LINE_CHARS] + "…"
-
-
-def invert(prep: Prepared) -> Prepared:
-    """The inverted image of ``prep`` (same scale, origin and size)."""
-    from PIL import Image, ImageOps
-
-    out = io.BytesIO()
-    ImageOps.invert(Image.open(io.BytesIO(prep.png)).convert("L")).save(out, "PNG")
-    return replace(prep, png=out.getvalue())
-
-
-def text_lines(words: list[Word], min_conf: float = READ_MIN_CONF) -> list[Line]:
-    """The words as lines in reading order (at most READ_MAX_LINES); empty ones and those under ``min_conf`` are dropped."""
-    found: list[Line] = []
-    for ws in lines(words):
-        text = clean_line(" ".join(w.text for w in ws))
-        conf = sum(w.conf for w in ws) / len(ws)
-        if text and conf >= min_conf:
-            found.append(Line(text, conf, _union(ws)))
-    return reading_order(found)[:READ_MAX_LINES]
 
 
 def reading_order(items: list[Line]) -> list[Line]:
@@ -425,23 +482,108 @@ def reading_order(items: list[Line]) -> list[Line]:
     return [line for row in rows for line in sorted(row, key=lambda v: v.box[0])]
 
 
-def merge_lines(*passes: list[Line]) -> list[Line]:
-    """The lines of several passes over one image, one per place: where lines of different passes overlap, the longer and surer one
-    stays (equal: the earlier pass). Lines of one pass never drop each other."""
-    ranked = sorted(((i, line) for i, p in enumerate(passes) for line in p), key=lambda v: -v[1].conf * len(v[1].text.replace(" ", "")))
-    kept: list[tuple[int, Line]] = []
-    for i, line in ranked:
-        if not any(i != j and _overlaps(line.box, o.box) for j, o in kept):
-            kept.append((i, line))
-    return reading_order([line for _i, line in kept])
+def confident_lines(words: list[Word], min_conf: float = READ_MIN_CONF) -> list[list[Word]]:
+    """Tesseract's lines of one reading without the noise: words with nothing printable are dropped, then the lines whose mean
+    word confidence is under ``min_conf``."""
+    kept = []
+    for ws in lines(words):
+        ws = [w for w in ws if clean_line(w.text)]
+        if ws and sum(w.conf for w in ws) / len(ws) >= min_conf:
+            kept.append(ws)
+    return kept
+
+
+@dataclass(frozen=True)
+class _Placed:
+    """A word of one reading, with what decides whether it stays and which row it belongs to."""
+    word: Word
+    reading: int
+    rank: float
+    middle: float  # of the row it belongs to
+    height: float
+
+
+def _cyrillic(text: str) -> bool:
+    return any("\u0400" <= ch <= "\u04ff" for ch in text)
+
+
+def _rank(w: Word, mostly_cyrillic: bool) -> float:
+    """Which of two words of different readings at one place stays: the confidence, weighted by the length up to 4 letters (a
+    stray sign does not beat a word). A short Cyrillic word is marked down, but never in a mostly Cyrillic line: a Russian line
+    and a long Russian word compete on confidence alone. Two readings that both give Cyrillic are marked alike, so the mark
+    decides only when they disagree on the alphabet."""
+    letters = len(normalize(w.text))
+    conf = w.conf
+    if not mostly_cyrillic and letters <= SHORT_WORD and _cyrillic(w.text):
+        conf -= CYRILLIC_PENALTY
+    return conf * max(1, min(4, letters))
+
+
+def _place(ws: list[Word], reading: int) -> list[_Placed]:
+    """The words of one Tesseract line. They take the row of its longest word, so that a dash or a comma stays with its text; a
+    word that is not at that height (a tall border read as `|`) keeps its own."""
+    ref = max(ws, key=lambda w: (len(normalize(w.text)), w.conf))
+    ref_middle = ref.top + ref.height / 2
+    words = [w for w in ws if any(ch.isalpha() for ch in w.text)]  # dashes and numbers say nothing about the language
+    mostly_cyrillic = sum(_cyrillic(w.text) for w in words) * 2 > len(words)
+    placed = []
+    for w in ws:
+        middle, height = w.top + w.height / 2, w.height
+        if abs(middle - ref_middle) < ref.height / 2:
+            middle, height = ref_middle, ref.height
+        placed.append(_Placed(w, reading, _rank(w, mostly_cyrillic), middle, height))
+    return placed
+
+
+def _line(part: list[_Placed]) -> Line:
+    ws = [p.word for p in part]
+    return Line(clean_line(" ".join(w.text for w in ws)), sum(w.conf for w in ws) / len(ws), _union(ws))
+
+
+def _rows(placed: list[_Placed]) -> list[Line]:
+    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide."""
+    rows: list[list[_Placed]] = []
+    for p in sorted(placed, key=lambda p: (p.middle, p.word.left)):
+        if rows and p.middle - rows[-1][0].middle < min(p.height, rows[-1][0].height) / 2:
+            rows[-1].append(p)
+        else:
+            rows.append([p])
+    out: list[Line] = []
+    for row in rows:
+        row.sort(key=lambda p: p.word.left)
+        part, right, height = [row[0]], row[0].word.left + row[0].word.width, row[0].height
+        for p in row[1:]:
+            if p.word.left - right > ROW_GAP_HEIGHTS * min(height, p.height):
+                out.append(_line(part))
+                part = []
+            if not part or p.word.left + p.word.width > right:
+                right, height = p.word.left + p.word.width, p.height
+            part.append(p)
+        out.append(_line(part))
+    return out
+
+
+def merge_lines(*readings: list[Word]) -> list[Line]:
+    """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
+    its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
+    the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
+    The rows are then built anew by place and cut at wide gaps."""
+    placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
+    places, kept = _Places(), []
+    for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
+        box = _union([p.word])
+        if not places.overlaps(box, p.reading):
+            places.add(box, p.reading)
+            kept.append(p)
+    return reading_order(_rows(kept))[:READ_MAX_LINES]
 
 
 def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None, both: bool = True,
                deadline: float | None = None, run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic,
                max_pixels: int = MONITOR_MAX_PIXELS) -> ReadResult:
-    """All lines of text on the screenshot. ValueError for a bad region / image, FindTextError for a failure of the normal pass.
-    The inverted image (light text on dark) is read too when ``both``, or when the normal one gave nothing; its failure or lack of
-    time only sets ``inverted_skipped``. ``deadline`` is a value of ``clock``: time waited for a worker thread counts."""
+    """All lines of text on the screenshot. ValueError for a bad region / image, FindTextError for a failure of the first reading.
+    The normalised picture is read too when ``both``, or when the first reading gave nothing; its failure or lack of time only
+    sets ``second_skipped``. ``deadline`` is a value of ``clock``: time waited for a worker thread counts."""
     check_lang(lang)
     deadline = clock() + TOTAL_TIMEOUT if deadline is None else deadline
     run = run or run_tesseract  # looked up at call time
@@ -449,21 +591,14 @@ def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tupl
     left = deadline - clock()
     if left < MIN_PASS_SECONDS:
         raise FindTextError("ocr_timeout: no time was left for text recognition; narrow the region")
-    normal = text_lines(parse_tsv(run(prep.png, lang, 11, left)))
-    inverted: list[Line] = []
+    words = parse_tsv(run(prep.png, lang, 11, left))
+    second: list[Word] = []
     skipped = False
-    if both or not normal:
-        iprep = invert(prep)
-        left = deadline - clock()
-        if left < MIN_PASS_SECONDS:
-            skipped = True
-        else:
-            try:
-                inverted = text_lines(parse_tsv(run(iprep.png, lang, 11, left)))
-            except FindTextError:
-                skipped = True
-    res = ReadResult(prep.origin, (prep.width, prep.height), inverted_skipped=skipped)
-    for line in merge_lines(normal, inverted):
+    if both or not confident_lines(words):
+        got = _second_reading(prep, lang, deadline, run, clock)
+        second, skipped = got or [], got is None
+    res = ReadResult(prep.origin, (prep.width, prep.height), second_skipped=skipped)
+    for line in merge_lines(words, second):
         pts = to_monitor(line.box, prep.scale, prep.origin, res.size)
         box, click = pts["box"], pts["click"]
         res.lines.append(ReadLine(line.text, round(line.conf), (box["x"], box["y"], box["w"], box["h"]), (click["x"], click["y"])))

@@ -627,16 +627,56 @@ def why_broken(old, new, pic, data, ids):
     return stage, fixes
 
 
+def junk_rows(pic, res):
+    out = []
+    for ln in res.lines:
+        one = type(res)(res.origin, res.size, [ln])
+        if score_read(pic, one)[2]:
+            out.append(f"{ln.text!r} box={tuple(ln.box)} conf={ln.conf}")
+    return out
+
+
+def junk_study(old, new, out):
+    """What the extra wordless rows are, and which single constant change removes them."""
+    variants = {"old": (old, {}), "new": (new, {}), "no_line_removal": (new, {"LINE_MIN_W": 4000, "LINE_MIN_H": 4000}),
+                "LINE_MIN_H=60": (new, {"LINE_MIN_H": 60}), "LINE_MIN_W=80": (new, {"LINE_MIN_W": 80})}
+    report = defaultdict(lambda: defaultdict(lambda: {"junk_rows": 0, "lost": 0, "samples": []}))
+    for gi, gen in enumerate(GROUPS):
+        if gen not in (g_russian, g_headings, g_selected, g_mixed):
+            continue
+        for pic in gen(random.Random(7000 + gi)):
+            data = png_of(pic.img)
+            CACHE.clear()
+            for label, (mod, change) in variants.items():
+                saved = {n: getattr(mod, n) for n in change}
+                try:
+                    for n, v in change.items():
+                        setattr(mod, n, v)
+                    res = mod.read_lines(data, LANG, run=cached(mod), deadline=time.monotonic() + 120.0)
+                finally:
+                    for n, v in saved.items():
+                        setattr(mod, n, v)
+                rows = junk_rows(pic, res)
+                st = report[pic.group][label]
+                st["junk_rows"] += len(rows)
+                st["lost"] += sum(len(i) for i in pic.items) - len(score_read(pic, res)[0])
+                st["samples"] += [f"{pic.name}: {r}" for r in rows[:3]]
+    Path(out, "junk.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+
+
 def main():
     global NORM
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="out")
+    ap.add_argument("--junk", action="store_true")
     args = ap.parse_args()
     tmp = tempfile.mkdtemp(prefix="heldout-")
     old, new = load("old", tmp), load("new", tmp)
     NORM = new.normalize
     shas = {k: subprocess.run(["git", "rev-parse", "--short", v], check=True, capture_output=True, text=True).stdout.strip() for k, v in REFS.items()}
     Path(args.out).mkdir(exist_ok=True)
+    if args.junk:
+        return junk_study(old, new, args.out)
     stats = defaultdict(Counter)
     details = defaultdict(lambda: defaultdict(list))
     stages, fixes = defaultdict(Counter), defaultdict(Counter)

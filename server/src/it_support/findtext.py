@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import bisect
 import difflib
+import functools
 import io
 import itertools
 import os
@@ -76,7 +77,7 @@ SPECK_SIDE = 7
 EDGE_STEP = 6  # grey levels between two pixels one monitor pixel apart (a pale sidebar on white: about 12)
 EDGE_COVER = 0.95  # of the band's height has the step in the same column
 EDGE_REACH = 0.9  # the band reaches this many text heights above and below the middle of the row: past a letter, inside a button
-EDGE_GAP_HEIGHTS = 1.0  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
+EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
 WALL_REACH = 2.0  # an edge through this taller band (a sidebar, a pane, a grid line) cuts at any distance
 EDGE_SLACK = 1  # monitor pixels: a sign or a lone letter this near an edge is what a reading made of the edge itself
 # A band that the picture cuts to less than this many text heights (a region as tall as its text) shows no edges: the stem
@@ -635,6 +636,12 @@ def _centre(w: Word) -> float:
     return w.left + w.width / 2
 
 
+@functools.lru_cache(maxsize=256)
+def _off_ground(ground: int) -> list[int]:
+    """The table for ``Image.point``: 255 for a grey further than INK_DIFF from ``ground``."""
+    return [255 if abs(v - ground) > INK_DIFF else 0 for v in range(256)]
+
+
 def _ink(picture, w: Word, scale: int) -> Word:
     """``w`` with its box drawn close around its ink: a reading of the normalised picture can draw the box of a word to the edges
     of the filled button it is on. The ground is the commonest grey of the middle half of the box, the word's rows are those where
@@ -648,7 +655,7 @@ def _ink(picture, w: Word, scale: int) -> Word:
     core = (w.width // 4, over, w.width - w.width // 4, over + w.height)
     counts = crop.crop(core).histogram()
     ground = counts.index(max(counts))
-    mask = crop.point([255 if abs(v - ground) > INK_DIFF else 0 for v in range(256)])
+    mask = crop.point(_off_ground(ground))
     full = FULL_INK * 255
     rows = [y for y, v in enumerate(mask.crop(core).resize((1, w.height), Image.BOX).tobytes()) if 0 < v < full]
     if not rows:
@@ -660,7 +667,7 @@ def _ink(picture, w: Word, scale: int) -> Word:
 
     own = columns(top, bottom)
     lines: set[int] = set()
-    if top >= past and bottom + past <= crop.height:
+    if max(own) >= full and top >= past and bottom + past <= crop.height:
         above, below = columns(top - past, top), columns(bottom, bottom + past)
         lines = {x for x, v in enumerate(own) if min(v, above[x], below[x]) >= full}
     inked = [x for x, v in enumerate(own) if v and x not in lines]

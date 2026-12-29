@@ -400,7 +400,7 @@ def test_filled_buttons_are_two_rows_also_with_word_boxes_as_tall_as_the_buttons
     assert [ln.text for ln in findtext.merge_lines(words, scale=2)] == ["Apply Remove"]  # without the picture: by the gap only
 
 
-@pytest.mark.parametrize("right, rows", [(116, ["Test lantern"]), (130, ["Test", "lantern"])], ids=["a-space", "further"])
+@pytest.mark.parametrize("right, rows", [(112, ["Test lantern"]), (130, ["Test", "lantern"])], ids=["a-space", "further"])
 def test_an_edge_as_tall_as_a_button_cuts_only_texts_further_apart_than_a_space(right, rows):
     """A highlighted word and an input border look alike here: the distance of the texts tells them apart."""
     picture = _screen(((right - 2, 48, 260, 82), 200), *_strokes(40, 100), *_strokes(right, 240))
@@ -457,11 +457,11 @@ def _x_height(x0, x1):
 
 def test_a_stem_at_the_start_or_end_of_a_word_is_part_of_it():
     """A word that ends and one that starts with a stem, full over the x-height rows, a space apart on a highlight."""
-    picture = _screen(((108, 48, 260, 82), 200), *_x_height(40, 90), ((97, 56, 100, 74), 0), ((110, 56, 113, 74), 0),
-                      *_x_height(120, 234))
-    words = _boxes(("bold", 40, 100), ("lantern", 110, 234))
+    picture = _screen(((106, 48, 260, 82), 200), *_x_height(40, 90), ((97, 56, 100, 74), 0), ((108, 56, 111, 74), 0),
+                      *_x_height(118, 234))
+    words = _boxes(("bold", 40, 100), ("lantern", 108, 234))
     assert [(w.left, w.top, w.width, w.height) for w in (findtext._ink(picture, w, 2) for w in words)] == [
-        (40, 62, 60, 12), (110, 62, 118, 12)]
+        (40, 62, 60, 12), (108, 62, 125, 12)]
     assert _cut(words, picture) == ["bold lantern"]
 
 

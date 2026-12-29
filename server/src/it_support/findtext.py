@@ -79,7 +79,8 @@ EDGE_REACH = 0.75  # the band reaches this many word heights above and below the
 EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, a highlighted word stays in its sentence
 HEIGHT_OF = "median"
 EDGE_PAIR = 0
-MARK_TOL = -1
+MARK_TOL = 1
+USE_INK = True
 WALL_REACH = 2.0  # an edge that runs through this much taller a band (a sidebar, a pane, a grid line) cuts at any distance
 PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
@@ -634,12 +635,29 @@ def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> list
     return [x0 + x + span // 2 for x, v in enumerate(columns) if v >= EDGE_COVER * 255]
 
 
+def _ink(picture, w: Word) -> Word:
+    from PIL import Image
+
+    crop = picture.crop((w.left, w.top, w.left + w.width, w.top + w.height))
+    core = (w.width // 4, 0, w.width - w.width // 4, w.height)
+    counts = crop.crop(core).histogram()
+    ground = counts.index(max(counts))
+    mask = crop.point([255 if abs(v - ground) > INK_DIFF else 0 for v in range(256)])
+    rows = mask.crop(core).getbbox()
+    if rows is None:
+        return w
+    box = mask.crop((0, rows[1], w.width, rows[3])).getbbox()
+    return replace(w, left=w.left + box[0], top=w.top + rows[1], width=box[2] - box[0], height=rows[3] - rows[1])
+
+
 def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed]]:
     """A row's part cut at the edges of controls between its texts. A text is a word with two letters or digits: a lone sign or
     letter may be a mark of the edge itself, so it is not what decides, and it goes to the side its middle is on."""
     texts = [p.word for p in part if sum(ch.isalnum() for ch in p.word.text) >= 2]
     if picture is None or len(texts) < 2:
         return [part]
+    if USE_INK:
+        texts = [_ink(picture, w) for w in texts]
 
     def centre(w: Word) -> float:
         return w.left + w.width / 2

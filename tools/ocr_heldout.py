@@ -721,12 +721,15 @@ def v(**consts):
 
 M = dict(MARK_TOL=1)
 Q = dict(MARK_TOL=1, HEIGHT_OF="q", EDGE_REACH=0.5)
+def v(**consts):
+    return ("HEAD", consts, None)
+
+
 VARIANTS = {  # name: (ref, constants, speck)
-    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "new": v(), "m1": v(**M), "m4": v(MARK_TOL=4),
-    "min": v(HEIGHT_OF="min", **M), "min5": v(HEIGHT_OF="min", EDGE_REACH=0.5, **M), "q5": v(**Q),
-    "q4": v(MARK_TOL=1, HEIGHT_OF="q", EDGE_REACH=0.4), "pair4": v(EDGE_PAIR=4, **M), "qpair4": v(EDGE_PAIR=4, **Q),
-    "lm14": v(LINE_MIN_H=14, **M), "lm16": v(LINE_MIN_H=16, **M), "lm18": v(LINE_MIN_H=18, **M),
-    "lm14q": v(LINE_MIN_H=14, **Q), "lm16q": v(LINE_MIN_H=16, **Q),
+    "main": ("origin/main", {}, None), "head": ("bdcf3a2", {}, None), "m1": v(USE_INK=False), "new": v(),
+    "r06": v(EDGE_REACH=0.6), "r09": v(EDGE_REACH=0.9), "r11": v(EDGE_REACH=1.1), "g12": v(EDGE_GAP_HEIGHTS=1.2),
+    "g18": v(EDGE_GAP_HEIGHTS=1.8), "w15": v(WALL_REACH=1.5), "w30": v(WALL_REACH=3.0), "pair4": v(EDGE_PAIR=4),
+    "mt3": v(MARK_TOL=3), "c90": v(EDGE_COVER=0.9),
 }
 ONLY_DEBUG = False
 DEBUG = ("near_buttons:blue-carlito18-pad8", "near_buttons:blue-lib13-pad8", "near_buttons:red-noto16-pad8", "fonts_sizes:lib13",
@@ -1028,7 +1031,7 @@ def one_picture(job):
             ws = mod.confident_lines(mod.parse_tsv(run_cached(png, LANG)))
             details[f"dbg {pic.name}"] += [f"r{i} " + " ".join(f"{w.text!r}@{w.left},{w.top},{w.width}x{w.height}:{w.conf:.0f}" for w in line) for line in ws]
         details[f"dbg {pic.name}"] += [f"ROW {ln.text!r} {ln.box}" for ln in mod.read_lines(data, LANG, run=run_cached, deadline=time.monotonic() + 600.0).lines]
-    for tag in ("head", "new", "m1"):
+    for tag in ("head", "new"):
         details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]
     return pic.group, pic.name, stats, dict(details), []
 

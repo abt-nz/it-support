@@ -676,7 +676,7 @@ def all_pictures():
 
 
 # ------------------------------------------------------------------ variants
-FIND_VARIANTS = ()
+FIND_VARIANTS = ("main", "head", "new")
 
 
 def speck(word, scale, max_h, max_w):
@@ -712,11 +712,8 @@ def speck_merge(mod, state, max_h, max_w, unconfirmed_only, rows_only=False):
 
 
 VARIANTS = {  # name: (ref, constants, speck (max_h, max_w, unconfirmed_only, rows_only))
-    "main": ("origin/main", {}, None), "head": ("393f784", {}, None),
-    "u6": ("393f784", {}, (6, 6, True)), "u7": ("393f784", {}, (7, 7, True)),
-    "r6": ("393f784", {}, (6, 6, True, True)), "r7": ("393f784", {}, (7, 7, True, True)), "r8": ("393f784", {}, (8, 8, True, True)),
-    "a6": ("393f784", {}, (6, 6, False, True)), "a7": ("393f784", {}, (7, 7, False, True)),
-    "g25": ("393f784", {"ROW_GAP_HEIGHTS": 2.5}, None), "g15": ("393f784", {"ROW_GAP_HEIGHTS": 1.5}, None),
+    "main": ("origin/main", {}, None), "head": ("393f784", {}, None), "r7": ("393f784", {}, (7, 7, True, True)),
+    "new": ("origin/it-support_wt3/ocr-lost-text", {}, None),
 }
 MODS, STATE, MEMO, TSV = {}, {"scale": 2}, {}, {}
 
@@ -1008,7 +1005,7 @@ def one_picture(job):
                 if old.get("find", {}).get(q) and not ok:
                     st[f"find_broken_vs_{base}"] += 1
                     details[f"{tag} find broken vs {base}"].append(f"{pic.name}: {q!r}")
-    for tag in ("head", "r7"):
+    for tag in ("head", "new"):
         details[f"{tag} junk rows"] += [f"{pic.name}: {r}" for r in ([] if cropped else seen[tag]["full"][6][:4])]
     return pic.group, pic.name, stats, dict(details), []
 

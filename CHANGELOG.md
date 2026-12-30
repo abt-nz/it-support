@@ -56,6 +56,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **The same for every other file transfer.** An agent's `support_file_push` and `support_file_pull` and a download
   through the web viewer now always end with one result line, also after a relay disk error, a cancelled call, or when
   the operator leaves or the session ends. A download not finished by then is dropped with an error.
+- **A job's status shows the end of its output.** `support_job_status` now has `tail`: the last 2 KiB of stdout and of
+  stderr, each with the offset to go on from with `support_job_output`.
+- **The tool texts say what an agent can reach.** An agent's own machine has no way into the relay's storage and cannot
+  fetch an `executor_path`; the texts name what works, advise `run_as=user` for what does not need SYSTEM, and advise to
+  take a region of the screen.
 
 ## [0.1.1]
 

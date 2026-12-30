@@ -1132,6 +1132,205 @@ def test_ui_page_word_is_the_relays_own(env, word):
     run(go())
 
 
+# a minimized window: the PC still gives rectangles on the monitor and offscreen=false, but its controls are not on the screen
+MIN_WINDOW = {**UI_WINDOW, "state": "minimized", "offscreen": False}
+MIN_EL = {**UIA_EL, "offscreen": False}
+GEO = {"monitor": 0, "box": R, "click": {"x": 140, "y": 212}}  # what R gives for a window that is not minimized
+ACT_ARGS = {"window": "Setup", "name": "Make default browser", "action": "invoke"}
+
+
+def _no_point(part) -> None:
+    assert not {"click", "box", "monitor"} & set(part) and part["offscreen"] is True, part
+
+
+def _is_window_note(note) -> None:
+    low = note.lower()
+    for word in ("minimized", "not on the screen", "no click point", "taskbar", "support_screenshot", "support_click", "support_ui_find"):
+        assert word in low, (word, note)
+
+
+def test_ui_find_of_a_minimized_window_gives_no_click_points(env):
+    async def go():
+        d, _, sid = await session(env)
+        off = dict(MIN_EL, name="Greyed", automation_id="chk2", enabled=False)
+        d.exec_result = _uia_out({"ok": True, "window": MIN_WINDOW, "elements": [MIN_EL, off]})
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        assert r["data"]["window"]["state"] == "minimized" and len(r["data"]["elements"]) == 2
+        for part in (r["data"]["window"], *r["data"]["elements"]):
+            _no_point(part)
+        assert r["data"]["elements"][0]["toggle"] == "on"  # the rest of the control is still reported
+        _is_window_note(r["data"]["window_note"])
+        assert "page" not in r["data"] and "page_note" not in r["data"]
+        await d.close()
+    run(go())
+
+
+def test_ui_act_on_a_minimized_window_acts_and_gives_no_click_point(env):
+    async def go():
+        d, _, sid = await session(env)
+        d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "window": MIN_WINDOW, "element": MIN_EL, "pending": True})
+        n = sum(1 for m in d.received if m["t"] == "exec")
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        assert not r["isError"], r["text"]
+        assert sum(1 for m in d.received if m["t"] == "exec") == n + 1 and r["data"]["done"] is True
+        _no_point(r["data"]["window"])
+        _no_point(r["data"]["element"])
+        _is_window_note(r["data"]["window_note"])
+        assert "support_screenshot" in r["data"]["note"] and r["data"]["note"] != r["data"]["window_note"]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("code, out", [
+    ("no_pattern", {"element": dict(MIN_EL, patterns=[]), "click": {"x": 140, "y": 212}}),
+    ("no_pattern", {"element": {k: v for k, v in MIN_EL.items() if k != "rect"}}),
+    ("not_enabled", {"element": dict(MIN_EL, enabled=False)}),
+    ("toggle_failed", {"element": MIN_EL, "before": "on", "after": "on"}),
+    ("element_ambiguous", {"candidates": [dict(MIN_EL, index=0), dict(MIN_EL, index=1, name="Next")], "count": 2}),
+    ("element_not_found", {"near": ["Close"]}),
+    ("elevated_window", {}),
+], ids=["no_pattern", "no_pattern_without_rect", "not_enabled", "toggle_failed", "element_ambiguous", "element_not_found", "elevated_window"])
+def test_ui_errors_of_a_minimized_window_give_no_click_point(env, code, out):
+    async def go():
+        d, _, sid = await session(env)
+        d.exec_result = _uia_out({"ok": False, "error": code, "window": MIN_WINDOW, **out})
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        assert r["isError"], r["text"]
+        extra = _error_extra(r["text"], code)
+        assert "click" not in extra, extra
+        parts = [extra["window"], *([extra["element"]] if "element" in out else []), *extra.get("candidates", [])]
+        assert len(parts) == 1 + ("element" in out) + len(out.get("candidates", []))
+        for part in parts:
+            _no_point(part)
+        _is_window_note(extra["window_note"])
+        await d.close()
+    run(go())
+
+
+def test_ui_window_list_treats_each_entry_by_its_own_state(env):
+    async def go():
+        d, _, sid = await session(env)
+        wins = [MIN_WINDOW, {**UI_WINDOW, "title": "Other", "state": "normal", "offscreen": False}]
+        d.exec_result = _uia_out({"ok": True, "windows": wins})
+        r = await env.tool("support_ui_find", {"session_id": sid})
+        assert not r["isError"], r["text"]
+        small, normal = r["data"]["windows"]
+        _no_point(small)
+        assert {k: normal[k] for k in GEO} == GEO and normal["offscreen"] is False
+        assert "window_note" not in r["text"]
+
+        d.exec_result = _uia_out({"ok": False, "error": "window_ambiguous", "candidates": wins})
+        for tool, args in (("support_ui_find", {"window": "Setup"}), ("support_ui_act", ACT_ARGS)):
+            r = await env.tool(tool, {"session_id": sid, **args})
+            assert r["isError"], r["text"]
+            extra = _error_extra(r["text"], "window_ambiguous")
+            small, normal = extra["candidates"]
+            _no_point(small)
+            assert {k: normal[k] for k in GEO} == GEO and normal["offscreen"] is False
+            assert "window_note" not in r["text"] and "click" not in extra
+        await d.close()
+    run(go())
+
+
+def test_ui_window_note_comes_along_with_the_page_note(env):
+    async def go():
+        d, _, sid = await session(env)
+        d.exec_result = _uia_out({"ok": True, "window": MIN_WINDOW, "elements": [MIN_EL], "page": "not_visible"})
+        find = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "window": MIN_WINDOW, "element": MIN_EL, "page": "not_visible"})
+        act = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        d.exec_result = _uia_out({"ok": False, "error": "element_not_found", "window": MIN_WINDOW, "near": ["Close"], "page": "not_visible"})
+        err = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        assert not find["isError"] and not act["isError"] and err["isError"], (find["text"], act["text"], err["text"])
+        for got in (find["data"], act["data"], _error_extra(err["text"], "element_not_found")):
+            assert got["page"] == "not_visible" and "support_read_text" in got["page_note"]
+            _is_window_note(got["window_note"])
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("state", ["normal", "maximized"])
+def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
+    async def go():
+        d, _, sid = await session(env)
+        win = {**UI_WINDOW, "state": state, "offscreen": False}
+        scrolled = dict(UIA_EL, name="Below", automation_id="chk2", offscreen=True)  # scrolled out of view: left as the PC said it
+        el_keys = {"name", "type", "automation_id", "class", "enabled", "offscreen", "patterns", "toggle", *GEO}
+
+        def same(part, offscreen):
+            assert {k: part[k] for k in GEO} == GEO and part["offscreen"] is offscreen, part
+
+        d.exec_result = _uia_out({"ok": True, "window": win, "elements": [MIN_EL, scrolled]})
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        assert set(r["data"]) == {"dpi", "coords", "truncated", "window", "elements"}
+        same(r["data"]["window"], False)
+        for part, offscreen in zip(r["data"]["elements"], (False, True), strict=True):
+            same(part, offscreen)
+            assert set(part) == el_keys
+
+        d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "window": win, "element": scrolled})
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        assert not r["isError"], r["text"]
+        assert set(r["data"]) == {"done", "action", "window", "element", "coords"}
+        same(r["data"]["window"], False)
+        same(r["data"]["element"], True)
+
+        d.exec_result = _uia_out({"ok": False, "error": "no_pattern", "window": win, "element": scrolled})
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        extra = _error_extra(r["text"], "no_pattern")
+        assert set(extra) == {"window", "element", "click"} and extra["click"] == {**GEO["click"], "monitor": 0}
+        same(extra["element"], True)
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("extra_out", [
+    {}, {"window": None}, {"window": "minimized"}, {"window": ["minimized"]}, {"window": {}},
+    {"window": {"state": ["minimized"]}}, {"window": {"state": {"minimized": 1}}}, {"window": {"state": "Minimized"}},
+], ids=["missing", "null", "string", "list", "empty", "state_list", "state_object", "state_other_case"])
+def test_ui_missing_or_malformed_window_is_not_taken_for_minimized(env, extra_out):
+    async def go():
+        d, _, sid = await session(env)
+
+        def kept(part):
+            assert {k: part[k] for k in GEO} == GEO and part["offscreen"] is False, part
+
+        d.exec_result = _uia_out({"ok": True, "elements": [MIN_EL], **extra_out})
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        kept(r["data"]["elements"][0])
+        assert "window_note" not in r["text"]
+
+        d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "element": MIN_EL, **extra_out})
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        assert not r["isError"], r["text"]
+        kept(r["data"]["element"])
+        assert "window_note" not in r["text"]
+
+        d.exec_result = _uia_out({"ok": False, "error": "no_pattern", "element": MIN_EL, **extra_out})
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        extra = _error_extra(r["text"], "no_pattern")
+        kept(extra["element"])
+        assert extra["click"] == {**GEO["click"], "monitor": 0} and "window_note" not in extra
+        await d.close()
+    run(go())
+
+
+def test_ui_tool_texts_and_protocol_rows_name_the_minimized_window(env):
+    async def go():
+        async with httpx.AsyncClient() as c:
+            lst = (await c.post(f"{env.base}/mcp", headers=env.headers(), json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).json()["result"]
+        desc = {x["name"]: x["description"] for x in lst["tools"]}
+        rows = (Path(__file__).resolve().parents[2] / "PROTOCOL.md").read_text(encoding="utf-8").splitlines()
+        for tool in ("support_ui_find", "support_ui_act"):
+            assert "minimized" in desc[tool].lower(), desc[tool]
+            row = next(ln for ln in rows if ln.startswith(f"| `{tool}` |"))
+            assert "window_note" in row and "minimized" in row.lower(), tool
+    run(go())
+
+
 def test_ui_find_and_ui_act_are_refused_in_a_manual_session(env):
     async def go():
         d, pc_id, sid = await session(env, kind="manual")

@@ -98,7 +98,8 @@ type HelloInfo struct {
 // job_start / job_status / job_output / job_kill / job_release and sends job_event (background exec). "screen_errors": the
 // daemon sends screen_error while it cannot make the screen image (FeatureScreenErrors). 'job_stall' is added
 // on Windows builds only (features_windows.go).
-var DefaultFeatures = []string{"exec", "screen", "input", "files", "clipboard", "multi_operator", "jobs", FeatureScreenErrors}
+var DefaultFeatures = []string{"exec", "screen", "input", "files", "clipboard", "multi_operator", "jobs", FeatureScreenErrors,
+	FeaturePictureLate}
 
 // FeatureSupportRequests is the hello / welcome feature of the PC user <-> support request channel
 // (PROTOCOL.md "Support requests"). It is NOT in DefaultFeatures: only the installed service lists it.

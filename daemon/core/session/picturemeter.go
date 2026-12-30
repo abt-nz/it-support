@@ -262,20 +262,22 @@ func (m *Manager) readScreenStats(s *sess) (link.ScreenStats, bool) {
 	return sm.ScreenStats(s.stream), true
 }
 
-// watchPictures writes, while s lasts, when its picture is late and once a minute how it goes. It never waits on the
-// relay.
+// watchPictures is the once-a-second look at s while it lasts: it lets the gate drop what waited too long, tells the
+// relay that the picture is late, and writes when it is and once a minute how it goes. It never waits on the relay.
 func (m *Manager) watchPictures(s *sess) {
 	tick := time.NewTicker(watchEvery)
 	defer tick.Stop()
 	start := s.meter.snapshot(time.Now())
 	lateMark, soFarMark := start, start // the last line of each kind
 	late := false
+	var notice lateNotice
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
 		}
+		s.gate.tick(time.Now())
 		st, _ := m.readScreenStats(s)
 		s.meter.keep(st)
 		cur := s.meter.snapshot(time.Now())
@@ -287,6 +289,8 @@ func (m *Manager) watchPictures(s *sess) {
 		if ended {
 			return
 		}
+		// the meter times the tiles that are queued; the notice also counts what was dropped and what is not acked
+		m.noticeLate(s, &notice, cur.at, max(s.gate.age(cur.at), st.OldestUnacked))
 		switch {
 		case over:
 			late = false

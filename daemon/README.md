@@ -204,6 +204,12 @@ with a confirmed indicator. `daemon.log` gets `no picture: <code>/<step> errno=N
 session, the input desktop and the tile counters (no user name), and `pictures: ...` with the counters when a session
 ends.
 
+The service also tells the relay when the picture is late (`core/session/picturelate.go`, hello feature
+`picture_late`, in every build): `picture_late {session_id, age_ms, dropped}` while the oldest picture that has not left
+the PC, dropped and not yet replaced, or not acked, is more than 5 s old, every 2 s and also while nothing is being
+sent, and `age_ms: 0` after 6 s without that (PROTOCOL.md "picture_late"). It is not the `age` of the log lines below,
+which is that of the oldest queued tile frame.
+
 `daemon.log` also says whether pictures leave the PC in time (`core/session/picturemeter.go`; numbers and the session
 id only):
 

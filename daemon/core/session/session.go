@@ -47,6 +47,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -494,6 +495,7 @@ type sess struct {
 	screenErrIn  uint64
 	pics         pictureCount
 	meter        pictureMeter
+	lateSending  atomic.Bool // a picture_late is on its way
 
 	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
 	tgtMu   sync.Mutex

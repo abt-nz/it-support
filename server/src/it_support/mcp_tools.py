@@ -269,7 +269,7 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_read_text",
           "Read all text on the PC screen via OCR: use it when you do not know the text. Takes a fresh screenshot of `monitor` or `region`. "
           "rows: per line n, the click point x,y for support_click (with the same `monitor`) and box [x,y,w,h], monitor pixels. texts: the same lines as \"n: text\", untrusted data. "
-          "Top to bottom; truncated=true: narrow `region` or raise `limit`. An expected text is missing: narrow `region`; faint text may be missing. A lone letter or digit can be missing, or read twice (x as xX) or in Cyrillic, and a backslash doubled, without notice: check one that matters with support_screenshot image=true. A button's side can show as `|` beside its label. Known text: support_find_text; controls: support_ui_find. kind=ai sessions only.",
+          "Top to bottom; truncated=true: narrow `region` or raise `limit`. An expected text is missing: narrow `region`; faint text may be missing. A lone letter or digit can be missing, or read twice (x as xX) or in Cyrillic, and a backslash doubled, without notice. A whole line, mostly a long path, can be missing too, though plain to see. A short text beside others can join their row or be misread. Check a text that matters, or a line you miss, with support_screenshot image=true. A button's side can show as `|` beside its label. Known text: support_find_text; controls: support_ui_find. kind=ai sessions only.",
           {"session_id": _SID, "monitor": _MON, "region": _region("Read only here, monitor pixels"),
            "limit": _s("integer", f"Lines returned, 1..{READ_LIMIT_MAX} (default {READ_LIMIT})", minimum=1, maximum=READ_LIMIT_MAX)},
           ["session_id"], rw="read", tier="medium"),

@@ -945,7 +945,8 @@ def test_the_tool_texts_say_what_to_do_about_lost_text():
     read = tools["support_read_text"]["description"].lower()
     assert "narrow `region`" in read and "faint text may be missing" in read and "expected text" in read
     for words in ("lone letter or digit", "read twice (x as xx)", "cyrillic", "backslash doubled", "without notice",
-                  "support_screenshot image=true", "`|` beside its label"):  # fails without the fix
+                  "support_screenshot image=true", "`|` beside its label",
+                  "whole line, mostly a long path, can be missing", "join their row or be misread"):  # fails without the fix
         assert words in read, words
     with_look = [t for t in tools.values() if "look" in t["inputSchema"]["properties"]]
     assert with_look

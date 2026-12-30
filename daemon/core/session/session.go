@@ -244,6 +244,7 @@ type Manager struct {
 type queued struct {
 	s     *sess
 	frame []byte
+	at    time.Time // when the gate queued it
 }
 
 // New returns a manager. logf may be nil.
@@ -474,11 +475,13 @@ type sess struct {
 	endNote   string
 
 	// monitors is the helper's last list (hello, monitors); screenErrLog and screenErrIn are the cause and the tile
-	// count of the last logged screen_error. All three are guarded by Manager.mu. pics counts the tiles.
+	// count of the last logged screen_error. All three are guarded by Manager.mu. pics counts the tiles; meter (its own
+	// lock) times them on their way out.
 	monitors     json.RawMessage
 	screenErrLog string
 	screenErrIn  uint64
 	pics         pictureCount
+	meter        pictureMeter
 
 	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
 	tgtMu   sync.Mutex

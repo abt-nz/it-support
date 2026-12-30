@@ -192,6 +192,26 @@ with a confirmed indicator. `daemon.log` gets `no picture: <code>/<step> errno=N
 session, the input desktop and the tile counters (no user name), and `pictures: ...` with the counters when a session
 ends.
 
+`daemon.log` also says whether pictures leave the PC in time (`core/session/picturemeter.go`; numbers and the session
+id only):
+
+- `session <id>: picture late: <fields>` when the oldest tile frame in the service's queue has waited more than 5 s, and
+  every 5 s while it does; `session <id>: picture no longer late: lasted 47s, largest age 61.2s` when it is 5 s or less
+  again. A session that ends while late has no such line.
+- `session <id>: pictures so far: <fields>` once a minute.
+- The closing `pictures:` line goes on with the session's totals: `max_age`, `late` (the time it was late),
+  `max_queue`, frames in and out, and the waits, acks and restarts.
+
+Fields: `age`, `queue` (tiles/frames/bytes) and `unacked`, `oldest_unacked`, `ack_max` are the state now. `in`, `out`,
+`out_rate`, `ack_wait` (waiting for a free slot of the flow-control window), `writing` (to the socket), `acks[...]`
+(frames by the time from the end of writing them to their `screen_ack`), `acked` and `cleared` (the window was freed
+after 15 s without an ack) are those of `period`, the time since the last line of the same kind. `restarts[...]` counts,
+since the session began, the full-picture restarts by cause. `in` counts the frames that reached the queue, not those the
+service dropped before it (the tile counters of the `pictures:` line have those). The window is one per connection:
+`ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait behind another session's tile is in
+neither time), and `ack_max` is the largest of the connection for the session's stream number, which an earlier session
+may have used. A field is `-` when the link keeps no such numbers. 1 kB and 1 MB are 1000 and 1000000 bytes.
+
 ## Service ↔ tray host pipe
 
 `--tray` hosts speak `PROTOCOL.md` "Service ↔ tray host pipe" on `\\.\pipe\<ProductName>-tray-<wts_session_id>-<32 hex random>` (framing as §E).

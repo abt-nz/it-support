@@ -285,7 +285,7 @@ type Link struct {
 type wsConn struct {
 	c       *websocket.Conn
 	wmu     sync.Mutex
-	win     *window
+	win     *ScreenWindow
 	welcome Welcome
 	done    chan struct{}
 	once    sync.Once
@@ -294,7 +294,7 @@ type wsConn struct {
 func (w *wsConn) close() {
 	w.once.Do(func() {
 		close(w.done)
-		w.win.close()
+		w.win.Close()
 		_ = w.c.Close()
 	})
 }
@@ -606,7 +606,7 @@ func (l *Link) Dial(ctx context.Context) (*Welcome, error) {
 		}
 		return nil, err
 	}
-	wc := &wsConn{c: c, win: newWindow(), welcome: *w, done: make(chan struct{})}
+	wc := &wsConn{c: c, win: NewScreenWindow(), welcome: *w, done: make(chan struct{})}
 	l.mu.Lock()
 	if l.dialed != nil {
 		l.dialed.close()
@@ -785,7 +785,7 @@ func (l *Link) serve(ctx context.Context, wc *wsConn, h Handler) error {
 			}
 		case "screen_ack":
 			if m.Seq != nil {
-				wc.win.ack(*m.Seq)
+				wc.win.Ack(*m.Seq)
 			}
 		case "reject":
 			rj := newReject(m.Reason)
@@ -1026,8 +1026,9 @@ func (l *Link) SendBinary(frame []byte) error {
 func (l *Link) sendTile(wc *wsConn, frame []byte) error {
 	l.tileMu.Lock()
 	defer l.tileMu.Unlock()
-	// A dropped connection closes its window, which wakes acquire with ErrNotConnected.
-	seq, err := wc.win.acquire(context.Background())
+	stream := frame[3]
+	// A dropped connection closes its window, which wakes Acquire with ErrNotConnected.
+	seq, err := wc.win.Acquire(context.Background(), stream)
 	if err != nil {
 		return err
 	}
@@ -1035,7 +1036,7 @@ func (l *Link) sendTile(wc *wsConn, frame []byte) error {
 	if err := wc.write(websocket.BinaryMessage, frame); err != nil {
 		return err
 	}
-	wc.win.sent(seq, frame[1]&TileFlagEndOfFrame != 0)
+	wc.win.Sent(stream, seq, len(frame), frame[1]&TileFlagEndOfFrame != 0)
 	return nil
 }
 
@@ -1043,7 +1044,7 @@ func (l *Link) sendTile(wc *wsConn, frame []byte) error {
 // asks for a keyframe, so a stale count cannot hold the new stream back.
 func (l *Link) ResetScreenWindow() {
 	if wc := l.current(); wc != nil {
-		wc.win.reset()
+		wc.win.Reset()
 	}
 }
 
@@ -1053,6 +1054,14 @@ func (l *Link) UnackedFrames() int {
 		return wc.win.unacked()
 	}
 	return 0
+}
+
+// ScreenStats returns what the current connection's window has seen of stream's pictures; zero without a connection.
+func (l *Link) ScreenStats(stream byte) ScreenStats {
+	if wc := l.current(); wc != nil {
+		return wc.win.Stats(stream)
+	}
+	return ScreenStats{}
 }
 
 // LastWelcome returns the last welcome received (nil before the first).

@@ -380,7 +380,7 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) {
 	m.logf("session %s: now in Windows session %d (%s)", s.id, win, m.screenOf(s))
 	m.sendTarget(s, false)
 	if cfg != nil {
-		m.startStream(s, hc, *cfg, true)
+		m.startStream(s, hc, *cfg, true, restartRespawn)
 	}
 }
 

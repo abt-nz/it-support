@@ -587,45 +587,45 @@ func TestFlowControlWindow(t *testing.T) {
 }
 
 func TestWindowStallAndReset(t *testing.T) {
-	w := newWindow()
+	w := NewScreenWindow()
 	now := time.Unix(1000, 0)
 	w.now = func() time.Time { return now }
 	ctx := context.Background()
 	for i := 0; i < MaxUnackedFrames; i++ {
-		s, err := w.acquire(ctx)
+		s, err := w.Acquire(ctx, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.sent(s, true)
+		w.Sent(0, s, 0, true)
 	}
 	// Tiles inside an open frame are never held back.
 	w.open = true
-	if _, err := w.acquire(ctx); err != nil {
+	if _, err := w.Acquire(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	w.open = false
 	// Full window: a frame start waits; past StallTimeout it is freed.
 	cctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	if _, err := w.acquire(cctx); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := w.Acquire(cctx, 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("want wait, got %v", err)
 	}
 	cancel()
 	now = now.Add(StallTimeout)
-	if _, err := w.acquire(ctx); err != nil {
+	if _, err := w.Acquire(ctx, 0); err != nil {
 		t.Fatalf("stall timeout did not free the window: %v", err)
 	}
-	w.reset()
+	w.Reset()
 	if w.unacked() != 0 || w.open {
 		t.Fatal("reset")
 	}
 	// Serial arithmetic across the uint32 wrap.
 	w.inflight = []flight{{seq: 0xfffffffe}, {seq: 1}}
-	w.ack(0xffffffff)
+	w.Ack(0xffffffff)
 	if len(w.inflight) != 1 || w.inflight[0].seq != 1 {
 		t.Fatalf("wrap ack %+v", w.inflight)
 	}
-	w.close()
-	if _, err := w.acquire(ctx); !errors.Is(err, ErrNotConnected) {
+	w.Close()
+	if _, err := w.Acquire(ctx, 0); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("closed window: %v", err)
 	}
 }

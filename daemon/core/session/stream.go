@@ -15,13 +15,15 @@ import (
 // gate/window forget their state. Without it (an fps/quality-only change) the
 // helper changes the running stream in place, keeps its previous frame and
 // sends no keyframe, so the gate and the flow-control window stay as they are.
-func (m *Manager) startStream(s *sess, hc *helperConn, cfg streamCfg, keyframe bool) {
+// cause is counted for a restart with a keyframe.
+func (m *Manager) startStream(s *sess, hc *helperConn, cfg streamCfg, keyframe bool, cause restartCause) {
 	if !m.current(s, hc, true) {
 		return
 	}
 	if keyframe {
 		s.gate.restart()
 		m.up.ResetScreenWindow()
+		s.meter.restarted(cause)
 	}
 	_ = hc.send(map[string]any{"t": "stream_start", "monitor": cfg.Monitor, "fps_max": cfg.FPSMax, "quality": cfg.Quality, "keyframe": keyframe})
 }
@@ -51,9 +53,12 @@ func (m *Manager) tilePump() {
 			m.mu.Unlock()
 			if !ok {
 				q.s.pics.dropped.Add(1)
+				q.s.meter.done(len(q.frame), isEOF(q.frame), false)
 				continue // ended, aborted or respawning: nothing more leaves the PC
 			}
-			if err := m.up.SendBinary(q.frame); err != nil {
+			err := m.up.SendBinary(q.frame)
+			q.s.meter.done(len(q.frame), isEOF(q.frame), err == nil)
+			if err != nil {
 				q.s.pics.failed.Add(1)
 				q.s.gate.requestKey() // the frame was lost; the next one must be complete
 			} else {
@@ -138,7 +143,7 @@ func (g *tileGate) emitLocked(f []byte) {
 			g.dropping = true
 		} else if len(g.m.tiles) > cap(g.m.tiles)/2 {
 			g.dropping = true
-			g.askKeyLocked()
+			g.askKeyLocked(restartDropped)
 		} else {
 			g.needKey, g.keyAsked = false, false
 		}
@@ -151,21 +156,24 @@ func (g *tileGate) emitLocked(f []byte) {
 		}
 		return
 	}
+	q := queued{s: g.s, frame: f, at: time.Now()}
+	g.s.meter.queued(q.at, len(f), eof)
 	select {
-	case g.m.tiles <- queued{s: g.s, frame: f}:
+	case g.m.tiles <- q:
 		g.inFrame = !eof
 	default:
 		// queue full mid-frame: drop the rest of this frame, ask for a keyframe
+		g.s.meter.undo(len(f), eof)
 		g.s.pics.dropped.Add(1)
 		g.dropping = !eof
 		g.inFrame = false
-		g.askKeyLocked()
+		g.askKeyLocked(restartDropped)
 	}
 }
 
 // askKeyLocked marks that the stream needs a keyframe and asks the helper
 // for one (a stream restart), at most once per wait.
-func (g *tileGate) askKeyLocked() {
+func (g *tileGate) askKeyLocked(cause restartCause) {
 	if !g.needKey {
 		g.needKey = true
 		g.keySince = time.Now()
@@ -174,13 +182,13 @@ func (g *tileGate) askKeyLocked() {
 		return
 	}
 	g.keyAsked = true
-	go g.m.restartStream(g.s)
+	go g.m.restartStream(g.s, cause)
 }
 
 func (g *tileGate) requestKey() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.askKeyLocked()
+	g.askKeyLocked(restartSendError)
 }
 
 // restart is called when the stream (re)starts: the next tiles are a keyframe.
@@ -189,6 +197,7 @@ func (g *tileGate) restart() {
 	defer g.mu.Unlock()
 	g.stopTimerLocked()
 	g.dropPendingLocked()
+	g.s.meter.cut()
 	g.inFrame, g.dropping = false, false
 	g.needKey, g.keySince, g.keyAsked = true, time.Now(), true
 }
@@ -198,6 +207,7 @@ func (g *tileGate) reset() {
 	defer g.mu.Unlock()
 	g.stopTimerLocked()
 	g.dropPendingLocked()
+	g.s.meter.cut()
 	g.inFrame, g.dropping, g.needKey, g.keyAsked = false, false, false, false
 }
 
@@ -209,12 +219,12 @@ func (g *tileGate) dropPendingLocked() {
 	}
 }
 
-func (m *Manager) restartStream(s *sess) {
+func (m *Manager) restartStream(s *sess, cause restartCause) {
 	m.mu.Lock()
 	hc, cfg := s.hc, s.cfg
 	ok := s.state == stActive && s.indicatorOK && hc != nil && cfg != nil
 	m.mu.Unlock()
 	if ok {
-		m.startStream(s, hc, *cfg, true)
+		m.startStream(s, hc, *cfg, true, cause)
 	}
 }

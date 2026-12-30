@@ -204,12 +204,19 @@ func (m *Manager) screenConfig(req request) {
 	}
 	// A keyframe is due when the relay asks for one or the monitor changes; an fps/quality-only change keeps the stream.
 	keyframe := req.Keyframe || s.cfg == nil || s.cfg.Monitor != cfg.Monitor
+	cause := restartRelay
+	switch {
+	case s.cfg == nil:
+		cause = restartFirst
+	case s.cfg.Monitor != cfg.Monitor:
+		cause = restartMonitor
+	}
 	s.cfg = &cfg
 	hc := s.hc
 	ready := s.state == stActive && s.indicatorOK
 	m.mu.Unlock()
 	if ready {
-		m.startStream(s, hc, cfg, keyframe)
+		m.startStream(s, hc, cfg, keyframe, cause)
 	}
 }
 

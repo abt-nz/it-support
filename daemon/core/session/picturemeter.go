@@ -141,6 +141,26 @@ func (p *pictureMeter) cutLocked() {
 	}
 }
 
+// discard takes the newest queued tiles out: the gate dropped frames that had not begun to be sent.
+func (p *pictureMeter) discard(tiles, bytes int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tiles -= tiles
+	p.bytes -= bytes
+	for n := len(p.frames); tiles > 0 && n > 0; n-- {
+		f := &p.frames[n-1]
+		if f.tiles > tiles { // the rest of the newest frame that stays
+			f.tiles -= tiles
+			f.bytes -= bytes
+			f.open = false
+			return
+		}
+		tiles -= f.tiles
+		bytes -= f.bytes
+		p.frames = p.frames[:n-1]
+	}
+}
+
 // done takes the oldest queued tile out: the pump sent it, failed to, or dropped it.
 func (p *pictureMeter) done(n int, eof, sent bool) {
 	p.mu.Lock()

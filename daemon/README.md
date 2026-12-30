@@ -184,6 +184,18 @@ Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `p
 only while the indicator is up; `probe_shot` is a `screenshot` (CHUNK frames) the service keeps in memory until the relay asks
 for it with `job_shot`. The window walk is `core/winprobe`; the thresholds are `ops.DefaultStallConfig`.
 
+The picture is paced (`helper/pace.go`, `core/session/stream.go`). Every S→H `stream_start` carries `paced:true`, and
+after a frame with an end-of-frame tile the helper captures no next one until S→H `frame_left {seq}` names that tile's
+seq (the helper's own) or a later one, or 60 s have passed; so the next frame is current and a difference to the last
+one sent. It never captures faster than `fps_max`. Cursor, input, screenshots, clipboard and probes are not held. A
+`stream_start` in place (fps, quality) keeps the hold, a new stream starts free. The service says `frame_left` when the
+frame has left the PC (written to the connection, and the window of its stream takes a new frame), and again every
+second while it has nothing queued and wants no full picture. A helper or a service without these two runs as before.
+Each session has its own queue and sender. A frame whose sending has not begun within 3 s, or that finds 4096 tiles
+queued, is dropped with the frames behind it, and the service asks for a full picture instead, once the path is free;
+differences are dropped until it starts, and at most one full picture is wanted at a time. Without a first tile it asks
+again after 3, 6, 12 and then every 15 s.
+
 A stream that makes no frame says why with H→S `screen_error {code, step, errno}` (PROTOCOL.md §A, §E): a pair of
 `link.ScreenErrorSteps` and the Windows error number of the failing call (0 = not given), no text. The helper sends it
 after 3 s of unbroken failure and then every 5 s while it lasts, keeps trying at the frame rate, and sends a keyframe
@@ -209,7 +221,8 @@ window was freed after 15 s without an ack) are those of `period`, the time sinc
 `restarts[...]` counts, since the session began, the full-picture restarts by cause. A full-picture restart, or a
 session that starts, respawns or ends, forgets the frames of its stream that are in flight: their acks are in
 neither `acks[...]` nor `acked`, so read those two together with `restarts[...]`. `in` counts the frames that
-reached the queue, not those the service dropped before it (the tile counters of the `pictures:` line have those).
+reached the queue, also those dropped from it later, not those the service refused (the tile counters of the
+`pictures:` line have both).
 The window is one per stream: `ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait
 behind another session's tile being written is in neither time), and `ack_max` is the largest of the connection for the
 session's stream number, which an earlier session may have used. A new frame of a stream starts when nothing of it is

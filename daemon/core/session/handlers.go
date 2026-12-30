@@ -203,7 +203,9 @@ func (m *Manager) screenConfig(req request) {
 		return
 	}
 	// A keyframe is due when the relay asks for one or the monitor changes; an fps/quality-only change keeps the stream.
-	keyframe := req.Keyframe || s.cfg == nil || s.cfg.Monitor != cfg.Monitor
+	newMonitor := s.cfg == nil || s.cfg.Monitor != cfg.Monitor
+	keyframe := req.Keyframe || newMonitor
+	changed := s.cfg == nil || *s.cfg != cfg
 	cause := restartRelay
 	switch {
 	case s.cfg == nil:
@@ -215,9 +217,19 @@ func (m *Manager) screenConfig(req request) {
 	hc := s.hc
 	ready := s.state == stActive && s.indicatorOK
 	m.mu.Unlock()
-	if ready {
-		m.startStream(s, hc, cfg, keyframe, cause)
+	if !ready {
+		return
 	}
+	if req.Keyframe && !newMonitor {
+		// A full picture of the running stream: the pump asks for it when the path is free, and one does for all who
+		// ask meanwhile. New settings go to the helper at once.
+		if changed {
+			m.startStream(s, hc, cfg, false, cause)
+		}
+		s.gate.requestKey(cause)
+		return
+	}
+	m.startStream(s, hc, cfg, keyframe, cause)
 }
 
 func (m *Manager) input(req request) {

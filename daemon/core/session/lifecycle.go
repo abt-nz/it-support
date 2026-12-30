@@ -197,7 +197,7 @@ func (m *Manager) start(req startReq) {
 	_, canTarget := m.launcher.(TargetLauncher)
 	s.awaitPin = canTarget // until start() pins, SessionEvent ignores OS events: they are other users' as far as we know
 	s.operators = []opRec{{pid: cleanText(req.ParticipantID, 64), name: op, kind: kind}}
-	s.gate.m, s.gate.s = m, s
+	s.gate.m, s.gate.s, s.gate.kick = m, s, make(chan struct{}, 1)
 
 	m.mu.Lock()
 	// busy: an update swap holds new sessions off, the quick EXE already had its one session, this id is live,
@@ -455,8 +455,9 @@ func (m *Manager) start(req startReq) {
 	s.indicatorOK = true
 	cfg := s.cfg
 	m.mu.Unlock()
-	m.up.ResetScreenWindow()
+	m.resetScreen(s)
 	s.meter.activate(m.readScreenStats(s))
+	go m.picturePump(s)
 	go m.watchPictures(s)
 	m.logf("session %s: active (consent=%s)", s.id, consent)
 	res := map[string]any{"consent": consent}
@@ -617,7 +618,7 @@ func (m *Manager) end(s *sess, by string, notify bool) {
 	m.mu.Unlock()
 
 	s.cancel()
-	s.gate.reset()
+	s.gate.stop()
 	m.logf("session %s: pictures: %s; %s", s.id, &s.pics, m.pictureTotals(s))
 	// The helper teardown (stream_stop, indicator_hide, close: up to seconds when the helper is stuck) must not
 	// hold up the caller: stop() runs on the link read goroutine, and another session's input is behind it. It
@@ -641,7 +642,7 @@ func (m *Manager) end(s *sess, by string, notify bool) {
 		sh.finish(errors.New("session_ended"))
 	}
 	m.uploads.CancelOwner(s.id)
-	m.up.ResetScreenWindow()
+	m.resetScreen(s)
 	if notify && by != "" {
 		msg := map[string]any{"t": "session_ended", "session_id": s.id, "by": by, "at": m.now().Unix()}
 		if note != "" {
@@ -698,7 +699,7 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 	if old != nil {
 		old.close()
 	}
-	m.up.ResetScreenWindow()
+	m.resetScreen(s)
 	m.logf("session %s: respawning helper (%s, #%d)", s.id, why, n)
 	if n > MaxRespawns {
 		m.end(s, "helper_lost", true)
@@ -744,8 +745,8 @@ func deadlineOf(ctx context.Context) time.Time {
 }
 
 // readHelper pumps one helper generation's frames. It never blocks on the
-// relay: tiles go to a queue, so an `abort` behind a burst of tiles is seen
-// at once.
+// relay: tiles go to the session's queue, so an `abort` behind a burst of tiles
+// is seen at once.
 func (m *Manager) readHelper(s *sess, hc *helperConn) {
 	defer func() {
 		close(hc.lost)

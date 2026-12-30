@@ -365,9 +365,10 @@ func (failingUp) SendBinary([]byte) error { return errors.New("link down") }
 func TestPictureCountersOfSendErrors(t *testing.T) {
 	up := newFakeUp()
 	m, h, _ := screenSession(t, failingUp{up}, up, screenTimeouts())
-	// keyframes: the first send error asks for one, and a delta tile behind it could be dropped instead of failing
+	// keyframes: the first send error asks for one, and a delta tile behind it would be dropped instead of failing
 	const flags = link.TileFlagKeyframe | link.TileFlagEndOfFrame
 	h.pushBin(tile(1, flags))
+	waitCounts(t, m, "s_1", counts{in: 1, failed: 1}) // a full picture that has not begun to be sent is replaced by the next
 	h.pushBin(tile(2, flags))
 	waitCounts(t, m, "s_1", counts{in: 2, failed: 2})
 }
@@ -392,7 +393,7 @@ func TestPictureCountersAddUpWhenTheQueueIsFull(t *testing.T) {
 	release := sync.OnceFunc(func() { close(stuck.release) })
 	m, h, _ := screenSession(t, stuck, up, screenTimeouts())
 	t.Cleanup(release) // before m.Close
-	n := cap(m.tiles) + 20
+	n := tileQueueCap + 20
 	for i := 1; i <= n; i++ {
 		h.pushBin(tile(uint32(i), link.TileFlagEndOfFrame))
 	}

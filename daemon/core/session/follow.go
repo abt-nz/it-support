@@ -266,7 +266,7 @@ func (m *Manager) relocate(s *sess, why string, gone, counted bool) {
 	cfg := s.cfg
 	m.mu.Unlock()
 	s.gate.reset()
-	m.up.ResetScreenWindow()
+	m.resetScreen(s)
 	m.logf("session %s: following the console (%s; Windows session %d, #%d)", s.id, why, oldWin, n)
 	if n > MaxRespawns {
 		if old != nil {

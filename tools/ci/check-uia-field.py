@@ -18,7 +18,8 @@ from it_support import uia  # noqa: E402
 
 TEXT = "sample text one"
 SHELL = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
-# a plain, a password and a multiline text box and a button; once shown, it writes the screen point of each to $Out
+# a plain, a password and a multiline text box and two buttons; once shown, it writes the screen point of each to $Out. The second button
+# opens a modal dialog with an owner (the form) and a text box, whose point goes to $Out.dialog
 FORM = r"""param([string]$Out)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -30,10 +31,21 @@ $plain=New-Control 'TextBox' 20
 $secret=New-Control 'TextBox' 70; $secret.UseSystemPasswordChar=$true
 $multi=New-Control 'TextBox' 120; $multi.Multiline=$true; $multi.Height=60
 $button=New-Control 'Button' 210; $button.Text='Send'
+$open=New-Control 'Button' 250; $open.Text='Open'
+$dialog=New-Object Windows.Forms.Form
+$dialog.Text='field check dialog'; $dialog.StartPosition='Manual'
+$dialog.Location=New-Object Drawing.Point(120,120); $dialog.ClientSize=New-Object Drawing.Size(340,80)
+$inner=New-Object Windows.Forms.TextBox; $inner.Location=New-Object Drawing.Point(20,20); $inner.Width=300; $dialog.Controls.Add($inner)
+$dialog.Add_Shown({
+  $p=$inner.PointToScreen((New-Object Drawing.Point([int]($inner.Width/2),[int]($inner.Height/2))))
+  [IO.File]::WriteAllText($Out+'.dialog.tmp',(ConvertTo-Json -InputObject @($p.X,$p.Y) -Compress))
+  [IO.File]::Move($Out+'.dialog.tmp',$Out+'.dialog')
+})
+$open.Add_Click({ $null=$dialog.ShowDialog($form) })
 $form.Add_Shown({
   $form.Activate()
   $at=@{}
-  foreach($n in 'plain','secret','multi','button'){
+  foreach($n in 'plain','secret','multi','button','open'){
     $c=Get-Variable -Name $n -ValueOnly
     $p=$c.PointToScreen((New-Object Drawing.Point([int]($c.Width/2),[int]($c.Height/2))))
     $at[$n]=@($p.X,$p.Y)
@@ -93,7 +105,17 @@ def expect(got: str, want: str, what: str) -> None:
     assert got == want, f"{what}: {got}, expected {want}"
 
 
-def run_checks(folder: Path, at: dict) -> None:
+def read_points(path: Path, host: subprocess.Popen):
+    """What a window of the form wrote once it was shown."""
+    end = time.monotonic() + 60
+    while not path.exists():
+        assert host.poll() is None and time.monotonic() < end, f"{path.name}: the window did not come up"
+        time.sleep(0.2)
+    time.sleep(1.0)
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def run_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
     for _ in range(3):  # the first click may only bring the window to the front
         code, plain = before(folder, at["plain"])
         if code == "field":
@@ -118,6 +140,12 @@ def run_checks(folder: Path, at: dict) -> None:
     expect(before(folder, at["button"])[0], "elsewhere", "the button")
     expect(after(folder, plain, TEXT), "elsewhere", "the button after typing")
 
+    click(at["open"])  # UI Automation shows the dialog as a child of the form, the foreground window is the dialog
+    code, inner = before(folder, read_points(folder / "points.json.dialog", host))
+    expect(code, "field", "the text box of a dialog with an owner")
+    type_text(TEXT)
+    expect(after(folder, inner, TEXT), "yes", "the text box of the dialog holds the text")
+
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -127,12 +155,7 @@ def main() -> None:
         host = subprocess.Popen([*SHELL, "-STA", "-File", str(form), str(points)], stdin=subprocess.DEVNULL,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            end = time.monotonic() + 60
-            while not points.exists():
-                assert host.poll() is None and time.monotonic() < end, "the window did not come up"
-                time.sleep(0.2)
-            time.sleep(1.0)
-            run_checks(folder, json.loads(points.read_text(encoding="utf-8-sig")))
+            run_checks(folder, read_points(points, host), host)
         finally:
             host.kill()
             host.wait()

@@ -166,7 +166,10 @@ if($fake.check){
   $top=New-Object System.Windows.Automation.AutomationElement
   $top.Current.ControlType.ProgrammaticName='ControlType.Window'; $top.Current.NativeWindowHandle=4242
   $top.Parent=[System.Windows.Automation.AutomationElement]::RootElement
-  $made=@(); foreach($o in $fake.check.els){ $x=CheckEl $o; $top.Add($x); $made+=$x }
+  # a dialog this window owns: UI Automation shows it as a child of its owner, with its own window handle
+  $dlg=New-Object System.Windows.Automation.AutomationElement
+  $dlg.Current.ControlType.ProgrammaticName='ControlType.Window'; $dlg.Current.NativeWindowHandle=5151; $top.Add($dlg)
+  $made=@(); foreach($o in $fake.check.els){ $x=CheckEl $o; if($o.dlg){ $dlg.Add($x) }else{ $top.Add($x) }; $made+=$x }
   foreach($i in $fake.check.focus){
     if($i -lt 0){ [System.Windows.Automation.AutomationElement]::FocusList.Add($null) }
     else{ [System.Windows.Automation.AutomationElement]::FocusList.Add($made[$i]) }
@@ -657,9 +660,12 @@ SALT = bytes(range(16))
 VECTORS = json.loads((Path(__file__).parent / "vectors" / "field_check_v1.json").read_text(encoding="utf-8"))
 
 
-def fld(t="Edit", p="value", *, n="", aid="", rect=(100, 100, 200, 30), off=False, v=("",), ro=False, pw="no", rid=(42, 1), pid=1234):
-    """One control of the fake window; ``p``: its patterns, ``v``: what each read of its value gives, the last one for good."""
-    return {"t": t, "p": p, "n": n, "id": aid, "rect": list(rect), "off": off, "v": list(v), "ro": ro, "pw": pw, "rid": list(rid), "pid": pid}
+def fld(t="Edit", p="value", *, n="", aid="", rect=(100, 100, 200, 30), off=False, v=("",), ro=False, pw="no", rid=(42, 1), pid=1234,
+        dlg=False):
+    """One control of the fake window; ``p``: its patterns, ``v``: what each read of its value gives, the last one for good,
+    ``dlg``: it is in the dialog the window owns."""
+    return {"t": t, "p": p, "n": n, "id": aid, "rect": list(rect), "off": off, "v": list(v), "ro": ro, "pw": pw, "rid": list(rid), "pid": pid,
+            "dlg": dlg}
 
 
 def hashed(text):
@@ -668,7 +674,8 @@ def hashed(text):
 
 class CheckRun:
     """One run of the check: ``code`` and ``id`` as the relay reads them, ``reads`` = how often a value was read. ``focus``: the index of
-    the focused control at each look (-1: none), ``front``: the foreground window (the fake one is 4242), ``width``: of the desktop."""
+    the focused control at each look (-1: none), ``front``: the foreground window (the fake one is 4242, its dialog 5151, 0: none),
+    ``width``: of the desktop."""
 
     def __init__(self, tmp_path, when, els, focus=(0,), *, front=4242, width=640, prelude="", **args):
         base = ({"x": 150, "y": 110, "vw": 640} if when == "before" else
@@ -720,11 +727,26 @@ def test_check_a_read_only_input_is_a_field(tmp_path):
     (fld(), {"x": 300}),
     (fld(), {"y": 130}),
     (fld(), {"front": 999}),
+    (fld(), {"front": 0}),
+    (fld(), {"front": 5151}),
+    (fld(dlg=True), {"front": 999}),
 ], ids=["button", "checkbox", "link", "web_page", "firefox_page_area", "offscreen", "point_outside", "empty_rect", "left_of_it",
-        "right_edge", "bottom_edge", "another_window_in_front"])
+        "right_edge", "bottom_edge", "another_window_in_front", "no_window_in_front", "dialog_in_front_of_its_owner",
+        "another_window_than_the_dialog"])
 def test_check_focus_elsewhere(tmp_path, control, kw):
     r = CheckRun(tmp_path, "before", [control], **kw)
     assert (r.code, r.id) == ("elsewhere", "")
+
+
+def test_check_a_field_of_an_owned_dialog_is_in_the_foreground_window(tmp_path):
+    """The dialog is in front, the top window above it in the tree is its owner."""
+    r = CheckRun(tmp_path, "before", [fld(dlg=True)], front=5151)
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+def test_check_after_typing_into_an_owned_dialog(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld(dlg=True, v=("sample text one",))], front=5151)
+    assert r.code == "yes"
 
 
 @pytest.mark.parametrize("x, y", [(100, 100), (299, 129)])

@@ -1,4 +1,4 @@
-# UIA helper of support_ui_find/act and of the field check of support_type/steps (`check`). In: $uiaArgs=base64(UTF-8 JSON). Out: one line
+# UIA helper of support_ui_find/act and of the field check of support_type/steps (check). In: $uiaArgs=base64(UTF-8 JSON). Out: one line
 # @@UIA@@<json>. find and act never read Value; check reads it only to compare it, and never prints it.
 $Dpi="unaware"; $LM=[string]$ExecutionContext.SessionState.LanguageMode
 function Emit($o){ $j="@@UIA@@"+(ConvertTo-Json -InputObject $o -Compress -Depth 7); if($LM -ne "FullLanguage"){Write-Output $j; exit 0}; try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; [Environment]::Exit(0) }
@@ -48,8 +48,11 @@ function Idt($e){ ($e.GetRuntimeId() -join ".")+"/"+$e.Current.ProcessId }
 function Foc($e){
   if(-not $e){return "no_info"}
   $c=$e.Current; $t=Tn $e
-  $w=$e; $q=$RV.GetParent($w); $n=0; while($q -and $q -ne $AE::RootElement -and $n -lt 200){$w=$q;$q=$RV.GetParent($w);$n++}
-  if([IntPtr]$w.Current.NativeWindowHandle -ne [Sup.Dpi]::GetForegroundWindow()){return "elsewhere"}
+  # the foreground window is the element or any ancestor of it, not only the top one: UI Automation shows an owned window (a dialog, Save As)
+  # as a child of its owner. Without a foreground window nothing is taken: most elements have the window handle 0
+  $f=[Sup.Dpi]::GetForegroundWindow(); if($f -eq [IntPtr]::Zero){return "elsewhere"}
+  $w=$e; $n=0; while($w -and $w -ne $AE::RootElement -and $n -lt 200 -and [IntPtr]$w.Current.NativeWindowHandle -ne $f){$w=$RV.GetParent($w);$n++}
+  if(-not $w -or $w -eq $AE::RootElement -or $n -ge 200){return "elsewhere"}
   if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){return "no_info"}
   if($t -notin "Edit","ComboBox","Spinner","Document","Custom","Group","DataItem"){return "elsewhere"}
   # a page, not a field: Chromium names it RootWebArea, Firefox gives it a read-only Value

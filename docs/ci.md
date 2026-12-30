@@ -241,6 +241,18 @@ without judging it, what a plain capture gives on the runner. NOT covered: a fai
 user's desktop, two real monitors, a Remote Desktop session, the lock screen and UAC prompts, and a helper that the
 service started as SYSTEM. A picture that arrives but is black is not reported at all. These need a live check on a PC.
 
+## What CI cannot test: a late picture
+
+The hold-back of the screen capture, the window of each stream, the dropping and full pictures and the `picture_late`
+report are tested on Linux with a controlled clock, on a modelled slow line around the real flow-control window; the real
+connection is run through a throttled socket, and the report through the real relay. In the job `windows`, a `TestWindows`
+test of `helper` holds back a real capture. NOT covered: a real line (its uplink speed, a long round trip, Wi-Fi, proxies,
+the buffers of a real operating system), so CI proves that such a lag cannot build up in this way, not what caused one on
+a given PC; how smooth much motion looks on a long round trip; the cost of a capture on a real GPU and desktop; the real
+sign-in page and a UAC prompt; and a helper that the service started as SYSTEM. These need a live check on a PC. A line so
+slow that one frame takes over 15 s to be confirmed is not bounded: every 15 s one more frame goes into the buffer of the
+operating system, until that is full (`cleared` in the `picture late` lines of `daemon.log` counts it).
+
 ## What CI cannot test: Windows stall detection
 
 Apart from the jobs `windows` (the protected upload folder, the job-object accounting, the state directory and uploads, the folder of the service program, the report of a failed screen capture) and `msi-windows` (installing the MSI), CI runs on Linux. For Windows it runs `GOOS=windows go vet` and `go build`, which compile the Windows code and its

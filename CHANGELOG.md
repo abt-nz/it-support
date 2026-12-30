@@ -4,11 +4,22 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The screen picture stays fresh on a slow connection, and you are told when it is late.** The viewer and the
+  recording could run a minute or more behind the PC, and nothing said so. Now the program on the PC takes the next
+  picture only when the one before has left it, so on a slow line frames in between are skipped, in the recording too.
+  A picture that still has to wait more than 3 seconds gives way to a current full one, and after skipped frames the
+  picture is whole again (it could stay a mix of old and new parts). With much motion on a connection with a long round
+  trip the frame rate is lower than before. Sessions on one PC no longer wait for each other; they still share the line.
+  When the picture is more than 5 seconds behind, the viewer page says so, `support_session_status` has `picture_late`
+  and the journal gets `PICTURE_LATE` lines for the start and the end of the period, with the number of frames
+  dropped. Input stays on and the quality is not lowered. Delay after the PC (network, relay, a slow viewer) is not
+  detected. The fresh picture needs an agent built from a version that includes this support; the notice needs the
+  relay too, and with an older agent nothing is shown.
 - **The agent's log says when the screen picture is late.** `daemon.log` on the PC now gets `picture late:` lines
   while a picture waits more than 5 seconds to leave the PC, `picture no longer late:` when it has caught up, and a
   `pictures so far:` line once a minute, each with what waits, how fast it goes out and how long the relay takes to
   confirm it. The `pictures:` line at the end of a session has the totals. The lines hold numbers and the session id,
-  no user name, path or window title. Nothing changes in how pictures are sent. This needs an agent built from a
+  no user name, path or window title. This needs an agent built from a
   version that includes this support. `GET /healthz` of the relay also shows, per session,
   `recorder_backlog_bytes` and `acks_held`.
 - **No click points for a minimized window.** After a browser window was minimized, `support_ui_find` and

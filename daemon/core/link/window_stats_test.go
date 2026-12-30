@@ -189,6 +189,28 @@ func TestScreenStatsAStallClearIsCountedAndIsNotAnAck(t *testing.T) {
 	})
 }
 
+func TestAckPeakIsTheLongestAckSinceTheCallBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := NewScreenWindow()
+		defer w.Close()
+		statsFrame(t, w, 1, 100)
+		time.Sleep(3 * time.Second)
+		b := statsFrame(t, w, 1, 100)
+		time.Sleep(time.Second)
+		if p := w.AckPeak(1); p != 0 {
+			t.Errorf("before an ack: %v", p)
+		}
+		w.Ack(b) // acks both: 4 s and 1 s
+		w.Reset(1)
+		if p, other := w.AckPeak(1), w.AckPeak(2); p != 4*time.Second || other != 0 {
+			t.Errorf("peaks %v and %v, want 4s and 0", p, other)
+		}
+		if p := w.AckPeak(1); p != 0 {
+			t.Errorf("read twice: %v", p)
+		}
+	})
+}
+
 func TestScreenStatsOfTwoStreamsAndSub(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := NewScreenWindow()

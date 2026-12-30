@@ -9,13 +9,13 @@ import "time"
 // the oldest of: the arrival of the oldest frame that has not left the PC, or of the oldest dropped one until the full
 // picture that replaces it has left; and the sending of the oldest unacked frame. watchPictures looks once a second,
 // also while nothing is sent, and late is above lateAfter. A picture that was that old when it left since the look
-// before counts too.
+// before counts too, and so does an ack that took that long and came since then.
 
 const (
 	lateEvery = 2 * time.Second // the report is repeated this often
 	// lateClear: late is over after this long without one late look. Above the longest time the relay holds an ack
-	// back (5 s): a frame that then leaves late counts at the next look, and the frame after it is late again 5 s after
-	// its capture, so the notice does not flap however long a frame is on the line.
+	// back (5 s): what is late then, a frame that leaves or an ack that comes, counts at the next look, and the frame
+	// after it is late again 5 s later, so the notice does not flap however long a frame is on the line.
 	lateClear = 6 * time.Second
 )
 
@@ -26,9 +26,10 @@ type lateState struct {
 }
 
 // step takes the age of the picture at now; it returns the report to send, if any: its age_ms, 0 = not late any more.
+// The looks are not exactly watchEvery apart, so lateClear and lateEvery are met half a look early.
 func (l *lateState) step(now time.Time, age time.Duration) (ageMS int64, send bool) {
 	if age <= lateAfter {
-		if l.since.IsZero() || now.Sub(l.lastLate) < lateClear {
+		if l.since.IsZero() || now.Sub(l.lastLate) < lateClear-watchEvery/2 {
 			return 0, false
 		}
 		*l = lateState{}
@@ -38,7 +39,7 @@ func (l *lateState) step(now time.Time, age time.Duration) (ageMS int64, send bo
 		l.since = now
 	}
 	l.lastLate, l.maxAge = now, max(l.maxAge, age)
-	if !l.lastSent.IsZero() && now.Sub(l.lastSent) < lateEvery {
+	if !l.lastSent.IsZero() && now.Sub(l.lastSent) < lateEvery-watchEvery/2 {
 		return 0, false
 	}
 	l.lastSent = now

@@ -457,6 +457,7 @@ func (m *Manager) start(req startReq) {
 	m.mu.Unlock()
 	m.resetScreen(s)
 	s.meter.activate(m.readScreenStats(s))
+	m.takeAckPeak(s) // the acks of a session that had the stream before are not this one's
 	go m.picturePump(s)
 	go m.watchPictures(s)
 	m.logf("session %s: active (consent=%s)", s.id, consent)

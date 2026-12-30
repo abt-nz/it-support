@@ -518,6 +518,7 @@ func (u *lineUp) ResetScreenWindow() {
 }
 
 func (u *lineUp) ScreenStats(stream byte) link.ScreenStats { return u.win.Stats(stream) }
+func (u *lineUp) AckPeak(stream byte) time.Duration        { return u.win.AckPeak(stream) }
 
 func (u *lineUp) relay() {
 	for {
@@ -712,14 +713,27 @@ func TestAcksHeldFiveSeconds(t *testing.T) {
 }
 
 func heldAcksOnALimitedLine(t *testing.T, rate int) {
+	oneStandingNotice(t, rate, 40, 5*time.Second)
+}
+
+// Small frames leave at once, so only the ack tells that they are late, and until it comes for a moment only: the
+// notice counts every late ack, so it does not end and start again.
+func TestLateAcksOfSmallFramesGiveOneNotice(t *testing.T) {
+	for _, ackDelay := range []time.Duration{5110 * time.Millisecond, 5270 * time.Millisecond} {
+		t.Run(ackDelay.String(), func(t *testing.T) { oneStandingNotice(t, 0, 4, ackDelay) })
+	}
+}
+
+// oneStandingNotice runs a line on which the picture stays late: one late period, reported from start to end.
+func oneStandingNotice(t *testing.T, rate, tiles int, ackDelay time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
-		up := newLineUp(rate, 0, 5*time.Second)
-		startSlow(t, up, 40, false)
+		up := newLineUp(rate, 0, ackDelay)
+		startSlow(t, up, tiles, false)
 		start := time.Now()
 		sleepUntil(start.Add(150 * time.Second))
 		r := up.lates()
 		if len(r) == 0 {
-			t.Fatal("no report, though every frame is over 5 s old when it has left")
+			t.Fatal("no report of a picture that is late")
 		}
 		// no age_ms 0, and never 10 s without a report, after which the relay would end the period itself
 		for i, x := range r {

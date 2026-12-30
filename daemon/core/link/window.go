@@ -63,11 +63,12 @@ type flight struct {
 }
 
 type streamStats struct {
-	ScreenStats           // the counters; the gauges are computed by Stats
-	waitFrom    time.Time // zero: no wait for a slot runs
-	writeFrom   time.Time // zero: no tile is being written
-	frameBytes  int       // written tiles of the frame whose end-of-frame tile is not written yet
-	open        bool      // a tile of a frame has its seq, the end-of-frame tile is not written yet
+	ScreenStats               // the counters; the gauges are computed by Stats
+	waitFrom    time.Time     // zero: no wait for a slot runs
+	writeFrom   time.Time     // zero: no tile is being written
+	frameBytes  int           // written tiles of the frame whose end-of-frame tile is not written yet
+	open        bool          // a tile of a frame has its seq, the end-of-frame tile is not written yet
+	ackPeak     time.Duration // the longest an ack took since AckPeak
 }
 
 func (s *streamStats) endWait(now time.Time) {
@@ -288,10 +289,25 @@ func (w *ScreenWindow) Ack(seq uint32) {
 		}
 		st.Acks[bucket]++
 		st.AckMax = max(st.AckMax, took)
+		st.ackPeak = max(st.ackPeak, took)
 		st.AckedBytes += uint64(f.bytes)
 	}
 	w.inflight = keep
 	w.broadcastLocked()
+}
+
+// AckPeak returns the longest time from the writing of a frame of stream to its ack, of the acks that came since the
+// call before; zero when none came. Stats shows such a time in OldestUnacked only until the ack.
+func (w *ScreenWindow) AckPeak(stream byte) time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	st := w.streams[stream]
+	if st == nil {
+		return 0
+	}
+	peak := st.ackPeak
+	st.ackPeak = 0
+	return peak
 }
 
 // Reset forgets the unacked frames of one stream (its session starts, moves or ends). They count neither as acked nor

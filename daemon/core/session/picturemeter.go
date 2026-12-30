@@ -47,6 +47,13 @@ type screenMeter interface {
 // The assertion in readScreenStats is optional; this one stops the link from losing the method unnoticed.
 var _ screenMeter = (*link.Link)(nil)
 
+// ackPeaker is an Uplink whose window tells how long the acks since the last call took (*link.Link).
+type ackPeaker interface {
+	AckPeak(stream byte) time.Duration
+}
+
+var _ ackPeaker = (*link.Link)(nil)
+
 // meterFrame is a frame of the queue: its tiles that have not left yet.
 type meterFrame struct {
 	at           time.Time // arrival of its first tile
@@ -266,6 +273,14 @@ func (m *Manager) readScreenStats(s *sess) (link.ScreenStats, bool) {
 	return sm.ScreenStats(s.stream), true
 }
 
+// takeAckPeak is the longest an ack of s's stream took, of those since the call before; 0 when the uplink does not tell.
+func (m *Manager) takeAckPeak(s *sess) time.Duration {
+	if a, ok := m.up.(ackPeaker); ok {
+		return a.AckPeak(s.stream)
+	}
+	return 0
+}
+
 // watchPictures is the once-a-second look at s while it lasts: it lets the gate drop what waited too long, tells the
 // relay that the picture is late, and writes when it is and once a minute how it goes. It never waits on the relay.
 func (m *Manager) watchPictures(s *sess) {
@@ -296,8 +311,8 @@ func (m *Manager) watchPictures(s *sess) {
 		if ended {
 			return
 		}
-		// the notice also counts a picture that left late since the last look
-		m.noticeLate(s, &notice, cur.at, max(cur.lateAge, s.gate.takeLeftAge()))
+		// the notice also counts what was late between two looks only: a picture that left late, an ack that came late
+		m.noticeLate(s, &notice, cur.at, max(cur.lateAge, s.gate.takeLeftAge(), m.takeAckPeak(s)))
 		switch {
 		case over:
 			late = false

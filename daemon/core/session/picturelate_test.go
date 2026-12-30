@@ -66,18 +66,28 @@ func TestLateStateStep(t *testing.T) {
 	step(500*ms, 5000*ms, false, 0) // 5 s is not late
 	step(1000*ms, 5001*ms, true, 5001)
 	step(2000*ms, 6000*ms, false, 0) // repeats every 2 s
-	step(2999*ms, 7000*ms, false, 0)
+	step(2499*ms, 7000*ms, false, 0) // half a look before the 2 s is the limit
 	step(3000*ms, 7000*ms, true, 7000)
 	step(4000*ms, 0, false, 0)
-	step(8999*ms, 5000*ms, false, 0) // 5.999 s without a late second: not over
-	step(8999*ms+500*time.Microsecond, 5500*ms, true, 5500)
-	last := 8999*ms + 500*time.Microsecond
+	step(8499*ms, 5000*ms, false, 0) // 5.499 s without a late second: not over
+	step(8499*ms+500*time.Microsecond, 5500*ms, true, 5500)
+	last := 8499*ms + 500*time.Microsecond
 	step(last+time.Second, 0, false, 0)
-	step(last+6*time.Second-ms, 0, false, 0)
-	step(last+6*time.Second, 0, true, 0)
+	step(last+5500*ms-ms, 0, false, 0)
+	step(last+5500*ms, 0, true, 0)
 	step(last+7*time.Second, 0, false, 0) // exactly one 0
 	step(last+60*time.Second, 0, false, 0)
 	step(last+61*time.Second, 8*time.Second, true, 8000) // late again
+
+	// looks that come a little early: the report still every second one, and the 0 at the sixth without a late one
+	const early = time.Second - 100*time.Microsecond
+	base := last + 61*time.Second
+	step(base+early, 8*time.Second, false, 0)
+	step(base+2*early, 8*time.Second, true, 8000)
+	for i := time.Duration(3); i < 8; i++ {
+		step(base+i*early, 0, false, 0)
+	}
+	step(base+8*early, 0, true, 0)
 }
 
 // lateRig is an active session s_1 with a running stream over the given uplink. Inside a bubble.
@@ -201,6 +211,7 @@ func (u *windowUp) WaitScreen(ctx context.Context, stream byte) error {
 func (u *windowUp) ResetScreen(stream byte)                  { u.win.Reset(stream) }
 func (u *windowUp) ResetScreenWindow()                       { u.win.ResetAll() }
 func (u *windowUp) ScreenStats(stream byte) link.ScreenStats { return u.win.Stats(stream) }
+func (u *windowUp) AckPeak(stream byte) time.Duration        { return u.win.AckPeak(stream) }
 func (u *windowUp) ack() {
 	u.amu.Lock()
 	seq := u.last
@@ -231,6 +242,22 @@ func TestLateReportOfAFrameThatIsNotAcked(t *testing.T) {
 		sleepUntil(start.Add(16 * time.Second))
 		if got = lates(up.fakeUp); overs(got) != 1 || lateAge(got[len(got)-1]) != 0 {
 			t.Errorf("after the ack: %v", got)
+		}
+	})
+}
+
+// The window of a connection outlives a session: a late ack of the one that had the stream before is not reported.
+func TestLateAckOfTheSessionBeforeIsNotReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &windowUp{fakeUp: newFakeUp(), win: link.NewScreenWindow()}
+		seq := up.win.Assign(0)
+		up.win.Sent(0, seq, 1000, true)
+		time.Sleep(8 * time.Second)
+		up.win.Ack(seq)
+		lateRig(t, up, up.fakeUp, up.win.Close)
+		freshSleep(3 * time.Second)
+		if got := lates(up.fakeUp); len(got) != 0 {
+			t.Errorf("reported late: %v", got)
 		}
 	})
 }

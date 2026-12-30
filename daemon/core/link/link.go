@@ -1089,6 +1089,14 @@ func (l *Link) ScreenStats(stream byte) ScreenStats {
 	return ScreenStats{}
 }
 
+// AckPeak is ScreenWindow.AckPeak of the current connection's window; zero without a connection.
+func (l *Link) AckPeak(stream byte) time.Duration {
+	if wc := l.current(); wc != nil {
+		return wc.win.AckPeak(stream)
+	}
+	return 0
+}
+
 // LastWelcome returns the last welcome received (nil before the first).
 func (l *Link) LastWelcome() *Welcome {
 	l.mu.Lock()

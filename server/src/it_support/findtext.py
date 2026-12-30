@@ -61,10 +61,10 @@ LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a but
 # Putting the words of two readings together.
 SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
 CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
-# A letter that one reading gives twice in two forms (`xX`) is left out where another reading has it once at that place, at most
-# this many confidence points less sure: _rank would keep the longer word. Measured with the real Tesseract on a test page
-# rendered by Edge (451 pictures): a lone `x` came out as `xX` in 14 of them instead of 44, but in 2 it then was not in the
-# answer at all. No count changed on the sets of drawn pictures of the screen.
+# A letter that one reading gives twice in two forms (`xX`) takes the reading of another that has it once at that place, at
+# most this many confidence points less sure: _rank would keep the longer word. Measured with the real Tesseract on a test page
+# rendered by Edge (451 pictures): a lone `x` came out as `xX` in 14 of them instead of 44, and no `x` was missing that the
+# answer had without the rule. No count changed on the sets of drawn pictures of the screen.
 DOUBLED_CONF_MARGIN = 25.0
 ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heights are two lines (two panels, far buttons)
 # The same for two words that a reading put into different Tesseract lines (and no reading into one): near buttons stay two

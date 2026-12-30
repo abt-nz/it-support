@@ -2097,7 +2097,7 @@ class SessionManager:
 
     async def on_tile(self, t: Tunnel, tile: frames.Tile, raw: bytes) -> None:
         """Route a tile by (tunnel, stream). A stream with no live session is dropped, never given to another session; on a multi_session
-        tunnel its end-of-frame tile is still acked (without a session_id) so the daemon's shared flow-control window does not stall."""
+        tunnel its end-of-frame tile is still acked (without a session_id) so that stream's flow-control window does not stall."""
         s = t.streams.get(tile.stream)
         if s is None or s.state != "active":
             t.tiles_unrouted += 1
@@ -2127,8 +2127,8 @@ class SessionManager:
         if tile.eof:
             await self._ack(t, tile.seq, s.id)
 
-    # -- screen_ack. The daemon's window is per connection and its acks are cumulative, so holding one session's ack alone would
-    # do nothing: while any recorder of a tunnel is behind, every ack of the tunnel waits.
+    # -- screen_ack. The daemon's window is per stream, but acks are cumulative over the connection, so another session's ack
+    # would free a held one: while any recorder of a tunnel is behind, every ack of the tunnel waits.
     def _recorders_behind(self, t: Tunnel) -> bool:
         return any(s.state != "ended" and s.recorder is not None and not s.recorder.failed and s.recorder.backlog() > ACK_HOLD_BYTES
                    for s in t.sessions.values())

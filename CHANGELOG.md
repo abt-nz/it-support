@@ -12,9 +12,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   trip the frame rate is lower than before. Sessions on one PC no longer wait for each other; they still share the line.
   When the picture is more than 5 seconds behind, the viewer page says so, `support_session_status` has `picture_late`
   and the journal gets `PICTURE_LATE` lines for the start and the end of the period, with the number of frames
-  dropped. Input stays on and the quality is not lowered. Delay after the PC (network, relay, a slow viewer) is not
-  detected. The fresh picture needs an agent built from a version that includes this support; the notice needs the
-  relay too, and with an older agent nothing is shown.
+  dropped. Input stays on and the quality is not lowered. Delay after the relay has confirmed a picture, as on the way to
+  a slow viewer, is not detected. The fresh picture needs an agent built from a version that includes this support; the
+  notice needs the relay too, and with an older agent nothing is shown.
 - **The agent's log says when the screen picture is late.** `daemon.log` on the PC now gets `picture late:` lines
   while a picture waits more than 5 seconds to leave the PC, `picture no longer late:` when it has caught up, and a
   `pictures so far:` line once a minute, each with what waits, how fast it goes out and how long the relay takes to

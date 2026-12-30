@@ -307,6 +307,60 @@ def timing():
             print(f"per_row {per_row} {tag}: picture adds {min(added):.2f} s, {lines} lines", flush=True)
 
 
+# ------------------------------------------------------------------ why a real `|` is still lost
+TRACED = ["new_pipe_buttons:blue-roboto14-r0", "new_pipe_buttons:grey-lib20-r6", "new_pipe_buttons:blue-roboto12-r0",
+          "new_pipe_buttons:grey-carlito18-r0", "new_pipe_buttons:grey-ubuntu12-r0", "new_pipe_buttons:outline-noto16-r6",
+          "new_pipe_buttons:outline-roboto14-r6", "new_pipe_cells:ubuntu13", "new_pipe_cells:serif12"]
+
+
+def trace(dirs):
+    """for B6, B8, B9: every `|` left out that lies on a drawn real one, with what the rule saw (monitor pixels, x y w h)"""
+    pics = [(p.name, H.png_of(p.img), p.pipes) for p, _ in pictures() if p.name in TRACED]
+    for path, info, name, _ in edge_jobs(dirs):
+        if name.endswith("f-250"):
+            pipes = [(e["ink"][0] + e["ink"][2] / 2, e["ink"][1] + e["ink"][3] / 2, 20) for e in info["els"] if e["text"] == "|"]
+            pics.append((name, Path(path).read_bytes(), pipes))
+    for tag in ("B6", "B8", "B9"):
+        mod, seen = H.MODS[tag], []
+
+        def wrapped(part, picture, scale, _real=mod._without_side_marks, _mod=mod, _seen=seen):
+            out = _real(part, picture, scale)
+            stay = {id(p) for p in out}
+            _seen += [(part, p.word, picture, scale) for p in part if id(p) not in stay]
+            return out
+
+        mod._without_side_marks = wrapped
+        for name, data, pipes in pics:
+            H.MEMO.clear()
+            H.TSV.clear()
+            for mode, both in (("full", True), ("look", False)):
+                seen.clear()
+                read(tag, data, both)
+                for part, w, picture, s in seen:
+                    mon = lambda v: (round(v.left / s), round(v.top / s), round(v.width / s), round(v.height / s))
+                    box = (w.text, w.left / s, w.top / s, (w.left + w.width) / s, (w.top + w.height) / s)
+                    near = [(round(cx), round(y), size) for cx, y, size in pipes if on(box, cx, y, max(4, size * 0.3))]
+                    if not near:
+                        continue
+                    texts = [p.word for p in part if mod._letters(p.word) >= 2]
+                    inks = [mod._ink_whole(picture, t, s) for t in texts]
+                    height = max(i.height for i in inks)
+                    middle = statistics.median(i.top + i.height / 2 for i in inks)
+                    top, bottom = max(0, round(middle - mod.EDGE_REACH * height)), round(middle + mod.EDGE_REACH * height)
+                    slack = mod.EDGE_SLACK * s
+                    cols = sorted(mod._edges(picture, w.left - slack - s, w.left + w.width + slack + s, top, bottom, s))
+                    cols = [x for x in cols if w.left - slack <= x <= w.left + w.width + slack]
+
+                    def ground(a, b):
+                        h = picture.crop((max(0, a), top, min(picture.width, b), bottom)).histogram()
+                        return h.index(max(h))
+
+                    grounds = [(ground(x - 4 * s, x - s), ground(x + s, x + 4 * s)) for x in (cols[:1] + cols[-1:])]
+                    print(f"{tag} {mode} {name}: drawn {near} box {w.text!r} {mon(w)} texts "
+                          f"{[(t.text, mon(i)) for t, i in zip(texts, inks)]} height {height / s} band {top / s}..{bottom / s} "
+                          f"edge columns {[x / s for x in cols]} ground left/right of first and last {grounds}", flush=True)
+
+
 # ------------------------------------------------------------------ one drawn picture
 WORSE = ("lost", "shorts_lost", "joins", "splits", "junk_rows")
 
@@ -507,6 +561,7 @@ def main():
     ap.add_argument("--edge", nargs="*", help="directories with the shots of Edge")
     ap.add_argument("--bound", action="store_true")
     ap.add_argument("--timing", action="store_true")
+    ap.add_argument("--trace", nargs="*", help="directories with the shots of Edge: why a real `|` is still lost")
     args = ap.parse_args()
     setup()
     if args.bound:
@@ -514,6 +569,9 @@ def main():
         Path(args.out).mkdir(exist_ok=True)
         Path(args.out, "bound.txt").write_text(value, encoding="utf-8")
         print("SIDE_BOUND", value)
+        return
+    if args.trace is not None:
+        trace(args.trace)
         return
     if args.timing:
         print("SIDE_BOUND", PAST)

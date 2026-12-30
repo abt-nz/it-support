@@ -184,6 +184,18 @@ Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `p
 only while the indicator is up; `probe_shot` is a `screenshot` (CHUNK frames) the service keeps in memory until the relay asks
 for it with `job_shot`. The window walk is `core/winprobe`; the thresholds are `ops.DefaultStallConfig`.
 
+The picture is paced (`helper/pace.go`, `core/session/stream.go`). Every S→H `stream_start` carries `paced:true`, and
+after a frame with an end-of-frame tile the helper captures no next one until S→H `frame_left {seq}` names that tile's
+seq (the helper's own) or a later one, or 60 s have passed; so the next frame is current and a difference to the last
+one sent. It never captures faster than `fps_max`. Cursor, input, screenshots, clipboard and probes are not held. A
+`stream_start` in place (fps, quality) keeps the hold, a new stream starts free. The service says `frame_left` when the
+frame has left the PC (written to the connection, and the window of its stream takes a new frame), and again every
+second while it has nothing queued and wants no full picture. A helper or a service without these two runs as before.
+Each session has its own queue and sender. A frame whose sending has not begun within 3 s, or that finds 4096 tiles
+queued, is dropped with the frames behind it, and the service asks for a full picture instead, once the path is free;
+differences are dropped until it starts, and at most one full picture is wanted at a time. Without a first tile it asks
+again after 3, 6, 12 and then every 15 s.
+
 A stream that makes no frame says why with H→S `screen_error {code, step, errno}` (PROTOCOL.md §A, §E): a pair of
 `link.ScreenErrorSteps` and the Windows error number of the failing call (0 = not given), no text. The helper sends it
 after 3 s of unbroken failure and then every 5 s while it lasts, keeps trying at the frame rate, and sends a keyframe
@@ -192,27 +204,39 @@ with a confirmed indicator. `daemon.log` gets `no picture: <code>/<step> errno=N
 session, the input desktop and the tile counters (no user name), and `pictures: ...` with the counters when a session
 ends.
 
+The service also tells the relay when the picture is late (`core/session/picturelate.go`, hello feature
+`picture_late`, in every build): `picture_late {session_id, age_ms, dropped}` while the oldest picture that has not left
+the PC, dropped and not yet replaced, or not acked, is more than 5 s old, every 2 s and also while nothing is being
+sent, and `age_ms: 0` after 6 s without that (PROTOCOL.md "picture_late"). It looks once a second, and a picture that
+was that old when it left since the last look counts too.
+
 `daemon.log` also says whether pictures leave the PC in time (`core/session/picturemeter.go`; numbers and the session
 id only):
 
-- `session <id>: picture late: <fields>` when the oldest tile frame in the service's queue has waited more than 5 s, and
-  every 5 s while it does; `session <id>: picture no longer late: lasted 47s, largest age 61.2s` when it is 5 s or less
-  again. A session that ends while late has no such line.
+- `session <id>: picture late: <fields>` when `late_age` is more than 5 s, and every 5 s while it is;
+  `session <id>: picture no longer late: lasted 47s, largest age 61.2s` when a look finds it 5 s or less again. A
+  session that ends while late has no such line. `late_age` is the age of the oldest picture that has not left the PC,
+  dropped and not yet replaced, or not acked; unlike the notice above, these lines end at the first look without it.
 - `session <id>: pictures so far: <fields>` once a minute.
-- The closing `pictures:` line goes on with the session's totals: `max_age`, `late` (the time it was late),
-  `max_queue`, frames in and out, and the waits, acks and restarts.
+- The closing `pictures:` line goes on with the session's totals: `max_age` (the longest a tile frame waited in the
+  service's queue; the queue only), `late` (the time it was late), `max_late_age` (the largest `late_age` while late,
+  0.0s if never; the whole lateness, so it can be far above `max_age`), `max_queue`, frames in and out, and the waits,
+  acks and restarts.
 
-Fields: `age`, `queue` (tiles/frames/bytes) and `unacked`, `oldest_unacked`, `ack_max` are the state now. `in`,
-`out`, `out_rate`, `ack_wait` (waiting for a free slot of the flow-control window), `writing` (to the socket),
+Fields: `age` (of the oldest tile frame in the service's queue), `late_age`, `queue` (tiles/frames/bytes), `unacked`,
+`oldest_unacked` and `ack_max` are the state now. `in`, `out`, `out_rate`, `ack_wait` (waiting for a free slot of the
+flow-control window), `writing` (to the socket),
 `acks[...]` (frames by the time from the end of writing them to their `screen_ack`), `acked` and `cleared` (the
 window was freed after 15 s without an ack) are those of `period`, the time since the last line of the same kind.
 `restarts[...]` counts, since the session began, the full-picture restarts by cause. A full-picture restart, or a
-session that starts, respawns or ends on the same connection, forgets the frames in flight: their acks are in
+session that starts, respawns or ends, forgets the frames of its stream that are in flight: their acks are in
 neither `acks[...]` nor `acked`, so read those two together with `restarts[...]`. `in` counts the frames that
-reached the queue, not those the service dropped before it (the tile counters of the `pictures:` line have those).
-The window is one per connection: `ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait
-behind another session's tile is in neither time), and `ack_max` is the largest of the connection for the session's
-stream number, which an earlier session may have used. A field is `-` when the link keeps no such numbers. 1 kB and
+reached the queue, also those dropped from it later, not those the service refused (the tile counters of the
+`pictures:` line have both).
+The window is one per stream: `ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait
+behind another session's tile being written is in neither time), and `ack_max` is the largest of the connection for the
+session's stream number, which an earlier session may have used. A new frame of a stream starts when nothing of it is
+unacked, or at most 64 KiB in fewer than 4 frames are (`core/link/window.go`). A field is `-` when the link keeps no such numbers. 1 kB and
 1 MB are 1000 and 1000000 bytes.
 
 ## Service ↔ tray host pipe

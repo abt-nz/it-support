@@ -32,6 +32,7 @@ type streamHandle struct {
 	monitor int
 	params  atomic.Pointer[streamParams]
 	changed chan struct{} // cap 1: params were replaced
+	pace    framePace
 }
 
 func paramsFromMsg(msg StreamStartMsg) *streamParams {
@@ -54,7 +55,8 @@ func paramsFromMsg(msg StreamStartMsg) *streamParams {
 //
 // `keyframe:false` with a stream already running on the same monitor changes
 // fps/quality in place: the loop keeps its previous frame, so no keyframe is
-// sent. Absent or true restarts the stream, which begins with a keyframe.
+// sent, and a frame that is waited for is still waited for. Absent or true
+// restarts the stream, which begins with a keyframe and waits for nothing.
 func (r *runner) startStream(parent context.Context, msg StreamStartMsg) {
 	params := paramsFromMsg(msg)
 	if msg.Keyframe != nil && !*msg.Keyframe {
@@ -64,6 +66,7 @@ func (r *runner) startStream(parent context.Context, msg StreamStartMsg) {
 		r.streamMu.Unlock()
 		if running {
 			h.params.Store(params)
+			h.pace.set(msg.Paced)
 			select {
 			case h.changed <- struct{}{}:
 			default:
@@ -76,6 +79,7 @@ func (r *runner) startStream(parent context.Context, msg StreamStartMsg) {
 
 	ctx, cancel := context.WithCancel(parent)
 	h := &streamHandle{monitor: msg.Monitor, changed: make(chan struct{}, 1)}
+	h.pace.paced, h.pace.free = msg.Paced, make(chan struct{}, 1)
 	h.params.Store(params)
 	r.streamMu.Lock()
 	r.streamCancel = cancel
@@ -96,15 +100,27 @@ func (r *runner) stopStream() {
 	}
 }
 
+// frameLeft takes `frame_left {seq}` for the running stream.
+func (r *runner) frameLeft(seq uint32) {
+	r.streamMu.Lock()
+	h := r.streamCur
+	r.streamMu.Unlock()
+	if h != nil {
+		h.pace.left(seq)
+	}
+}
+
 func (r *runner) streamLoop(ctx context.Context, h *streamHandle) {
 	monitor := h.monitor
-	var prev *image.RGBA
+	var prev *image.RGBA   // the last frame sent: the next one is a difference to it
+	var captured time.Time // when the last capture began
 	t := time.NewTicker(h.params.Load().interval)
 	defer t.Stop()
 	cursorT := time.NewTicker(200 * time.Millisecond)
 	defer cursorT.Stop()
 
 	frame := func() {
+		captured = time.Now()
 		cur, err := r.capture(monitor)
 		if err == nil && cur.Bounds().Empty() {
 			err = &ScreenError{Code: "monitors", Step: "empty"}
@@ -117,7 +133,12 @@ func (r *runner) streamLoop(ctx context.Context, h *streamHandle) {
 			} else {
 				tiles = DiffTiles(prev, cur, 64)
 			}
-			err = r.sendTiles(ctx, monitor, key, cur, tiles, h.params.Load().quality)
+			var last uint32
+			var sent bool
+			last, sent, err = r.sendTiles(ctx, monitor, key, cur, tiles, h.params.Load().quality)
+			if sent {
+				h.pace.sent(last, time.Now())
+			}
 		}
 		if ctx.Err() != nil || errors.Is(err, errDeskStopped) {
 			return // a cancelled loop or the end of the run: not a failure to report
@@ -152,7 +173,16 @@ func (r *runner) streamLoop(ctx context.Context, h *streamHandle) {
 				}
 			}
 		case <-t.C:
-			frame()
+			if !h.pace.blocked(time.Now()) {
+				frame()
+			}
+		case <-h.pace.free:
+			// at once when an interval has passed since the last capture, else at the next tick: fps_max holds
+			interval := h.params.Load().interval
+			if now := time.Now(); now.Sub(captured) >= interval && !h.pace.blocked(now) {
+				t.Reset(interval)
+				frame()
+			}
 		}
 	}
 }
@@ -166,11 +196,12 @@ type encodedTile struct {
 // sendTiles JPEG-encodes the tiles of one frame on a bounded worker pool and
 // sends them in the order of `tiles` (results are awaited in order, so the
 // wire order and the seq numbers do not depend on which encode finishes first).
-// The last tile that encoded successfully carries the end-of-frame flag. The error is encode/jpeg when there were
-// tiles and none could be encoded; a frame with some bad tiles, or a cancelled ctx, is no error.
-func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur *image.RGBA, tiles []image.Rectangle, quality int) error {
+// The last tile that encoded successfully carries the end-of-frame flag; sent reports that it was written, and last
+// is its seq. The error is encode/jpeg when there were tiles and none could be encoded; a frame with some bad tiles,
+// or a cancelled ctx, is no error.
+func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur *image.RGBA, tiles []image.Rectangle, quality int) (last uint32, sent bool, err error) {
 	if len(tiles) == 0 {
-		return nil
+		return 0, false, nil
 	}
 	b := cur.Bounds()
 	results := make([]chan encodedTile, len(tiles))
@@ -197,7 +228,7 @@ func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur 
 	}
 
 	var held *encodedTile // sent once the next good tile shows up, or with EOF at the end
-	emit := func(t *encodedTile, eof bool) {
+	emit := func(t *encodedTile, eof bool) (uint32, error) {
 		var flags uint8
 		if keyframe {
 			flags |= TileFlagKeyframe
@@ -216,31 +247,31 @@ func (r *runner) sendTiles(ctx context.Context, monitor int, keyframe bool, cur 
 			ScreenW: uint16(b.Dx()),
 			ScreenH: uint16(b.Dy()),
 		}
-		_ = r.conn.WriteBinary(EncodeScreenTile(h, t.jpeg))
+		return h.Seq, r.conn.WriteBinary(EncodeScreenTile(h, t.jpeg))
 	}
 	for i := range tiles {
 		var res encodedTile
 		select {
 		case res = <-results[i]:
 		case <-ctx.Done():
-			return nil
+			return 0, false, nil
 		}
 		if res.err != nil {
 			continue
 		}
 		if held != nil {
-			emit(held, false)
+			_, _ = emit(held, false) // a broken pipe ends the run by itself
 		}
 		held = &res
 	}
 	if held != nil {
-		emit(held, true)
-		return nil
+		seq, werr := emit(held, true)
+		return seq, werr == nil, nil
 	}
 	if ctx.Err() != nil {
-		return nil // the encoders gave up, they did not fail
+		return 0, false, nil // the encoders gave up, they did not fail
 	}
-	return &ScreenError{Code: "encode", Step: "jpeg"}
+	return 0, false, &ScreenError{Code: "encode", Step: "jpeg"}
 }
 
 func (r *runner) nextSeq() uint32 {

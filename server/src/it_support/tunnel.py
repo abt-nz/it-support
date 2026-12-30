@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, pcjson, screen_errors, targets, update_report, wsguard
+from . import frames, pcjson, picture_late, screen_errors, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -145,6 +145,11 @@ class Tunnel:
     def screen_errors(self) -> bool:
         """The daemon can say why it sends no picture (PROTOCOL.md section A `screen_error`)."""
         return screen_errors.FEATURE in self.features
+
+    @property
+    def picture_late(self) -> bool:
+        """The daemon can say that the screen picture waits on the PC (PROTOCOL.md section A `picture_late`)."""
+        return picture_late.FEATURE in self.features
 
     def alloc_stream(self) -> int:
         """A stream number for a new session of this multi_session tunnel (unique among its live sessions)."""
@@ -609,6 +614,9 @@ async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:
     elif typ == "screen_error":  # why there is no picture (PROTOCOL.md section A); ignored without its own feature, logon screen or not
         if t.screen_errors:
             relay.sessions.on_screen_error(t, m)
+    elif typ == "picture_late":  # the picture waits on the PC (PROTOCOL.md section A); ignored without its feature
+        if t.picture_late:
+            relay.sessions.on_picture_late(t, m)
     elif typ == "hello_update":
         pass
     elif typ in ("request_msg", "request_sync", "request_shown"):

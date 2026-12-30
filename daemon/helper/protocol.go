@@ -144,6 +144,15 @@ type StreamStartMsg struct {
 	// Keyframe false (with a stream already running on the same monitor) changes fps/quality in place, without
 	// restarting from a keyframe. Absent or true: restart (the first frame is a keyframe).
 	Keyframe *bool `json:"keyframe,omitempty"`
+	// Paced: capture the next frame only after `frame_left` for the one before. A service that does not send it gets a
+	// stream that runs free.
+	Paced bool `json:"paced,omitempty"`
+}
+
+// FrameLeftMsg: the frame whose last tile carried seq (the helper's own) has left the PC, and those before it.
+type FrameLeftMsg struct {
+	T   string `json:"t"` // "frame_left"
+	Seq uint32 `json:"seq"`
 }
 
 type StreamStopMsg struct {

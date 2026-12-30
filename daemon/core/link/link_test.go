@@ -599,11 +599,11 @@ func TestWindowStallAndReset(t *testing.T) {
 		w.Sent(0, s, 0, true)
 	}
 	// Tiles inside an open frame are never held back.
-	w.open = true
+	w.streams[0].open = true
 	if _, err := w.Acquire(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
-	w.open = false
+	w.streams[0].open = false
 	// Full window: a frame start waits; past StallTimeout it is freed.
 	cctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	if _, err := w.Acquire(cctx, 0); !errors.Is(err, context.DeadlineExceeded) {
@@ -614,8 +614,8 @@ func TestWindowStallAndReset(t *testing.T) {
 	if _, err := w.Acquire(ctx, 0); err != nil {
 		t.Fatalf("stall timeout did not free the window: %v", err)
 	}
-	w.Reset()
-	if w.unacked() != 0 || w.open {
+	w.Reset(0)
+	if w.unacked() != 0 || w.streams[0].open {
 		t.Fatal("reset")
 	}
 	// Serial arithmetic across the uint32 wrap.

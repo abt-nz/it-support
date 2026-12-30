@@ -47,6 +47,13 @@ type screenMeter interface {
 // The assertion in readScreenStats is optional; this one stops the link from losing the method unnoticed.
 var _ screenMeter = (*link.Link)(nil)
 
+// ackPeaker is an Uplink whose window tells how long the acks since the last call took (*link.Link).
+type ackPeaker interface {
+	AckPeak(stream byte) time.Duration
+}
+
+var _ ackPeaker = (*link.Link)(nil)
+
 // meterFrame is a frame of the queue: its tiles that have not left yet.
 type meterFrame struct {
 	at           time.Time // arrival of its first tile
@@ -68,7 +75,8 @@ type pictureMeter struct {
 	maxAge                   time.Duration
 	lateSince                time.Time // zero: not late
 	lateTotal, lateMax       time.Duration
-	measured                 bool // the uplink is a screenMeter
+	maxLateAge               time.Duration // the session's largest lateMax
+	measured                 bool          // the uplink is a screenMeter
 	baseStats, lastStats     link.ScreenStats
 }
 
@@ -76,12 +84,14 @@ type pictureMeter struct {
 type meterSnap struct {
 	at                  time.Time
 	age                 time.Duration // of the oldest queued frame; 0 = nothing queued
+	lateAge             time.Duration // what is late when above lateAfter; set by watchPictures, not by the meter
 	tiles, frames       int
 	bytes               int
 	framesIn, framesOut uint64
 	bytesOut            uint64
 	restarts            [restartCauses]uint64
 	maxAge, late        time.Duration
+	maxLateAge          time.Duration
 	maxTiles, maxBytes  int
 	measured            bool
 	base, stats         link.ScreenStats // at activation, and the last reading
@@ -138,6 +148,26 @@ func (p *pictureMeter) cutLocked() {
 		if p.frames[n-1].tiles == 0 {
 			p.frames = p.frames[:n-1]
 		}
+	}
+}
+
+// discard takes the newest queued tiles out: the gate dropped frames that had not begun to be sent.
+func (p *pictureMeter) discard(tiles, bytes int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tiles -= tiles
+	p.bytes -= bytes
+	for n := len(p.frames); tiles > 0 && n > 0; n-- {
+		f := &p.frames[n-1]
+		if f.tiles > tiles { // the rest of the newest frame that stays
+			f.tiles -= tiles
+			f.bytes -= bytes
+			f.open = false
+			return
+		}
+		tiles -= f.tiles
+		bytes -= f.bytes
+		p.frames = p.frames[:n-1]
 	}
 }
 
@@ -207,13 +237,17 @@ func (p *pictureMeter) lateness(now time.Time, age time.Duration) (lasted, large
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
-	case age > lateAfter && p.lateSince.IsZero():
-		p.lateSince, p.lateMax = now, age
-	case age <= lateAfter && !p.lateSince.IsZero():
+	case age > lateAfter:
+		if p.lateSince.IsZero() {
+			p.lateSince, p.lateMax = now, 0
+		}
+		p.lateMax = max(p.lateMax, age)
+	case !p.lateSince.IsZero():
 		lasted, largest, over = now.Sub(p.lateSince), p.lateMax, true
 		p.lateTotal += lasted
 		p.lateSince = time.Time{}
 	}
+	p.maxLateAge = max(p.maxLateAge, p.lateMax)
 	return lasted, largest, over
 }
 
@@ -228,7 +262,8 @@ func (p *pictureMeter) snapshot(now time.Time) meterSnap {
 	return meterSnap{
 		at: now, age: age, tiles: p.tiles, frames: len(p.frames), bytes: p.bytes,
 		framesIn: p.framesIn, framesOut: p.framesOut, bytesOut: p.bytesOut, restarts: p.restarts,
-		maxAge: p.maxAge, late: late, maxTiles: p.maxTiles, maxBytes: p.maxBytes,
+		maxAge: p.maxAge, late: late, maxLateAge: max(p.maxLateAge, p.lateMax),
+		maxTiles: p.maxTiles, maxBytes: p.maxBytes,
 		measured: p.measured, base: p.baseStats, stats: p.lastStats,
 	}
 }
@@ -242,24 +277,37 @@ func (m *Manager) readScreenStats(s *sess) (link.ScreenStats, bool) {
 	return sm.ScreenStats(s.stream), true
 }
 
-// watchPictures writes, while s lasts, when its picture is late and once a minute how it goes. It never waits on the
-// relay.
+// takeAckPeak is the longest an ack of s's stream took, of those since the call before; 0 when the uplink does not tell.
+func (m *Manager) takeAckPeak(s *sess) time.Duration {
+	if a, ok := m.up.(ackPeaker); ok {
+		return a.AckPeak(s.stream)
+	}
+	return 0
+}
+
+// watchPictures is the once-a-second look at s while it lasts: it lets the gate drop what waited too long, tells the
+// relay that the picture is late, and writes when it is and once a minute how it goes. It never waits on the relay.
 func (m *Manager) watchPictures(s *sess) {
 	tick := time.NewTicker(watchEvery)
 	defer tick.Stop()
 	start := s.meter.snapshot(time.Now())
 	lateMark, soFarMark := start, start // the last line of each kind
 	late := false
+	var notice lateNotice
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
 		}
+		s.gate.tick(time.Now())
 		st, _ := m.readScreenStats(s)
 		s.meter.keep(st)
 		cur := s.meter.snapshot(time.Now())
-		lasted, largest, over := s.meter.lateness(cur.at, cur.age)
+		// The meter times the tiles that are queued, the gate also what was dropped, the window what is not acked: a
+		// paced helper's picture can be late with nothing queued.
+		cur.lateAge = max(cur.age, s.gate.age(cur.at), st.OldestUnacked)
+		lasted, largest, over := s.meter.lateness(cur.at, cur.lateAge)
 		// An ending session's queue is thrown away: that is not a picture that caught up.
 		m.mu.Lock()
 		ended := s.state == stEnded
@@ -267,11 +315,13 @@ func (m *Manager) watchPictures(s *sess) {
 		if ended {
 			return
 		}
+		// the notice also counts what was late between two looks only: a picture that left late, an ack that came late
+		m.noticeLate(s, &notice, cur.at, max(cur.lateAge, s.gate.takeLeftAge(), m.takeAckPeak(s)))
 		switch {
 		case over:
 			late = false
 			m.logf("session %s: picture no longer late: lasted %.0fs, largest age %s", s.id, lasted.Seconds(), seconds(largest))
-		case cur.age > lateAfter && (!late || cur.at.Sub(lateMark.at) > lateLineEvery-watchEvery/2):
+		case cur.lateAge > lateAfter && (!late || cur.at.Sub(lateMark.at) > lateLineEvery-watchEvery/2):
 			late = true
 			m.logf("session %s: picture late: %s", s.id, m.pictureLine(cur, lateMark))
 			lateMark = cur
@@ -300,10 +350,10 @@ func (m *Manager) pictureLine(cur, since meterSnap) string {
 		acks, acked = ackBuckets(d), fmt.Sprintf("%.0fkB/s", perSecond(d.AckedBytes)/1e3)
 		ackMax, cleared = seconds(d.AckMax), strconv.FormatUint(d.StallClears, 10)
 	}
-	return fmt.Sprintf("age=%s queue=%dt/%df/%s period=%s in=%.1ffps out=%.1ffps out_rate=%.0fkB/s ack_wait=%s writing=%s unacked=%s oldest_unacked=%s acks%s acked=%s ack_max=%s cleared=%s %s",
+	return fmt.Sprintf("age=%s queue=%dt/%df/%s period=%s in=%.1ffps out=%.1ffps out_rate=%.0fkB/s ack_wait=%s writing=%s unacked=%s oldest_unacked=%s acks%s acked=%s ack_max=%s cleared=%s late_age=%s %s",
 		seconds(cur.age), cur.tiles, cur.frames, megabytes(cur.bytes), seconds(period),
 		perSecond(cur.framesIn-since.framesIn), perSecond(cur.framesOut-since.framesOut), perSecond(cur.bytesOut-since.bytesOut)/1e3,
-		wait, write, unacked, oldest, acks, acked, ackMax, cleared, restartsField(cur.restarts))
+		wait, write, unacked, oldest, acks, acked, ackMax, cleared, seconds(cur.lateAge), restartsField(cur.restarts))
 }
 
 // pictureTotals is the whole session's, for the closing line.
@@ -318,8 +368,8 @@ func (m *Manager) pictureTotals(s *sess) string {
 		acks, acked = ackBuckets(d), megabytes(int(d.AckedBytes))
 		ackMax, cleared = seconds(d.AckMax), strconv.FormatUint(d.StallClears, 10)
 	}
-	return fmt.Sprintf("max_age=%s late=%.0fs max_queue=%dt/%s in=%df out=%df/%s ack_wait=%s writing=%s acks%s acked=%s ack_max=%s cleared=%s %s",
-		seconds(cur.maxAge), cur.late.Seconds(), cur.maxTiles, megabytes(cur.maxBytes), cur.framesIn, cur.framesOut,
+	return fmt.Sprintf("max_age=%s late=%.0fs max_late_age=%s max_queue=%dt/%s in=%df out=%df/%s ack_wait=%s writing=%s acks%s acked=%s ack_max=%s cleared=%s %s",
+		seconds(cur.maxAge), cur.late.Seconds(), seconds(cur.maxLateAge), cur.maxTiles, megabytes(cur.maxBytes), cur.framesIn, cur.framesOut,
 		megabytes(int(cur.bytesOut)), wait, write, acks, acked, ackMax, cleared, restartsField(cur.restarts))
 }
 

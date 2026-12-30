@@ -179,13 +179,35 @@ func TestScreenStatsAStallClearIsCountedAndIsNotAnAck(t *testing.T) {
 		noAck("after a late ack", 1)
 
 		w.Sent(0, seq, 1000, true)
-		w.Reset()
+		w.Reset(0)
 		noAck("after a reset", 1)
 		if st := w.Stats(0); st.Unacked != 0 || st.OldestUnacked != 0 || st.WrittenBytes != 1000*(MaxUnackedFrames+1) {
 			t.Fatalf("after a reset: %+v", st)
 		}
 		w.Ack(seq)
 		noAck("after the ack of a forgotten frame", 1)
+	})
+}
+
+func TestAckPeakIsTheLongestAckSinceTheCallBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := NewScreenWindow()
+		defer w.Close()
+		statsFrame(t, w, 1, 100)
+		time.Sleep(3 * time.Second)
+		b := statsFrame(t, w, 1, 100)
+		time.Sleep(time.Second)
+		if p := w.AckPeak(1); p != 0 {
+			t.Errorf("before an ack: %v", p)
+		}
+		w.Ack(b) // acks both: 4 s and 1 s
+		w.Reset(1)
+		if p, other := w.AckPeak(1), w.AckPeak(2); p != 4*time.Second || other != 0 {
+			t.Errorf("peaks %v and %v, want 4s and 0", p, other)
+		}
+		if p := w.AckPeak(1); p != 0 {
+			t.Errorf("read twice: %v", p)
+		}
 	})
 }
 

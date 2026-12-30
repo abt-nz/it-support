@@ -423,6 +423,7 @@
       connecting: 'Connecting…',
       pending: 'Waiting for the user on the PC to allow the session…',
       active: 'Session is active',
+      pictureLate: 'The picture is late: the PC may already show something else.',
       ended: 'Session ended',
       lost: 'Connection lost. Reconnecting…',
       unstable: 'The connection keeps breaking, so this page has stopped reconnecting. Reload the page or open the link again.',
@@ -571,6 +572,7 @@
       connecting: 'Подключение…',
       pending: 'Ожидание разрешения пользователя на ПК…',
       active: 'Сеанс активен',
+      pictureLate: 'Изображение отстаёт: на экране ПК уже может быть другое.',
       ended: 'Сеанс завершён',
       lost: 'Связь потеряна. Переподключение…',
       unstable: 'Соединение постоянно обрывается, поэтому страница больше не переподключается. Обновите страницу или откройте ссылку ещё раз.',
@@ -760,6 +762,7 @@
     let screen = ''
     let screenLogin = ''
     let screenErr = null // why the PC sends no picture now: {code, step, errno} of the relay's `screen_error`
+    let pictureLate = false // the picture waits on the PC, of the relay's `picture_late`
     let monitorList = []
 
     let ws = null
@@ -908,6 +911,14 @@
       el.kind.classList.add('hidden')
     }
 
+    // The banner of an active session: why there is no picture, else that the picture is late, else that all is well.
+    function liveBanner() {
+      const why = screenErr
+      if (why) banner(() => T.screenErrorNow(screenWhy(why)), 'warn')
+      else if (pictureLate) banner(() => T.pictureLate, 'warn')
+      else banner(() => T.active, 'ok')
+    }
+
     function applyState(next, m) {
       const reason = m && m.reason
       const goesOn = !!m && m.session_continues === true
@@ -916,7 +927,7 @@
         banner(() => T.pending, 'warn')
         setEnabled(false)
       } else if (next === 'active') {
-        banner(() => T.active, 'ok')
+        liveBanner()
         setEnabled(true)
       } else if (next === 'ended') {
         ended = true
@@ -969,6 +980,7 @@
       setSas(m.features)
       fillMonitors(m.monitors || [])
       screenErr = null // the relay says it again when a cause still stands
+      pictureLate = false // and this too
       applyState(m.state || 'pending_consent')
     }
 
@@ -1180,6 +1192,7 @@
         case 'attached': return onAttached(m)
         case 'state': return applyState(m.state, m)
         case 'screen_error': return onScreenError(m)
+        case 'picture_late': return onPictureLate(m)
         case 'participants': return setParticipants(m.list)
         case 'screen': return setScreen(m.screen, m.login)
         case 'cursor': return moveRemoteCursor(m.x, m.y)
@@ -1269,9 +1282,15 @@
     // The PC says why it sends no picture; the banner stays until a picture of the shown monitor arrives.
     function onScreenError(m) {
       if (ended) return
-      const why = { code: m.code, step: m.step, errno: m.errno }
-      screenErr = why
-      banner(() => T.screenErrorNow(screenWhy(why)), 'warn')
+      screenErr = { code: m.code, step: m.step, errno: m.errno }
+      if (state === 'active') liveBanner()
+    }
+
+    // The relay says that the picture is late, and when it is over. Input stays on; tiles do not clear it: late ones keep arriving.
+    function onPictureLate(m) {
+      if (ended) return
+      pictureLate = m.late === true
+      if (state === 'active') liveBanner()
     }
 
     function moveRemoteCursor(x, y) {
@@ -1329,7 +1348,7 @@
       }
       if (screenErr) {
         screenErr = null
-        if (state === 'active') banner(() => T.active, 'ok')
+        if (state === 'active') liveBanner()
       }
       // Decode tiles in parallel (at most MAX_DECODES in flight, FIFO), draw strictly in arrival order: the chain awaits each
       // decode in turn. A slot is held until its tile is drawn, so decoded bitmaps waiting for their turn stay bounded too.

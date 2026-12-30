@@ -1,0 +1,209 @@
+{
+  "doc": "D->R picture_late: reports the relay takes and reports it refuses, PROTOCOL.md section A",
+  "age_max_ms": 86400000,
+  "dropped_max": 4294967295,
+  "accepted": [
+    {
+      "name": "late",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "just_late",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 5001,
+        "dropped": 0
+      }
+    },
+    {
+      "name": "over",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 0,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "largest",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 86400000,
+        "dropped": 4294967295
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "age_ms_missing",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_null",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": null,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_bool",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": true,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_float",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 1.5,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_whole_float",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 5001.0,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_string",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": "5001",
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_list",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": [
+          5001
+        ],
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_negative",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": -1,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "age_ms_too_large",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 86400001,
+        "dropped": 3
+      }
+    },
+    {
+      "name": "dropped_missing",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400
+      }
+    },
+    {
+      "name": "dropped_null",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": null
+      }
+    },
+    {
+      "name": "dropped_bool",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": true
+      }
+    },
+    {
+      "name": "dropped_float",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": 1.5
+      }
+    },
+    {
+      "name": "dropped_whole_float",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": 5001.0
+      }
+    },
+    {
+      "name": "dropped_string",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": "5001"
+      }
+    },
+    {
+      "name": "dropped_list",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": [
+          5001
+        ]
+      }
+    },
+    {
+      "name": "dropped_negative",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": -1
+      }
+    },
+    {
+      "name": "dropped_too_large",
+      "message": {
+        "t": "picture_late",
+        "session_id": "s_0123456789abcdef0123",
+        "age_ms": 12400,
+        "dropped": 4294967296
+      }
+    }
+  ]
+}

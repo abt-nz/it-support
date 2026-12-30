@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 
-from it_support import frames, screen_errors  # noqa: E402
+from it_support import frames, picture_late, screen_errors  # noqa: E402
 from it_support.pop import pop_message  # noqa: E402
 
 
@@ -57,11 +57,37 @@ def screen_error_vectors() -> dict:
     }
 
 
+def picture_late_vectors() -> dict:
+    def message(**change) -> dict:
+        m = {"t": picture_late.FEATURE, "session_id": "s_0123456789abcdef0123", "age_ms": 12400, "dropped": 3, **change}
+        return {k: v for k, v in m.items() if v is not ...}
+
+    accepted = {
+        "late": {},
+        "just_late": {"age_ms": 5001, "dropped": 0},
+        "over": {"age_ms": 0},
+        "largest": {"age_ms": picture_late.AGE_MAX_MS, "dropped": picture_late.DROPPED_MAX},
+    }
+    refused = {}
+    for field, top in (("age_ms", picture_late.AGE_MAX_MS), ("dropped", picture_late.DROPPED_MAX)):
+        for name, value in (("missing", ...), ("null", None), ("bool", True), ("float", 1.5), ("whole_float", 5001.0),
+                            ("string", "5001"), ("list", [5001]), ("negative", -1), ("too_large", top + 1)):
+            refused[f"{field}_{name}"] = {field: value}
+    return {
+        "doc": "D->R picture_late: reports the relay takes and reports it refuses, PROTOCOL.md section A",
+        "age_max_ms": picture_late.AGE_MAX_MS,
+        "dropped_max": picture_late.DROPPED_MAX,
+        "accepted": [{"name": name, "message": message(**change)} for name, change in accepted.items()],
+        "refused": [{"name": name, "message": message(**change)} for name, change in refused.items()],
+    }
+
+
 def main() -> None:
     (HERE / "vectors").mkdir(exist_ok=True)
     (HERE / "vectors" / "pop_v1.json").write_text(json.dumps(pop_vectors(), indent=2) + "\n")
     (HERE / "vectors" / "frames_v1.json").write_text(json.dumps(frame_vectors(), indent=2) + "\n")
     (HERE / "vectors" / "screen_errors_v1.json").write_text(json.dumps(screen_error_vectors(), indent=2) + "\n")
+    (HERE / "vectors" / "picture_late_v1.json").write_text(json.dumps(picture_late_vectors(), indent=2) + "\n")
 
 
 if __name__ == "__main__":

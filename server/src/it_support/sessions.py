@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine
 
 from . import frames
+from . import picture_late
 from . import quick
 from . import screen_errors
 from . import targets
@@ -719,6 +720,7 @@ class Viewer:
 PC_EVENT_BURST = 20  # journal lines of one PC event kind of a session in a row ...
 PC_EVENT_EVERY_S = 30.0  # ... then one per this many seconds (PROTOCOL.md §I)
 pc_event_clock = time.monotonic  # the clock of this limit
+late_clock = time.monotonic  # the clock of a late picture: its duration and its expiry
 
 
 @dataclass
@@ -767,7 +769,16 @@ class Session:
         # Why the PC sends no picture now (D->R `screen_error`): {code, step, errno, at}, of the relay's fixed lists. A field of its own, not
         # last_error: the first accepted picture clears it, a Ctrl+Alt+Del does not.
         self.screen_error: dict[str, Any] | None = None
-        self.reports_refused = 0  # screen_error reports that were not of the lists
+        self.reports_refused = 0  # screen_error and picture_late reports that were not valid
+        # The screen picture waits on the PC (D->R `picture_late`): {since, at, age_s, dropped}, numbers and our own times; None = not late.
+        # A tile does not clear it: late tiles keep arriving.
+        self.picture_late: dict[str, Any] | None = None
+        self._late_from = 0.0  # late_clock() at the first report of the period
+        self._late_seen = 0.0  # late_clock() at its newest report
+        self._late_max_ms = 0  # the largest age of the period
+        self._late_dropped_base = 0  # the PC's count of dropped frames at the end of the period before
+        self._late_timer: asyncio.TimerHandle | None = None  # the expiry, one per session
+        self._late_told = False  # a viewer was told of this period, so the viewers are told its end
         self.cursor_seen = False  # the PC sent a cursor position: its helper's stream loop ran
         self.unrouted_before = 0  # tunnel.tiles_unrouted when this session became active
         self.end_cause: str | None = None  # of an end no_screen_stream: reported | none_reported | agent_too_old
@@ -929,7 +940,7 @@ class Session:
             self._write_line(event, _late_detail(w), name)
 
     def pc_event(self, event: str, detail: str) -> bool:
-        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR), at most PC_EVENT_BURST in a row and
+        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR, PICTURE_LATE), at most PC_EVENT_BURST in a row and
         then one per PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
         True when the line was written now. JournalError as log()."""
         limit = self.event_limits.setdefault(event, PCEventLimit())
@@ -967,6 +978,77 @@ class Session:
             if limit.timer is not None:
                 limit.timer.cancel()
                 limit.timer = None
+
+    def report_late(self, age_ms: int, dropped: int) -> None:
+        """A valid report of the PC: the age of its oldest picture that has not left (0: no longer late) and the frames it has
+        dropped in this session so far. The start of a late period is journaled as PICTURE_LATE (a PC event: limited), and the viewers
+        are told only when that line was written now; a repeat changes the status only."""
+        if age_ms == 0:
+            if self.picture_late is not None:
+                self.picture_late["dropped"] = dropped
+                self._late_over("recovered")
+            return
+        now, at, age_s = late_clock(), _iso(time.time()), round(age_ms / 1000, 1)
+        if self.picture_late is not None:
+            self._late_seen = now
+            self._late_max_ms = max(self._late_max_ms, age_ms)
+            self.picture_late.update(at=at, age_s=age_s, dropped=dropped)
+            return
+        try:
+            written = self.pc_event("PICTURE_LATE", f"phase=start age_s={age_ms // 1000} dropped={dropped}")
+        except JournalError:
+            return  # the journal write already ended the session (fail closed)
+        self.picture_late = {"since": at, "at": at, "age_s": age_s, "dropped": dropped}
+        self._late_from = self._late_seen = now
+        self._late_max_ms = age_ms
+        self._late_told = written
+        if written:
+            self.broadcast({"t": "picture_late", "late": True})
+        self._late_timer = asyncio.get_running_loop().call_later(picture_late.EXPIRY_S, self._late_due)
+
+    def tell_late(self, viewer: Viewer) -> None:
+        """To a viewer that attaches while the picture is late."""
+        if self.picture_late:
+            viewer.send_json({"t": "picture_late", "late": True})
+            self._late_told = True
+
+    def _late_due(self) -> None:
+        """The expiry timer: the period is over when no report came for EXPIRY_S, else the timer is armed again for the rest. A report
+        does not touch the timer, so a flood of reports makes no flood of timers."""
+        if self._late_timer is not None:
+            self._late_timer.cancel()
+            self._late_timer = None
+        if self.picture_late is None:
+            return
+        left = self._late_seen + picture_late.EXPIRY_S - late_clock()
+        if left > 0:
+            self._late_timer = asyncio.get_running_loop().call_later(left, self._late_due)
+        else:
+            self._late_over("expired")
+
+    def _late_over(self, how: str) -> None:
+        """End the late period, if one stands: `recovered`, `expired` or `session_ended`. Its end line alone tells the whole period,
+        so it is enough when the limit swallowed the start line. At the end of the session the line only joins those that wait:
+        the end writes them, under the name of its SESSION_END line."""
+        if self.picture_late is None:
+            return
+        dropped = self.picture_late["dropped"]
+        self.picture_late = None
+        if self._late_timer is not None:
+            self._late_timer.cancel()
+            self._late_timer = None
+        in_period = max(0, dropped - self._late_dropped_base)
+        self._late_dropped_base = dropped
+        detail = (f"phase=end duration_s={int(late_clock() - self._late_from)} max_age_s={self._late_max_ms // 1000} "
+                  f"dropped={in_period} end={how}")
+        if how == "session_ended":
+            before = self.events_waiting.pop("PICTURE_LATE", None)
+            self.events_waiting["PICTURE_LATE"] = WaitingEvent(detail, now_iso(), before.skipped + 1 if before else 0)
+            return
+        if self._late_told:
+            self.broadcast({"t": "picture_late", "late": False})
+        with contextlib.suppress(JournalError):  # a line that fails ends the session (_write_line)
+            self.pc_event("PICTURE_LATE", detail)
 
     def control_period(self, p: Participant) -> ControlPeriod:
         """The place's period for a control input that is about to be forwarded: the running one, or a new one with its start line
@@ -1141,6 +1223,7 @@ class Session:
             "end_reason": self.end_reason, "recording_path": self.recording_rel, "target": self.target_public(),
             "screen": self.screen, "last_error": last_error, "recorder_code": self.recorder_code,
             "screen_error": self.screen_error and dict(self.screen_error), "end_cause": self.end_cause,  # our own words and a number
+            "picture_late": self.picture_late and dict(self.picture_late),
         }
 
     def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
@@ -1768,6 +1851,8 @@ class SessionManager:
             if s.recorder is not None:
                 with self._step(s, "recorder signal_stop"):
                     s.recorder.signal_stop()  # the drain and the release of memory do not wait for the daemon's answer
+            with self._step(s, "late picture"):
+                s._late_over("session_ended")  # its end line joins the waiting ones, written next
             for event in list(s.events_waiting):
                 with self._step(s, f"{event} journal line"):
                     s.write_waiting_event(event, name)  # before the JOB_END, VIEWER_CONTROL and SESSION_END lines, with the name of SESSION_END
@@ -1908,9 +1993,7 @@ class SessionManager:
             return
         report = screen_errors.parse(m)
         if report is None:
-            s.reports_refused += 1
-            if s.reports_refused == 1:
-                self.relay.log.warning("session %s: a screen_error report that is not valid was dropped (counted from now on)", s.id)
+            self._refuse_report(s)
             return
         if s.screen_error is not None and all(s.screen_error[k] == v for k, v in report.items()):
             return
@@ -1921,6 +2004,25 @@ class SessionManager:
         s.screen_error = {**report, "at": _iso(time.time())}
         if written:
             s.broadcast({"t": "screen_error", **report})
+
+    def on_picture_late(self, t: Tunnel, m: dict[str, Any]) -> None:
+        """D->R `picture_late {session_id, age_ms, dropped}` (PROTOCOL.md section A): the screen picture waits on the PC
+        (Session.report_late). A report that is not valid is counted; one for a session that is unknown, not active or of another
+        connection is dropped."""
+        s = self._tunnel_session(t, m.get("session_id"))
+        if s is None or s.state != "active":
+            return
+        report = picture_late.parse(m)
+        if report is None:
+            self._refuse_report(s)
+            return
+        s.report_late(*report)
+
+    def _refuse_report(self, s: Session) -> None:
+        """Count a report of the PC that is not valid; one warning per session."""
+        s.reports_refused += 1
+        if s.reports_refused == 1:
+            self.relay.log.warning("session %s: a report that is not valid was dropped (counted from now on)", s.id)
 
     async def on_daemon_session_target(self, t: Tunnel, m: dict[str, Any]) -> None:
         """D->R `session_target {session_id, target, screen}` (PROTOCOL.md "Logon screen"): the helper moved to another Windows session, a user
@@ -1995,7 +2097,7 @@ class SessionManager:
 
     async def on_tile(self, t: Tunnel, tile: frames.Tile, raw: bytes) -> None:
         """Route a tile by (tunnel, stream). A stream with no live session is dropped, never given to another session; on a multi_session
-        tunnel its end-of-frame tile is still acked (without a session_id) so the daemon's shared flow-control window does not stall."""
+        tunnel its end-of-frame tile is still acked (without a session_id) so that stream's flow-control window does not stall."""
         s = t.streams.get(tile.stream)
         if s is None or s.state != "active":
             t.tiles_unrouted += 1
@@ -2025,8 +2127,8 @@ class SessionManager:
         if tile.eof:
             await self._ack(t, tile.seq, s.id)
 
-    # -- screen_ack. The daemon's window is per connection and its acks are cumulative, so holding one session's ack alone would
-    # do nothing: while any recorder of a tunnel is behind, every ack of the tunnel waits.
+    # -- screen_ack. The daemon's window is per stream, but acks are cumulative over the connection, so another session's ack
+    # would free a held one: while any recorder of a tunnel is behind, every ack of the tunnel waits.
     def _recorders_behind(self, t: Tunnel) -> bool:
         return any(s.state != "ended" and s.recorder is not None and not s.recorder.failed and s.recorder.backlog() > ACK_HOLD_BYTES
                    for s in t.sessions.values())

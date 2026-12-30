@@ -9,13 +9,17 @@ import (
 	"time"
 )
 
-// Screen flow control (§A screen_ack): at most MaxUnackedFrames frames in flight. A frame is the run of
-// SCREEN_TILEs up to and including the one flagged end-of-frame; the relay acks the seq of that tile. The
-// window gates only at a frame START, so a frame is never split by a wait. Seqs are assigned here, per
-// connection, so a respawned helper restarting its own counter cannot confuse the acks.
+// Screen flow control (§A screen_ack), one window per stream (byte 3 of the tile header; 0 without multi_session).
+// A frame is the run of SCREEN_TILEs up to and including the one flagged end-of-frame; the relay acks the seq of that
+// tile. A new frame of a stream may start when nothing of the stream is unacked, or at most PipelineBytes in fewer
+// than MaxUnackedFrames frames are: large frames go one at a time, small changes flow at the full rate. The window
+// gates only at a frame START, so a frame is never split by a wait. Seqs are assigned here, one counter per
+// connection, so a respawned helper restarting its own counter cannot confuse the acks, and one ack covers the
+// frames of every stream up to it.
 const (
 	MaxUnackedFrames = 4
-	// StallTimeout frees the window when the oldest unacked frame is this old (the relay acks only while
+	PipelineBytes    = 64 << 10
+	// StallTimeout frees a stream's window when its oldest unacked frame is this old (the relay acks only while
 	// a session is active, so a stray frame around a state change must not freeze the stream forever).
 	StallTimeout = 15 * time.Second
 )
@@ -59,10 +63,12 @@ type flight struct {
 }
 
 type streamStats struct {
-	ScreenStats           // the counters; the gauges are computed by Stats
-	waitFrom    time.Time // zero: no wait for a slot runs
-	writeFrom   time.Time // zero: no tile is being written
-	frameBytes  int       // written tiles of the frame whose end-of-frame tile is not written yet
+	ScreenStats               // the counters; the gauges are computed by Stats
+	waitFrom    time.Time     // zero: no wait for a slot runs
+	writeFrom   time.Time     // zero: no tile is being written
+	frameBytes  int           // written tiles of the frame whose end-of-frame tile is not written yet
+	open        bool          // a tile of a frame has its seq, the end-of-frame tile is not written yet
+	ackPeak     time.Duration // the longest an ack took since AckPeak
 }
 
 func (s *streamStats) endWait(now time.Time) {
@@ -79,14 +85,13 @@ func (s *streamStats) endWrite(now time.Time) {
 	}
 }
 
-// ScreenWindow is the flow-control window of one connection, with statistics by stream (byte 3 of the tile header).
-// Safe for concurrent use; the statistics assume one tile of a stream is between Acquire and Sent at a time (Link holds
-// tileMu there).
+// ScreenWindow is the flow-control window of one connection: the unacked frames and the statistics by stream (byte 3
+// of the tile header). Safe for concurrent use; the statistics assume one tile of a stream is between Assign and Sent
+// at a time (Link holds tileMu there).
 type ScreenWindow struct {
 	mu       sync.Mutex
 	streams  map[byte]*streamStats
-	inflight []flight
-	open     bool // tiles of a frame were sent, its end-of-frame tile not yet
+	inflight []flight // of every stream, in the order the frames were written
 	seq      uint32
 	closed   bool
 	wake     chan struct{}
@@ -108,16 +113,50 @@ func (w *ScreenWindow) streamLocked(stream byte) *streamStats {
 	return st
 }
 
-// clearStalledLocked throws every unacked frame away and counts that once for each stream that had one.
-func (w *ScreenWindow) clearStalledLocked() {
-	var counted [256]bool
+// unackedLocked is what stream has in flight: the frames, their bytes, and when the oldest was written.
+func (w *ScreenWindow) unackedLocked(stream byte) (frames, bytes int, oldest time.Time) {
 	for _, f := range w.inflight {
-		if !counted[f.stream] {
-			counted[f.stream] = true
-			w.streamLocked(f.stream).StallClears++
+		if f.stream != stream {
+			continue
+		}
+		if frames == 0 {
+			oldest = f.at
+		}
+		frames++
+		bytes += f.bytes
+	}
+	return frames, bytes, oldest
+}
+
+// readyLocked reports whether a new frame of stream may start.
+func (w *ScreenWindow) readyLocked(stream byte) bool {
+	if w.streamLocked(stream).open {
+		return false
+	}
+	frames, bytes, _ := w.unackedLocked(stream)
+	return frames == 0 || (frames < MaxUnackedFrames && bytes <= PipelineBytes)
+}
+
+// expireLocked throws stream's unacked frames away once the oldest is StallTimeout old, and counts that once.
+func (w *ScreenWindow) expireLocked(stream byte) {
+	frames, _, oldest := w.unackedLocked(stream)
+	if frames == 0 || w.now().Sub(oldest) < w.stall {
+		return
+	}
+	w.dropLocked(stream)
+	w.streamLocked(stream).StallClears++
+	w.broadcastLocked()
+}
+
+// dropLocked forgets stream's unacked frames.
+func (w *ScreenWindow) dropLocked(stream byte) {
+	keep := w.inflight[:0]
+	for _, f := range w.inflight {
+		if f.stream != stream {
+			keep = append(keep, f)
 		}
 	}
-	w.inflight = w.inflight[:0]
+	w.inflight = keep
 }
 
 func (w *ScreenWindow) broadcastLocked() {
@@ -125,53 +164,96 @@ func (w *ScreenWindow) broadcastLocked() {
 	w.wake = make(chan struct{})
 }
 
-// Acquire returns the seq for the next tile of stream, waiting for a free slot when the tile starts a new frame.
-// The time until Sent counts as writing.
-func (w *ScreenWindow) Acquire(ctx context.Context, stream byte) (uint32, error) {
+// WaitFrame blocks until a new frame of stream may start (see PipelineBytes); after StallTimeout without an ack the
+// stream's frames are thrown away. ErrNotConnected once the window is closed. The time counts as waiting for an ack.
+func (w *ScreenWindow) WaitFrame(ctx context.Context, stream byte) error {
 	for {
 		w.mu.Lock()
 		st := w.streamLocked(stream)
 		if w.closed {
 			w.mu.Unlock()
-			return 0, ErrNotConnected
+			return ErrNotConnected
 		}
-		if !w.open && len(w.inflight) >= MaxUnackedFrames {
-			if age := w.now().Sub(w.inflight[0].at); age >= w.stall {
-				w.clearStalledLocked()
-			}
+		if !w.readyLocked(stream) {
+			w.expireLocked(stream)
 		}
-		if w.open || len(w.inflight) < MaxUnackedFrames {
-			now := w.now()
-			st.endWait(now)
-			st.writeFrom = now
-			w.seq++
-			s := w.seq
-			w.open = true
+		if w.readyLocked(stream) {
+			st.endWait(w.now())
 			w.mu.Unlock()
-			return s, nil
+			return nil
 		}
 		if st.waitFrom.IsZero() {
 			st.waitFrom = w.now()
 		}
-		wait := w.stall - w.now().Sub(w.inflight[0].at)
+		var stalled <-chan time.Time // nil while only an open frame holds the stream: Sent or Reset wakes it
+		var t *time.Timer
+		if frames, _, oldest := w.unackedLocked(stream); frames > 0 {
+			t = time.NewTimer(w.stall - w.now().Sub(oldest))
+			stalled = t.C
+		}
 		ch := w.wake
 		w.mu.Unlock()
-		t := time.NewTimer(wait)
+		var err error
 		select {
 		case <-ch:
-		case <-t.C:
+		case <-stalled:
 		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		if t != nil {
 			t.Stop()
+		}
+		if err != nil {
 			w.mu.Lock()
 			st.endWait(w.now())
 			w.mu.Unlock()
-			return 0, ctx.Err()
+			return err
 		}
-		t.Stop()
 	}
 }
 
-// Sent records a tile of n bytes that went out; an end-of-frame tile closes the frame and occupies a slot.
+// Assign returns the seq for the next tile of stream and marks its frame open. It does not wait: the first tile of a
+// frame calls WaitFrame before. The time until Sent counts as writing.
+func (w *ScreenWindow) Assign(stream byte) uint32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	st := w.streamLocked(stream)
+	now := w.now()
+	st.endWait(now)
+	st.writeFrom = now
+	st.open = true
+	w.seq++
+	return w.seq
+}
+
+// frameOpen reports whether a frame of stream is open: its next tile goes without a wait.
+func (w *ScreenWindow) frameOpen(stream byte) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	st := w.streams[stream]
+	return !w.closed && st != nil && st.open
+}
+
+func (w *ScreenWindow) isClosed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
+}
+
+// Acquire is WaitFrame, when the tile starts a new frame, and Assign.
+func (w *ScreenWindow) Acquire(ctx context.Context, stream byte) (uint32, error) {
+	if !w.frameOpen(stream) {
+		if err := w.WaitFrame(ctx, stream); err != nil {
+			return 0, err
+		}
+	}
+	if w.isClosed() {
+		return 0, ErrNotConnected
+	}
+	return w.Assign(stream), nil
+}
+
+// Sent records a tile of n bytes that went out; an end-of-frame tile closes the frame, which is then unacked.
 func (w *ScreenWindow) Sent(stream byte, seq uint32, n int, endOfFrame bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -181,9 +263,10 @@ func (w *ScreenWindow) Sent(stream byte, seq uint32, n int, endOfFrame bool) {
 	st.WrittenBytes += uint64(n)
 	st.frameBytes += n
 	if endOfFrame {
-		w.open = false
+		st.open = false
 		w.inflight = append(w.inflight, flight{seq: seq, at: now, stream: stream, bytes: st.frameBytes})
 		st.frameBytes = 0
+		w.broadcastLocked()
 	}
 }
 
@@ -206,25 +289,51 @@ func (w *ScreenWindow) Ack(seq uint32) {
 		}
 		st.Acks[bucket]++
 		st.AckMax = max(st.AckMax, took)
+		st.ackPeak = max(st.ackPeak, took)
 		st.AckedBytes += uint64(f.bytes)
 	}
 	w.inflight = keep
 	w.broadcastLocked()
 }
 
-// Reset forgets every unacked frame (session start/stop, keyframe request). They count neither as acked nor as cleared.
-func (w *ScreenWindow) Reset() {
+// AckPeak returns the longest time from the writing of a frame of stream to its ack, of the acks that came since the
+// call before; zero when none came. Stats shows such a time in OldestUnacked only until the ack.
+func (w *ScreenWindow) AckPeak(stream byte) time.Duration {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.inflight = w.inflight[:0]
-	w.open = false
-	for _, st := range w.streams {
-		st.frameBytes = 0
+	st := w.streams[stream]
+	if st == nil {
+		return 0
+	}
+	peak := st.ackPeak
+	st.ackPeak = 0
+	return peak
+}
+
+// Reset forgets the unacked frames of one stream (its session starts, moves or ends). They count neither as acked nor
+// as cleared; the stream's counters stay.
+func (w *ScreenWindow) Reset(stream byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.dropLocked(stream)
+	if st := w.streams[stream]; st != nil {
+		st.open, st.frameBytes = false, 0
 	}
 	w.broadcastLocked()
 }
 
-// Close ends the window of a connection that is gone: Acquire returns ErrNotConnected, running waits and writes end.
+// ResetAll is Reset for every stream.
+func (w *ScreenWindow) ResetAll() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.inflight = w.inflight[:0]
+	for _, st := range w.streams {
+		st.open, st.frameBytes = false, 0
+	}
+	w.broadcastLocked()
+}
+
+// Close ends the window of a connection that is gone: WaitFrame and Acquire return ErrNotConnected, running waits and writes end.
 func (w *ScreenWindow) Close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -237,13 +346,17 @@ func (w *ScreenWindow) Close() {
 	w.broadcastLocked()
 }
 
-// Stats returns the numbers of stream; zero for a stream the window has not seen.
+// Stats returns the numbers of stream; zero for a stream the window has not seen. Frames that are StallTimeout old are
+// thrown away first: with nothing more to send nobody else would.
 func (w *ScreenWindow) Stats(stream byte) ScreenStats {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	st := w.streams[stream]
 	if st == nil {
 		return ScreenStats{}
+	}
+	if !w.closed {
+		w.expireLocked(stream)
 	}
 	out, now := st.ScreenStats, w.now()
 	if !st.waitFrom.IsZero() {

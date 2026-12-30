@@ -32,6 +32,8 @@
 //     logon or lock screen of a PC with nobody at it as a no_prompt session, FOLLOWS the console (a user signing
 //     in, another session taking the console, a logoff: the helper goes there) and reports where it is
 //     (session_target, res.screen); Ctrl+Alt+Del ({k:"sas"} in input) is stripped and sent by the service itself.
+//   - the picture (stream.go): each session has its own queue and sender; the helper captures the next frame only
+//     when the one before has left the PC, and a frame that waited too long gives way to a current full picture.
 //   - no screen image (screenerror.go): the helper's screen_error goes to the relay as a code, a step and a Windows
 //     error number; the PC's own log gets the context and, at the end, the tile counters.
 //   - a user logoff, a console switch, the service stopping, or the tunnel
@@ -45,6 +47,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -141,7 +144,8 @@ type Timeouts struct {
 	Clip         time.Duration
 	Screenshot   time.Duration
 	EOFIdle      time.Duration // a tile run that stops without end-of-frame gets it after this
-	KeyWait      time.Duration // after a keyframe request, delta tiles are dropped at most this long
+	KeyWait      time.Duration // how long to wait for the full picture that was asked for before asking again
+	FrameMaxWait time.Duration // a frame whose sending has not begun by then is dropped; 0 = the default
 
 	// A session that follows the console (logon:true): the console-id poll and the longest wait for a console
 	// session after a logoff / disconnect. 0 = the defaults below.
@@ -159,6 +163,7 @@ var DefaultTimeouts = Timeouts{
 	Screenshot:   25 * time.Second,
 	EOFIdle:      100 * time.Millisecond,
 	KeyWait:      3 * time.Second,
+	FrameMaxWait: 3 * time.Second,
 	FollowPoll:   2 * time.Second,
 	FollowWait:   30 * time.Second,
 }
@@ -175,6 +180,23 @@ func (t Timeouts) followWait() time.Duration {
 		return DefaultTimeouts.FollowWait
 	}
 	return t.FollowWait
+}
+
+func (t Timeouts) frameMaxWait() time.Duration {
+	if t.FrameMaxWait <= 0 {
+		return DefaultTimeouts.FrameMaxWait
+	}
+	return t.FrameMaxWait
+}
+
+// keyWait is how long the request number tries (0 = the first) waits for its full picture: KeyWait, doubled each
+// time, at most five times KeyWait (3, 6, 12, then every 15 s).
+func (t Timeouts) keyWait(tries int) time.Duration {
+	base := t.KeyWait
+	if base <= 0 {
+		base = DefaultTimeouts.KeyWait
+	}
+	return min(base<<min(tries, 3), 5*base)
 }
 
 const (
@@ -236,15 +258,8 @@ type Manager struct {
 	teardown teardownGroup // helper teardowns started by end() that have not finished
 	down     bool          // Shutdown is draining: no new sessions (guarded by mu)
 
-	tiles  chan queued
 	closed chan struct{}
 	once   sync.Once
-}
-
-type queued struct {
-	s     *sess
-	frame []byte
-	at    time.Time // when the gate queued it
 }
 
 // New returns a manager. logf may be nil.
@@ -256,11 +271,9 @@ func New(up Uplink, l Launcher, t Timeouts, logf func(string, ...any)) *Manager 
 		up: up, launcher: l, t: t, logf: logf, now: time.Now,
 		uploads: ops.NewUploads(), beforeUpload: func() {},
 		sessions: map[string]*sess{},
-		tiles:    make(chan queued, tileQueueCap),
 		closed:   make(chan struct{}),
 	}
 	m.stall = m.platformStallHooks()
-	go m.tilePump()
 	return m
 }
 
@@ -482,6 +495,7 @@ type sess struct {
 	screenErrIn  uint64
 	pics         pictureCount
 	meter        pictureMeter
+	lateSending  atomic.Bool // a picture_late is on its way
 
 	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
 	tgtMu   sync.Mutex
@@ -490,6 +504,9 @@ type sess struct {
 	// indMu serialises "build the list, send indicator_show, wait for indicator_state" (join, leave, relabel, respawn): two
 	// of them in flight would read each other's answer and could land on the helper out of order.
 	indMu sync.Mutex
+
+	// startMu keeps the stream_start messages in the order they were decided in (stream.go).
+	startMu sync.Mutex
 
 	clipMu sync.Mutex
 	gate   tileGate

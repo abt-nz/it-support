@@ -398,15 +398,15 @@ func TestSendTilesFailsOnlyWhenNoTileWasEncoded(t *testing.T) {
 	bad := img.Bounds()
 	good := image.Rect(0, 0, 64, 1)
 
-	err := r.sendTiles(ctx, 0, true, img, []image.Rectangle{bad}, 40)
+	_, _, err := r.sendTiles(ctx, 0, true, img, []image.Rectangle{bad}, 40)
 	var se *ScreenError
 	if !errors.As(err, &se) || *se != (ScreenError{Code: "encode", Step: "jpeg"}) {
 		t.Fatalf("no tile encoded: %v", err)
 	}
-	if err := r.sendTiles(ctx, 0, true, img, nil, 40); err != nil {
+	if _, _, err := r.sendTiles(ctx, 0, true, img, nil, 40); err != nil {
 		t.Fatalf("no tiles at all: %v", err)
 	}
-	if err := r.sendTiles(ctx, 0, true, img, []image.Rectangle{good, bad}, 40); err != nil {
+	if _, _, err := r.sendTiles(ctx, 0, true, img, []image.Rectangle{good, bad}, 40); err != nil {
 		t.Fatalf("some tiles encoded: %v", err)
 	}
 	sink.flush(t, r)
@@ -415,7 +415,7 @@ func TestSendTilesFailsOnlyWhenNoTileWasEncoded(t *testing.T) {
 	}
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := r.sendTiles(gone, 0, true, img, []image.Rectangle{bad}, 40); err != nil {
+	if _, _, err := r.sendTiles(gone, 0, true, img, []image.Rectangle{bad}, 40); err != nil {
 		t.Fatalf("a cancelled frame: %v", err)
 	}
 }

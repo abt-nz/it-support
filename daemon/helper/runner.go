@@ -278,6 +278,11 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
 			r.startStream(ctx, msg)
 		}
+	case "frame_left":
+		var msg FrameLeftMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+			r.frameLeft(msg.Seq)
+		}
 	case "stream_stop":
 		r.stopStream()
 	case "input":

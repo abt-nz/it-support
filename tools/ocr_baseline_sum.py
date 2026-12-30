@@ -6,7 +6,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-HELD_OUT = {"fonts", "themes", "russian", "mixed", "tables", "terminal", "headings", "selected", "icons", "backgrounds",
+HELD_OUT = {"fonts_sizes", "themes", "russian", "mixed", "tables", "terminal", "headings", "selected", "icons", "backgrounds",
             "full_1080", "page_4k", "reported_like"}
 stats = defaultdict(lambda: defaultdict(Counter))
 details = defaultdict(list)

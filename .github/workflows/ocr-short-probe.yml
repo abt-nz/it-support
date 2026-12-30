@@ -28,11 +28,11 @@ jobs:
           python-version: "3.12"
       - name: test pages
         run: |
-          python tools/ocr_short_pages.py pages 120
+          python tools/ocr_short_pages.py pages 270 focused
           mkdir -p shots && cp pages/manifest.json shots/
       - name: pictures by Edge
         shell: pwsh
-        run: ./tools/ocr_short_render.ps1 -Pages pages -Out shots -HeadedRandom 30
+        run: ./tools/ocr_short_render.ps1 -Pages pages -Out shots -HeadedRandom 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

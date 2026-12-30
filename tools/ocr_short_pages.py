@@ -24,6 +24,7 @@ BASE = dict(
     lstrip_order="7,x,A,No,42", lstrip_gap=60,
     neighbour="button", button_bg="#0d6efd", radius=6, light_bg="#ffffff", light_fg="#1f2229", dark_bg="#1f2229", dark_fg="#f0f0f0",
     side_bg="#e9ecef", split=960, swap=False, x_style="plain", pressed="Pressed: 0",
+    nb=None, left_nb=None,  # second set: (x, y, w, h, kind) of the neighbour right and left of the button
 )
 
 
@@ -32,6 +33,26 @@ def element(tid, text, x, y, style="", tag="div", attrs=""):
     body = "" if tag == "input" else html.escape(text)
     end = "" if tag == "input" else f"</{tag}>"
     return f'<{tag} data-t="{tid}" data-x="{html.escape(text, quote=True)}" style="{html.escape(css)}" {attrs}>{body}{end}'
+
+
+def neighbour_box(tid, p, x, y, w, h, kind):
+    base = f"width:{w}px;height:{h}px;line-height:{h}px;text-align:center;box-sizing:border-box;"
+    label = "Cancel" if tid == "nb" else "Back"
+    if kind.startswith("border"):  # border<px>-<colour>-<radius>
+        px, colour, radius = kind[6:].split("-")
+        return element(tid, label, x, y, base + f"border:{px}px solid #{colour};border-radius:{radius}px")
+    if kind.startswith("fill"):  # fill-<colour>-<radius>
+        _, colour, radius = kind.split("-")
+        return element(tid, label, x, y, base + f"background:#{colour};border-radius:{radius}px;color:#{'fff' if colour < '8' else '000'}")
+    if kind == "input":
+        return element(tid, "note", x, y, base + f"font:{p['size']}px '{p['family']}'", "input", 'value="note"')
+    if kind == "focusring":
+        return element(tid, label, x, y, base + "background:#efefef;border:1px solid #767676;border-radius:4px;outline:2px solid #000;outline-offset:1px")
+    if kind.startswith("line"):  # line-<colour>: a solid vertical bar, w wide
+        return f'<div style="left:{x}px;top:{y}px;width:{w}px;height:{h}px;background:#{kind[5:]}"></div>'
+    if kind.startswith("text"):  # a short text or sign next to the button
+        return element(tid, kind[5:], x, y, f"height:{h}px;line-height:{h}px;")
+    raise ValueError(kind)
 
 
 def page(p: dict) -> str:
@@ -70,7 +91,10 @@ def page(p: dict) -> str:
     out.append(element("press", "Press me", 222 + dx, by,
                        f"width:176px;height:48px;line-height:48px;text-align:center;background:{p['button_bg']};color:#fff;"
                        f"border-radius:{p['radius']}px"))
-    n, nx = p["neighbour"], 424 + dx
+    for side in ("nb", "left_nb"):
+        if p[side]:
+            out.append(neighbour_box(side, p, *p[side]))
+    n, nx = ("none" if p["nb"] else p["neighbour"]), 424 + dx
     if n == "button":
         out.append(element("nb", "Cancel", nx, by, "width:120px;height:46px;line-height:46px;text-align:center;"
                            "border:1px solid #767676;border-radius:6px;background:#efefef"))
@@ -126,13 +150,53 @@ def variants(n_random: int):
         yield f"rnd-{i:03d}", p
 
 
+KINDS = ["border1-767676-6", "border1-767676-0", "border2-000000-4", "border1-000000-0", "border2-0d6efd-6", "border1-ced4da-6",
+         "border1-767676-24", "fill-efefef-6", "fill-6c757d-6", "fill-0d6efd-6", "fill-198754-0", "input", "focusring", "line-000000",
+         "line-767676", "line-ced4da", "text-|", "text-I"]
+
+
+def focused(n: int):
+    """the second set: controls close around "Press me", and more of the short texts "3" and "x" at other places and sizes"""
+    rng = random.Random(3955)
+    for i in range(n):
+        p = dict(BASE)
+        kind = KINDS[i % len(KINDS)]
+        x = rng.choice([402, 406, 410, 414, 418, 420, 422, 424, 424, 424, 428, 432])
+        y, h = rng.choice([(509, 48), (509, 48), (507, 68), (499, 68), (509, 66), (505, 56), (489, 88), (513, 40), (459, 118)])
+        w = rng.choice([2, 3, 4] if kind.startswith("line") else [96, 120, 176, 240])
+        p["nb"] = (x, y, w, h, kind)
+        if rng.random() < 0.6:
+            end = rng.choice([190, 194, 196, 198, 210, 214])
+            lk = rng.choice(KINDS)
+            lw = 2 if lk.startswith("line") else 150
+            ly, lh = rng.choice([(509, 48), (507, 68), (499, 68)])
+            p["left_nb"] = (end - lw, ly, lw, lh, lk)
+        p["size"] = rng.choice([17, 18, 19, 20, 20, 20, 21, 22])
+        p["button_bg"] = rng.choice(["#0d6efd", "#0d6efd", "#1a73e8", "#2563eb", "#0078d4"])
+        p["radius"] = rng.choice([0, 4, 6, 8])
+        p["light_bg"] = rng.choice(["#ffffff", "#ffffff", "#ffffff", "#f5f5f5", "#f8f9fa"])
+        p["side_bg"] = rng.choice(["#e9ecef", "#f3f4f6", "#343a40"])
+        p["dx"], p["dy"] = rng.choice([0, 0, 1, 2, 3]), rng.choice([0, 0, 1, 2, 3])
+        p["strip_gap"] = rng.choice([48, 56, 60, 64, 72, 80, 90, 100, 120])
+        p["strip_order"] = rng.choice(["OK,8,3,Z,Up", "OK,8,3,Z,Up", "Up,OK,8,3,Z", "OK,3,Z", "8,3,Z,Up,OK", "OK,8,3,Z,Up,x", "x,3,OK"])
+        p["lstrip_order"] = rng.choice(["7,x,A,No,42", "x,7,A,No,42", "7,A,x,No,42", "No,x,OK"])
+        p["lstrip_gap"] = rng.choice([40, 48, 60, 72, 96])
+        p["dark_bg"] = rng.choice(["#1f2229", "#1f2229", "#1f2229", "#2d2d30", "#111111"])
+        p["strip_style"] = rng.choice(["panel", "panel", "panel", "band"])
+        yield f"f-{i:03d}", p
+
+
 def main():
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "pages")
     out.mkdir(parents=True, exist_ok=True)
     manifest = {}
-    for name, p in variants(int(sys.argv[2]) if len(sys.argv) > 2 else 120):
+    n = int(sys.argv[2]) if len(sys.argv) > 2 else 120
+    for name, p in (focused(n) if "focused" in sys.argv else variants(n)):
         (out / f"{name}.html").write_text(page(p), encoding="utf-8")
         manifest[name] = {k: v for k, v in p.items() if v != BASE[k]}
+        if name == "f-000":
+            (out / "base.html").write_text(page(dict(BASE)), encoding="utf-8")
+            manifest["base"] = {}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     print(len(manifest), "pages")
 

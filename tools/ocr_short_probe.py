@@ -150,7 +150,7 @@ def outcome(case, texts, row):
         r = " / ".join(row)
         if r == "Press me":
             return "read", False
-        return f"row {r!r}", "|" in r and "Press me" in r
+        return f"row {r!r}", "|" in r and ("Press me" in r or "Press те" in r)
     r = " / ".join(row)
     if "\\\\" in r:
         return f"doubled: {r!r}", "C:\\\\" in r

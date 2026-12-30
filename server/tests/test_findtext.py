@@ -301,6 +301,21 @@ def test_find_text_normal_pass_timeout_is_an_error():
         findtext.find_text(_png(), "Save", "eng", run=run)
 
 
+def test_find_text_matches_a_doubled_letter_and_a_side_mark_as_they_were_read():
+    """Guard (main passes too): what read_text leaves out of its merge is not on the path of find_text."""
+    def readings(*answers):
+        left = iter(answers)
+        return lambda png, lang, psm, timeout: next(left)
+
+    one = tsv(row("x", 25, 20, w=20, conf=90))
+    doubled = tsv(row("xX", 20, 20, w=40, conf=60))
+    found = findtext.find_text(_png(), "xX", "eng", run=readings(one, doubled))
+    assert [m["text"] for m in found.matches] == ["xX"]
+    labelled = tsv(row("Press", 20, 50, w=50), row("me", 80, 50, w=25, word=2), row("|", 115, 50, w=4, word=3))
+    found = findtext.find_text(_png(), "Press me", "eng", run=readings(labelled))
+    assert [(m["text"], m["exact"]) for m in found.matches] == [("Press me", True)]
+
+
 def test_tesseract_runs_single_threaded_unless_the_relay_env_says_otherwise(monkeypatch):
     import subprocess
     envs = []

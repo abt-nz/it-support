@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -570,7 +571,11 @@ func TestParallelStreamValidation(t *testing.T) {
 
 func TestParallelStopOfOneSessionLeavesTheOtherServing(t *testing.T) {
 	m, up, l, h1, h2 := two(t)
-	h2before := h2.types()
+	// but for `frame_left`: s_2's helper is told that its own picture has left, and again on every tick
+	besidesFrameLeft := func() []string {
+		return slices.DeleteFunc(h2.types(), func(typ string) bool { return typ == "frame_left" })
+	}
+	h2before := besidesFrameLeft()
 	h2.pushTile(parTile(2, true, 0))
 	waitFor(t, 2*time.Second, "s_2 tile", func() bool { return up.binCount() >= 1 })
 
@@ -584,7 +589,7 @@ func TestParallelStopOfOneSessionLeavesTheOtherServing(t *testing.T) {
 		t.Fatalf("live = %v", liveSessions(m))
 	}
 	// s_2's helper got nothing from it and still serves
-	if !reflect.DeepEqual(h2.types(), h2before) || h2.isClosed() {
+	if !reflect.DeepEqual(besidesFrameLeft(), h2before) || h2.isClosed() {
 		t.Fatalf("s_2's helper was touched: %v", h2.types())
 	}
 	n := up.binCount()

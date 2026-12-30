@@ -106,10 +106,15 @@ type picRig struct {
 // newPicRig is an active session s_1 with a running stream. It must be made inside a bubble.
 func newPicRig(t *testing.T) *picRig {
 	t.Helper()
+	return newPicRigWith(t, testTimeouts)
+}
+
+func newPicRigWith(t *testing.T, tm Timeouts) *picRig {
+	t.Helper()
 	logs := newLogLines(t)
 	up := newHeldUp()
 	l := &fakeLauncher{scripts: []script{granted}}
-	m := New(up, l, testTimeouts, logs.logf)
+	m := New(up, l, tm, logs.logf)
 	endBubble(t, m, up.release)
 	h := activate(t, m, up.fakeUp, l, "s_1")
 	m.OnMessage(streamMsg(t, "s_1", 0))
@@ -260,8 +265,9 @@ func TestPictureQueueWhileASendIsBlocked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newPicRig(t)
 		r.up.hold()
-		for range 3 {
-			r.push(4, 100_000, true)
+		// differences behind the full picture: a newer full picture would replace one that has not begun
+		for i := range 3 {
+			r.push(4, 100_000, i == 0)
 		}
 		time.Sleep(3 * time.Second)
 		synctest.Wait()
@@ -281,17 +287,17 @@ func TestPictureQueueWhileASendIsBlocked(t *testing.T) {
 	})
 }
 
-// dropOne fills the queue of a held uplink with one-tile differences until the service drops the first of them.
+// dropOne fills the queue of a held uplink with one-tile differences until the service drops some of them.
 func (r *picRig) dropOne(t *testing.T) {
 	t.Helper()
 	before := picCounts(t, r.m, "s_1").dropped
-	for range tileQueueCap {
+	for range tileQueueCap + 2 {
 		r.push(1, 100, false)
 		if picCounts(t, r.m, "s_1").dropped > before {
 			return
 		}
 	}
-	t.Fatal("the queue took a whole tileQueueCap and dropped nothing")
+	t.Fatal("the queue took more than tileQueueCap tiles and dropped nothing")
 }
 
 func TestPictureQueueDroppedTilesAreNotInIt(t *testing.T) {
@@ -308,8 +314,9 @@ func TestPictureQueueDroppedTilesAreNotInIt(t *testing.T) {
 		if s.tiles != queued || s.frames != queued || s.bytes != 100*queued {
 			t.Fatalf("counters %+v, queue %+v", c, s)
 		}
-		if queued <= tileQueueCap/2 || queued > tileQueueCap/2+2 {
-			t.Fatalf("%d tiles queued, want about half of %d", queued, tileQueueCap)
+		// the queue held tileQueueCap tiles, then every frame that had not begun was dropped
+		if queued != 1 || s.maxTiles < tileQueueCap || s.maxTiles > tileQueueCap+2 {
+			t.Fatalf("%d tiles queued and %d at most, want the one being sent and about %d", queued, s.maxTiles, tileQueueCap)
 		}
 		r.up.release()
 		synctest.Wait()
@@ -455,7 +462,9 @@ func TestPicturesSoFarOnceAMinute(t *testing.T) {
 
 func TestPictureRestartsAreCountedByCause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newPicRig(t)
+		tm := testTimeouts
+		tm.KeyWait = 0 // the default: no request is repeated within a step
+		r := newPicRigWith(t, tm)
 		var want [restartCauses]uint64
 		// step settles, sends the full picture that ends the gate's wait and compares the counts.
 		step := func(what string, causes ...restartCause) {
@@ -544,15 +553,16 @@ func TestPictureNumbersOfTwoSessionsAreSeparate(t *testing.T) {
 		waitFor(t, time.Second, "both streams", func() bool { return h1.count("stream_start") == 1 && h2.count("stream_start") == 1 })
 
 		up.hold()
-		for range 3 {
-			h1.pushTile(picTile(1000, link.TileFlagKeyframe|link.TileFlagEndOfFrame))
-		}
+		// one frame of three tiles: its sending has begun, so it stays however long it waits
+		h1.pushTile(picTile(1000, link.TileFlagKeyframe))
+		h1.pushTile(picTile(1000, link.TileFlagKeyframe))
+		h1.pushTile(picTile(1000, link.TileFlagKeyframe|link.TileFlagEndOfFrame))
 		h2.pushTile(picTile(2000, link.TileFlagKeyframe|link.TileFlagEndOfFrame))
 		synctest.Wait()
 		time.Sleep(8 * time.Second)
 		synctest.Wait()
 		s1, s2 := meterOf(t, m, "s_1"), meterOf(t, m, "s_2")
-		if s1.tiles != 3 || s1.frames != 3 || s1.bytes != 3000 || s2.tiles != 1 || s2.frames != 1 || s2.bytes != 2000 {
+		if s1.tiles != 3 || s1.frames != 1 || s1.bytes != 3000 || s2.tiles != 1 || s2.frames != 1 || s2.bytes != 2000 {
 			t.Fatalf("queues: s_1 %+v, s_2 %+v", s1, s2)
 		}
 		for sid, tiles := range map[string]int{"s_1": 3, "s_2": 1} {
@@ -566,7 +576,7 @@ func TestPictureNumbersOfTwoSessionsAreSeparate(t *testing.T) {
 		m.OnMessage(streamMsg(t, "s_1", 0)) // the relay asks s_1 alone for a full picture
 		synctest.Wait()
 		s1, s2 = meterOf(t, m, "s_1"), meterOf(t, m, "s_2")
-		if s1.framesOut != 3 || s2.framesOut != 1 || s1.bytesOut != 3000 || s2.bytesOut != 2000 {
+		if s1.framesOut != 1 || s2.framesOut != 1 || s1.bytesOut != 3000 || s2.bytesOut != 2000 {
 			t.Errorf("out: s_1 %+v, s_2 %+v", s1, s2)
 		}
 		if s1.restarts[restartRelay] != 1 || s2.restarts[restartRelay] != 0 || s1.restarts[restartFirst] != 1 || s2.restarts[restartFirst] != 1 {

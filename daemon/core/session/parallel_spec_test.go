@@ -861,14 +861,18 @@ func TestParallelScreenConfigRestartsOnlyItsOwnStream(t *testing.T) {
 	cfg := func(sid string, kf bool) {
 		req(t, m, map[string]any{"t": "screen_config", "session_id": sid, "monitor": 0, "fps_max": 5, "quality": 60, "keyframe": kf})
 	}
+	// the full picture that answers each request: one that does not come is asked for again
+	full := link.TileFlagKeyframe | link.TileFlagEndOfFrame
 	cfg("s_2", true)
 	waitFor(t, 2*time.Second, "s_2 stream_start", func() bool { return h2.count("stream_start") == 1 })
+	h2.pushTile(tile(1, full))
 	time.Sleep(50 * time.Millisecond)
 	if h1.count("stream_start") != 0 {
 		t.Fatal("screen_config for s_2 reached s_1's helper")
 	}
 	cfg("s_1", true)
 	waitFor(t, 2*time.Second, "s_1 stream_start", func() bool { return h1.count("stream_start") == 1 })
+	h1.pushTile(tile(1, full))
 	cfg("s_nope", true)
 	time.Sleep(50 * time.Millisecond)
 	if h1.count("stream_start") != 1 || h2.count("stream_start") != 1 {

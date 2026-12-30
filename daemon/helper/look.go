@@ -8,6 +8,9 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/abt-nz/it-support/daemon/core/showntext"
 )
 
 // Look of the SYSTEM helper's consent dialog and indicator: the parts that need no Windows (colours, line
@@ -36,6 +39,13 @@ func colorsFor(highContrast bool) helperColors {
 	}
 }
 
+// Text colours of the action rows on IndicatorBg: the agent's note and the past actions. A running command and the
+// newest action are IndicatorText. With system colours all rows have the system's text colour.
+var (
+	actionNoteColor = rgb{0xff, 0xd9, 0x8a}
+	actionPastColor = rgb{0xc9, 0xd6, 0xea}
+)
+
 // Sizes of the two windows in logical (96 dpi) pixels.
 const (
 	indicatorMarginH  = 8
@@ -46,6 +56,7 @@ const (
 	indicatorIconSize = 24
 	// indicatorOperatorGap separates two operators' texts.
 	indicatorOperatorGap = 6
+	actionRowGap         = 1 // between two action rows
 	consentMargin        = 8
 	consentSpacing       = 4
 	markSize             = 16
@@ -125,6 +136,38 @@ func textWidth(client, outer, chrome int, px func(int) int) int {
 // indicatorTextWidth is the width the indicator wraps to: beside the badge, the two gaps of the row and its margins.
 func indicatorTextWidth(client int, px func(int) int) int {
 	return textWidth(client, IndicatorWidth, 2*indicatorMarginH+indicatorIconSize+2*indicatorRowGap+wrapSlack, px)
+}
+
+// actionsTextWidth is the width of an action row: the indicator's width between its margins.
+func actionsTextWidth(client int, px func(int) int) int {
+	return textWidth(client, IndicatorWidth, 2*indicatorMarginH+wrapSlack, px)
+}
+
+// What is left of a name in a row that is too wide, at least.
+const (
+	rowNameMin = 6  // characters of an operator's name
+	rowFileMin = 12 // characters of a file name
+)
+
+// fitRow is the text of row in at most width, as measure sees it. The operator's name is shortened first, then the
+// file name, then the end of the row is cut; the count, and the closing quote of a note, stay.
+func fitRow(row actionRow, width int, measure func(string) int) string {
+	text, name, file := row.text, row.name, row.file
+	long := func() bool { return measure(text) > width }
+	runes := []rune(row.name)
+	for n := utf8.RuneCountInString(row.name) - 2; n >= rowNameMin && long(); n-- {
+		name = string(runes[:n]) + "…"
+		text = row.render(name, file) + row.keep
+	}
+	for n := utf8.RuneCountInString(row.file) - 1; n >= rowFileMin && long(); n-- {
+		file = showntext.Middle(row.file, n)
+		text = row.render(name, file) + row.keep
+	}
+	for rest := []rune(strings.TrimSuffix(text, row.keep)); len(rest) > 0 && long(); {
+		rest = rest[:len(rest)-1]
+		text = strings.TrimRight(string(rest), " …") + "…" + row.keep
+	}
+	return text
 }
 
 // consentTextWidth is the width the consent prompt of the logical width outer wraps to.

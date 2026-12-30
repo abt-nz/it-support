@@ -257,3 +257,88 @@ func TestConsentGoesBesideTheIndicatorWithoutRoomAboveOrBelow(t *testing.T) {
 		}
 	}
 }
+
+// modelRows is what the four action rows and their spacing add to the indicator, in logical px.
+const modelRows = 70
+
+// overlapArea of the join prompt and the indicator, both placed as the windows are.
+func overlapArea(wa, mon pxRect, ind, prompt pxSize, dpi int) int {
+	ix, iy := anchorPoint(wa, mon, ind.W, ind.H, dpi)
+	base := rectOf(ix, iy, ind.W, ind.H)
+	cx, cy := stackedPoint(wa, mon, prompt.W, prompt.H, dpi, base)
+	con := rectOf(cx, cy, prompt.W, prompt.H)
+	return max(0, min(con.R, base.R)-max(con.L, base.L)) * max(0, min(con.B, base.B)-max(con.T, base.T))
+}
+
+// The action rows are optional: they are dropped when the indicator would not fit with them, or when a join prompt
+// would cover more of it.
+func TestActionRowsOnRealScreens(t *testing.T) {
+	ordinary := modelHeight(len(serviceLines(LocaleRU, operators("John Smith", MaxIndicatorOperators))), MaxIndicatorOperators)
+	tallest := 0
+	for _, name := range longNames {
+		for _, l := range []Locale{LocaleEN, LocaleRU} {
+			tallest = max(tallest, modelHeight(len(serviceLines(l, operators(name, MaxIndicatorOperators+1))), MaxIndicatorOperators+1))
+		}
+	}
+	for _, s := range []screen{
+		{"1920x1080 100%", 1920, 1080, 96},
+		{"1024x768 100%", 1024, 768, 96},
+		{"800x600 100%", 800, 600, 96},
+		{"1366x768 150%", 1366, 768, 144},
+		{"1920x1080 150%", 1920, 1080, 144},
+		{"1920x1080 200%", 1920, 1080, 192},
+		{"3840x2160 200%", 3840, 2160, 192},
+		{"1280x720 150%", 1280, 720, 144},
+		{"1280x720 200%", 1280, 720, 192},
+	} {
+		px := func(v int) int { return v * s.dpi / 96 }
+		mon := pxRect{0, 0, s.w, s.h}
+		bar, gap := px(40), px(windowGap)
+		for edge, wa := range map[string]pxRect{
+			"bottom": {0, 0, s.w, s.h - bar},
+			"top":    {0, bar, s.w, s.h},
+			"left":   {bar, 0, s.w, s.h},
+			"right":  {0, 0, s.w - bar, s.h},
+		} {
+			for _, ih := range []int{IndicatorBaseHeight, ordinary, tallest} {
+				ind, rows := pxSize{px(IndicatorWidth), px(ih)}, pxSize{px(IndicatorWidth), px(ih + modelRows)}
+				high := rows.H+2*gap > wa.B-wa.T
+				for _, ch := range []int{0, 200, 280, 360} { // 0: no prompt is up
+					prompt := pxSize{}
+					want := !high
+					if ch > 0 {
+						prompt = pxSize{px(consentWidth), px(ch)}
+						want = want && overlapArea(wa, mon, rows, prompt, s.dpi) <= overlapArea(wa, mon, ind, prompt, s.dpi)
+					}
+					got := rowsFit(wa, ind, rows, prompt, s.dpi)
+					if got != want {
+						t.Errorf("%s %s, indicator %d, prompt %d: rowsFit = %v, want %v", s.name, edge, ih, ch, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestActionRowsOnTheSmallestScreens(t *testing.T) {
+	ordinary := modelHeight(len(serviceLines(LocaleRU, operators("John Smith", MaxIndicatorOperators))), MaxIndicatorOperators)
+	size := func(dpi, w, h int) pxSize { return pxSize{w * dpi / 96, h * dpi / 96} }
+
+	// 853x440 logical px, the smallest work area the rows are made for: 3 operators, the rows and a join prompt
+	mon, wa := pxRect{0, 0, 1280, 720}, pxRect{0, 0, 1280, 660}
+	rows := size(144, IndicatorWidth, ordinary+modelRows)
+	for _, ch := range []int{200, 280, 360} {
+		prompt := size(144, consentWidth, ch)
+		if !rowsFit(wa, size(144, IndicatorWidth, ordinary), rows, prompt, 144) {
+			t.Errorf("853x440, prompt %d: the rows are dropped", ch)
+		}
+		if a := overlapArea(wa, mon, rows, prompt, 144); a != 0 {
+			t.Errorf("853x440, prompt %d: overlap %d", ch, a)
+		}
+	}
+	// 640x320 logical px: the prompt has no place of its own, and the rows would only make it cover more
+	wa = pxRect{0, 0, 1280, 640}
+	if rowsFit(wa, size(192, IndicatorWidth, ordinary), size(192, IndicatorWidth, ordinary+modelRows), size(192, consentWidth, 240), 192) {
+		t.Error("1280x720 at 200%: the rows stay under a join prompt")
+	}
+}

@@ -52,10 +52,17 @@ type request struct {
 	// stall report (feature "job_stall")
 	StallSeq int `json:"stall_seq"`
 	Index    int `json:"index"`
+	// AI actions (feature "ai_actions"): raw, so that a malformed one is dropped and the request still served.
+	AIAction json.RawMessage `json:"ai_action"`
 }
 
-// OnConnected implements link.Handler (nothing session-related to do).
-func (m *Manager) OnConnected(link.Welcome) {}
+// OnConnected implements link.Handler: it notes whether this tunnel's relay serves the AI actions. A session lives
+// on one tunnel, so the answer does not change within a session.
+func (m *Manager) OnConnected(w link.Welcome) {
+	m.mu.Lock()
+	m.aiActions = w.Has(link.FeatureAIActions) && !m.quick
+	m.mu.Unlock()
+}
 
 // OnDisconnected implements link.Handler: without the tunnel the relay
 // cannot journal or record, so the session ends here too (the relay ends its
@@ -240,6 +247,7 @@ func (m *Manager) input(req request) {
 	if len(req.Ev) == 0 || len(req.Ev) > 1<<20 || req.Ev[0] != '[' {
 		return
 	}
+	m.noteAction(s, req.AIAction)
 	if m.logonOK() && bytes.Contains(req.Ev, []byte(`"sas"`)) {
 		m.inputWithSAS(s, hc, req.Ev)
 		return
@@ -353,7 +361,13 @@ func (m *Manager) exec(req request) {
 		}
 		er.Self = true
 	}
+	done := func() {}
+	if n := er; n.Normalize() == nil { // a request that Exec refuses shows nothing
+		m.noteAction(s, req.AIAction)
+		done = m.beginCommand(s, req.AIAction, n.Shell, n.RunAs)
+	}
 	res, err := ops.Exec(s.ctx, er)
+	done() // before the reply: the relay's next action must not come first
 	if err != nil {
 		m.replyErr(req.ID, err.Error())
 		return
@@ -363,10 +377,12 @@ func (m *Manager) exec(req request) {
 }
 
 func (m *Manager) fileList(req request) {
-	if _, _, code := m.gate(req.SessionID); code != "" {
+	s, _, code := m.gate(req.SessionID)
+	if code != "" {
 		m.replyErr(req.ID, code)
 		return
 	}
+	m.noteAction(s, req.AIAction)
 	entries, truncated, err := ops.List(req.Path)
 	if err != nil {
 		m.replyErr(req.ID, err.Error())
@@ -384,6 +400,7 @@ func (m *Manager) fileGet(req request) {
 		m.replyErr(req.ID, code)
 		return
 	}
+	m.noteAction(s, req.AIAction)
 	path, size, sum, err := ops.PrepareGet(req.Path, req.MaxBytes)
 	if err != nil {
 		m.replyErr(req.ID, err.Error())
@@ -420,6 +437,7 @@ func (m *Manager) filePut(req request) {
 	m.mu.Lock()
 	pr.WinSession, pr.TargetSID, pr.Self = execWinSession(s), execTargetSID(s), m.quick
 	m.mu.Unlock()
+	m.noteAction(s, req.AIAction)
 	m.beforeUpload()
 	err := m.uploads.Begin(s.ctx, pr, func(path string, err error) {
 		if err != nil {
@@ -449,6 +467,7 @@ func (m *Manager) clipGet(req request) {
 		m.replyErr(req.ID, code)
 		return
 	}
+	m.noteAction(s, req.AIAction)
 	s.clipMu.Lock()
 	defer s.clipMu.Unlock()
 	select { // drop a stale answer
@@ -501,6 +520,7 @@ func (m *Manager) clipSet(req request) {
 		m.replyErr(req.ID, "too_large: clipboard text over 1 MiB")
 		return
 	}
+	m.noteAction(s, req.AIAction)
 	s.clipMu.Lock()
 	defer s.clipMu.Unlock()
 	if err := hc.send(map[string]any{"t": "clip_set", "text": *req.Text}); err != nil {
@@ -569,6 +589,7 @@ func (m *Manager) screenshot(req request) {
 		}
 		m.mu.Unlock()
 	}()
+	m.noteAction(s, req.AIAction)
 	if err := hc.send(map[string]any{"t": "screenshot", "monitor": mon, "transfer_id": tid.String()}); err != nil {
 		m.replyErr(req.ID, "helper_lost")
 		return

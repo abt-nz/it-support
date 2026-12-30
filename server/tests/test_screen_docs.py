@@ -61,3 +61,10 @@ def test_the_changelog_of_the_release():
     notes = _release_notes()
     for words in ("support_read_text", "image=true", "`look`", "ctrl+,", "ctrl++"):
         assert words in notes, words
+
+
+def test_the_ai_actions_of_the_indicator_are_described():
+    text = _text("PROTOCOL.md")
+    for words in ("`ai_actions`", "`ai_action`", "`note`", "`note_not_shown`", "`indicator_actions`"):
+        assert words in text, words
+    assert "`note`" in _row("support_exec")

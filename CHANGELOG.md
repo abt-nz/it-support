@@ -4,6 +4,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The PC user sees what the AI agent is doing.** The session indicator only named who was connected. Now, in an AI
+  session, it also lists the agent's actions: looking at the screen, clicking, typing, running a command, sending or
+  copying a file (by name). A running command has its own row, with the last actions and their time below. The PC words
+  the lines itself, in English or Russian; the text of a command, typed text, keys and clipboard text are never shown.
+  `support_exec` has a new optional argument `note`, a short sentence about the command that the PC user sees marked as
+  the agent's note; a note with a link, an e-mail address, more than 6 digits or more than 80 characters is not shown,
+  the command runs all the same and the answer has `note_not_shown`. The journal line of the command holds the note. The
+  agent can find these lines in its own screenshots and text reading. This needs a relay and an agent built from a
+  version that includes this support; otherwise the window is as before. The quick-support window is not changed.
 - **The screen picture stays fresh on a slow connection, and you are told when it is late.** The viewer and the
   recording could run a minute or more behind the PC, and nothing said so. Now the program on the PC takes the next
   picture only when the one before has left it, so on a slow line frames in between are skipped, in the recording too.

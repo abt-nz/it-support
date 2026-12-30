@@ -22,6 +22,32 @@ const consentWidth = IndicatorWidth
 // windowGap is the logical (96 dpi) margin between a window and the work-area edge, and between stacked windows.
 const windowGap = 8
 
+// pxSize is the size of a window in physical pixels; the zero value is no window.
+type pxSize struct{ W, H int }
+
+// rowsFit reports whether the indicator may keep its action rows, which make it indWithRows instead of ind: with
+// them it is not higher than the work area less two gaps, and a join prompt that is up (prompt) overlaps it no more
+// than without them. The rows are optional, so they never take room from the names, Abort or the prompt.
+func rowsFit(work pxRect, ind, indWithRows, prompt pxSize, dpi int) bool {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	if indWithRows.H > work.B-work.T-2*(windowGap*dpi/96) {
+		return false
+	}
+	if prompt == (pxSize{}) {
+		return true
+	}
+	// overlap is the area the prompt covers of an indicator of this size, both placed as layout() places them.
+	overlap := func(s pxSize) int {
+		x, y := anchorPoint(work, work, s.W, s.H, dpi)
+		base := pxRect{x, y, x + s.W, y + s.H}
+		px, py := stackedPoint(work, work, prompt.W, prompt.H, dpi, base)
+		return max(0, min(base.R, px+prompt.W)-max(base.L, px)) * max(0, min(base.B, py+prompt.H)-max(base.T, py))
+	}
+	return overlap(indWithRows) <= overlap(ind)
+}
+
 // clampTo moves a w x h window at (x, y) into wa.
 func clampTo(wa pxRect, x, y, w, h int) (int, int) {
 	if x+w > wa.R {

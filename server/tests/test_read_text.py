@@ -69,12 +69,12 @@ def _word(text, left, top, conf=91.0, line=1, num=1, block=1, w=80, h=40):
     return findtext.Word(block, 1, line, num, left, top, w, h, conf, text)
 
 
-def test_text_lines_drop_noise_and_keep_signs():
+def test_merged_lines_drop_noise_and_keep_signs():
     assert findtext.READ_MIN_CONF == 40.0 and findtext.READ_MAX_LINES == 1000
     words = [_word("noise", 0, 0, conf=39.9, line=1), _word("kept", 0, 100, conf=40.0, line=2), _word("+", 0, 200, line=3),
              _word("Save", 100, 300, conf=30.0, line=4, num=2), _word("As", 0, 300, conf=60.0, line=4, num=1),
              _word("\u200b", 0, 400, line=5)]
-    got = findtext.text_lines(words)
+    got = findtext.merge_lines(words)
     assert [ln.text for ln in got] == ["kept", "+", "As Save"]
     assert got[2].conf == pytest.approx(45.0) and got[2].box == (0, 300, 180, 40)
 
@@ -95,35 +95,31 @@ def test_a_tall_box_does_not_pull_other_rows_into_one():
     assert [ln.text for ln in findtext.reading_order([title, border, menu])] == ["Menu", "|", "Title"]
 
 
-def test_merge_takes_one_line_of_two_that_overlap():
-    box = (10, 10, 40, 20)
-    assert [ln.text for ln in findtext.merge_lines([findtext.Line("Save", 90.0, box)], [findtext.Line("Sauc", 90.0, box)])] == ["Save"]
-    fragment, whole = findtext.Line("Sav", 95.0, (10, 10, 30, 10)), findtext.Line("Save all changes", 80.0, (10, 10, 150, 10))
-    assert findtext.merge_lines([fragment], [whole]) == [whole]
-    low, high = findtext.Line("below", 90.0, (10, 100, 40, 20)), findtext.Line("above", 90.0, (10, 10, 40, 20))
-    assert [ln.text for ln in findtext.merge_lines([low], [high])] == ["above", "below"]
+def test_merge_takes_one_word_of_two_that_overlap():
+    assert [ln.text for ln in findtext.merge_lines([_word("Save", 10, 10)], [_word("Sauc", 10, 10)])] == ["Save"]
+    fragment = [_word("Sav", 10, 10, conf=95, w=30, h=10)]
+    whole = [_word("Save", 10, 10, conf=80, w=40, h=10, num=1), _word("all", 55, 10, conf=80, w=30, h=10, num=2),
+             _word("changes", 90, 10, conf=80, w=70, h=10, num=3)]
+    assert [ln.text for ln in findtext.merge_lines(fragment, whole)] == ["Save all changes"]
+    low, high = [_word("below", 10, 100, h=20)], [_word("above", 10, 10, h=20)]
+    assert [ln.text for ln in findtext.merge_lines(low, high)] == ["above", "below"]
 
 
-def test_lines_of_one_pass_do_not_drop_each_other():
-    tall = findtext.Line("| File", 90.0, (10, 0, 60, 600))  # a border and a menu read as one line
-    edit = findtext.Line("Edit", 90.0, (20, 100, 40, 20))
-    assert [ln.text for ln in findtext.merge_lines([tall, edit], [])] == ["Edit", "| File"]
-    assert [ln.text for ln in findtext.merge_lines([], [tall, edit])] == ["Edit", "| File"]
+def test_words_of_one_pass_do_not_drop_each_other():
+    tall = [_word("|", 10, 0, w=4, h=600, num=1), _word("File", 30, 5, w=40, h=20, num=2)]  # a border and a menu read as one line
+    edit = [_word("Edit", 8, 100, w=40, h=20, block=2)]
+    assert [ln.text for ln in findtext.merge_lines(tall + edit, [])] == ["File", "Edit", "|"]
+    assert [ln.text for ln in findtext.merge_lines([], tall + edit)] == ["File", "Edit", "|"]
 
 
-def test_invert_of_the_prepared_picture():
+def test_normalise_of_the_prepared_picture():
     buf = io.BytesIO()
-    img = Image.new("RGB", (40, 20), (30, 90, 160))
-    img.paste((255, 255, 255), (0, 0, 10, 10))
-    img.save(buf, "PNG")
+    Image.new("RGB", (40, 20), (30, 90, 160)).save(buf, "PNG")
     prep = findtext.prepare(buf.getvalue(), {"x": 0, "y": 0, "w": 30, "h": 20})
-    once = findtext.invert(prep)
-    twice = findtext.invert(once)
-
-    def pixels(p):
-        return Image.open(io.BytesIO(p.png)).tobytes()
+    once = findtext.normalise(prep)
     assert (once.scale, once.origin, once.width, once.height) == (prep.scale, prep.origin, prep.width, prep.height)
-    assert pixels(once) == bytes(255 - v for v in pixels(prep)) and pixels(twice) == pixels(prep)
+    img = Image.open(io.BytesIO(once.png))
+    assert img.size == (60, 40) and img.getcolors() == [(60 * 40, 255)]  # nothing but background
 
 
 # ------------------------------------------------------------------ pure: the two passes
@@ -148,12 +144,12 @@ class Run:
 ONE = _tsv(_w("Save", 200, 100))
 
 
-def test_read_lines_reads_the_normal_and_the_inverted_picture():
+def test_read_lines_reads_the_normal_and_the_normalised_picture():
     runner = Run(ONE, _tsv(_w("Dark", 600, 300)))
     got = findtext.read_lines(png(640, 360), "eng", run=runner)
     assert [(ln.text, ln.box, ln.click) for ln in got.lines] == [("Save", (100, 50, 40, 20), (120, 60)),
                                                                  ("Dark", (300, 150, 40, 20), (320, 160))]
-    assert got.origin == (0, 0) and got.size == (640, 360) and got.inverted_skipped is False and got.lines[0].conf == 91
+    assert got.origin == (0, 0) and got.size == (640, 360) and got.second_skipped is False and got.lines[0].conf == 91
     assert [(c[1], c[2]) for c in runner.calls] == [("eng", 11), ("eng", 11)] and runner.calls[0][0] != runner.calls[1][0]
     assert 0 < runner.calls[1][3] <= runner.calls[0][3] <= findtext.TOTAL_TIMEOUT
 
@@ -164,7 +160,7 @@ def test_read_lines_of_a_region_is_in_monitor_pixels():
     assert [(ln.box, ln.click) for ln in got.lines] == [((200, 100, 40, 20), (220, 110))]
 
 
-def test_one_pass_reads_the_inverted_picture_only_when_nothing_was_read():
+def test_one_pass_reads_the_second_picture_only_when_nothing_was_read():
     runner = Run(ONE)
     assert len(findtext.read_lines(png(640, 360), "eng", both=False, run=runner).lines) == 1 and len(runner.calls) == 1
     for nothing in (_tsv(), _tsv(_w("noise", 0, 0, conf=20))):
@@ -173,18 +169,18 @@ def test_one_pass_reads_the_inverted_picture_only_when_nothing_was_read():
         assert [ln.text for ln in got.lines] == ["Save"] and len(runner.calls) == 2
 
 
-def test_the_inverted_pass_is_skipped_without_time():
+def test_the_second_pass_is_skipped_without_time():
     now = [0.0]
     runner = Run(ONE, now=now, after=[9.5])
     got = findtext.read_lines(png(640, 360), "eng", deadline=10.0, run=runner, clock=lambda: now[0])
-    assert [ln.text for ln in got.lines] == ["Save"] and got.inverted_skipped is True and len(runner.calls) == 1
+    assert [ln.text for ln in got.lines] == ["Save"] and got.second_skipped is True and len(runner.calls) == 1
     assert runner.calls[0][3] == pytest.approx(10.0)
 
 
 @pytest.mark.parametrize("code", ["ocr_timeout", "ocr_failed", "ocr_unavailable"])
-def test_a_failed_inverted_pass_keeps_the_normal_lines(code):
+def test_a_failed_second_pass_keeps_the_normal_lines(code):
     got = findtext.read_lines(png(640, 360), "eng", run=Run(ONE, findtext.FindTextError(f"{code}: x")))
-    assert [ln.text for ln in got.lines] == ["Save"] and got.inverted_skipped is True
+    assert [ln.text for ln in got.lines] == ["Save"] and got.second_skipped is True
     with pytest.raises(findtext.FindTextError, match=code):  # of the normal pass it is an error
         findtext.read_lines(png(640, 360), "eng", run=Run(findtext.FindTextError(f"{code}: x"), ONE))
 
@@ -319,7 +315,7 @@ def test_limit_and_truncated(env, monkeypatch):
     run(go())
 
 
-def test_a_skipped_inverted_pass_is_said(env, monkeypatch):
+def test_a_skipped_second_pass_is_said(env, monkeypatch):
     runner = Run(rows_tsv("Save"), findtext.FindTextError("ocr_timeout: x"))
     monkeypatch.setattr(findtext, "run_tesseract", runner)
 
@@ -327,7 +323,8 @@ def test_a_skipped_inverted_pass_is_said(env, monkeypatch):
         d, _, sid = await session(env)
         data = await read(env, sid)
         assert data["lines"] == 1 and data["truncated"] is False
-        assert data["hint"] == "light text on a dark background may be missing (the second reading did not finish): narrow the region"
+        assert data["hint"] == ("text on a dark or coloured background or in a focused field may be missing (the second reading did not finish): "
+                                "narrow the region")
         await d.close()
     run(go())
 

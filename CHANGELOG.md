@@ -9,6 +9,16 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `support_ui_act` answered `element_not_found`. Both now wait for the page, at most 6 seconds; if it does not appear the
   answer has `page: "not_visible"` and still holds the controls that were found. A page without a title, or titled just
   like the browser, gets that answer too, and such calls take longer.
+- **Screen reading loses less text.** `support_read_text` and `support_find_text` could miss or garble text that was
+  plain to see: in a dark panel next to a light one, in and around a focused input, on a coloured button. The relay now
+  reads a second, cleaned-up copy of the screenshot (background and long lines removed) in place of the inverted one, and
+  puts the two readings together word by word. Text far apart on one height comes as separate lines,
+  and so do the texts of two controls (buttons, a sidebar and its content) when the picture shows an edge between them.
+  `support_find_text` reads the second copy unless the first has an exact match, so a look-alike (`Pressed:` for
+  `Press me`) no longer hides the right one, and each match now says `exact`. A search or a reading can take longer
+  than before. Faint text can still be missed, Cyrillic can still be read as Latin
+  letters, and the text `look` reads only the picture as it is unless that gives
+  nothing.
 - **Every file sent through the web viewer now has a result line in the journal.** Before, a `FILE_PUT` start line could
   stay without one when the upload broke off (the PC went offline, the tab was closed, a chunk was refused, the session
   ended). Now there is exactly one, `result=ok` or `result=error` with the reason, and it comes before the

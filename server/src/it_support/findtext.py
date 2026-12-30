@@ -8,11 +8,16 @@ thread. CPU/memory heavy and fed by untrusted PC data (the PNG), so callers run 
 
 Pipeline: ``prepare`` (crop to the region, grayscale, upscale) -> ``run_tesseract`` (TSV) -> ``parse_tsv`` -> ``lines``
 -> ``match`` (word windows of n and n+-1 words per line) -> ``to_monitor`` (undo the scale, add the region origin).
-When nothing is found, the pass is repeated once on the inverted image (light text on a dark theme)."""
+A second reading takes the ``normalise``d picture (background and long straight lines removed): Tesseract alone does not read
+some text of the screen as it is (light and dark panels side by side, a focused input, a coloured button). ``find_text`` does it
+unless the first one has an exact match; ``read_lines`` puts the words of both together (``merge_lines``)."""
 from __future__ import annotations
 
+import bisect
 import difflib
+import functools
 import io
+import itertools
 import os
 import re
 import statistics
@@ -21,7 +26,7 @@ import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import grid as gridmod
 from .recorder import MONITOR_MAX_PIXELS
@@ -36,13 +41,61 @@ TOTAL_TIMEOUT = 30.0  # one find_text call: all Tesseract passes together
 # call; the relay may run several calls at once anyway. An explicit OMP_THREAD_LIMIT in the relay env still wins.
 OMP_THREADS = "1"
 MIN_PASS_SECONDS = 1.0  # a pass is not started with less time than this left
+# normalise() has no time bound of its own: before it, this much more is needed per million prepared pixels, or a large
+# picture would run past the deadline of the call and lose the finished first reading. A reserve on the safe side: on a CI
+# runner the whole second reading (Tesseract included) of 8 million pixels took under 3 s.
+NORMALISE_S_PER_MPIXEL = 0.2
 NEAR_MIN_SCORE = 0.5
 NEAR_COUNT = 3
 PREFIX_SCORE = 0.95
 LEFT_HEIGHTS = 1.0  # `left` = this many median line heights left of the text (a checkbox / radio of a label)
 READ_MIN_CONF = 40.0  # support_read_text: a line read with a lower mean word confidence is noise (icons, textures)
-READ_MAX_LINES = 1000  # of one pass, from the top: bounds the merge
+READ_MAX_LINES = 1000  # of one reading, from the top
 READ_LINE_CHARS = 500  # of one line's text
+# The normalised picture of the second reading (values measured with the real Tesseract on drawn pictures of the screen).
+BG_REDUCE = 4  # the background is estimated on the picture reduced by this: a quarter of the side is enough and 16 times cheaper
+BG_MEDIAN = 9  # median window on the reduced picture: wider than the strokes of screen text, so text is not taken as background
+INK_DIFF = 30  # grey levels from the background: a pixel further off is ink (text or a line)
+LINE_MIN_W = 24  # monitor pixels: a longer horizontal run of ink is a border, a rule or a focus ring, not a stroke of screen text
+LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a button); 28 and 60 lose more words than 20
+# Putting the words of two readings together.
+SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
+CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
+ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heights are two lines (two panels, far buttons)
+# The same for two words that a reading put into different Tesseract lines (and no reading into one): near buttons stay two
+# lines with a click point each. Wider than a space between words, so a phrase that Tesseract split is one line again.
+ROW_GAP_APART_HEIGHTS = 1.5
+# A speck: at most this many characters in a box of at most this many monitor pixels each way. The normalised picture shows
+# what is left of the rounded corners of a filled button, and Tesseract reads it as a letter or a mark, often with a high
+# confidence. A row of nothing but specks that only that picture shows is left out (about 3 junk rows in 10 on drawn pictures
+# of the screen, no word lost); a speck in a row with other text stays, and so does what the picture as it is shows.
+SPECK_CHARS = 2
+SPECK_SIDE = 7
+# A control's edge: a vertical step of grey through a whole band around a row (a side of a button or an input, the border of a
+# sidebar), in the picture as it is. Texts with such an edge between them are two lines with a click point each, however near
+# they are and whatever signs the readings show between them. Values measured with the real Tesseract on drawn pictures.
+EDGE_STEP = 6  # grey levels between two pixels one monitor pixel apart (a pale sidebar on white: about 12)
+EDGE_COVER = 0.95  # of the band's height has the step in the same column
+EDGE_REACH = 0.9  # the band reaches this many text heights above and below the middle of the row: past a letter, inside a button
+EDGE_GAP_HEIGHTS = 0.8  # such an edge cuts texts further apart than this: more than a space, so a highlighted word mostly stays
+WALL_REACH = 2.0  # an edge through this taller band (a sidebar, a pane, a grid line) cuts at any distance
+EDGE_SLACK = 1  # monitor pixels: a sign or a lone letter this near an edge is what a reading made of the edge itself
+EDGE_THIN = 3  # monitor pixels: what a reading made of an edge is no wider than this, so a wider letter or digit stays
+# The band of WALL_REACH that the picture cuts to less than this many text heights (a region about one line tall) shows no
+# edge that cuts at any distance: a highlight or a button side goes through all of it.
+WALL_BAND_HEIGHTS = 3.0
+# A band that the picture cuts to less than this many text heights (a region as tall as its text) shows no edges: the stem
+# of a letter would cover it.
+EDGE_BAND_HEIGHTS = 1.5
+# A word box drawn further than this many monitor pixels across an edge: with EDGE_LONG_WORD letters or digits the edge is
+# inside a word and nothing is cut there; a shorter word does not decide where to cut and goes to the side its middle is on.
+EDGE_INSIDE = 2
+EDGE_LONG_WORD = 4
+FULL_INK = 0.95  # a line of pixels with this share of ink is a full one
+# A full column of a word box that goes on this many monitor pixels above and below the word's rows is a border or the ground
+# outside its button, not the word's: the stem of a letter ends on one of the two.
+LINE_PAST = 2
+PLACE_CELL = 64  # prepared pixels: the grid in which overlapping boxes are looked up, so that not every pair is compared
 _MARKER_OPEN = re.compile(r"<(?=\s*/?\s*untrusted)", re.I)
 
 # Cyrillic letters that look like Latin ones, folded to the Latin look (both the query and the OCR text are folded).
@@ -97,21 +150,59 @@ def check_lang(lang: str) -> str:
 
 # ---------------------------------------------------------------- image
 
-def prepare(png: bytes, region: dict | None, limit: tuple[int, int] | None = None, *, invert: bool = False,
+def prepare(png: bytes, region: dict | None, limit: tuple[int, int] | None = None, *,
             max_pixels: int = MONITOR_MAX_PIXELS) -> Prepared:
     """Crop to ``region`` (gridmod.crop_and_overlay: header checks, region bounds -> ValueError), grayscale, LANCZOS x2."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     cropped, w, h, _grid, origin = gridmod.crop_and_overlay(png, region, "none", limit, max_pixels=max_pixels)
     img = Image.open(io.BytesIO(cropped)).convert("L")
     scale = UPSCALE if w * h * UPSCALE * UPSCALE <= MAX_SCALED_PIXELS else 1
     if scale > 1:
         img = img.resize((w * scale, h * scale), Image.LANCZOS)
-    if invert:
-        img = ImageOps.invert(img)
     out = io.BytesIO()
     img.save(out, "PNG")
     return Prepared(out.getvalue(), scale, origin, w, h)
+
+
+def _shift(img, dx: int, dy: int):
+    """``img`` moved by (-dx, -dy), same size; what comes from outside it is 0."""
+    return img.crop((dx, dy, img.width + dx, img.height + dy))
+
+
+def _long_runs(ink, length: int, dx: int, dy: int):
+    """The pixels of ``ink`` (0 / 255) that lie in a straight run of at least ``length`` pixels along (dx, dy): an opening with a
+    line, in about 2 * log2(length) operations on the whole picture, so time and memory depend on its size only, not on what it
+    shows."""
+    from PIL import ImageChops
+
+    for combine, sign in ((ImageChops.darker, 1), (ImageChops.lighter, -1)):  # erode, then dilate back
+        span = 1
+        while span < length:
+            step = min(span, length - span)
+            ink = combine(ink, _shift(ink, sign * step * dx, sign * step * dy))
+            span += step
+    return ink
+
+
+def normalise(prep: Prepared) -> Prepared:
+    """The picture of the second reading (same scale, origin and size): every pixel is its distance from the local background,
+    drawn dark on white, so light text on dark, dark on light and text on a coloured button look alike; long straight lines
+    (input borders, focus rings), which keep Tesseract from reading what they enclose, are painted out."""
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+
+    img = Image.open(io.BytesIO(prep.png)).convert("L")
+    bg = img.reduce(BG_REDUCE).filter(ImageFilter.MedianFilter(BG_MEDIAN)).resize(img.size, Image.BILINEAR)
+    ink = ImageChops.difference(img, bg).point([255 if v > INK_DIFF else 0 for v in range(256)])
+    mask = ImageChops.lighter(_long_runs(ink, LINE_MIN_W * prep.scale, 1, 0), _long_runs(ink, LINE_MIN_H * prep.scale, 0, 1))
+    del ink
+    for dx, dy in ((1, 0), (0, 1)):  # one pixel wider on each side: the soft edge of a line goes with it
+        mask = ImageChops.lighter(mask, ImageChops.lighter(_shift(mask, dx, dy), _shift(mask, -dx, -dy)))
+    img.paste(bg, (0, 0), mask)
+    del mask
+    out = io.BytesIO()
+    ImageOps.invert(ImageChops.difference(img, bg)).save(out, "PNG")
+    return replace(prep, png=out.getvalue())
 
 
 def run_tesseract(png: bytes, lang: str, psm: int = 11, timeout: float = 30.0) -> str:
@@ -205,6 +296,44 @@ def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> boo
     return iw * ih * 2 > min(a[2] * a[3], b[2] * b[3])  # more than half of the smaller box
 
 
+_FREE = object()  # no taken box is there
+
+
+class _Places:
+    """The boxes taken so far, filed by the grid squares they cover: a box is compared with its neighbours only."""
+
+    def __init__(self) -> None:
+        self._cells: dict[tuple[int, int], list[tuple[int | None, tuple[int, int, int, int], Any]]] = {}
+
+    @staticmethod
+    def _squares(box: tuple[int, int, int, int]) -> list[tuple[int, int]]:
+        x, y, w, h = box
+        return [(cx, cy) for cx in range(x // PLACE_CELL, (x + w - 1) // PLACE_CELL + 1)
+                for cy in range(y // PLACE_CELL, (y + h - 1) // PLACE_CELL + 1)]
+
+    def overlapping(self, box: tuple[int, int, int, int], group: int | None = None) -> Iterator[Any]:
+        """The ``item`` of every taken box that overlaps ``box``; with ``group``, the boxes of that group do not count."""
+        return (item for cell in self._squares(box) for g, b, item in self._cells.get(cell, ())
+                if (group is None or g != group) and _overlaps(box, b))
+
+    def overlaps(self, box: tuple[int, int, int, int], group: int | None = None) -> bool:
+        return next(self.overlapping(box, group), _FREE) is not _FREE
+
+    def add(self, box: tuple[int, int, int, int], group: int | None = None, item: Any = None) -> None:
+        for cell in self._squares(box):
+            self._cells.setdefault(cell, []).append((group, box, item))
+
+
+def _best_per_place(found: list[Match], n: int) -> list[Match]:
+    """One match per place, sorted by score, then closeness to ``n`` words, then top-left (equal: the earlier one of ``found``)."""
+    places, kept = _Places(), []
+    for m in sorted(found, key=lambda m: (-m.score, abs(m.n_words - n), m.box[1], m.box[0])):
+        if not places.overlaps(m.box):
+            places.add(m.box)
+            kept.append(m)
+    return kept
+
+
 def candidates(line_words: list[list[Word]], query: str, floor: float = NEAR_MIN_SCORE) -> list[Match]:
     """Every window of n-1, n and n+1 words per line scoring at least ``floor``, de-duplicated by overlap (best first),
     sorted by score, then closeness to n words, then top-left."""
@@ -212,7 +341,7 @@ def candidates(line_words: list[list[Word]], query: str, floor: float = NEAR_MIN
     if not q:
         raise ValueError("the query has no letters or digits")
     n = len(q.split())
-    raw: list[tuple[float, int, int, int, Match]] = []
+    raw: list[Match] = []
     for ws in line_words:
         kept = [(w, normalize(w.text)) for w in ws]
         kept = [(w, t) for w, t in kept if t]
@@ -225,14 +354,8 @@ def candidates(line_words: list[list[Word]], query: str, floor: float = NEAR_MIN
                     continue
                 box = _union([w for w, _t in win])
                 conf = round(sum(w.conf for w, _t in win) / k)
-                raw.append((score, abs(k - n), box[1], box[0],
-                            Match(" ".join(w.text for w, _t in win), score, conf, box, float(height), k)))
-    raw.sort(key=lambda r: (-r[0], r[1], r[2], r[3]))
-    kept_m: list[Match] = []
-    for _s, _d, _y, _x, m in raw:
-        if not any(_overlaps(m.box, o.box) for o in kept_m):
-            kept_m.append(m)
-    return kept_m
+                raw.append(Match(" ".join(w.text for w, _t in win), score, conf, box, float(height), k))
+    return _best_per_place(raw, n)
 
 
 def match(line_words: list[list[Word]], query: str, min_score: float = 0.8) -> list[Match]:
@@ -272,7 +395,7 @@ def to_monitor(box: tuple[int, int, int, int], scale: int, origin: tuple[int, in
 
 def _view(m: Match, n: int, prep: Prepared) -> dict[str, Any]:
     pts = to_monitor(m.box, prep.scale, prep.origin, (prep.width, prep.height), m.line_height)
-    return {"n": n, "text": m.text, "score": m.score, "conf": m.conf, **pts}
+    return {"n": n, "text": m.text, "score": m.score, "exact": m.score >= 1.0, "conf": m.conf, **pts}
 
 
 def annotate(png: bytes, region: dict | None, limit: tuple[int, int] | None, matches: list[dict[str, Any]], *,
@@ -305,54 +428,55 @@ class Found:
     words: int
     matches: list[dict[str, Any]] = field(default_factory=list)
     near: list[dict[str, Any]] = field(default_factory=list)
-    inverted: bool = False
-    inverted_skipped: bool = False  # nothing found and the inverted pass had no time left or timed out (the result is the normal pass only)
+    second_skipped: bool = False  # no exact match, and the second reading did not finish: the result is the first one's only
 
 
-def _pass(prep: Prepared, query: str, lang: str, min_score: float, timeout: float,
-          run: Callable[..., str]) -> tuple[int, list[Match], list[Match]]:
-    words = parse_tsv(run(prep.png, lang, 11, timeout))
-    cands = candidates(lines(words), query)
-    return len(words), [m for m in cands if m.score >= min_score], cands
+def _second_reading(prep: Prepared, lang: str, deadline: float, run: Callable[..., str],
+                    clock: Callable[[], float]) -> list[Word] | None:
+    """The words of the normalised picture; None when there was not enough time left for it or Tesseract failed."""
+    mpixels = prep.width * prep.height * prep.scale ** 2 / 1e6
+    if deadline - clock() < MIN_PASS_SECONDS + NORMALISE_S_PER_MPIXEL * mpixels:
+        return None
+    second = normalise(prep)
+    left = deadline - clock()
+    if left < MIN_PASS_SECONDS:
+        return None
+    try:
+        return parse_tsv(run(second.png, lang, 11, left))
+    except FindTextError:
+        return None
 
 
 def find_text(png: bytes, query: str, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None,
               min_score: float = 0.8, max_matches: int = 5, timeout: float = TOTAL_TIMEOUT,
               run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic,
               max_pixels: int = MONITOR_MAX_PIXELS) -> Found:
-    """Search ``query`` on the screenshot. ValueError for a bad region / query / image, FindTextError for Tesseract failures.
-    ``timeout`` bounds the whole search (both Tesseract passes): each pass gets what is left of it. The inverted image is
-    read only when the normal one yields no match; when it has less than MIN_PASS_SECONDS left or times out, the normal pass's (empty) result is returned with ``inverted_skipped`` set instead of an error."""
+    """Search ``query`` on the screenshot. ValueError for a bad region / query / image, FindTextError for a failure of the first
+    reading. ``timeout`` bounds the whole search (both readings): each gets what is left of it. Only an exact match (score 1.0)
+    ends the search after the first one; otherwise the normalised picture is read too and the matches of both are put together.
+    When that second reading has not enough time left (see ``_second_reading``) or fails, the first one's result is returned with
+    ``second_skipped`` set."""
     check_lang(lang)
-    if not normalize(query):
+    q = normalize(query)
+    if not q:
         raise ValueError("the query has no letters or digits")
     run = run or run_tesseract  # looked up at call time
     deadline = clock() + timeout
     prep = prepare(png, region, limit, max_pixels=max_pixels)
-    n_words, hits, cands = _pass(prep, query, lang, min_score, max(MIN_PASS_SECONDS, deadline - clock()), run)
-    inverted = skipped = False
-    if not hits:
-        left = deadline - clock()
-        if left < MIN_PASS_SECONDS:
+    words = parse_tsv(run(prep.png, lang, 11, max(MIN_PASS_SECONDS, deadline - clock())))
+    n_words, cands, skipped = len(words), candidates(lines(words), query), False
+    if not any(m.score >= 1.0 for m in cands):
+        second = _second_reading(prep, lang, deadline, run, clock)
+        if second is None:
             skipped = True
         else:
-            iprep = prepare(png, region, limit, invert=True, max_pixels=max_pixels)
-            try:
-                n2, hits2, cands2 = _pass(iprep, query, lang, min_score, max(MIN_PASS_SECONDS, deadline - clock()), run)
-            except FindTextError as exc:
-                if not str(exc).startswith("ocr_timeout"):
-                    raise
-                skipped = True
-            else:
-                if hits2:
-                    prep, n_words, hits, cands, inverted = iprep, n2, hits2, cands2, True
-                else:
-                    n_words = max(n_words, n2)
-                    # both passes share scale and crop, so the boxes of the near candidates are in the same coordinates
-                    cands = cands + [m for m in cands2 if not any(_overlaps(m.box, o.box) for o in cands)]
+            n_words = max(n_words, len(second))
+            # both pictures share scale and crop, so the boxes are in the same coordinates
+            cands = _best_per_place(cands + candidates(lines(second), query), len(q.split()))
+    hits = [m for m in cands if m.score >= min_score]
     matches = [_view(m, i + 1, prep) for i, m in enumerate(hits[:max_matches])]
     near = [] if matches else [_view(m, i + 1, prep) for i, m in enumerate(_near(cands))]
-    return Found(prep.origin, (prep.width, prep.height), n_words, matches, near, inverted, skipped)
+    return Found(prep.origin, (prep.width, prep.height), n_words, matches, near, skipped)
 
 
 # ---------------------------------------------------------------- reading all text (support_read_text)
@@ -379,7 +503,7 @@ class ReadResult:
     origin: tuple[int, int]
     size: tuple[int, int]
     lines: list[ReadLine] = field(default_factory=list)
-    inverted_skipped: bool = False  # the inverted pass had no time left or failed (the lines are the normal pass's)
+    second_skipped: bool = False  # the second reading had no time left or failed (the lines are the first one's)
 
 
 def clean_line(text: str) -> str:
@@ -388,26 +512,6 @@ def clean_line(text: str) -> str:
     t = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
     t = _MARKER_OPEN.sub("‹", t)
     return t if len(t) <= READ_LINE_CHARS else t[:READ_LINE_CHARS] + "…"
-
-
-def invert(prep: Prepared) -> Prepared:
-    """The inverted image of ``prep`` (same scale, origin and size)."""
-    from PIL import Image, ImageOps
-
-    out = io.BytesIO()
-    ImageOps.invert(Image.open(io.BytesIO(prep.png)).convert("L")).save(out, "PNG")
-    return replace(prep, png=out.getvalue())
-
-
-def text_lines(words: list[Word], min_conf: float = READ_MIN_CONF) -> list[Line]:
-    """The words as lines in reading order (at most READ_MAX_LINES); empty ones and those under ``min_conf`` are dropped."""
-    found: list[Line] = []
-    for ws in lines(words):
-        text = clean_line(" ".join(w.text for w in ws))
-        conf = sum(w.conf for w in ws) / len(ws)
-        if text and conf >= min_conf:
-            found.append(Line(text, conf, _union(ws)))
-    return reading_order(found)[:READ_MAX_LINES]
 
 
 def reading_order(items: list[Line]) -> list[Line]:
@@ -425,23 +529,272 @@ def reading_order(items: list[Line]) -> list[Line]:
     return [line for row in rows for line in sorted(row, key=lambda v: v.box[0])]
 
 
-def merge_lines(*passes: list[Line]) -> list[Line]:
-    """The lines of several passes over one image, one per place: where lines of different passes overlap, the longer and surer one
-    stays (equal: the earlier pass). Lines of one pass never drop each other."""
-    ranked = sorted(((i, line) for i, p in enumerate(passes) for line in p), key=lambda v: -v[1].conf * len(v[1].text.replace(" ", "")))
-    kept: list[tuple[int, Line]] = []
-    for i, line in ranked:
-        if not any(i != j and _overlaps(line.box, o.box) for j, o in kept):
-            kept.append((i, line))
-    return reading_order([line for _i, line in kept])
+def confident_lines(words: list[Word], min_conf: float = READ_MIN_CONF) -> list[list[Word]]:
+    """Tesseract's lines of one reading without the noise: words with nothing printable are dropped, then the lines whose mean
+    word confidence is under ``min_conf``."""
+    kept = []
+    for ws in lines(words):
+        ws = [w for w in ws if clean_line(w.text)]
+        if ws and sum(w.conf for w in ws) / len(ws) >= min_conf:
+            kept.append(ws)
+    return kept
+
+
+@dataclass(frozen=True)
+class _Placed:
+    """A word of one reading, with what decides whether it stays and which row it belongs to."""
+    word: Word
+    reading: int
+    rank: float
+    middle: float  # of the row it belongs to
+    height: float
+    seen: dict[int, tuple[int, int, int]]  # reading -> the Tesseract line it put this word (or one at this place) into
+
+
+def _cyrillic(text: str) -> bool:
+    return any("\u0400" <= ch <= "\u04ff" for ch in text)
+
+
+def _rank(w: Word, mostly_cyrillic: bool) -> float:
+    """Which of two words of different readings at one place stays: the confidence, weighted by the length up to 4 letters (a
+    stray sign does not beat a word). A short Cyrillic word is marked down, but never in a mostly Cyrillic line: a Russian line
+    and a long Russian word compete on confidence alone. Two readings that both give Cyrillic are marked alike, so the mark
+    decides only when they disagree on the alphabet."""
+    letters = len(normalize(w.text))
+    conf = w.conf
+    if not mostly_cyrillic and letters <= SHORT_WORD and _cyrillic(w.text):
+        conf -= CYRILLIC_PENALTY
+    return conf * max(1, min(4, letters))
+
+
+def _place(ws: list[Word], reading: int) -> list[_Placed]:
+    """The words of one Tesseract line. They take the row of its longest word, so that a dash or a comma stays with its text; a
+    word that is not at that height (a tall border read as `|`) keeps its own."""
+    ref = max(ws, key=lambda w: (len(normalize(w.text)), w.conf))
+    ref_middle = ref.top + ref.height / 2
+    words = [w for w in ws if any(ch.isalpha() for ch in w.text)]  # dashes and numbers say nothing about the language
+    mostly_cyrillic = sum(_cyrillic(w.text) for w in words) * 2 > len(words)
+    placed = []
+    for w in ws:
+        middle, height = w.top + w.height / 2, w.height
+        if abs(middle - ref_middle) < ref.height / 2:
+            middle, height = ref_middle, ref.height
+        placed.append(_Placed(w, reading, _rank(w, mostly_cyrillic), middle, height, {reading: (w.block, w.par, w.line)}))
+    return placed
+
+
+def _line(part: list[_Placed]) -> Line:
+    ws = [p.word for p in part]
+    return Line(clean_line(" ".join(w.text for w in ws)), sum(w.conf for w in ws) / len(ws), _union(ws))
+
+
+def _bands(placed: list[_Placed]) -> list[list[_Placed]]:
+    """Words sorted by the middle of their row, cut where the next one is not at that height."""
+    rows: list[list[_Placed]] = []
+    for p in sorted(placed, key=lambda p: (p.middle, p.word.left)):
+        if rows and p.middle - rows[-1][0].middle < min(p.height, rows[-1][0].height) / 2:
+            rows[-1].append(p)
+        else:
+            rows.append([p])
+    return rows
+
+
+def _by_height(placed: list[_Placed]) -> list[list[_Placed]]:
+    """The words in rows. Those with a letter or a digit make the rows. A sign without one (a dash, a dot: low, often a Tesseract
+    line of its own) then goes to the row that covers its middle, so it does not cut that row in two; signs that no row covers
+    make rows of their own."""
+    words, signs = [], []
+    for p in placed:
+        (words if any(ch.isalnum() for ch in p.word.text) else signs).append(p)
+    rows = _bands(words)
+    middles = [row[0].middle for row in rows]
+    alone = []
+    for p in signs:
+        i = bisect.bisect_left(middles, p.middle)  # the nearest rows are on both sides of this place
+        near = [j for j in (i - 1, i) if 0 <= j < len(rows) and abs(p.middle - middles[j]) < rows[j][0].height / 2]
+        if near:
+            j = min(near, key=lambda j: abs(p.middle - middles[j]))
+            rows[j].append(replace(p, middle=middles[j], height=rows[j][0].height))
+        else:
+            alone.append(p)
+    return rows + _bands(alone)
+
+
+def _apart(a: _Placed, b: _Placed) -> bool:
+    """A reading saw both words, and none that did had them in one Tesseract line."""
+    shared = a.seen.keys() & b.seen.keys()
+    return bool(shared) and all(a.seen[r] != b.seen[r] for r in shared)
+
+
+def _speck(p: _Placed, scale: int) -> bool:
+    """A speck that no word of the first reading (the picture as it is) lies on."""
+    w = p.word
+    return 0 not in p.seen and len(w.text) <= SPECK_CHARS and max(w.width, w.height) <= SPECK_SIDE * scale
+
+
+def _letters(w: Word) -> int:
+    return sum(ch.isalnum() for ch in w.text)
+
+
+def _centre(w: Word) -> float:
+    return w.left + w.width / 2
+
+
+@functools.lru_cache(maxsize=256)
+def _off_ground(ground: int) -> bytes:
+    """The table for ``bytes.translate``: 1 for a grey further than INK_DIFF from ``ground``, else 0."""
+    return bytes(abs(v - ground) > INK_DIFF for v in range(256))
+
+
+def _ink(picture, w: Word, scale: int) -> Word:
+    """``w`` with its box drawn close around its ink: a reading of the normalised picture can draw the box of a word to the edges
+    of the filled button it is on. The ground is the commonest grey of the middle half of the box, the word's rows are those where
+    that half has ink but is not full of it. A column full of ink over these rows is the stem of a letter unless it goes on both
+    above and below them (see LINE_PAST). The pixels are counted in bytes: there are very many words to a second."""
+    past = LINE_PAST * scale
+    over = min(past, w.top)  # rows of the picture above the box that are looked at too
+    crop = picture.crop((w.left, w.top - over, w.left + w.width, min(picture.height, w.top + w.height + past)))
+    width, tall = crop.size
+    start, end = width // 4, width - width // 4  # the middle half
+    counts = crop.crop((start, over, end, over + w.height)).histogram()
+    ink = crop.tobytes().translate(_off_ground(counts.index(max(counts))))  # row after row
+    full = FULL_INK * (end - start)
+    rows = [y for y in range(w.height) if 0 < ink.count(1, (over + y) * width + start, (over + y) * width + end) < full]
+    if not rows:
+        return w
+    top, bottom = over + rows[0], over + rows[-1] + 1  # in the crop
+
+    def column(x: int, y0: int, y1: int) -> int:  # the pixels of ink of a column between these rows
+        return ink[y0 * width + x:y1 * width:width].count(1)
+
+    own = [column(x, top, bottom) for x in range(width)]
+    lines: set[int] = set()
+    if top >= past and bottom + past <= tall:
+        lines = {x for x, n in enumerate(own) if n >= FULL_INK * (bottom - top)
+                 and column(x, top - past, top) == past and column(x, bottom, bottom + past) == past}
+    inked = [x for x, n in enumerate(own) if n and x not in lines]
+    if not inked:
+        return w
+    return replace(w, left=w.left + inked[0], top=w.top + rows[0], width=inked[-1] + 1 - inked[0], height=bottom - top)
+
+
+def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> set[int]:
+    """The columns of ``picture`` (grayscale, prepared pixels) from ``x0`` to ``x1`` where the grey steps on almost every row from
+    ``top`` to ``bottom``."""
+    from PIL import Image, ImageChops
+
+    x0, x1 = max(0, x0), min(picture.width, x1)
+    top, bottom = max(0, top), min(picture.height, bottom)
+    if x1 - x0 <= scale or bottom - top < 2:
+        return set()
+    strip = picture.crop((x0, top, x1, bottom))
+    step = ImageChops.difference(strip, _shift(strip, scale, 0)).point([255 if v > EDGE_STEP else 0 for v in range(256)])
+    columns = step.resize((strip.width, 1), Image.BOX).tobytes()[:-scale]  # the mean of each column; the last have no neighbour
+    return {x0 + x + scale // 2 for x, v in enumerate(columns) if v >= EDGE_COVER * 255}
+
+
+def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed]]:
+    """A part of a row cut at the edges of controls between its texts. A text is a word with two letters or digits: a lone sign or
+    letter may be a mark of an edge, so it does not decide. A word goes to the side of a cut that the middle of its ink is on, a
+    sign to that of its box. In a cut row a lone letter or digit whose ink is as thin as an edge and on one is left out (its box,
+    where no ink is found), and so is a sign without either whose box is on one."""
+    words = [p.word for p in part if _letters(p.word) >= 2]
+    if picture is None or len(words) < 2:
+        return [part]
+    texts = [_ink(picture, w, scale) for w in words]
+    inked = {id(w): ink for w, ink in zip(words, texts)}
+    height = statistics.median_low(w.height for w in texts)
+    middle = statistics.median(w.top + w.height / 2 for w in texts)
+    first, last = int(min(map(_centre, texts))), int(max(map(_centre, texts)))
+
+    def edges(reach: float, least: float) -> set[int]:
+        top, bottom = max(0, round(middle - reach * height)), min(picture.height, round(middle + reach * height))
+        if bottom - top < least * height:
+            return set()
+        return _edges(picture, first, last, top, bottom, scale)
+
+    walls = edges(WALL_REACH, WALL_BAND_HEIGHTS)
+    found = sorted(walls | edges(EDGE_REACH, EDGE_BAND_HEIGHTS))  # sorted and searched by bisection: a picture can have very many
+
+    def crossed(w: Word) -> list[int]:
+        inside = EDGE_INSIDE * scale
+        return found[bisect.bisect_right(found, w.left + inside):bisect.bisect_left(found, w.left + w.width - inside)]
+
+    in_words = {x for w in texts if _letters(w) >= EDGE_LONG_WORD for x in crossed(w)}
+    found = [x for x in found if x not in in_words]
+    texts = sorted((w for w in texts if not crossed(w)), key=_centre)
+    centres = [_centre(w) for w in texts]
+    ends = list(itertools.accumulate((w.left + w.width for w in texts), max))  # the furthest right of texts[:i + 1]
+    starts = list(itertools.accumulate((w.left for w in reversed(texts)), min))[::-1]  # the furthest left of texts[i:]
+    cuts = []
+    for x in found:
+        i = bisect.bisect_left(centres, x)  # texts[:i] are left of the edge
+        if 0 < i < len(texts) and (x in walls or starts[i] - ends[i - 1] > EDGE_GAP_HEIGHTS * height):
+            cuts.append(x)
+    if not cuts:
+        return [part]
+    slack = EDGE_SLACK * scale
+
+    def on_edge(w: Word) -> bool:
+        i = bisect.bisect_left(found, w.left - slack)
+        return i < len(found) and found[i] <= w.left + w.width + slack
+
+    pieces: dict[int, list[_Placed]] = {}
+    for p in part:
+        letters, w = _letters(p.word), inked.get(id(p.word), p.word)
+        if letters == 1:  # the box of a reading can be drawn out to the edges of its button
+            w = _ink(picture, w, scale)
+        if letters >= 2 or not on_edge(w) or (letters == 1 and w.width > EDGE_THIN * scale):
+            pieces.setdefault(bisect.bisect_right(cuts, _centre(w)), []).append(p)
+    return [pieces[i] for i in sorted(pieces)]
+
+
+def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
+    """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide and, with ``picture``,
+    at the edges of controls; a row of specks only is left out."""
+    parts: list[list[_Placed]] = []
+    for row in _by_height(placed):
+        row.sort(key=lambda p: p.word.left)
+        part, last = [row[0]], row[0]  # last: the word of the part that reaches furthest to the right
+        for p in row[1:]:
+            heights = ROW_GAP_APART_HEIGHTS if _apart(last, p) else ROW_GAP_HEIGHTS
+            if p.word.left - (last.word.left + last.word.width) > heights * min(last.height, p.height):
+                parts.append(part)
+                part = []
+            if not part or p.word.left + p.word.width > last.word.left + last.word.width:
+                last = p
+            part.append(p)
+        parts.append(part)
+    pieces = [piece for part in parts for piece in _cut_at_edges(part, picture, scale)]
+    return [_line(piece) for piece in pieces if not all(_speck(p, scale) for p in piece)]
+
+
+def merge_lines(*readings: list[Word], scale: int = 1, picture=None) -> list[Line]:
+    """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
+    its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
+    the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
+    The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart) and at the
+    edges of controls that ``picture`` shows (the prepared picture as it is, a grayscale PIL image). The first reading is that
+    of this picture; a row of specks that it does not show is left out (``scale``: prepared pixels per monitor pixel)."""
+    placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
+    places, kept = _Places(), []
+    for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
+        box = _union([p.word])
+        there = next(places.overlapping(box, p.reading), None)
+        if there is None:
+            places.add(box, p.reading, p)
+            kept.append(p)
+        else:
+            there.seen.setdefault(p.reading, p.seen[p.reading])  # the word that stays was in this line of that reading too
+    return reading_order(_rows(kept, scale, picture))[:READ_MAX_LINES]
 
 
 def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tuple[int, int] | None = None, both: bool = True,
                deadline: float | None = None, run: Callable[..., str] | None = None, clock: Callable[[], float] = time.monotonic,
                max_pixels: int = MONITOR_MAX_PIXELS) -> ReadResult:
-    """All lines of text on the screenshot. ValueError for a bad region / image, FindTextError for a failure of the normal pass.
-    The inverted image (light text on dark) is read too when ``both``, or when the normal one gave nothing; its failure or lack of
-    time only sets ``inverted_skipped``. ``deadline`` is a value of ``clock``: time waited for a worker thread counts."""
+    """All lines of text on the screenshot. ValueError for a bad region / image, FindTextError for a failure of the first reading.
+    The normalised picture is read too when ``both``, or when the first reading gave nothing; its failure or lack of time only
+    sets ``second_skipped``. ``deadline`` is a value of ``clock``: time waited for a worker thread counts."""
     check_lang(lang)
     deadline = clock() + TOTAL_TIMEOUT if deadline is None else deadline
     run = run or run_tesseract  # looked up at call time
@@ -449,21 +802,17 @@ def read_lines(png: bytes, lang: str, *, region: dict | None = None, limit: tupl
     left = deadline - clock()
     if left < MIN_PASS_SECONDS:
         raise FindTextError("ocr_timeout: no time was left for text recognition; narrow the region")
-    normal = text_lines(parse_tsv(run(prep.png, lang, 11, left)))
-    inverted: list[Line] = []
+    words = parse_tsv(run(prep.png, lang, 11, left))
+    second: list[Word] = []
     skipped = False
-    if both or not normal:
-        iprep = invert(prep)
-        left = deadline - clock()
-        if left < MIN_PASS_SECONDS:
-            skipped = True
-        else:
-            try:
-                inverted = text_lines(parse_tsv(run(iprep.png, lang, 11, left)))
-            except FindTextError:
-                skipped = True
-    res = ReadResult(prep.origin, (prep.width, prep.height), inverted_skipped=skipped)
-    for line in merge_lines(normal, inverted):
+    if both or not confident_lines(words):
+        got = _second_reading(prep, lang, deadline, run, clock)
+        second, skipped = got or [], got is None
+    res = ReadResult(prep.origin, (prep.width, prep.height), second_skipped=skipped)
+    from PIL import Image
+
+    picture = Image.open(io.BytesIO(prep.png)).convert("L")
+    for line in merge_lines(words, second, scale=prep.scale, picture=picture):
         pts = to_monitor(line.box, prep.scale, prep.origin, res.size)
         box, click = pts["box"], pts["click"]
         res.lines.append(ReadLine(line.text, round(line.conf), (box["x"], box["y"], box["w"], box["h"]), (click["x"], click["y"])))

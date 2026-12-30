@@ -419,6 +419,7 @@ EDGE_PLAIN = EDGE_TITLE.replace("\u200b", "")
     ("chrome", "Google Chrome", CHROME_TITLE, "page"),
 ], ids=["edge_zero_width_space", "edge_plain", "name_with_zero_width_space", "title_is_the_browser", "chrome"])
 def test_a_document_named_like_the_browser_is_not_the_page(run, process, name, title, window):
+    # edge_zero_width_space passes without the fix too: the U+200B in the title already keeps the plain name from matching.
     frames = [browser(el("Pane", doc(name, button("Continue"))), title=title)]
     r = buttons(run, frames, process=process, window=window, timeout_s=8)
     check(r, ["Continue"], "not_visible")

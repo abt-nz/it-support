@@ -73,7 +73,7 @@ function Elev($e){
 # DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
 # sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
 # this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools).
-# A document without a name, or named like the browser itself, is not: the title ends with that name (.? = a U+200B as Edge writes it)
+# A document without a name, or named like either browser, does not count: the title ends with that name (.? = a U+200B as Edge writes it)
 function Walk($root,$max){
   $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
   $st=New-Object Collections.Stack; $st.Push(@($root,0,0))

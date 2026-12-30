@@ -1,2 +1,2 @@
 {"parts": "choose", "rules": ["same1","same4","same8","path","path0","long0","near0","same4_path0"], "final_ref": "",
- "limit": 6, "reuse_run": "", "fresh_run": "", "r1_run": "52719449772", "r2_run": "52722884449", "r1_name": "shots", "r2_name": "shots", "keep": "true"}
+ "limit": 6, "reuse_run": "", "fresh_run": "52757318813", "r1_run": "52757318813", "r2_run": "52757318813", "r1_name": "shots-r1", "r2_name": "shots-r2", "keep": "false"}

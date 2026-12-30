@@ -3,8 +3,6 @@
 """Scratch (not for merge): why main does not give a lone short text, and what the second word of "Press me" is made from."""
 from __future__ import annotations
 
-import statistics
-
 import ocr_short_probe as P
 
 LONE = ("8", "7", "42", "No")
@@ -163,46 +161,3 @@ def causes(kind, ctx, tsvs, mode, rows, picture, scale):
     out = [lone(mod, text, rect, raws, sure, rows, fate, scale) for text, rect in ones]
     out += [press(ink, box, raws, sure, rows, kept, scale) for ink, box in presses]
     return out
-
-
-def table(records):
-    """counts of a list of records, for the totals"""
-    lone_t, press_t = {}, {}
-    for r in records:
-        kind = "edge" if r["set"].startswith("edge") else "drawn"
-        if r["cause"] == "press":
-            a = r["readings"][0]["state"]
-            b = r["readings"][1]["state"] if len(r["readings"]) > 1 else "not_read"
-            k = f"{r['part']}|{kind}|{r['lang']}|{r['mode']}|first {a} x normalised {b} -> {r['sub']} {r['word']!r}"
-            press_t.setdefault(k, []).append(r["conf"])
-        else:
-            k = f"{r['part']}|{kind}|{r['lang']}|{r['mode']}|{r['text']}"
-            c = lone_t.setdefault(k, {"n": 0, "causes": {}, "cut_conf": [], "cut_mean": [], "fixed_by": {}})
-            c["n"] += 1
-            name = f"{r['cause']}:{r['sub']}"
-            c["causes"][name] = c["causes"].get(name, 0) + 1
-            if r["cause"] == "cut_off":
-                c["cut_conf"] += [x["conf"] for x in r["readings"] if x["state"] == "cut_right"]
-                c["cut_mean"] += [x["mean"] for x in r["readings"] if x["state"] == "cut_right"]
-                for tag in r.get("fixed_by", ()):
-                    c["fixed_by"][tag] = c["fixed_by"].get(tag, 0) + 1
-
-    def spread(v):
-        v = [x for x in v if x is not None]
-        return [round(min(v), 1), round(statistics.median(v), 1), round(max(v), 1)] if v else None
-
-    for c in lone_t.values():
-        c["cut_conf"], c["cut_mean"] = spread(c["cut_conf"]), spread(c["cut_mean"])
-    press_t = {k: {"n": len(v), "conf_min_med_max": spread(v)} for k, v in press_t.items()}
-    other = {}
-    for part in sorted({r["part"] for r in records}):
-        for mode in ("full", "look"):
-            by = {(r["set"], r["pic"], r["lang"]): r for r in records if r["cause"] == "press" and r["part"] == part and r["mode"] == mode}
-            c = {"pictures_cyrillic_under_eng+rus": 0, "eng_row_is_Press_me": 0, "eng_garbled": 0, "eng_missing": 0}
-            for (s, pic, lang), r in by.items():
-                if lang == "eng+rus" and r["sub"] == "cyrillic":
-                    e = by[(s, pic, "eng")]
-                    c["pictures_cyrillic_under_eng+rus"] += 1
-                    c["eng_row_is_Press_me" if e["row"] == "Press me" else "eng_missing" if e["sub"] == "none" else "eng_garbled"] += 1
-            other[f"{part}|{mode}"] = c
-    return {"lone": lone_t, "press": press_t, "press_eng": other}

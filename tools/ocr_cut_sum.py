@@ -4,12 +4,10 @@
 baseline, apply the acceptance numbers. Exit status 1 on a failed self-check, never on a rule that does not pass."""
 import gzip
 import json
+import statistics
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-
-sys.path.insert(0, "tools")
-import ocr_cut_causes as C  # noqa: E402
 
 CFG = json.loads(Path("tools/ocr_cut_run.json").read_text(encoding="utf-8"))
 HELD_198 = {"fonts_sizes", "themes", "russian", "mixed", "tables", "terminal", "headings", "selected", "icons", "backgrounds",
@@ -34,6 +32,49 @@ BASE_EDGE = {("EDGE_headless", "full"): 1320, ("EDGE_headless", "look"): 2941, (
              ("EDGE_headed", "look"): 2447}
 ORDER = ["path0", "same4", "same8", "same1", "long0", "near0", "path", "same4_path0"]
 NEED = {"choose": 20, "held": 13}
+
+
+def cause_tables(records):
+    """counts of a list of records, for the totals"""
+    lone_t, press_t = {}, {}
+    for r in records:
+        kind = "edge" if r["set"].startswith("edge") else "drawn"
+        if r["cause"] == "press":
+            a = r["readings"][0]["state"]
+            b = r["readings"][1]["state"] if len(r["readings"]) > 1 else "not_read"
+            k = f"{r['part']}|{kind}|{r['lang']}|{r['mode']}|first {a} x normalised {b} -> {r['sub']} {r['word']!r}"
+            press_t.setdefault(k, []).append(r["conf"])
+        else:
+            k = f"{r['part']}|{kind}|{r['lang']}|{r['mode']}|{r['text']}"
+            c = lone_t.setdefault(k, {"n": 0, "causes": {}, "cut_conf": [], "cut_mean": [], "fixed_by": {}})
+            c["n"] += 1
+            name = f"{r['cause']}:{r['sub']}"
+            c["causes"][name] = c["causes"].get(name, 0) + 1
+            if r["cause"] == "cut_off":
+                c["cut_conf"] += [x["conf"] for x in r["readings"] if x["state"] == "cut_right"]
+                c["cut_mean"] += [x["mean"] for x in r["readings"] if x["state"] == "cut_right"]
+                for tag in r.get("fixed_by", ()):
+                    c["fixed_by"][tag] = c["fixed_by"].get(tag, 0) + 1
+
+    def spread(v):
+        v = [x for x in v if x is not None]
+        return [round(min(v), 1), round(statistics.median(v), 1), round(max(v), 1)] if v else None
+
+    for c in lone_t.values():
+        c["cut_conf"], c["cut_mean"] = spread(c["cut_conf"]), spread(c["cut_mean"])
+    press_t = {k: {"n": len(v), "conf_min_med_max": spread(v)} for k, v in press_t.items()}
+    other = {}
+    for part in sorted({r["part"] for r in records}):
+        for mode in ("full", "look"):
+            by = {(r["set"], r["pic"], r["lang"]): r for r in records if r["cause"] == "press" and r["part"] == part and r["mode"] == mode}
+            c = {"pictures_cyrillic_under_eng+rus": 0, "eng_row_is_Press_me": 0, "eng_garbled": 0, "eng_missing": 0}
+            for (s, pic, lang), r in by.items():
+                if lang == "eng+rus" and r["sub"] == "cyrillic":
+                    e = by[(s, pic, "eng")]
+                    c["pictures_cyrillic_under_eng+rus"] += 1
+                    c["eng_row_is_Press_me" if e["row"] == "Press me" else "eng_missing" if e["sub"] == "none" else "eng_garbled"] += 1
+            other[f"{part}|{mode}"] = c
+    return {"lone": lone_t, "press": press_t, "press_eng": other}
 
 
 def main():
@@ -234,14 +275,14 @@ def main():
         print("passes A, B, C on choose:", verdict["pass_A_B_C_on_choose"], "| choice:", verdict["choice"])
 
     # ---------------------------------------------------------------- causes
-    table = C.table(causes)
+    found = cause_tables(causes)
     print("\n== lone texts (part|set|lang|mode|text)")
-    for k, c in sorted(table["lone"].items()):
+    for k, c in sorted(found["lone"].items()):
         print("  ", k, c["n"], c["causes"], "cut conf", c["cut_conf"], "line mean", c["cut_mean"], "fixed_by", c["fixed_by"])
     print("\n== Press me (part|set|lang|mode|[first x normalised] -> final second word)")
-    for k, c in sorted(table["press"].items()):
+    for k, c in sorted(found["press"].items()):
         print("  ", k, c)
-    print("under eng, of the pictures with a Cyrillic second word under eng+rus:", table["press_eng"])
+    print("under eng, of the pictures with a Cyrillic second word under eng+rus:", found["press_eng"])
 
     # ---------------------------------------------------------------- CPU
     print("\n== merge_lines CPU, mean ms per read:", {t: round(v, 2) for t, v in ms.items()})
@@ -253,7 +294,7 @@ def main():
                                                  "groups": {"|".join(k): v for k, v in stats.items()},
                                                  "cpu_ms": ms, "timing": timing}), encoding="utf-8")
     (out / "details.json").write_text(json.dumps(details, ensure_ascii=False, indent=0), encoding="utf-8")
-    (out / "causes.json").write_text(json.dumps(table, ensure_ascii=False, indent=0), encoding="utf-8")
+    (out / "causes.json").write_text(json.dumps(found, ensure_ascii=False, indent=0), encoding="utf-8")
     (out / "verdict.json").write_text(json.dumps(verdict, ensure_ascii=False, indent=1), encoding="utf-8")
     sys.exit(1 if failed or not files else 0)
 

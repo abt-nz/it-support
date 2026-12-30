@@ -571,7 +571,8 @@ def main():
     print("pictures of all shards:", sorted(groups.items()), flush=True)
     jobs = [job for n, job in enumerate(jobs) if n % args.shards == args.shard]
     if CFG["limit"]:
-        jobs = jobs[::max(1, len(jobs) // CFG["limit"])][:CFG["limit"]]
+        n = min(CFG["limit"], len(jobs))  # spread to the end, where the fresh pictures are
+        jobs = [jobs[i * (len(jobs) - 1) // max(1, n - 1)] for i in range(n)]
     for job in jobs:
         if "pic" in job:
             job["pic"].__dict__.pop("d", None)  # an ImageDraw does not go to a worker process

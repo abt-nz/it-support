@@ -11,6 +11,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   no user name, path or window title. Nothing changes in how pictures are sent. This needs an agent built from a
   version that includes this support. `GET /healthz` of the relay also shows, per session,
   `recorder_backlog_bytes` and `acks_held`.
+- **No click points for a minimized window.** After a browser window was minimized, `support_ui_find` and
+  `support_ui_act` could still give its controls click points, and a `support_click` there hit whatever was on the
+  screen. Now a minimized window and its controls have no `click`, `box` or `monitor` and are `offscreen: true`, and
+  the answer about that window has a `window_note` that says to restore it by its taskbar button and search again.
+  `support_ui_act` still acts on it.
 - **A browser popup is no longer taken for the web page.** With History, Downloads, Favorites or the print dialog open in
   Edge or Chrome, the first `support_ui_find` returned the popup's controls without the page's and did not say so, and
   `support_ui_act` answered `element_not_found`. Both now wait for the page, at most 6 seconds; if it does not appear the

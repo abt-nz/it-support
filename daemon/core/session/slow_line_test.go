@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -591,13 +592,20 @@ func slowManager(t *testing.T, up *lineUp, l Launcher) (*Manager, *logLines) {
 // startSlow opens session s_1 on the line and asks for its stream.
 func startSlow(t *testing.T, up *lineUp, tiles int, old bool) *Manager {
 	t.Helper()
-	m, _ := slowManager(t, up, &frameLauncher{tiles: tiles, old: old, up: up})
+	m, _ := startSlowLogged(t, up, tiles, old)
+	return m
+}
+
+// startSlowLogged is startSlow with the lines of the service log.
+func startSlowLogged(t *testing.T, up *lineUp, tiles int, old bool) (*Manager, *logLines) {
+	t.Helper()
+	m, logs := slowManager(t, up, &frameLauncher{tiles: tiles, old: old, up: up})
 	m.OnMessage(startMsg(t, "r1", "s_1", "ask"))
 	if res := up.waitRes(t, "r1"); res["ok"] != true {
 		t.Fatalf("start: %v", res)
 	}
 	m.OnMessage(streamMsg(t, "s_1", 0))
-	return m
+	return m, logs
 }
 
 // watchAge looks at what the viewer shows every 100 ms between from and to and gives the oldest it saw.
@@ -693,10 +701,37 @@ func TestSlowAcksStayFresh(t *testing.T) {
 	t.Run("large frames", func(t *testing.T) { slowAcks(t, 3*time.Second, 40, 16) })
 }
 
-// The longest the relay holds an ack back is 5 s: that is not late, so the report does not come and go.
+// The longest the relay holds an ack back is 5 s: that alone is not late, so the report does not come and go. On a
+// slow line a large frame is then late by the time it was on the line: one notice for as long as the hold lasts.
 func TestAcksHeldFiveSeconds(t *testing.T) {
 	t.Run("small frames", func(t *testing.T) { slowAcks(t, 5*time.Second, 4, 35) })
 	t.Run("large frames", func(t *testing.T) { slowAcks(t, 5*time.Second, 40, 10) })
+	for _, rate := range []int{125_000, 32_000} {
+		t.Run(fmt.Sprintf("large frames at %d B/s", rate), func(t *testing.T) { heldAcksOnALimitedLine(t, rate) })
+	}
+}
+
+func heldAcksOnALimitedLine(t *testing.T, rate int) {
+	synctest.Test(t, func(t *testing.T) {
+		up := newLineUp(rate, 0, 5*time.Second)
+		startSlow(t, up, 40, false)
+		start := time.Now()
+		sleepUntil(start.Add(150 * time.Second))
+		r := up.lates()
+		if len(r) == 0 {
+			t.Fatal("no report, though every frame is over 5 s old when it has left")
+		}
+		// no age_ms 0, and never 10 s without a report, after which the relay would end the period itself
+		for i, x := range r {
+			if x.age <= 5*time.Second || (i > 0 && x.at.Sub(r[i-1].at) >= 10*time.Second) {
+				t.Errorf("report %d at %v: %v", i, x.at.Sub(start), x)
+			}
+		}
+		if at := r[len(r)-1].at.Sub(start); at <= 140*time.Second {
+			t.Errorf("the last report came at %v", at)
+		}
+		wantWhole(t, up.pic(0).state())
+	})
 }
 
 // An old helper captures whatever happens. The service drops what waited too long, asks for a full picture and keeps
@@ -797,7 +832,7 @@ func TestLineStallsAndRecovers(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const rate = 125_000
 				up := newLineUp(rate, 0, 50*time.Millisecond)
-				m := startSlow(t, up, c.tiles, c.old)
+				m, logs := startSlowLogged(t, up, c.tiles, c.old)
 				start := time.Now()
 				sleepUntil(start.Add(10 * time.Second))
 				up.stall(12 * time.Second)
@@ -849,6 +884,29 @@ func TestLineStallsAndRecovers(t *testing.T) {
 				}
 				if n := up.win.Stats(0).StallClears; n != 0 {
 					t.Errorf("the window was cleared %d times", n)
+				}
+
+				// the service log says it too, also when a paced helper leaves nothing queued
+				lines, over := logs.with("session s_1: picture late: "), logs.with("session s_1: picture no longer late: ")
+				if len(lines) == 0 || len(over) != 1 {
+					t.Fatalf("`picture late` %q, `no longer late` %q", lines, over)
+				}
+				if d := lineDuration(t, lines[0], "late_age"); d <= 5*time.Second {
+					t.Errorf("late_age %v in %q", d, lines[0])
+				}
+				_, largest, _ := strings.Cut(over[0], "largest age ")
+				if d, err := time.ParseDuration(largest); err != nil || d < 9*time.Second {
+					t.Errorf("the largest age after a stall of 12 s: %q", over[0])
+				}
+				m.OnMessage(stopMsg(t, "s_1"))
+				m.teardown.Wait()
+				synctest.Wait()
+				closing := logs.with("session s_1: pictures: ")
+				if len(closing) != 1 {
+					t.Fatalf("closing lines: %q", closing)
+				}
+				if d := lineDuration(t, closing[0], "late"); d < 5*time.Second || d > 10*time.Second {
+					t.Errorf("late %v in %q", d, closing[0])
 				}
 			})
 		})

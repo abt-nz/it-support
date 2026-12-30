@@ -8,12 +8,14 @@ import "time"
 // The notice that a session's picture is late (PROTOCOL.md "picture_late"). The age of the picture is the time since
 // the oldest of: the arrival of the oldest frame that has not left the PC, or of the oldest dropped one until the full
 // picture that replaces it has left; and the sending of the oldest unacked frame. watchPictures looks once a second,
-// also while nothing is sent, and late is above lateAfter.
+// also while nothing is sent, and late is above lateAfter. A picture that was that old when it left since the look
+// before counts too.
 
 const (
 	lateEvery = 2 * time.Second // the report is repeated this often
-	// lateClear: late is over after this long without one late second. Above the longest time the relay holds an ack
-	// back (5 s), so the notice does not flap.
+	// lateClear: late is over after this long without one late look. Above the longest time the relay holds an ack
+	// back (5 s): a frame that then leaves late counts at the next look, and the frame after it is late again 5 s after
+	// its capture, so the notice does not flap however long a frame is on the line.
 	lateClear = 6 * time.Second
 )
 

@@ -623,7 +623,7 @@ func TestPictureLinesHoldNoLoginPathOrTitle(t *testing.T) {
 		// every word of a picture line is one of the fixed ones: the rest is numbers
 		known := map[string]bool{}
 		for _, w := range strings.Fields("picture pictures late no longer lasted largest age so far from the helper dropped sent send errors " +
-			"max_age max_queue queue period in out out_rate ack_wait writing unacked oldest_unacked acks acked ack_max cleared restarts " +
+			"max_age max_queue queue period in out out_rate ack_wait writing unacked oldest_unacked acks acked ack_max cleared late_age restarts " +
 			"first relay monitor respawn send_error fps t f s m h ms MB kB") {
 			known[w] = true
 		}

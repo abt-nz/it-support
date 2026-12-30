@@ -207,21 +207,23 @@ ends.
 The service also tells the relay when the picture is late (`core/session/picturelate.go`, hello feature
 `picture_late`, in every build): `picture_late {session_id, age_ms, dropped}` while the oldest picture that has not left
 the PC, dropped and not yet replaced, or not acked, is more than 5 s old, every 2 s and also while nothing is being
-sent, and `age_ms: 0` after 6 s without that (PROTOCOL.md "picture_late"). It is not the `age` of the log lines below,
-which is that of the oldest queued tile frame.
+sent, and `age_ms: 0` after 6 s without that (PROTOCOL.md "picture_late"). It looks once a second, and a picture that
+was that old when it left since the last look counts too.
 
 `daemon.log` also says whether pictures leave the PC in time (`core/session/picturemeter.go`; numbers and the session
 id only):
 
-- `session <id>: picture late: <fields>` when the oldest tile frame in the service's queue has waited more than 5 s, and
-  every 5 s while it does; `session <id>: picture no longer late: lasted 47s, largest age 61.2s` when it is 5 s or less
-  again. A session that ends while late has no such line.
+- `session <id>: picture late: <fields>` when `late_age` is more than 5 s, and every 5 s while it is;
+  `session <id>: picture no longer late: lasted 47s, largest age 61.2s` when a look finds it 5 s or less again. A
+  session that ends while late has no such line. `late_age` is the age of the oldest picture that has not left the PC,
+  dropped and not yet replaced, or not acked; unlike the notice above, these lines end at the first look without it.
 - `session <id>: pictures so far: <fields>` once a minute.
 - The closing `pictures:` line goes on with the session's totals: `max_age`, `late` (the time it was late),
   `max_queue`, frames in and out, and the waits, acks and restarts.
 
-Fields: `age`, `queue` (tiles/frames/bytes) and `unacked`, `oldest_unacked`, `ack_max` are the state now. `in`,
-`out`, `out_rate`, `ack_wait` (waiting for a free slot of the flow-control window), `writing` (to the socket),
+Fields: `age` (of the oldest tile frame in the service's queue), `late_age`, `queue` (tiles/frames/bytes), `unacked`,
+`oldest_unacked` and `ack_max` are the state now. `in`, `out`, `out_rate`, `ack_wait` (waiting for a free slot of the
+flow-control window), `writing` (to the socket),
 `acks[...]` (frames by the time from the end of writing them to their `screen_ack`), `acked` and `cleared` (the
 window was freed after 15 s without an ack) are those of `period`, the time since the last line of the same kind.
 `restarts[...]` counts, since the session began, the full-picture restarts by cause. A full-picture restart, or a

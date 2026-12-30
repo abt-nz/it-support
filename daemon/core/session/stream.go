@@ -249,7 +249,8 @@ type tileGate struct {
 
 	left    uint32 // helper seq of the last frame that left
 	hasLeft bool
-	resend  bool // the tick wants `frame_left` again
+	leftAge time.Duration // the largest age a picture had when it left, until takeLeftAge
+	resend  bool          // the tick wants `frame_left` again
 	dropped uint64
 
 	kick chan struct{} // cap 1: wakes the pump
@@ -366,8 +367,9 @@ func (g *tileGate) emitLocked(f []byte) {
 // startFrameLocked is the decision about a new frame, taken for all of it: the frame it goes into, or nil.
 func (g *tileGate) startFrameLocked(now time.Time, f []byte) *outFrame {
 	key := isKey(f)
-	// decided before the expiry below: the rest of a picture that the expiry drops is not a picture of its own
-	whole := key && (g.needKey || atOrigin(f))
+	// A full picture starts at the origin. Another full-picture tile begins one only if the stream was restarted: while the
+	// request still waits it is the rest of a dropped picture. Decided before the expiry below, which may drop the first part.
+	whole := key && (atOrigin(f) || (g.needKey && g.want != keyWanted))
 	g.expireLocked(now)
 	fr := &outFrame{at: now, key: key}
 	switch {
@@ -603,6 +605,7 @@ func (g *tileGate) leave(fr *outFrame) (seq uint32, send bool) {
 	g.frames[0] = nil
 	g.frames = g.frames[1:]
 	g.left, g.hasLeft = fr.seq, true
+	g.leftAge = max(g.leftAge, time.Since(oldest(fr.at, fr.replaces)))
 	ask := g.want == keyWanted && (len(g.frames) == 0 || !g.frames[0].started)
 	return fr.seq, !ask
 }
@@ -642,6 +645,16 @@ func (g *tileGate) age(now time.Time) time.Duration {
 		return 0
 	}
 	return now.Sub(at)
+}
+
+// takeLeftAge is the largest age a picture had when it left since the call before. A picture can be older than
+// lateAfter for less than the time between two looks of watchPictures.
+func (g *tileGate) takeLeftAge() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	age := g.leftAge
+	g.leftAge = 0
+	return age
 }
 
 // droppedFrames is how many frames the gate has dropped.

@@ -511,6 +511,28 @@ func TestFreshFullPictureCutByEOFIdleArrivesWhole(t *testing.T) {
 	})
 }
 
+// The first part of a full picture that EOFIdle cut waited too long: its rest is not a whole picture, and the full
+// picture stays wanted.
+func TestFreshRestOfADroppedFullPictureIsNotSentAsAWholeOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newFreshRig(t, granted)
+		r.up.take(0)
+		r.diff(2)
+		r.tile(3, keyTile, 0)
+		r.tile(4, keyTile, 64)
+		freshSleep(4 * time.Second) // the run stops, and the first part expires
+		r.tile(5, fullTile, 128)
+		r.up.free(0)
+		synctest.Wait()
+		r.wantSent(t, "neither part", 1, 2)
+		if n, d := r.asks(), r.dropped(t); n != 2 || d != 3 {
+			t.Errorf("%d stream_start with a full picture (want 2), %d tiles dropped (want 3)", n, d)
+		}
+		r.full(6)
+		r.wantSent(t, "the new full picture", 1, 2, 6)
+	})
+}
+
 func TestFreshCutDifferenceBeforeAFullPicture(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newFreshRig(t, granted)

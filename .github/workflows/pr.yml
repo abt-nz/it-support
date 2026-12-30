@@ -229,6 +229,10 @@ jobs:
           log="$(cygpath -u "$RUNNER_TEMP")/uia-run.log"
           python -m pytest --noconftest -q -rs -p no:cacheprovider server/tests/test_uia_run.py 2>&1 | tee "$log"
           if grep -Eq '[0-9]+ skipped' "$log"; then echo "::error::a test was skipped"; exit 1; fi
+      # after the step above: it installs the test packages
+      - name: The field check in Windows PowerShell 5.1 against a real WinForms window
+        working-directory: .
+        run: python tools/ci/check-uia-field.py
 
   viewer:
     runs-on: ubuntu-24.04

@@ -1,0 +1,488 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+"""support_steps: clicks, typing, keys and waits in one call. All steps are checked before anything is journaled or sent; it stops at
+the first failed step and says what was sent; session, ai place and access are checked again before every step; the call stays within
+its 50 s."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+
+pytest.importorskip("PIL")
+
+from conftest import OP_BOB, run  # noqa: E402
+from field_helpers import SILENT, FieldPC, presses, typed  # noqa: E402
+from it_support import mcp_tools  # noqa: E402
+from it_support.journal import JournalError  # noqa: E402
+from screen_helpers import payload, raw, revoke_access, rows_tsv, sent  # noqa: E402
+from test_ai_actions import ai_session, carried  # noqa: E402
+from test_journal_format import details, env_lines  # noqa: E402
+from test_target_user_spec import LFEATS, U9, open_ok, tdaemon  # noqa: E402
+from test_tools import _mock_ocr, session  # noqa: E402
+
+LOOK = {"mode": "image", "delay_ms": 0}
+
+
+def click_(x=100, y=50, **more) -> dict:
+    return {"do": "click", "x": x, "y": y, **more}
+
+
+def type_(text, **more) -> dict:
+    return {"do": "type", "text": text, **more}
+
+
+def keys_(keys) -> dict:
+    return {"do": "keys", "keys": keys}
+
+
+def wait_(ms) -> dict:
+    return {"do": "wait", "ms": ms}
+
+
+async def opened(env, **dkw):
+    d, pc_id, sid = await session(env, **dkw)
+    return d, pc_id, sid, FieldPC(d)
+
+
+async def steps(env, sid, items, **more) -> dict:
+    return await env.tool("support_steps", {"session_id": sid, "steps": items, **more})
+
+
+def data_of(r) -> dict:
+    assert not r["isError"], r["text"]
+    return r["data"]
+
+
+def failed_at(data: dict, n: int, error: str) -> dict:
+    """The list stopped at step `n`: it is the last one listed."""
+    assert data["ok"] is False and data["stopped_at"] == n and len(data["steps"]) == n, data
+    last = data["steps"][-1]
+    assert (last["n"], last["result"], last["error"]) == (n, "failed", error), last
+    assert last["message"], last
+    return last
+
+
+def ai_events(env) -> list[str]:
+    return [ln.split(" | ")[3] for ln in env_lines(env) if " | AI_" in ln]
+
+
+# ------------------------------------------------------------------ the schema
+
+def test_the_schema_and_the_limits():
+    tool = next(t for t in mcp_tools.TOOLS if t["name"] == "support_steps")
+    schema = tool["inputSchema"]
+    assert set(schema["required"]) == {"session_id", "steps"} and set(schema["properties"]) == {"session_id", "steps", "look"}
+    arr = schema["properties"]["steps"]
+    assert (arr["type"], arr["minItems"], arr["maxItems"]) == ("array", 1, 20)
+    item = arr["items"]
+    assert item["additionalProperties"] is False and item["required"] == ["do"]
+    props = item["properties"]
+    assert set(props) == {"do", "x", "y", "monitor", "button", "double", "text", "check", "name", "automation_id", "keys", "ms"}
+    assert props["do"]["enum"] == ["click", "type", "keys", "wait"]
+    assert props["check"]["type"] == "boolean" and props["check"].get("default") is not False
+    assert (props["ms"]["minimum"], props["ms"]["maximum"]) == (1, 5000)
+    assert props["text"]["maxLength"] == 4096 and props["name"]["maxLength"] == props["automation_id"]["maxLength"] == 100
+    assert "stopped_at" in tool["description"] and "not_checked" in tool["description"]
+    assert (mcp_tools.STEPS_MAX, mcp_tools.STEPS_WAIT_MS) == (20, 20000)
+
+
+# ------------------------------------------------------------------ all steps sent
+
+def test_a_form_is_filled_in_one_call(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        mark = len(d.received)
+        data = data_of(await steps(env, sid, [click_(), type_("sample text one"), keys_("tab"), wait_(100), type_("two", check=False),
+                                               click_(100, 90), type_("three", name="Amount", automation_id="amt")]))
+        ok = {"result": "checked", "focus": "checked", "value": "yes"}
+        assert data == {"ok": True, "count": 7, "sent": 6, "steps": [  # `sent`: the steps whose input left the relay, not the wait
+            {"n": 1, "do": "click", "result": "sent"}, {"n": 2, "do": "type", **ok}, {"n": 3, "do": "keys", "result": "sent"},
+            {"n": 4, "do": "wait", "result": "done"}, {"n": 5, "do": "type", "result": "sent"},
+            {"n": 6, "do": "click", "result": "sent"}, {"n": 7, "do": "type", **ok}]}
+        assert [m["t"] for m in d.received[mark:] if m["t"] in ("exec", "input")] == [
+            "input", "exec", "input", "exec", "input", "input", "input", "exec", "input", "exec"]
+        assert typed(d) == ["sample text one", "two", "three"] and presses(d, "Tab") == 1
+        before = [a for a in pc.runs if a["when"] == "before"]
+        assert [(a["x"], a["y"]) for a in before] == [(100, 50), (100, 90)]
+        assert (before[1]["name"], before[1]["automation_id"]) == ("Amount", "amt") and "name" not in before[0]
+        for text in ("sample text one", "three"):
+            assert all(text not in c for c in pc.commands) and text not in env.journal() and text not in json.dumps(data)
+        await d.close()
+    run(go())
+
+
+def test_a_click_made_before_the_call_is_the_point(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        assert not (await env.tool("support_click", {"session_id": sid, "x": 7, "y": 8}))["isError"]
+        data = data_of(await steps(env, sid, [type_("a")]))
+        assert data["ok"] is True and data["steps"][0]["result"] == "checked"
+        assert (pc.runs[0]["x"], pc.runs[0]["y"]) == (7, 8)
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("code", ["password", "password_unknown"])
+def test_a_password_step_is_sent_and_the_list_goes_on(env, code):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.before = code
+        data = data_of(await steps(env, sid, [click_(), type_("pw-sample"), keys_("enter")]))
+        assert data["ok"] is True and data["sent"] == 3
+        assert data["steps"][1] == {"n": 2, "do": "type", "result": "sent", "focus": "checked", "value": "not_readable", "why": code}
+        assert [a["when"] for a in pc.runs] == ["before"] and "hash" not in pc.runs[0]
+        await d.wait_for(lambda: presses(d, "Enter") == 1, 5)
+        await d.close()
+    run(go())
+
+
+def test_an_app_without_fields_is_typed_unchecked_and_the_list_goes_on(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.before = "no_info"
+        data = data_of(await steps(env, sid, [click_(), type_("a"), keys_("enter")]))
+        entry = data["steps"][1]
+        assert data["ok"] is True and (entry["result"], entry["focus"], entry["why"]) == ("sent", "not_checked", "no_info")
+        await d.wait_for(lambda: presses(d, "Enter") == 1, 5)
+        assert typed(d) == ["a"]
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ refused before anything
+
+GOOD = keys_("a")
+BAD_STEPS = {
+    "click_without_y": ([GOOD, {"do": "click", "x": 1}], 2),
+    "click_without_x": ([GOOD, {"do": "click", "y": 1}], 2),
+    "click_with_text": ([GOOD, click_(1, 1, text="a")], 2),
+    "type_without_text": ([GOOD, {"do": "type", "check": False}], 2),
+    "type_blank": ([GOOD, type_("   ", check=False)], 2),
+    "type_with_keys": ([GOOD, type_("a", check=False, keys="enter")], 2),
+    "keys_without_keys": ([GOOD, {"do": "keys"}], 2),
+    "keys_with_a_point": ([GOOD, {"do": "keys", "keys": "enter", "x": 1}], 2),
+    "wait_without_ms": ([GOOD, {"do": "wait"}], 2),
+    "wait_with_text": ([GOOD, {"do": "wait", "ms": 5, "text": "a"}], 2),
+    "point_outside": ([GOOD, click_(640, 1)], 2),
+    "unknown_monitor": ([GOOD, click_(1, 1, monitor=7)], 2),
+    "unknown_key": ([GOOD, keys_("ctrl+nosuchkey")], 2),
+    "check_without_a_click": ([GOOD, type_("a")], 2),
+    "check_before_the_click": ([type_("a"), click_()], 1),
+    "waits_together": ([GOOD, wait_(5000), wait_(5000), wait_(5000), wait_(5000), wait_(1)], 6),
+}
+
+
+@pytest.mark.parametrize("case", list(BAD_STEPS))
+def test_every_step_is_checked_before_anything_is_journaled_or_sent(env, case):
+    items, n = BAD_STEPS[case]
+
+    async def go():
+        d, _, sid, pc = await opened(env)
+        r = await steps(env, sid, items)
+        assert r["isError"] and r["text"].startswith(f"Tool Access Error: bad_step: step {n}: "), r["text"]
+        assert ai_events(env) == [] and pc.runs == []
+        # the frames are ordered: one of the refused call would be at the PC before this key
+        assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
+        await d.wait_for(lambda: presses(d, "F9") == 1, 5)
+        assert len(sent(d, "input")) == 1
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("items", [
+    [], [GOOD] * 21, "keys", [GOOD, {"do": "keys", "keys": "a", "bogus": 1}], [GOOD, {"do": "drag"}], [GOOD, {}],
+    [GOOD, wait_(0)], [GOOD, wait_(5001)], [GOOD, type_("a" * 4097, check=False)], [GOOD, type_("a", name="n" * 101)],
+    [GOOD, {"do": "click", "x": "1", "y": 1}],
+], ids=["none", "too_many", "not_a_list", "unknown_field", "unknown_do", "no_do", "wait_zero", "wait_long", "text_long", "name_long",
+        "x_not_a_number"])
+def test_the_limits_of_the_schema(env, items):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        r = await steps(env, sid, items)
+        assert r["isError"], r["text"]
+        assert ai_events(env) == [] and pc.runs == [] and not sent(d, "input")
+        await d.close()
+    run(go())
+
+
+def test_ctrl_alt_del_is_refused_with_the_tool_that_takes_it(env):
+    async def go():
+        d, pc_id = await tdaemon(env, [U9], features=LFEATS)
+        sid = (await open_ok(env, pc_id, kind="ai"))["session_id"]
+        r = await steps(env, sid, [keys_("a"), keys_("ctrl+alt+del")])
+        assert r["isError"] and "bad_step: step 2: " in r["text"] and "support_keys" in r["text"], r["text"]
+        assert ai_events(env) == [] and not sent(d, "input")
+        await d.close()
+    run(go())
+
+
+def test_a_bad_look_is_refused_before_the_first_step(env):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        r = await steps(env, sid, [keys_("a")], look={"mode": "video"})
+        assert r["isError"] and "look.mode" in r["text"], r["text"]
+        assert ai_events(env) == [] and not sent(d, "input")
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ it stops at the first failed step
+
+@pytest.mark.parametrize("before, error", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), (SILENT, "check_failed")],
+                         ids=["elsewhere", "wrong_field", "silent"])
+def test_a_refused_typing_stops_the_list(env, monkeypatch, before, error):
+    monkeypatch.setattr(mcp_tools, "CHECK_CALL_S", 0.5)
+
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.before = before
+        r = await steps(env, sid, [click_(), type_("a"), keys_("enter")])
+        data = data_of(r)  # not an error of the call: a step was sent
+        assert data["count"] == 3 and data["sent"] == 1 and data["steps"][0] == {"n": 1, "do": "click", "result": "sent"}
+        last = failed_at(data, 2, error)
+        assert last["do"] == "type" and last["typed"] is False and "nothing was typed" in last["message"]
+        assert "AI_KEYS" not in ai_events(env) and "AI_TYPE" not in ai_events(env)
+        assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
+        await d.wait_for(lambda: presses(d, "F9") == 1, 5)
+        assert typed(d) == [] and presses(d, "Enter") == 0
+        await d.close()
+    run(go())
+
+
+def test_a_refused_first_step_is_still_no_error_of_the_call(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        assert not (await env.tool("support_click", {"session_id": sid, "x": 1, "y": 1}))["isError"]
+        pc.before = "elsewhere"
+        data = data_of(await steps(env, sid, [type_("a"), keys_("enter")]))
+        assert data["sent"] == 0 and failed_at(data, 1, "focus_elsewhere")["typed"] is False
+        await d.close()
+    run(go())
+
+
+def test_a_value_that_differs_stops_the_list_after_the_typing(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.held = "OLD-VALUE "
+        data = data_of(await steps(env, sid, [click_(), type_("new"), keys_("enter")]))
+        last = failed_at(data, 2, "value_differs")
+        assert last["typed"] is True and data["sent"] == 2
+        assert "OLD-VALUE" not in json.dumps(data) and "OLD-VALUE" not in env.journal()
+        assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
+        await d.wait_for(lambda: presses(d, "F9") == 1, 5)
+        assert typed(d) == ["new"] and presses(d, "Enter") == 0
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ session, place and access before every step
+
+async def finish_access(env, d, sid, monkeypatch, how) -> None:
+    if how == "abort":
+        await d.end_session("client_abort")
+    elif how == "offline":
+        await d.ws.close()
+    elif how == "revoked":
+        revoke_access(env, monkeypatch)
+    else:
+        r = await env.tool("support_session_close", {"session_id": sid})
+        assert not r["isError"] and r["data"]["ended"] is False, r["text"]
+
+
+ENDS = {"abort": ("session_ended",), "offline": ("pc_offline", "session_ended"), "revoked": ("access_ended",),
+        "left": ("not_a_participant",)}
+
+
+async def with_bob(env, pc_id, sid) -> None:
+    r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "tool tests", "kind": "ai"}, user=OP_BOB)
+    assert not r["isError"] and r["data"]["session_id"] == sid, r["text"]
+
+
+@pytest.mark.parametrize("how", list(ENDS))
+def test_an_end_during_a_wait_stops_the_rest(env, monkeypatch, how):
+    async def go():
+        d, pc_id, sid, _pc = await opened(env)
+        if how == "left":
+            await with_bob(env, pc_id, sid)
+        task = asyncio.create_task(steps(env, sid, [keys_("a"), wait_(1500), keys_("b")], look=LOOK))
+        await d.wait_for(lambda: presses(d, "KeyA") == 1, 10)
+        await finish_access(env, d, sid, monkeypatch, how)
+        data = data_of(await task)
+        assert data["ok"] is False and data["sent"] == 1 and data["stopped_at"] in (2, 3), data
+        last = data["steps"][-1]
+        assert last["result"] == "failed" and last["error"] in ENDS[how], last
+        await asyncio.sleep(0.3)
+        assert presses(d, "KeyB") == 0 and not sent(d, "screenshot")
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["revoked", "left"])
+def test_access_is_checked_again_right_before_typing(env, monkeypatch, how):
+    async def go():
+        d, pc_id, sid, pc = await opened(env)
+        if how == "left":
+            await with_bob(env, pc_id, sid)
+
+        async def end():
+            await finish_access(env, d, sid, monkeypatch, how)
+        pc.on["before"] = end
+        data = data_of(await steps(env, sid, [click_(), type_("a"), keys_("b")]))
+        assert data["sent"] == 1 and failed_at(data, 2, ENDS[how][0])["typed"] is False
+        await asyncio.sleep(0.3)
+        assert typed(d) == [] and presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+def test_access_is_checked_again_between_two_steps_without_a_wait(env, monkeypatch):
+    async def go():
+        d, _, sid, pc = await opened(env)
+
+        async def revoke():
+            revoke_access(env, monkeypatch)
+        pc.on["after"] = revoke
+        data = data_of(await steps(env, sid, [click_(), type_("a"), keys_("b")]))
+        assert data["ok"] is False and data["stopped_at"] in (2, 3) and data["steps"][-1]["error"] == "access_ended", data
+        await asyncio.sleep(0.3)
+        assert presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ the 50 s of one call
+
+def test_a_checked_typing_is_not_started_without_time_for_it(env, monkeypatch):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        monkeypatch.setattr(mcp_tools, "CALL_MAX_S", 2.0)  # less than CHECK_NEED_S
+        data = data_of(await steps(env, sid, [click_(), type_("a")]))
+        assert data["sent"] == 1 and failed_at(data, 2, "out_of_time").get("typed") in (False, None)
+        assert pc.runs == [] and typed(d) == []
+        await d.close()
+    run(go())
+
+
+def test_a_wait_longer_than_what_is_left_is_not_started(env, monkeypatch):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        monkeypatch.setattr(mcp_tools, "CALL_MAX_S", 3.0)
+        start = time.monotonic()
+        data = data_of(await steps(env, sid, [keys_("a"), wait_(5000), keys_("b")]))
+        assert time.monotonic() - start < 4.5  # the wait was not slept
+        assert data["sent"] == 1
+        failed_at(data, 2, "out_of_time")
+        assert presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+def test_a_slow_pc_does_not_hold_the_call_past_its_budget(env, monkeypatch):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.before = SILENT
+        monkeypatch.setattr(mcp_tools, "CALL_MAX_S", 5.0)  # CHECK_CALL_S stays 12 s
+        start = time.monotonic()
+        data = data_of(await steps(env, sid, [click_(), type_("a"), keys_("b")]))
+        assert time.monotonic() - start < 11
+        assert data["stopped_at"] == 2 and data["steps"][-1]["error"] in ("check_failed", "out_of_time"), data
+        assert typed(d) == [] and presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ the look
+
+def test_a_look_after_the_last_step(env, monkeypatch):
+    _mock_ocr(monkeypatch, rows_tsv("Save"))
+
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        data = data_of(await steps(env, sid, [keys_("a"), keys_("b")], look={"mode": "text", "delay_ms": 0}))
+        assert data["ok"] is True and data["look"]["ok"] is True and data["look"]["mode"] == "text"
+        assert len(sent(d, "screenshot")) == 1
+        await d.close()
+    run(go())
+
+
+def test_a_look_also_after_a_failed_step(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.before = "elsewhere"
+        res = await raw(env, "support_steps", {"session_id": sid, "steps": [click_(), type_("a")], "look": LOOK})
+        data = payload(res)
+        failed_at(data, 2, "focus_elsewhere")
+        assert data["look"]["ok"] is True and len(res["content"]) == 2 and len(sent(d, "screenshot")) == 1
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ one action per step, and the journal
+
+def test_each_step_names_its_own_action(env):
+    async def go():
+        d, _, sid, pid = await ai_session(env)
+        FieldPC(d)
+        mark = len(d.received)
+        data = data_of(await steps(env, sid, [click_(), type_("one"), keys_("enter"), wait_(10), type_("two", check=False)]))
+        assert data["ok"] is True
+        await d.wait_for(lambda: typed(d) == ["one", "two"], 5)
+        # the runs of the check carry none: the PC user reads one line for one step
+        assert [(m["t"], m["ai_action"]) for m in carried(d, mark)] == [
+            ("input", {"code": code, "by": pid}) for code in ("click", "type_text", "press_keys", "type_text")]
+        await d.close()
+    run(go())
+
+
+def test_the_journal_has_one_line_per_step_with_its_number(env):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        data_of(await steps(env, sid, [click_(), type_("one"), keys_("enter"), wait_(10)]))
+        assert ai_events(env) == ["AI_STEPS", "AI_CLICK", "AI_UI", "AI_UI", "AI_TYPE", "AI_UI", "AI_UI", "AI_KEYS", "AI_WAIT"]
+        assert details(env, "AI_STEPS")[0].startswith("count=4")
+        assert details(env, "AI_CLICK") == ["monitor=0 x=100 y=50 cell=None button=left double=False step=1/4"]
+        line = details(env, "AI_TYPE")[0]
+        assert "length=3" in line and "focus=checked" in line and "step=2/4" in line, line
+        assert len(details(env, "AI_UI")) == 4 and all("step=2/4" in ln for ln in details(env, "AI_UI"))
+        assert details(env, "AI_KEYS") == ["keys=enter step=3/4"]
+        assert details(env, "AI_WAIT") == ["ms=10 step=4/4"]
+        await d.close()
+    run(go())
+
+
+def fail_journal_at(env, monkeypatch, at: str) -> None:
+    real = env.relay.journal.append
+
+    def append(pc_name, pc_id, session_id, operator, event, detail="", **kw):
+        if event == at:
+            raise JournalError("disk full")
+        return real(pc_name, pc_id, session_id, operator, event, detail, **kw)
+    monkeypatch.setattr(env.relay.journal, "append", append)
+
+
+def test_nothing_is_sent_when_the_journal_cannot_be_written(env, monkeypatch):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        fail_journal_at(env, monkeypatch, "AI_STEPS")
+        r = await steps(env, sid, [keys_("a")])
+        assert r["isError"] and "journal_failed" in r["text"], r["text"]
+        await d.wait_for(lambda: env.relay.sessions.get(sid).state == "ended", 5)
+        assert not sent(d, "input")
+        await d.close()
+    run(go())
+
+
+def test_a_journal_that_fails_in_the_middle_stops_the_list(env, monkeypatch):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        fail_journal_at(env, monkeypatch, "AI_KEYS")
+        data = data_of(await steps(env, sid, [click_(), keys_("a"), keys_("b")], look=LOOK))
+        assert data["sent"] == 1
+        failed_at(data, 2, "journal_failed")
+        await asyncio.sleep(0.3)
+        assert presses(d, "KeyA") == 0 and presses(d, "KeyB") == 0 and not sent(d, "screenshot")
+        await d.close()
+    run(go())

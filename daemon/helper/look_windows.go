@@ -151,6 +151,16 @@ func textHeight(l *walk.Label) int {
 	return l.IntFrom96DPI(15) // 8 pt
 }
 
+// fillRow gives the control that draws an action row the whole row, at every size the row gets. walk centres that
+// control at the height of the text it knows of, and leaves out the spaces at its end: for a row, whose walk text is
+// " ", that is a height of 0. walk reports a new size after it did so.
+func fillRow(row *walk.Label) {
+	var r win.RECT
+	if win.GetClientRect(row.Handle(), &r) {
+		win.MoveWindow(labelInner(row), 0, 0, r.Right, r.Bottom, true)
+	}
+}
+
 // writeText writes text into the window h without walk: walk's own text of a label stays, and no layout is asked for.
 func writeText(h win.HWND, text string) {
 	if p, err := syscall.UTF16PtrFromString(text); err == nil {

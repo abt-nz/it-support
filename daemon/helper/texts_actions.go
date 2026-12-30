@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/abt-nz/it-support/daemon/core/showntext"
 )
 
 // The rows of the service's indicator that say what an AI agent does. The relay names an action by a code with a few
@@ -134,7 +136,7 @@ const (
 	rowHint // no action yet
 )
 
-// actionRow is one row. A row that is too wide is shortened by fitRow, which needs its parts.
+// actionRow is one row. A row that is too wide is shortened by fit, which needs its parts.
 type actionRow struct {
 	role       rowRole
 	text       string // the whole row
@@ -146,6 +148,41 @@ type actionRow struct {
 
 func newActionRow(role rowRole, name, file, keep string, render func(name, file string) string) actionRow {
 	return actionRow{role: role, text: render(name, file) + keep, name: name, file: file, keep: keep, render: render}
+}
+
+// What is left of a name when the program's own words would be cut otherwise.
+const (
+	rowNameLeast = 2 // characters of an operator's name
+	rowFileLeast = 7 // characters of a file name, which keeps its extension
+)
+
+// fit is the text of row in at most width, as measure sees it. The names are shortened as fitRow does; where that
+// would still cut the program's own words, the file name and then the operator's name get shorter than fitRow makes
+// them. If the words do not fit even so, the row is what fitRow makes of it. In a note fitRow cuts the agent's words.
+func (row actionRow) fit(width int, measure func(string) int) string {
+	name, file := row.name, showntext.Middle(row.file, rowFileMin)
+	cutName := func(n int) {
+		if rs := []rune(row.name); len(rs) > n+1 {
+			name = string(rs[:n]) + "…"
+		}
+	}
+	cutName(rowNameMin)
+	text := row.render(name, file) + row.keep
+	if row.role == rowNote || measure(text) <= width {
+		return fitRow(row, width, measure)
+	}
+	for n := rowFileMin - 1; n >= rowFileLeast && measure(text) > width; n-- {
+		file = showntext.Middle(row.file, n)
+		text = row.render(name, file) + row.keep
+	}
+	for n := rowNameMin - 1; n >= rowNameLeast && measure(text) > width; n-- {
+		cutName(n)
+		text = row.render(name, file) + row.keep
+	}
+	if measure(text) > width {
+		return fitRow(row, width, measure)
+	}
+	return text
 }
 
 // ActionRows is msg as at most actionRowCount rows, the top one first: the running commands, the agent's note and two

@@ -168,9 +168,15 @@ func (l *indicatorLook) fitArea() {
 		l.area.SetVisible(false)
 		return
 	}
+	// walk keeps a size in logical pixels: the height is rounded up to one that is not less than the font's again.
+	line := textHeight(l.rows[0])
+	high := l.mw.IntTo96DPI(line)
+	if l.mw.IntFrom96DPI(high) < line {
+		high++
+	}
 	l.rowSize = walk.Size{
 		Width:  actionsTextWidth(l.mw.ClientBoundsPixels().Width, l.mw.IntFrom96DPI),
-		Height: textHeight(l.rows[0]),
+		Height: l.mw.IntFrom96DPI(high),
 	}
 	for i, row := range l.rows {
 		_ = row.SetMinMaxSizePixels(l.rowSize, l.rowSize)
@@ -250,7 +256,7 @@ func (l *indicatorLook) drawRows() {
 		text := ""
 		if i < len(rows) {
 			measure, done := labelMeasurer(label)
-			text = fitRow(row, width, measure)
+			text = row.fit(width, measure)
 			done()
 		}
 		if readText(h) != text {
@@ -259,16 +265,23 @@ func (l *indicatorLook) drawRows() {
 	}
 }
 
-// settleRows runs when the window of show() is complete: it draws what came meanwhile, and asks once more for a
-// layout that walk dropped if the rows have no place yet (the mandatory check does not look at them).
+// settleRows runs when the window of show() is complete: it draws what came meanwhile and sees to the rows' place.
 func (l *indicatorLook) settleRows() {
+	l.drawRows()
+	l.placeRows()
+}
+
+// placeRows asks once more for the layout that sizes the rows when walk dropped it: the mandatory check does not look
+// at them. Not for an update.
+func (l *indicatorLook) placeRows() {
 	if !l.reserved || l.dropped {
 		return
 	}
-	l.drawRows()
-	var r win.RECT
-	if win.GetClientRect(labelInner(l.rows[actionRowCount-1]), &r) && r.Bottom == 0 {
-		l.mw.RequestLayout()
+	for _, row := range l.rows {
+		if row.BoundsPixels().Height < l.rowSize.Height {
+			l.mw.RequestLayout()
+			return
+		}
 	}
 }
 
@@ -435,7 +448,8 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		actionRows := make([]Widget, len(look.rows))
 		for i := range actionRows {
 			actionRows[i] = Label{AssignTo: &look.rows[i], Text: " ", NoPrefix: true, EllipsisMode: EllipsisEnd,
-				Alignment: AlignHNearVNear, Font: Font{Family: "MS Shell Dlg 2", PointSize: 8}}
+				Alignment: AlignHNearVNear, Font: Font{Family: "MS Shell Dlg 2", PointSize: 8},
+				OnSizeChanged: func() { fillRow(look.rows[i]) }}
 		}
 		row := []Widget{
 			Composite{Layout: VBox{MarginsZero: true, Spacing: indicatorOperatorGap}, Children: texts},
@@ -559,16 +573,20 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		check:  func() error { return look.check(false) },
 		place:  helperWins.layout,
 		after: func(restored, incomplete bool) {
-			if restored || viewStateOf(look.mw) != look.state {
+			refit := restored || viewStateOf(look.mw) != look.state
+			if refit {
 				look.fit()
 			}
 			// A resolution or taskbar change at the same DPI changes none of the above, and the rows may no longer
 			// fit, or fit again.
 			if work, _ := trayWorkArea(); work != look.work {
+				refit = true
 				helperWins.fitRows()
 			}
 			if incomplete {
 				look.repair()
+			} else if !refit { // the layout of a fit is applied later: the next tick looks
+				look.placeRows()
 			}
 		},
 		lost: func(err error) { offerLost(ind.lostCh, err) },

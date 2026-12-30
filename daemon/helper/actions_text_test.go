@@ -85,7 +85,7 @@ func rowTexts(t *testing.T, l Locale, msg IndicatorActionsMsg, width int) []stri
 	}
 	var out []string
 	for _, r := range rows {
-		if s := fitRow(r, width, modelMeasure); s != "" {
+		if s := r.fit(width, modelMeasure); s != "" {
 			out = append(out, s)
 		}
 	}
@@ -275,8 +275,8 @@ func TestARowThatFitsIsWhole(t *testing.T) {
 	}
 }
 
-// The operator's name goes first, then the file name; the program's own words, the count and the note's closing quote
-// stay.
+// The operator's name goes first, then the file name; the count and the note's closing quote stay, and the program's
+// own words as long as there is room for them (TestTheWordsOfAFileRowOutlastTheNames).
 func TestARowTooWideIsShortened(t *testing.T) {
 	name := strings.Repeat("N", 80)
 	file := "quarterly-report-for-th…rtment-2026.xlsx"
@@ -326,6 +326,47 @@ func TestARowTooWideIsShortened(t *testing.T) {
 			if !strings.HasPrefix(rows[1], head) || !strings.HasSuffix(rows[1], end) || !strings.Contains(rows[1], "…") {
 				t.Errorf("%v note: %q", l, rows[1])
 			}
+		}
+	}
+}
+
+// The program's own words of a row with a file and a name are cut only when they do not fit beside the least of both.
+func TestTheWordsOfAFileRowOutlastTheNames(t *testing.T) {
+	name := strings.Repeat("N", 80)
+	sent := actionsMsg(t, map[string]any{"past": []any{pastAction("send_file",
+		map[string]any{"who": name, "file": "quarterly-report-for-th…rtment-2026.xlsx", "count": 12})}})
+	for _, c := range []struct {
+		l                Locale
+		who, words, tail string
+	}{
+		{LocaleEN, "AI (%s): ", "Sends the file “", "” to this computer ×12"},
+		{LocaleRU, "ИИ (%s): ", "Отправляет файл «", "» на компьютер ×12"},
+	} {
+		row := func(name, file string) string {
+			return rowTime() + strings.Replace(c.who, "%s", name, 1) + c.words + file + c.tail
+		}
+		fitted := func(width int) string {
+			t.Helper()
+			got := rowTexts(t, c.l, sent, width)
+			if len(got) != 1 || modelMeasure(got[0]) > width {
+				t.Fatalf("%v at %d: %q", c.l, width, got)
+			}
+			return got[0]
+		}
+		least := row("NN…", "q….xlsx")
+		for _, want := range []string{
+			row("NNNNNN…", "quar…26.xlsx"), // 12 characters of the file name
+			row("NNNNNN…", "quar…6.xlsx"),  // then the file name goes on
+			row("NNNNNN…", "q….xlsx"),
+			row("NNNNN…", "q….xlsx"), // then the operator's name
+			least,
+		} {
+			if got := fitted(modelMeasure(want)); got != want {
+				t.Errorf("%v: %q, want %q", c.l, got, want)
+			}
+		}
+		if got := fitted(modelMeasure(least) - 1); !strings.Contains(got, "NNNNNN…") || !strings.HasSuffix(got, "… ×12") {
+			t.Errorf("%v, no room: %q", c.l, got)
 		}
 	}
 }

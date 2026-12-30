@@ -7,6 +7,8 @@ package helper
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +73,45 @@ func actionsFromJSON(t *testing.T, s string) IndicatorActionsMsg {
 	return msg
 }
 
+// rowsDrawn reports why the action rows are not on screen: the control that draws a row fills it, and a row with text
+// is visible with at least a line of its font. walk's label around that control says nothing about it. UI thread only.
+func rowsDrawn(look *indicatorLook) error {
+	texts := 0
+	for i, row := range look.rows {
+		h := labelInner(row)
+		line, text := textHeight(row), readText(h)
+		var outer, inner win.RECT
+		if !win.GetClientRect(row.Handle(), &outer) || !win.GetClientRect(h, &inner) {
+			return fmt.Errorf("row %d has no size", i)
+		}
+		if inner != outer || int(inner.Bottom) < line {
+			return fmt.Errorf("row %d %q: the text control is %dx%d in a row of %dx%d, a line is %d high", i, text,
+				inner.Right, inner.Bottom, outer.Right, outer.Bottom, line)
+		}
+		if text == "" {
+			continue
+		}
+		texts++
+		if d := readDrawn(h, look.mw.Handle()); !d.visible || d.place.B-d.place.T < line {
+			return fmt.Errorf("row %d %q: visible %v at %v, a line is %d high", i, text, d.visible, d.place, line)
+		}
+	}
+	if texts == 0 {
+		return errors.New("no row has a text")
+	}
+	return nil
+}
+
+// rowsHidden reports a row that is on screen. UI thread only.
+func rowsHidden(look *indicatorLook) error {
+	for i, row := range look.rows {
+		if win.IsWindowVisible(labelInner(row)) {
+			return fmt.Errorf("row %d is visible", i)
+		}
+	}
+	return nil
+}
+
 func TestActionRowsKeepTheGuard(t *testing.T) {
 	useLocale(t, LocaleEN)
 	b, ok := newBackend().(*windowsBackend)
@@ -103,6 +144,23 @@ func TestActionRowsKeepTheGuard(t *testing.T) {
 		}
 	}
 
+	// reach waits for a state of the window: walk applies a layout by a later message.
+	reach := func(what string, check func() error) {
+		t.Helper()
+		err := errors.New("not checked")
+		for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if !onUI(func() { err = check() }) {
+				t.Fatalf("%s: the window thread does not answer", what)
+			}
+		}
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	drawn := func() error { return rowsDrawn(look) }
+	hidden := func() error { return rowsHidden(look) }
+	reach("created", drawn)
+
 	// the four rows: the Static controls that show a full state
 	full := actionsFromJSON(t, `{"t":"indicator_actions","running":{"count":1,"shell":"powershell","run_as":"system","note":"Checks the disks"},
 		"past":[{"code":"click","at":1767000000,"count":1},{"code":"type_text","at":1767000000,"count":1}]}`)
@@ -132,6 +190,7 @@ func TestActionRowsKeepTheGuard(t *testing.T) {
 			}
 		})
 	}
+	reach("the first state", drawn)
 	rowWrites.Lock()
 	rowWrites.old, rowWrites.n = map[win.HWND]uintptr{}, map[win.HWND]uintptr{}
 	rowWrites.Unlock()
@@ -237,6 +296,7 @@ func TestActionRowsKeepTheGuard(t *testing.T) {
 			t.Errorf("relabel %d: %v", i, err)
 			break
 		}
+		reach(fmt.Sprintf("relabel %d", i), drawn)
 		if i == 3 { // both sizes, both languages and the note's font have been drawn
 			gdi, user = guiObjects()
 		}
@@ -279,6 +339,60 @@ func TestActionRowsKeepTheGuard(t *testing.T) {
 	if !last {
 		t.Errorf("the last state is not on screen: %q", got)
 	}
+	reach("the last state", drawn)
+
+	// an AI joins a manual session
+	shower.ReserveActions(false)
+	if err := b.ShowIndicator(three[1:2]); err != nil {
+		t.Fatal(err)
+	}
+	reach("a manual session", hidden)
+	shower.ReserveActions(true)
+	if err := b.ShowIndicator(two); err != nil {
+		t.Fatal(err)
+	}
+	reach("an AI joined, no action yet", drawn)
+	shower.ShowActions(full)
+	reach("an AI joined", drawn)
+
+	// no room for the rows, then room again; fitting keeps fitRows from bringing them back at once
+	height := func() int { return look.mw.BoundsPixels().Height }
+	var with int
+	onUI(func() {
+		with = height()
+		helperWins.fitting, look.dropped = true, true
+		look.fit()
+	})
+	reach("rows dropped", func() error {
+		if h := height(); h >= with {
+			return fmt.Errorf("the window is %d high without the rows, %d with them", h, with)
+		}
+		return rowsHidden(look)
+	})
+	onUI(func() {
+		helperWins.fitting = false
+		helperWins.fitRows()
+	})
+	reach("rows brought back", func() error {
+		if h := height(); h != with {
+			return fmt.Errorf("the window is %d high, %d before", h, with)
+		}
+		return rowsDrawn(look)
+	})
+
+	// another size of a row, as after a change of the DPI
+	onUI(func() {
+		for _, row := range look.rows {
+			was := row.BoundsPixels()
+			for _, more := range []int{7, 0} {
+				win.MoveWindow(row.Handle(), int32(was.X), int32(was.Y), int32(was.Width), int32(was.Height+more), true)
+				if err := rowsDrawn(look); err != nil {
+					t.Errorf("a row %d px higher: %v", more, err)
+				}
+			}
+		}
+	})
+
 	if now := win.GetForegroundWindow(); now != foreground {
 		t.Errorf("the foreground window changed: %#x -> %#x", foreground, now)
 	}

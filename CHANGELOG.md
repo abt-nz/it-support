@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The agent's log says when the screen picture is late.** `daemon.log` on the PC now gets `picture late:` lines
+  while a picture waits more than 5 seconds to leave the PC, `picture no longer late:` when it has caught up, and a
+  `pictures so far:` line once a minute, each with what waits, how fast it goes out and how long the relay takes to
+  confirm it. The `pictures:` line at the end of a session has the totals. The lines hold numbers and the session id,
+  no user name, path or window title. Nothing changes in how pictures are sent. This needs an agent built from a
+  version that includes this support. `GET /healthz` of the relay also shows, per session,
+  `recorder_backlog_bytes` and `acks_held`.
 - **No click points for a minimized window.** After a browser window was minimized, `support_ui_find` and
   `support_ui_act` could still give its controls click points, and a `support_click` there hit whatever was on the
   screen. Now a minimized window and its controls have no `click`, `box` or `monitor` and are `offscreen: true`, and

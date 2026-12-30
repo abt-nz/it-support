@@ -1120,8 +1120,11 @@ class Session:
         return {"cause": self.end_cause, **({"screen_error": report} if report else {})}
 
     def stats(self) -> dict[str, Any]:
-        """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters."""
-        return {"session_id": self.id, "tiles": self.tiles, "viewers": [v.stats() for v in list(self.viewers)]}
+        """Stream trace for the logs / healthz: per-viewer first-tile latency, keyframe size, queue and drop counters, the bytes
+        the recorder has not written yet and the screen_ack frames held back on the tunnel. Numbers of the relay only."""
+        return {"session_id": self.id, "tiles": self.tiles, "viewers": [v.stats() for v in list(self.viewers)],
+                "recorder_backlog_bytes": self.recorder.backlog() if self.recorder is not None else 0,
+                "acks_held": len(self.tunnel.held_acks)}
 
     def info(self, mid: str | None = None) -> dict[str, Any]:
         """The session for an agent: the `detail` of `last_error`, which the PC wrote, is marked (under ``mid`` when given)."""

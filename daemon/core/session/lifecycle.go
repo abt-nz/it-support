@@ -456,6 +456,8 @@ func (m *Manager) start(req startReq) {
 	cfg := s.cfg
 	m.mu.Unlock()
 	m.up.ResetScreenWindow()
+	s.meter.activate(m.readScreenStats(s))
+	go m.watchPictures(s)
 	m.logf("session %s: active (consent=%s)", s.id, consent)
 	res := map[string]any{"consent": consent}
 	if s.winSet {
@@ -479,7 +481,7 @@ func (m *Manager) start(req startReq) {
 		go m.followPoll(s)
 	}
 	if cfg != nil {
-		m.startStream(s, hc, *cfg, true)
+		m.startStream(s, hc, *cfg, true, restartFirst)
 	}
 }
 
@@ -616,7 +618,7 @@ func (m *Manager) end(s *sess, by string, notify bool) {
 
 	s.cancel()
 	s.gate.reset()
-	m.logf("session %s: pictures: %s", s.id, &s.pics)
+	m.logf("session %s: pictures: %s; %s", s.id, &s.pics, m.pictureTotals(s))
 	// The helper teardown (stream_stop, indicator_hide, close: up to seconds when the helper is stuck) must not
 	// hold up the caller: stop() runs on the link read goroutine, and another session's input is behind it. It
 	// keeps its order. The quick EXE has one session and its callback may end the process: there it is synchronous.
@@ -729,7 +731,7 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 		s.indicatorOK = true
 		m.mu.Unlock()
 		if cfg != nil {
-			m.startStream(s, hc, *cfg, true)
+			m.startStream(s, hc, *cfg, true, restartRespawn)
 		}
 	}()
 }

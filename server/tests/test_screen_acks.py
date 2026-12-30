@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+import httpx
 import pytest
 
 from it_support import sessions
@@ -224,5 +225,31 @@ def test_a_lost_tunnel_leaves_no_waiting_task_and_the_next_one_acks_at_once(senv
         await d2.send_tile(seq=32)
         await d2.wait_for(lambda: acked(d2) == [32], 20)
         await d2.close()
+        await d.close()
+    run(go())
+
+
+def test_healthz_shows_the_backlog_and_the_held_acks_while_the_recorder_is_behind(senv):
+    async def go():
+        d, _pc, data, rec = await open_quiet(senv)
+        sid = data["session_id"]
+
+        async def numbers() -> tuple[int, int]:
+            async with httpx.AsyncClient() as c:
+                [stream] = (await c.get(f"{senv.base}/healthz")).json()["stream"]
+            return stream["recorder_backlog_bytes"], stream["acks_held"]
+
+        await d.send_tile(seq=1)
+        await d.wait_for(lambda: acked(d) == [1], 20)
+        assert await numbers() == (0, 0)
+        rec.backlog_bytes = BEHIND
+        for seq in (2, 3, 4):
+            await d.send_tile(seq=seq)
+        await recorded(d, rec, 2, 3, 4)
+        await command(senv, sid)  # its answer comes after the tiles on the tunnel were taken in
+        assert await numbers() == (BEHIND, 3)
+        rec.backlog_bytes = 0
+        await d.wait_for(lambda: acked(d) == [1, 2, 3, 4], 20)
+        assert await numbers() == (0, 0)
         await d.close()
     run(go())

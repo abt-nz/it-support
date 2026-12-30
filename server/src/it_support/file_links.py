@@ -49,6 +49,8 @@ PIECE = 256 << 10  # bytes collected before one write, and one read of a downloa
 _NO_FILE = (errno.ENOENT, errno.ELOOP, errno.ENOTDIR, errno.EINVAL, errno.EISDIR, errno.ENXIO, errno.ENAMETOOLONG)  # no such regular file
 _NOTE = ("On Windows use curl.exe: in PowerShell curl is another command. The first attempt spends the link; give it to the command, "
          "not to a chat.")
+# The name of a downloaded file is the PC side's choice: it must not pick the file that the command writes on the agent's machine.
+_DOWNLOAD_NOTE = _NOTE + ' "name" comes from the PC, so the command saves under a neutral name: choose the final name yourself.'
 
 
 class LinkRefused(Exception):
@@ -130,7 +132,7 @@ class _Upload:
             self._writer = storage.TmpWriter(self.storage_dir, self.user_id, self.folder, self.name, self.agent_id)
 
     def look(self, rest: int, reserve: int) -> None:
-        """``rest``: the bytes of the declared length that are still to come."""
+        """``rest``: the bytes of the declared length that are still to come; SPACE_EVERY for a body without one."""
         if self._free() - rest < reserve:
             raise LowDisk
 
@@ -234,6 +236,7 @@ class FileLinks:
     def __init__(self, relay: Any) -> None:
         self.relay = relay
         self.running: dict[str, tuple[str, str]] = {}  # ticket_hash -> (user, agent) of the transfers under way; in memory only
+        self.opening: set[str] = set()  # ticket_hash of the requests between the look-up of their link and its spending
         self._task: asyncio.Task[None] | None = None
 
     # -- deletion of uploaded files
@@ -306,7 +309,8 @@ class FileLinks:
                   "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + LINK_TTL_S)), "name": leaf}
         if direction == UPLOAD:
             return {**answer, "max_bytes": settings.file_max_bytes, "command": f'curl -g -sS -T "FILE" "{url}"', "note": _NOTE}
-        return {**answer, "size": size, "command": f'curl -g -fsS -o "{leaf}" "{url}"', "note": _NOTE, "file_note": storage.FILE_NOTE}
+        return {**answer, "size": size, "command": f'curl -g -fsS -o "support-download-{link_id}.bin" "{url}"',
+                "note": _DOWNLOAD_NOTE, "file_note": storage.FILE_NOTE}
 
     # -- use
     def _access(self, row: dict[str, Any]) -> tuple[int, str] | None:
@@ -328,24 +332,30 @@ class FileLinks:
             return 503, "unavailable"
 
     def _known(self, request: Request, ticket: str, direction: str) -> dict[str, Any] | Response:
-        """The row of a link that can still be used, or the refusal. No await."""
+        """The row of a link that can still be used, or the refusal. No await.
+
+        The limiter is for unknown tickets only: a known link is answered whatever else its address has sent."""
         if not self.relay.settings.file_links:
             return _error(404, "not_found")
-        key = rate_key(self.relay.client_ip(request))
-        if self.relay.bad_link_limiter.blocked(key):
-            return _error(429, "rate_limited")
         try:
             row = self.relay.store.file_link(ticket, direction)
         except Exception:  # noqa: BLE001
             self.relay.log.exception("file link: cannot read the store")
             return _error(503, "unavailable")
         if row is None:
+            key = rate_key(self.relay.client_ip(request))
+            if self.relay.bad_link_limiter.blocked(key):
+                return _error(429, "rate_limited")
             self.relay.bad_link_limiter.hit(key)
             return _error(403, "bad_ticket")
         if row["used_at"] is not None or row["expires_at"] <= time.time():
             return _error(410, "link_spent")
         denied = self._access(row)
-        return _error(*denied) if denied else row
+        if denied:
+            return _error(*denied)
+        if row["ticket_hash"] in self.opening:  # one open per link: the caller of this look-up adds the hash before it awaits
+            return _error(409, "link_busy")
+        return row
 
     def _take(self, request: Request, row: dict[str, Any]) -> Response | None:
         """Spend the link and count its transfer: None, else the refusal. No await, so nothing comes between the look and the update."""
@@ -379,13 +389,16 @@ class FileLinks:
             return _error(413, "too_large", bodies.CLOSE)
         except bodies.BadContentLength:
             return _error(400, "bad_request")
+        if not request.headers.get("content-length"):
+            declared = None
         ip, began = self.relay.client_ip(request), time.monotonic()
         reserve = reserve_mb(settings.min_free_mb) << 20
         upload = _Upload(settings.storage_dir, row["user_id"], row["agent_id"], row["name"])
         taken, result, saved = False, "cancelled", {}
+        self.opening.add(row["ticket_hash"])
         try:
             try:
-                await asyncio.to_thread(upload.open, declared, reserve)
+                await asyncio.to_thread(upload.open, SPACE_EVERY if declared is None else declared, reserve)
             except LowDisk:
                 return _error(507, "low_disk")
             except (OSError, storage.StorageError) as exc:
@@ -418,6 +431,7 @@ class FileLinks:
             return JSONResponse({"executor_path": path, "size": upload.received, "sha256": digest, "name": path.rsplit("/", 1)[-1],
                                  "link_id": quick_id(row["ticket_hash"])}, headers={"Cache-Control": "no-store"})
         finally:
+            self.opening.discard(row["ticket_hash"])
             if not upload.saved:
                 _off_loop(upload.drop)
             if taken:
@@ -425,7 +439,7 @@ class FileLinks:
                 self._audit("file_link_done", row, result=result, size=upload.received, **saved, ip=ip,
                             ms=int((time.monotonic() - began) * 1000))
 
-    async def _receive(self, request: Request, upload: _Upload, declared: int, limit: int, reserve: int) -> None:
+    async def _receive(self, request: Request, upload: _Upload, declared: int | None, limit: int, reserve: int) -> None:
         """The body into the part file, under the size limit, the reserve and the total time; _Failed."""
         buffer = bytearray()
         look_at = SPACE_EVERY
@@ -442,7 +456,8 @@ class FileLinks:
                         await asyncio.to_thread(upload.write, piece)
                     if upload.received >= look_at:
                         look_at = upload.received + SPACE_EVERY
-                        await asyncio.to_thread(upload.look, max(0, declared - upload.received), reserve)
+                        rest = SPACE_EVERY if declared is None else max(0, declared - upload.received)
+                        await asyncio.to_thread(upload.look, rest, reserve)
                 if buffer:
                     await asyncio.to_thread(upload.write, bytes(buffer))
         except TimeoutError:
@@ -465,6 +480,7 @@ class FileLinks:
         ip, began = self.relay.client_ip(request), time.monotonic()
         source = _Source(settings.storage_dir, tuple(row["path"].split("/")))
         handed_over = False
+        self.opening.add(row["ticket_hash"])
         try:
             try:
                 await asyncio.to_thread(source.open)  # the only open: the bytes come from this descriptor
@@ -482,6 +498,7 @@ class FileLinks:
             handed_over = True
             return response
         finally:
+            self.opening.discard(row["ticket_hash"])
             if not handed_over:
                 _off_loop(source.close)
 

@@ -82,11 +82,11 @@ def test_the_time_to_start_is_the_constant(env, monkeypatch):
     run(go())
 
 
-def test_a_link_is_known_for_seven_days(env):
+def test_a_link_is_known_for_a_day_after_it_expired(env):
     async def go():
         kept, gone = await upload_link(env), await upload_link(env)
-        expire(env, kept, 6 * 86400)
-        expire(env, gone, 8 * 86400)
+        expire(env, kept, 23 * 3600)
+        expire(env, gone, 25 * 3600)
         await upload_link(env)  # an issue forgets what is older
         refused(await put(kept, b"x"), 410, "link_spent")
         refused(await put(gone, b"x"), 403, "bad_ticket")
@@ -111,7 +111,7 @@ def test_a_wrong_or_missing_ticket_and_a_ticket_of_the_other_direction(env):
     run(go())
 
 
-def test_too_many_wrong_tickets_block_the_address(env):
+def test_too_many_wrong_tickets_block_only_further_wrong_ones(env):
     async def go():
         upload = await upload_link(env)
         download, _ = await download_link(env)
@@ -119,19 +119,18 @@ def test_too_many_wrong_tickets_block_the_address(env):
                  lambda: get(f"{env.base}/dist/download?k={ticket_in(upload)}")]  # missing, unknown, of the other direction: all count
         for i in range(file_links.BAD_LINKS_PER_10MIN):
             refused(await wrong[i % 3](), 403, "bad_ticket")
-        for r in (await put(upload, b"x"), await get(download), await put(f"{env.base}/dist/upload?k=unknown", b"x")):
-            refused(r, 429, "rate_limited")  # the good links too
+        assert (await put(upload, b"x")).status_code == 200  # a good link from the same address still works
+        assert (await get(download)).status_code == 200
+        refused(await put(upload, b"x"), 410, "link_spent")  # and a spent one is told so
+        refused(await get(download), 410, "link_spent")
+        for r in (await put(f"{env.base}/dist/upload?k=unknown", b"x"), await get(f"{env.base}/dist/download?k=unknown")):
+            refused(r, 429, "rate_limited")
             assert r.headers["retry-after"] == "60"
-        assert not spent(env, upload) and not spent(env, download)
 
         # the limiter of /enroll and /dist/quick is another one
         r = await env.enroll(pubkey=pub_b64(new_key()))
         assert r.status_code == 200, r.text
         assert (await get(f"{env.base}/dist/quick?k=unknown")).status_code == 403
-
-        env.relay.bad_link_limiter._hits.clear()
-        assert (await put(upload, b"x")).status_code == 200
-        assert (await get(download)).status_code == 200
     run(go())
 
 
@@ -163,15 +162,50 @@ def test_two_requests_at_once_on_one_link(env, caplog, direction):
             else:
                 url = (await link(env, direction="download", executor_path=path))["url"]
                 both = await asyncio.gather(get(url), get(url))
-            assert sorted(r.status_code for r in both) == [200, 410], [r.text[:200] for r in both]
-            lost = next(r for r in both if r.status_code == 410)
-            assert lost.json() == {"error": "link_spent"}
+            won, lost = sorted(both, key=lambda r: r.status_code)
+            assert won.status_code == 200, [r.text[:200] for r in both]
+            # it came before the winner spent the link, or after
+            assert (lost.status_code, lost.json()) in ((409, {"error": "link_busy"}), (410, {"error": "link_spent"})), lost.text[:200]
             if direction == "upload":
                 await until(lambda: len(upload_dirs(env)) == n + 1)  # the loser's empty directory is gone
             else:
                 assert next(r for r in both if r.status_code == 200).content == body
         await idle(env)
         assert len(audit_events(caplog, "file_link_used")) == 10
+    run(go())
+
+
+@pytest.mark.parametrize("direction", ["upload", "download"])
+def test_a_second_request_before_the_link_is_spent_opens_nothing(env, monkeypatch, direction):
+    async def go():
+        if direction == "upload":
+            url, holder = await upload_link(env), file_links._Upload
+            again = lambda: put(url, b"mine")  # noqa: E731
+        else:
+            (url, _), holder = await download_link(env), file_links._Source
+            again = lambda: get(url)  # noqa: E731
+        inside, release = threading.Event(), threading.Event()
+        opened: list[int] = []
+        real = holder.open
+
+        def slow(self, *args):
+            opened.append(1)
+            inside.set()
+            release.wait(15)
+            real(self, *args)
+        with monkeypatch.context() as patch:
+            patch.setattr(holder, "open", slow)
+            first = asyncio.create_task(again())
+            try:
+                await until(inside.is_set)
+                refused(await again(), 409, "link_busy")
+                assert len(opened) == 1 and not spent(env, url)
+            finally:
+                release.set()
+            assert (await first).status_code == 200
+        refused(await again(), 410, "link_spent")
+        await idle(env)
+        assert env.relay.file_links.opening == set()
     run(go())
 
 
@@ -468,6 +502,48 @@ def test_low_disk_while_the_body_streams_spends_the_link(env, monkeypatch, caplo
         await no_upload_left(env)
         await idle(env)
         assert (await done_events(caplog))[0]["result"] == "low_disk"
+    run(go())
+
+
+def test_a_body_without_a_length_is_counted_as_one_look_at_open(env, monkeypatch):
+    monkeypatch.setattr(file_links, "SPACE_EVERY", 10_000)
+
+    async def go():
+        url = await upload_link(env)
+        root = str(env.root / "storage")
+        free = {root: reserve(env) + 10_000 - 1}
+        fake_disks(monkeypatch, free)
+        headers, body = {"Transfer-Encoding": "chunked"}, chunked(b"x" * 100, 50) + b"0\r\n\r\n"
+        status, _, got = await send(env, "PUT", url[len(env.base):], headers, body)
+        assert status == 507 and json.loads(got) == {"error": "low_disk"}, (status, got)
+        assert not spent(env, url) and upload_dirs(env) == []
+        free[root] = reserve(env) + 10_000
+        status, _, got = await send(env, "PUT", url[len(env.base):], headers, body)
+        assert status == 200, got
+    run(go())
+
+
+def test_a_body_without_a_length_is_counted_as_one_look_while_it_streams(env, monkeypatch):
+    monkeypatch.setattr(file_links, "SPACE_EVERY", 1000)
+    monkeypatch.setattr(file_links, "PIECE", 4096)
+
+    async def go():
+        url = await upload_link(env)
+        root = str(env.root / "storage")
+        free = {root: 1 << 30}
+        fake_disks(monkeypatch, free)
+        reader, writer = await connect(env, "PUT", url, {"Transfer-Encoding": "chunked", "Expect": "100-continue"})
+        try:
+            assert (await answer(reader))[0] == 100
+            free[root] = reserve(env) + 999  # above the reserve, but not by the rest that is counted
+            with contextlib.suppress(ConnectionError):
+                await send_rest(writer, chunked(b"x" * 4096, 4096))  # the body does not end
+            status, _, got = await answer(reader)
+        finally:
+            drop(writer)
+        assert status == 507 and json.loads(got) == {"error": "low_disk"}, (status, got)
+        assert spent(env, url)
+        await no_upload_left(env)
     run(go())
 
 

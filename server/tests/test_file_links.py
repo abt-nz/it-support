@@ -34,6 +34,7 @@ HEX = "0123456789abcdef" * 2
 UPLOAD_KEYS = {"executor_path", "size", "sha256", "name", "link_id"}
 NOTE = ("On Windows use curl.exe: in PowerShell curl is another command. The first attempt spends the link; give it to the command, "
         "not to a chat.")
+DOWNLOAD_NOTE = NOTE + ' "name" comes from the PC, so the command saves under a neutral name: choose the final name yourself.'
 
 
 # ------------------------------------------------------------------ helpers
@@ -414,8 +415,8 @@ def test_a_pulled_file_is_downloaded(env):
         assert set(got) == {"link_id", "direction", "url", "expires_at", "name", "size", "command", "note", "file_note"}
         assert (got["direction"], got["name"], got["size"]) == ("download", "blob.bin", len(payload))
         assert got["url"] == f"{env.settings.public_url}/dist/download?k={ticket_in(got['url'])}"
-        assert got["command"] == f'curl -g -fsS -o "blob.bin" "{got["url"]}"'
-        assert got["note"] == NOTE and got["file_note"] == storage.FILE_NOTE
+        assert got["command"] == f'curl -g -fsS -o "support-download-{got["link_id"]}.bin" "{got["url"]}"'
+        assert got["note"] == DOWNLOAD_NOTE and got["file_note"] == storage.FILE_NOTE
         assert before + 598 <= iso_to_epoch(got["expires_at"]) <= time.time() + 600
         check_download(env, await get(got["url"]), payload, "blob.bin")
         assert env.journal() == journal  # a link touches no PC and writes no journal line
@@ -452,8 +453,18 @@ def test_the_name_of_a_download_is_safe_in_a_header_and_a_command(env):
         path, _ = own_file(env, raw, b"abc")
         got = await link(env, direction="download", executor_path=path)
         assert got["name"] == storage.clean_leaf(raw)
-        assert got["command"] == f'curl -g -fsS -o "{got["name"]}" "{got["url"]}"'
+        assert got["command"] == f'curl -g -fsS -o "support-download-{got["link_id"]}.bin" "{got["url"]}"'
         check_download(env, await get(got["url"]), b"abc", got["name"])
+    run(go())
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "Makefile", "-"])
+def test_the_name_from_the_pc_does_not_choose_where_a_download_is_saved(env, name):
+    async def go():
+        path, _ = own_file(env, name, b"abc")
+        got = await link(env, direction="download", executor_path=path)
+        assert got["name"] == name
+        assert got["command"] == f'curl -g -fsS -o "support-download-{got["link_id"]}.bin" "{got["url"]}"'
     run(go())
 
 
@@ -692,3 +703,23 @@ def test_an_existing_database_gets_the_table(tmp_path):
         assert store.file_link(ticket, "upload")["used_at"] is not None  # a spent row is still known
     finally:
         store.close()
+
+
+def test_the_links_are_indexed_also_in_an_existing_database(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    Store(path).close()
+    db = sqlite3.connect(str(path), isolation_level=None)
+    db.execute("DROP INDEX file_links_owner")  # a database whose table has no index
+    db.execute("DROP INDEX file_links_expires")
+    db.close()
+    Store(path).close()
+    db = sqlite3.connect(str(path), isolation_level=None)
+    try:
+        def plan(statement: str, *args) -> str:
+            return " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + statement, args))
+
+        assert "file_links_owner" in plan(
+            "SELECT COUNT(*) FROM file_links WHERE user_id=? AND agent_id=? AND used_at IS NULL AND expires_at>?", "u", "", 0)
+        assert "file_links_expires" in plan("DELETE FROM file_links WHERE expires_at<?", 0)
+    finally:
+        db.close()

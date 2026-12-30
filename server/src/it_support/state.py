@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS file_links (
   name TEXT NOT NULL, path TEXT, sha256 TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL,
   token_id TEXT, grant_id TEXT, source_token_id TEXT
 );
+CREATE INDEX IF NOT EXISTS file_links_owner ON file_links(user_id, agent_id) WHERE used_at IS NULL;
+CREATE INDEX IF NOT EXISTS file_links_expires ON file_links(expires_at);
 """
 # Columns added after the first schema. They record the credential (static token / OAuth grant) that issued a quick link; rows from
 # before stay all NULL = no credential recorded = only the issuer's own enabled state is checked (such tickets are short-lived).
@@ -901,7 +903,7 @@ class Store:
         now = time.time()
         ticket = secrets.token_urlsafe(24)
         with self._lock:
-            self._db.execute("DELETE FROM file_links WHERE expires_at<?", (now - 7 * 86400,))
+            self._db.execute("DELETE FROM file_links WHERE expires_at<?", (now - 86400,))
             n = self._db.execute("SELECT COUNT(*) FROM file_links WHERE user_id=? AND agent_id=? AND used_at IS NULL AND expires_at>?",
                                  (user_id, agent_id, now)).fetchone()[0]
             if n + running >= max_open:

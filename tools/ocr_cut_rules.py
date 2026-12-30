@@ -67,11 +67,22 @@ def either(*rules):
     return lambda mod, d, there: any(r(mod, d, there) for r in rules)
 
 
+def both(*rules):
+    return lambda mod, d, there: all(r(mod, d, there) for r in rules)
+
+
+def one_word(mod, d, there):
+    return len(d.ws) == 1
+
+
 RULES = {  # tag: (rule, with the guard)
     "none": (lambda mod, d, there: False, True), "ceiling": (lambda mod, d, there: True, False),
     "same1": (same(1, 20.0), True), "same4": (same(4, 10.0), True), "same8": (same(8, 0.0), True),
     "path": (path((0, 1)), True), "path0": (path((0,)), True), "long0": (long0, True), "near0": (near0, True),
     "same4_path0": (either(same(4, 10.0), path((0,))), True),
+    # refinement after run A: both readings give the same key AND the line looks like a path, with a higher floor
+    "same_path36": (both(same(1, 36.0), path((0, 1), 0.0)), True),
+    "same_path33_one": (both(same(1, 33.0), path((0, 1), 0.0), one_word), True),
 }
 
 

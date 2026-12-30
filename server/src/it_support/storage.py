@@ -226,8 +226,11 @@ def resolve_source(storage_dir: Path, user_id: str, file_path: str, agent_id: st
 
 def saved_file(storage_dir: Path, user_id: str, file_path: str, agent_id: str = "") -> SourceFile:
     """``resolve_source``, then stricter: a file directly in a directory of the caller's own support tmp slot, for a download link. A bearer
-    operator does not reach the slot of an agent with the same user id here, and a name that starts with a dot (a file being written) is refused."""
+    operator does not reach the slot of an agent with the same user id here, a ``..`` part is refused even where it stays inside the slot, and so
+    is a name that starts with a dot (a file being written)."""
     source = resolve_source(storage_dir, user_id, file_path, agent_id)
+    if ".." in file_path.strip().split("/"):  # resolve_source collapses it
+        raise StorageError("file_path must not have a .. part")
     parts, n = source.parts, len(TMP_PREFIX)
     if (len(parts) != n + 2 + len(agent_segment(agent_id)) + 2 or parts[:n] != tuple(TMP_PREFIX) or parts[n + 1] != "support"
             or parts[-2].startswith("agent=") or parts[-1].startswith(".")):

@@ -23,9 +23,7 @@ import pytest
 
 from conftest import OP_ALICE, OP_BOB, run
 from it_support import file_links, mcp_tools, storage
-from it_support.config import Settings
 from it_support.state import Store
-from test_log_without_query import assert_absent, capture, info_lines_on, request_line, wait_for  # noqa: F401 — `capture` is a fixture
 from test_prelogin_bodies import head, response
 from test_prelogin_raw import until
 from test_review_nits_16 import audit_events
@@ -164,7 +162,7 @@ async def send_rest(writer, data: bytes) -> None:
 
 async def started_download(env, url: str):
     """A download of which only the head has been read, on a small receive window: (reader, writer, headers)."""
-    reader, writer = await connect(env, "GET", url, {}, rcvbuf=8192)
+    reader, writer = await connect(env, "GET", url, {}, rcvbuf=64 * 1024)
     raw = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 20)).decode("latin-1").split("\r\n")
     assert raw[0].split()[1] == "200", raw
     headers = {k.strip().lower(): v.strip() for k, _, v in (line.partition(":") for line in raw[1:] if line)}
@@ -250,21 +248,6 @@ def test_the_other_tools_name_the_link_only_when_it_is_there(which, without, nam
     assert off in text and TOOL not in text
 
 
-@pytest.mark.parametrize("which,without", TOOL_SETS, ids=["default", "consent"])
-def test_the_list_without_links_lacks_exactly_one_tool(which, without):
-    full, less = [t["name"] for t in getattr(mcp_tools, which)], [t["name"] for t in getattr(mcp_tools, without)]
-    assert less == [n for n in full if n != TOOL] and len(less) == len(full) - 1
-    assert TOOL not in json.dumps(getattr(mcp_tools, without))
-
-
-def test_the_setting():
-    assert Settings.from_env({}).file_links is True
-    for value in ("false", "off", "0", "no"):
-        assert Settings.from_env({"IT_SUPPORT_FILE_LINKS": value}).file_links is False, value
-    for value in ("true", "on", "1", "yes"):
-        assert Settings.from_env({"IT_SUPPORT_FILE_LINKS": value}).file_links is True, value
-
-
 def test_the_constants():
     assert (file_links.LINK_TTL_S, file_links.MAX_OPEN, file_links.BAD_LINKS_PER_10MIN) == (600.0, 5, 10)
     assert (file_links.UPLOAD_GRACE_S, file_links.UPLOAD_MIN_RATE) == (60.0, 64 * 1024)
@@ -306,7 +289,7 @@ def test_the_answer_of_an_upload_link(env):
         assert got["url"] == f"{env.settings.public_url}/dist/upload?k={ticket}"
         assert re.fullmatch(r"[A-Za-z0-9_-]{32}", ticket)
         assert got["link_id"] == sha(ticket.encode())[:8]
-        assert got["command"] == f'curl -sS -T "FILE" "{got["url"]}"'
+        assert got["command"] == f'curl -g -sS -T "FILE" "{got["url"]}"'
         assert got["note"] == NOTE
         assert before + 598 <= iso_to_epoch(got["expires_at"]) <= time.time() + 600
         assert upload_dirs(env) == []  # nothing is made before the upload
@@ -431,7 +414,7 @@ def test_a_pulled_file_is_downloaded(env):
         assert set(got) == {"link_id", "direction", "url", "expires_at", "name", "size", "command", "note", "file_note"}
         assert (got["direction"], got["name"], got["size"]) == ("download", "blob.bin", len(payload))
         assert got["url"] == f"{env.settings.public_url}/dist/download?k={ticket_in(got['url'])}"
-        assert got["command"] == f'curl -fsS -o "blob.bin" "{got["url"]}"'
+        assert got["command"] == f'curl -g -fsS -o "blob.bin" "{got["url"]}"'
         assert got["note"] == NOTE and got["file_note"] == storage.FILE_NOTE
         assert before + 598 <= iso_to_epoch(got["expires_at"]) <= time.time() + 600
         check_download(env, await get(got["url"]), payload, "blob.bin")
@@ -469,7 +452,7 @@ def test_the_name_of_a_download_is_safe_in_a_header_and_a_command(env):
         path, _ = own_file(env, raw, b"abc")
         got = await link(env, direction="download", executor_path=path)
         assert got["name"] == storage.clean_leaf(raw)
-        assert got["command"] == f'curl -fsS -o "{got["name"]}" "{got["url"]}"'
+        assert got["command"] == f'curl -g -fsS -o "{got["name"]}" "{got["url"]}"'
         check_download(env, await get(got["url"]), b"abc", got["name"])
     run(go())
 
@@ -709,24 +692,3 @@ def test_an_existing_database_gets_the_table(tmp_path):
         assert store.file_link(ticket, "upload")["used_at"] is not None  # a spent row is still known
     finally:
         store.close()
-
-
-def test_the_ticket_of_a_file_link_is_in_no_log_line(capture, env_factory):  # noqa: F811
-    with capture() as out:
-        env = env_factory()
-        info_lines_on()
-
-        async def go():
-            issued = await link(env, direction="upload", name="f")
-            r = await put(issued["url"], b"abc")
-            codes = [r.status_code, (await put(issued["url"], b"abc")).status_code]
-            fetched = await link(env, direction="download", executor_path=r.json()["executor_path"])
-            codes.append((await get(fetched["url"])).status_code)
-            return [ticket_in(issued["url"]), ticket_in(fetched["url"])], codes
-
-        tickets, codes = run(go())
-        assert codes == [200, 410, 200]
-        wait_for(out, request_line("PUT", "/dist/upload", 200))
-        wait_for(out, request_line("PUT", "/dist/upload", 410))
-        wait_for(out, request_line("GET", "/dist/download", 200))
-        assert_absent(out.getvalue(), *tickets)

@@ -354,7 +354,7 @@ Where §A-§I is silent, the relay behaves as below. The daemon and the viewer m
 - Time: on all of these the whole body has 30 s to arrive, however recently its last piece came; after that `408 {"error":"request_timeout"}`. A bearer `POST /mcp` has neither limit.
 - `PUT /dist/upload` (§C) takes up to `file_max_bytes` and has 60 s + 1 s per 64 KiB of `file_max_bytes` in all (1660 s by default); `408`, `413` and `507` as in §C.
 - At most 64 gateway bodies not verified yet are read at once, over all addresses. When there is no room, the oldest one that has been read for more than 5 s is dropped for the newcomer; when none is that old, the newcomer is refused before its body is read. Both the dropped and the refused request get `503 {"error":"busy"}` with `Retry-After`. A request that announces no body (no `Transfer-Encoding`, and no `Content-Length` or 0), or a length over the limit, takes no place.
-- `408`, `413` and `503` here close the connection (`Connection: close`). Errors come in the endpoint's own shape: on `POST /mcp` a JSON-RPC error (code `-32600`) whose message starts with the same word. The OAuth endpoints answer `payload_too_large` / `request_timeout` as JSON, `/oauth/authorize` as an HTML error page.
+- `408`, `413` and `503` here close the connection (`Connection: close`; for `/dist/upload` see §C). Errors come in the endpoint's own shape: on `POST /mcp` a JSON-RPC error (code `-32600`) whose message starts with the same word. The OAuth endpoints answer `payload_too_large` / `request_timeout` as JSON, `/oauth/authorize` as an HTML error page.
 
 ### Request headers
 

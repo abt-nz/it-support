@@ -305,8 +305,8 @@ class FileLinks:
         answer = {"link_id": link_id, "direction": direction, "url": url,
                   "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + LINK_TTL_S)), "name": leaf}
         if direction == UPLOAD:
-            return {**answer, "max_bytes": settings.file_max_bytes, "command": f'curl -sS -T "FILE" "{url}"', "note": _NOTE}
-        return {**answer, "size": size, "command": f'curl -fsS -o "{leaf}" "{url}"', "note": _NOTE, "file_note": storage.FILE_NOTE}
+            return {**answer, "max_bytes": settings.file_max_bytes, "command": f'curl -g -sS -T "FILE" "{url}"', "note": _NOTE}
+        return {**answer, "size": size, "command": f'curl -g -fsS -o "{leaf}" "{url}"', "note": _NOTE, "file_note": storage.FILE_NOTE}
 
     # -- use
     def _access(self, row: dict[str, Any]) -> tuple[int, str] | None:

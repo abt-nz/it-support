@@ -10,9 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"net"
 	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -120,4 +125,109 @@ func TestWindowsMissingMonitorIsReported(t *testing.T) {
 		t.Fatal("no screen_error for a monitor that does not exist")
 	}
 	logPlainCapture(t)
+}
+
+// stampedBackend is the real capture with one tile painted anew on every call, so that each picture differs from the
+// one before whatever the runner's screen does.
+type stampedBackend struct {
+	Backend
+	calls atomic.Int64
+}
+
+func (b *stampedBackend) CaptureMonitor(m int) (*image.RGBA, error) {
+	n := b.calls.Add(1)
+	img, err := b.Backend.CaptureMonitor(m)
+	if err != nil {
+		return nil, err
+	}
+	c := color.RGBA{R: uint8(n * 60), G: 0x80, B: uint8(255 - n*60), A: 255}
+	draw.Draw(img, image.Rect(0, 0, 64, 64), image.NewUniform(c), image.Point{}, draw.Src)
+	return img, nil
+}
+
+// A paced stream of a real capture: no second frame before frame_left, then one.
+func TestWindowsPacedStream(t *testing.T) {
+	a, peer := net.Pipe()
+	t.Cleanup(func() { a.Close(); peer.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	win := &windowsBackend{} // not newBackend(), which starts the UI
+	b := &stampedBackend{Backend: win}
+	r := &runner{conn: &safeConn{c: a}, backend: b, sessionID: "t1"}
+	r.cancelRun = cancel
+	r.desk = newDeskWorker(win, "default", func(string) {}, 0)
+	t.Cleanup(r.desk.Stop)
+	r.indicatorUp.Store(true)
+	monitors, err := enumMonitors()
+	if err != nil || len(monitors) == 0 {
+		t.Fatalf("no monitor to capture (%d listed, error %v)", len(monitors), err)
+	}
+	r.setMonitors(monitors)
+
+	var mu sync.Mutex
+	var tiles []ScreenTileHeader
+	go func() {
+		for {
+			kind, payload, err := ReadFrame(peer)
+			if err != nil {
+				return
+			}
+			if kind != frameKindTile {
+				continue
+			}
+			if h, _, err := DecodeScreenTile(payload); err == nil {
+				mu.Lock()
+				tiles = append(tiles, h)
+				mu.Unlock()
+			}
+		}
+	}()
+	seen := func() []ScreenTileHeader {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(tiles)
+	}
+	// frameAfter waits for a whole frame after the first n tiles.
+	frameAfter := func(n int) []ScreenTileHeader {
+		t.Helper()
+		for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if got := seen(); len(got) > n && got[len(got)-1].Flags&TileFlagEndOfFrame != 0 {
+				return got
+			}
+		}
+		logPlainCapture(t)
+		t.Fatalf("no whole frame after tile %d; %d tiles, %d captures", n, len(seen()), b.calls.Load())
+		return nil
+	}
+	say := func(v any) {
+		t.Helper()
+		payload, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.dispatch(ctx, payload)
+	}
+
+	say(StreamStartMsg{T: "stream_start", Monitor: 0, FPSMax: 20, Quality: 40, Paced: true})
+	t.Cleanup(r.stopStream) // cleanups run last-in first-out: before the worker stops and the pipe closes
+	first := frameAfter(0)
+	calls := b.calls.Load()
+
+	time.Sleep(time.Second) // twenty ticks
+	if c, n := b.calls.Load(), len(seen()); c != calls || n != len(first) {
+		t.Fatalf("before frame_left: %d more captures, %d more tiles", c-calls, n-len(first))
+	}
+
+	say(FrameLeftMsg{T: "frame_left", Seq: first[len(first)-1].Seq})
+	second := frameAfter(len(first))
+	for _, h := range second[len(first):] {
+		if h.Flags&TileFlagKeyframe != 0 {
+			t.Fatalf("a full picture after frame_left: %+v", h)
+		}
+	}
+	calls = b.calls.Load()
+	time.Sleep(500 * time.Millisecond)
+	if c, n := b.calls.Load(), len(seen()); c != calls || n != len(second) {
+		t.Fatalf("after the second frame: %d more captures, %d more tiles", c-calls, n-len(second))
+	}
 }

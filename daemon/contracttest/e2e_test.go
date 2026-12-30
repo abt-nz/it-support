@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +44,7 @@ const relayLauncher = `
 import sys, threading, time, stat, json, hashlib, base64, struct
 from pathlib import Path
 tmp, port = Path(sys.argv[1]), int(sys.argv[2])
+public_port = int(sys.argv[3])  # the port in public_url: the relay's own, or that of a proxy in front of it
 from it_support import app as srv
 from it_support.auth import AuthStore
 from it_support.cli import relay_server, server_config
@@ -63,7 +66,7 @@ exe = dist / "it-support.exe"; exe.write_bytes(b"MZfake-binary" + "VS_VERSION_IN
 ffmpeg = script(tmp / "ffmpeg", 'for a; do last="$a"; done\ncat > "$last"\n')
 wixl = script(tmp / "wixl", 'for a; do last="$a"; done\ncp "$last" ' + str(tmp / "wixl.source") + '\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
 cfg = Settings(instance_id="1901", storage_dir=storage, data_dir=data, dist_dir=dist, viewer_dir=viewer, wxs_path=wxs,
-               public_url="http://127.0.0.1:%d" % port, ffmpeg=ffmpeg, wixl=wixl,
+               public_url="http://127.0.0.1:%d" % public_port, ffmpeg=ffmpeg, wixl=wixl,
                consent_timeout_s=5.0, open_wait_s=20.0, recorder_interval_s=0.1, recorder_keepalive_s=0.3, stream_start_s=10.0,
                op_timeout_s=10.0, hello_timeout_s=5.0, proof_timeout_s=3.0, watchdog_s=0.3)
 
@@ -109,7 +112,10 @@ func skipOrFail(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
-func startRelay(t *testing.T) *relayEnv {
+func startRelay(t *testing.T) *relayEnv { return startRelayBehind(t, 0) }
+
+// startRelayBehind is startRelay with a public_url that names publicPort (0: the relay's own port).
+func startRelayBehind(t *testing.T, publicPort int) *relayEnv {
 	py := os.Getenv("IT_SUPPORT_TEST_PYTHON")
 	if py == "" {
 		p, err := exec.LookPath("python3")
@@ -129,7 +135,10 @@ func startRelay(t *testing.T) *relayEnv {
 	}
 	e := &relayEnv{t: t, dir: dir, port: freePort(t), out: &bytes.Buffer{}, client: &http.Client{Timeout: 60 * time.Second}}
 	e.base = fmt.Sprintf("http://127.0.0.1:%d", e.port)
-	cmd := exec.Command(py, script, dir, fmt.Sprint(e.port))
+	if publicPort == 0 {
+		publicPort = e.port
+	}
+	cmd := exec.Command(py, script, dir, fmt.Sprint(e.port), fmt.Sprint(publicPort))
 	cmd.Stdout, cmd.Stderr = e.out, e.out
 	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH="+relaySrc)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -781,4 +790,168 @@ func TestE2EListingOfAUnixPathIsRefusedByTheRelay(t *testing.T) {
 	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "file names", "mode": "ask", "kind": "ai"})
 	refusedAsNotLocal(e, open["session_id"], t.TempDir())
 	e.mcpOK("support_session_close", jm{"session_id": open["session_id"]})
+}
+
+// holdingProxy is a TCP proxy in front of the relay that can withhold everything the relay says.
+type holdingProxy struct {
+	l      net.Listener
+	target string // set before the first connection
+	held   atomic.Pointer[chan struct{}]
+	closed chan struct{}
+
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newHoldingProxy(t *testing.T) *holdingProxy {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &holdingProxy{l: l, closed: make(chan struct{})}
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *holdingProxy) port() int { return p.l.Addr().(*net.TCPAddr).Port }
+
+func (p *holdingProxy) serve(target string) {
+	p.target = target
+	go func() {
+		for {
+			client, err := p.l.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", p.target)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, client, server)
+			p.mu.Unlock()
+			go func() {
+				_, _ = io.Copy(server, client)
+				server.Close()
+			}()
+			go p.down(client, server)
+		}
+	}()
+}
+
+// down copies relay -> agent, waiting while the proxy holds.
+func (p *holdingProxy) down(client, server net.Conn) {
+	defer client.Close()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := server.Read(buf)
+		if held := p.held.Load(); held != nil {
+			select {
+			case <-*held:
+			case <-p.closed:
+				return
+			}
+		}
+		if n > 0 {
+			if _, werr := client.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (p *holdingProxy) hold() {
+	c := make(chan struct{})
+	p.held.Store(&c)
+}
+
+func (p *holdingProxy) release() {
+	if c := p.held.Swap(nil); c != nil {
+		close(*c)
+	}
+}
+
+func (p *holdingProxy) close() {
+	close(p.closed)
+	p.l.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		c.Close()
+	}
+}
+
+// tiles is how many screen tiles the relay has taken in the one session it has (/healthz).
+func (e *relayEnv) tiles() int {
+	r, err := e.client.Get(e.base + "/healthz")
+	if err != nil {
+		return 0
+	}
+	defer r.Body.Close()
+	var h struct {
+		Stream []struct {
+			Tiles int `json:"tiles"`
+		} `json:"stream"`
+	}
+	if json.NewDecoder(r.Body).Decode(&h) != nil || len(h.Stream) != 1 {
+		return 0
+	}
+	return h.Stream[0].Tiles
+}
+
+// The acks of the relay stop arriving: the PC says that its picture is late, the relay shows it in the session status
+// and journals the period, and its end once the picture flows again. confhelper is a helper that runs free, as one of
+// an older version does. The agent's limits make this longer than other tests: late above 5 s, over 6 s after that.
+func TestE2ELatePictureIsReported(t *testing.T) {
+	proxy := newHoldingProxy(t)
+	e := startRelayBehind(t, proxy.port())
+	proxy.serve(fmt.Sprintf("127.0.0.1:%d", e.port))
+	d := startDaemon(t, e, e.installKey(), brand.EnvName("ENROLL_URL")+"="+fmt.Sprintf("http://127.0.0.1:%d", proxy.port()))
+	pc := e.waitOnline(d)
+	open := e.mcpOK("support_session_open", jm{"pc": pc["pc_id"], "purpose": "late picture", "mode": "ask"})
+	sid, _ := open["session_id"].(string)
+	if sid == "" || open["consent"] != "granted" {
+		t.Fatalf("open: %v", open)
+	}
+	waitFor(t, 15*time.Second, "screen tiles at the relay", func() bool { return e.tiles() >= 3 })
+	status := func() (late map[string]any) {
+		late, _ = e.mcpOK("support_session_status", jm{"session_id": sid})["picture_late"].(map[string]any)
+		return late
+	}
+	if late := status(); late != nil {
+		t.Fatalf("late before anything was withheld: %v", late)
+	}
+
+	// at most 9 s without a word of the relay: released as soon as the status shows it
+	proxy.hold()
+	var late map[string]any
+	waitFor(t, 9*time.Second, "picture_late in the session status", func() bool {
+		late = status()
+		return late != nil
+	})
+	if age, _ := late["age_s"].(float64); age < 5 {
+		t.Errorf("age_s of a late picture: %v", late)
+	}
+	for _, k := range []string{"since", "at", "dropped"} {
+		if late[k] == nil {
+			t.Errorf("picture_late without %s: %v", k, late)
+		}
+	}
+	proxy.release()
+
+	var ev [][]string
+	waitFor(t, 15*time.Second, "the end of the late period in the journal", func() bool {
+		ev = journalEvents(t, e.journal())
+		return hasEvent(ev, "PICTURE_LATE", "phase=end")
+	})
+	if !hasEvent(ev, "PICTURE_LATE", "phase=start age_s=") || !hasEvent(ev, "PICTURE_LATE", "end=recovered") {
+		t.Errorf("journal of the late period: %v", ev)
+	}
+	if late := status(); late != nil {
+		t.Errorf("still late after the end line: %v", late)
+	}
 }

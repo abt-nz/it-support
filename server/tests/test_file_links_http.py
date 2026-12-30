@@ -392,18 +392,21 @@ def test_an_upload_that_takes_too_long(env, monkeypatch, caplog, drip):
                     await send_rest(writer, b"x")
                     await asyncio.sleep(0.1)
         task = asyncio.create_task(dripping()) if drip else None
+        # A byte that is unread when the relay closes makes the kernel reset the connection, and the answer can be lost with it.
+        lost = (ConnectionError,) if drip else ()
         try:
             if not drip:
                 await send_rest(writer, b"x" * 10)
-            status, headers, body = await answer(reader)
+            with contextlib.suppress(*lost):
+                status, headers, body = await answer(reader)
+                assert status == 408 and json.loads(body) == {"error": "request_timeout"}, (status, body)
+                assert headers.get("connection") == "close"
+            await idle(env)  # the relay's own end of the transfer, with or without the answer
         finally:
             if task:
                 task.cancel()
             drop(writer)
-        assert status == 408 and json.loads(body) == {"error": "request_timeout"}, (status, body)
-        assert headers.get("connection") == "close"
         await no_upload_left(env)
-        await idle(env)
         assert (await done_events(caplog))[0]["result"] == "request_timeout"
         assert spent(env, url)
     run(go())
@@ -494,13 +497,16 @@ def test_low_disk_while_the_body_streams_spends_the_link(env, monkeypatch, caplo
             free[str(env.root / "storage")] = reserve(env) - 1
             with contextlib.suppress(ConnectionError):
                 await send_rest(writer, b"x" * (64 * 1024))  # the rest of the declared body is never sent
-            status, headers, body = await answer(reader)
+            # the relay may refuse before it has read all of these: its close then resets the connection, and the answer can be lost
+            with contextlib.suppress(ConnectionError):
+                status, headers, body = await answer(reader)
+                assert status == 507 and json.loads(body) == {"error": "low_disk"}, (status, body)
+                assert headers.get("connection") == "close"
+            await idle(env)  # the relay's own end of the transfer, with or without the answer
         finally:
             drop(writer)
-        assert status == 507 and json.loads(body) == {"error": "low_disk"}, (status, body)
-        assert headers.get("connection") == "close" and spent(env, url)
+        assert spent(env, url)
         await no_upload_left(env)
-        await idle(env)
         assert (await done_events(caplog))[0]["result"] == "low_disk"
     run(go())
 

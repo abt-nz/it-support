@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An early refusal is no longer lost while the client is still sending.** When the relay answered before the whole request
+  had arrived and closed the connection, for example with `408`, `413` or `507` to an upload, the client could see a
+  connection reset in place of the answer. Now the relay stops sending, ignores the rest of the request, and ends the
+  connection 2 seconds after the client has received the answer (up to 5 seconds later for a slow client).
 - **Uploads by a one-time link now have a ceiling for each caller.** The uploaded files of one operator, or of one agent,
   that the relay still keeps, with its uploads under way, can be at most 100 files and 10 times
   `IT_SUPPORT_FILE_MAX_BYTES` together (1000 MiB by default). Past that, `support_file_link` or the upload itself answers

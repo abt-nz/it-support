@@ -15,7 +15,49 @@ defaults:
     shell: bash
 
 jobs:
+  bound:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      side: ${{ steps.bound.outputs.side }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: fonts
+        run: tools/ci/apt-install.sh fonts-dejavu-core fonts-open-sans fonts-liberation fonts-crosextra-carlito fonts-roboto-unhinted fonts-ubuntu fonts-noto-core fonts-noto-mono
+      - name: Pillow (version and hashes of the lock)
+        run: |
+          awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
+      - name: how far a drawn real pipe reaches
+        id: bound
+        run: |
+          image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
+          mkdir -p out
+          docker run --rm -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends git >/dev/null
+            git config --global --add safe.directory /src
+            pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
+            python tools/ocr_decide.py --out out --bound
+          '
+          echo "side=$(cat out/bound.txt)" >> "$GITHUB_OUTPUT"
+      - name: the time of a picture full of lines, every second word a pipe
+        env:
+          SIDE_BOUND: ${{ steps.bound.outputs.side }}
+        run: |
+          image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
+          docker run --rm -e SIDE_BOUND -v "$PWD:/src" -w /src "$image" bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends git >/dev/null
+            git config --global --add safe.directory /src
+            pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
+            python tools/ocr_decide.py --timing
+          '
+
   drawn:
+    needs: bound
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -35,10 +77,11 @@ jobs:
       - name: probe in the base image of server/Dockerfile (the relay's Tesseract)
         env:
           SHARD: ${{ matrix.shard }}
+          SIDE_BOUND: ${{ needs.bound.outputs.side }}
         run: |
           image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
           mkdir -p out
-          docker run --rm -e SHARD -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
+          docker run --rm -e SHARD -e SIDE_BOUND -v "$PWD:/src" -v /usr/share/fonts:/fonts:ro -e PROBE_FONTS=/fonts -w /src "$image" bash -ec '
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus git >/dev/null
             git config --global --add safe.directory /src
@@ -53,6 +96,7 @@ jobs:
           retention-days: 7
 
   edge:
+    needs: bound
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -85,10 +129,11 @@ jobs:
       - name: probe in the base image of server/Dockerfile (the relay's Tesseract)
         env:
           SHARD: ${{ matrix.shard }}
+          SIDE_BOUND: ${{ needs.bound.outputs.side }}
         run: |
           image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
           mkdir -p out
-          docker run --rm -e SHARD -v "$PWD:/src" -w /src "$image" bash -ec '
+          docker run --rm -e SHARD -e SIDE_BOUND -v "$PWD:/src" -w /src "$image" bash -ec '
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus git >/dev/null
             git config --global --add safe.directory /src

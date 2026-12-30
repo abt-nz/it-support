@@ -11,6 +11,7 @@ import json
 import multiprocessing
 import os
 import random
+import statistics
 import sys
 import time
 from collections import Counter, defaultdict
@@ -22,13 +23,17 @@ sys.path.insert(0, "server/src")
 import ocr_heldout as H  # noqa: E402
 import ocr_short_probe as P  # noqa: E402
 
-A = {"A1": {"DOUBLED_RULE": 1}, "A2": {"DOUBLED_RULE": 2}}
-B = {"B1": {"SIDE_MARKS": 1}, "B2": {"SIDE_MARKS": 1, "SIDE_HEIGHT_MEDIAN": 1}, "B3": {"SIDE_MARKS": 1, "SIDE_SLACK": 2},
-     "B4": {"SIDE_MARKS": 1, "SIDE_ANY_SIGN": 1}}
-CONSTS = {**A, **B, **{f"{a}+{b}": {**A[a], **B[b]} for a in A for b in B}}
+# (up, down) of B9: from the job "bound" (--bound)
+PAST = tuple(float(v) for v in os.environ.get("SIDE_BOUND", "0,0").split(","))
+A = {"A3": {"DOUBLED_RULE": 3}, "A4": {"DOUBLED_RULE": 4}}
+B = {"B1": {"SIDE_MARKS": 1}, "B6": {"SIDE_MARKS": 1, "SIDE_WHOLE": 1}, "B7": {"SIDE_MARKS": 1, "SIDE_STEP": 1},
+     "B8": {"SIDE_MARKS": 1, "SIDE_WHOLE": 1, "SIDE_STEP": 1}, "B9": {"SIDE_MARKS": 1, "SIDE_WHOLE": 1, "SIDE_PAST": PAST}}
+NEW_B = ("B6", "B7", "B8", "B9")
+CONSTS = {**A, **B, **{f"{a}+{b}": {**A[a], **B[b]} for a in A for b in NEW_B}}
 H.VARIANTS = {"main": ("origin/main", {}, None), "head": ("HEAD", {}, None),
               **{n: ("HEAD", c, None) for n, c in CONSTS.items()}}
-FIND = ("main", "head", "A1", "A2", "B1", "B2", "B3", "B4", "A2+B1")
+FIND = ("main", "head", *CONSTS)
+STRINGS: list = []  # (font, string) of every piped string
 ROWS: dict[str, list] = {}
 FOLD = str.maketrans("АВЕКМНОРСТХУаеорсухк", "ABEKMHOPCTXYaeopcyxk")
 
@@ -98,6 +103,7 @@ def at_place(rows, x0, x1, y):
 def piped(p, x, y, s, f, fg):
     """a drawn string; every `|` of it that stands alone is recorded as a real one"""
     width = p.text(x, y, s, f, fg)
+    STRINGS.append((f, s))
     pos = 0
     for word in s.split():
         i = s.index(word, pos)
@@ -243,6 +249,64 @@ def pictures():
             yield p, H.queries(p, qrng)
 
 
+def rows_at(p, rows, strings):
+    """the rows (word texts, height of the row box) that hold a drawn word of these strings (numbers as in H.layout)"""
+    items = [[(x0, x1, y) for _, x0, x1, y, _ in item] for item in p.items] + [[(x0, x1, y)] for _, x0, x1, y, _ in p.shorts]
+    marks = [((x0 + x1) / 2, y) for i in strings for x0, x1, y in items[i]]
+    return [(" ".join(w[0] for w in row), round(max(w[4] for w in row) - min(w[2] for w in row))) for row in rows
+            if any(on(w, cx, y, 4) for w in row for cx, y in marks)]
+
+
+def bound():
+    """how far a drawn real `|` reaches above and below the middle of the whole-word ink of the words beside it, in heights of
+    the tallest of them (the measures of _without_side_marks), over every piped string with both; from the font metrics"""
+    for gi, gen in enumerate(EXTRA[:3]):
+        for _ in gen(random.Random(41000 + gi)):
+            pass
+    got = []
+    for f, s in STRINGS:
+        words = [w for w in s.split() if sum(ch.isalnum() for ch in w) >= 2]
+        if "|" not in s.split() or not words:
+            continue
+        boxes, pipe = [f.getbbox(w) for w in words], f.getbbox("|")
+        height = max(b[3] - b[1] for b in boxes)
+        middle = statistics.median((b[1] + b[3]) / 2 for b in boxes)
+        got.append(((middle - pipe[1]) / height, (pipe[3] - middle) / height, f.getname()[0], f.size, s))
+    for k, name in enumerate(("up", "down")):
+        values = sorted(g[k] for g in got)
+        worst = max(got, key=lambda g: g[k])
+        print(name, "of", len(got), "strings: median", round(values[len(values) // 2], 3), "p90",
+              round(values[len(values) * 9 // 10], 3), "max", round(values[-1], 3), "at", worst[2:])
+    return f"{max(g[0] for g in got):.3f},{max(g[1] for g in got):.3f}"
+
+
+# ------------------------------------------------------------------ the time of a picture full of lines
+def timing():
+    """the test "picture full of lines" of server/tests/test_ocr_lost_text.py with every second word `|`: seconds the picture
+    adds to the merge (CPU time, the best of 3)"""
+    from PIL import Image
+
+    main = H.MODS["main"]
+    for per_row in (1, 50, main.MAX_WORDS):
+        width, height = 60 * per_row, 40 * (main.MAX_WORDS // per_row) + 80
+        stripes = (b"\xff" * 6 + b"\x00" * 2) * (width // 8 + 1)
+        picture = Image.frombytes("L", (width, height), stripes[:width] * height)
+        for tag, mod in H.MODS.items():
+            if "+" in tag:
+                continue
+            added, lines = [], 0
+            for _ in range(3):
+                a, b = ([mod.Word(i // per_row, 1, 1, i % per_row, 60 * (i % per_row), 40 * (i // per_row) + 40, 50, 30, 90.0,
+                                  "|" if i % 2 else f"w{i}") for i in range(mod.MAX_WORDS)] for _ in range(2))
+                started = time.process_time()
+                mod.merge_lines(a, b, scale=2)
+                plain = time.process_time() - started
+                started = time.process_time()
+                lines = len(mod.merge_lines(a, b, scale=2, picture=picture))
+                added.append(time.process_time() - started - plain)
+            print(f"per_row {per_row} {tag}: picture adds {min(added):.2f} s, {lines} lines", flush=True)
+
+
 # ------------------------------------------------------------------ one drawn picture
 WORSE = ("lost", "shorts_lost", "joins", "splits", "junk_rows")
 
@@ -314,10 +378,11 @@ def one_picture(job):
             st[f"{mode}_joins_new"] += len(fresh)
             for (a, b), (text, _) in new["joins"].items():
                 if (min(a, b), max(a, b)) in fresh:
-                    details[f"{key}|new_join"].append(f"{p.name}: {text!r}")
+                    details[f"{key}|new_join"].append(f"{p.name}: {text!r}; main rows {rows_at(p, old['placed'], (a, b))}")
             st[f"{mode}_splits_new"] += len(set(new["splits"]) - set(old["splits"]))
             for i in sorted(set(new["splits"]) - set(old["splits"])):
-                details[f"{key}|new_split"].append(f"{p.name}: {name_of(i)!r} -> {new['splits'][i]}")
+                details[f"{key}|new_split"].append(f"{p.name}: {name_of(i)!r} -> {new['splits'][i]}; main rows "
+                                                   f"{rows_at(p, old['placed'], (i,))}")
             for i in sorted(old["kept"] - new["kept"]):
                 cx, y, _ = pipes[i]
                 details[f"{key}|pipe_lost"].append(f"{p.name}: at {round(cx)},{round(y)} main {at_place(old['placed'], cx - 60, cx + 60, y)!r}"
@@ -340,7 +405,7 @@ def one_picture(job):
             details[f"{tag}|find|differs"] += [f"{p.name}: {q!r}" for q in diff]
     for mode in ("full", "look"):
         details[f"main|{mode}|stray_examples"] += [f"{p.name}: {r!r}" for r in seen["main"][mode]["stray"][:1]]
-        for tag in ("B1", "B2", "B3", "B4"):
+        for tag in B:
             details[f"{tag}|{mode}|stray_left"] += [f"{p.name}: {r!r}" for r in seen[tag][mode]["stray"]]
     return p.group, p.name, stats, dict(details)
 
@@ -420,7 +485,7 @@ def one_edge(job):
             st["find_differs"] += len(diff)
             details[f"{tag}|find|differs"] += [f"{name}: {q!r}" for q in diff]
     for mode in ("full", "look"):
-        for tag in ("main", "B1"):
+        for tag in ("main", *B):
             details[f"{tag}|{mode}|stray_left"] += [f"{name}: {r!r}" for r in seen[tag][mode]["stray"]]
     return f"edge_{mode_of}", name, stats, dict(details)
 
@@ -440,8 +505,20 @@ def main():
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--edge", nargs="*", help="directories with the shots of Edge")
+    ap.add_argument("--bound", action="store_true")
+    ap.add_argument("--timing", action="store_true")
     args = ap.parse_args()
     setup()
+    if args.bound:
+        value = bound()
+        Path(args.out).mkdir(exist_ok=True)
+        Path(args.out, "bound.txt").write_text(value, encoding="utf-8")
+        print("SIDE_BOUND", value)
+        return
+    if args.timing:
+        print("SIDE_BOUND", PAST)
+        timing()
+        return
     if args.edge:
         jobs, run = edge_jobs(args.edge), one_edge
     else:

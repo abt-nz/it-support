@@ -8,7 +8,7 @@ from pathlib import Path
 
 HELD_OUT = {"fonts_sizes", "themes", "russian", "mixed", "tables", "terminal", "headings", "selected", "icons", "backgrounds",
             "full_1080", "page_4k", "reported_like"}
-SHOWN = ["main", "head", "A1", "A2", "B1", "B2", "B3", "B4", "A2+B1", "A1+B1"]
+SHOWN = ["main", "head", "A3", "A4", "B1", "B6", "B7", "B8", "B9"] + [f"{a}+{b}" for a in ("A3", "A4") for b in ("B6", "B7", "B8", "B9")]
 KEYS = ("lost shorts_lost joins joins_click_between splits junk_rows junk_words stray_rows stray_rows_text2 stray_words "
         "pipe_only_rows pipes_drawn pipes_kept pipes_lost broken gained exact_Aa exact_Oo exact_Ss exact_other exact_lost "
         "three_symptom x_symptom x_one_letter press_symptom press_right path_symptom words_lost pictures_with_stray "

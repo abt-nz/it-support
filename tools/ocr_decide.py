@@ -7,6 +7,7 @@ prepared picture and is shared by all variants."""
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import multiprocessing
 import os
@@ -315,6 +316,8 @@ TRACED = ["new_pipe_buttons:blue-roboto14-r0", "new_pipe_buttons:grey-lib20-r6",
 
 def trace_doubled(dirs):
     """the Edge pictures where A4 leaves a place without a one-letter word: the words of both readings there, main's and A4's"""
+    from PIL import Image
+
     names = ("r1/headless/rnd-100", "r1/headless/rnd-049", "r1/headless/rnd-118", "r1/headless/rnd-063")
     for path, _, name, _ in edge_jobs(dirs):
         if name not in names:
@@ -324,6 +327,7 @@ def trace_doubled(dirs):
         H.TSV.clear()
         out = {tag: read(tag, data, True)[1] for tag in ("main", "A4")}
         mod, s = H.MODS["A4"], H.STATE["scale"]
+        mod.Image_open = lambda png: Image.open(io.BytesIO(png)).convert("L")
         prep = mod.prepare(data, None, None, max_pixels=mod.MONITOR_MAX_PIXELS)
         readings = [mod.parse_tsv(H.run_cached(png, H.LANG, 11)) for png in (prep.png, mod.normalise(prep).png)]
         kept = [[w for ws in mod.confident_lines(r) for w in ws] for r in readings]
@@ -339,6 +343,15 @@ def trace_doubled(dirs):
                         if any(abs((w[1] + w[3]) / 2 - (d.left + d.width / 2) / s) < 6
                                and abs((w[2] + w[4]) / 2 - (d.top + d.height / 2) / s) < 8 for w in row)]
                 print(f"   {tag} rows there: {near}", flush=True)
+            for o in [w for r in kept for w in r if mod._letters(w) == 1 and mod._overlaps(box, mod._union([w]))]:
+                big = mod._union([o])
+                for k, r in enumerate(kept):
+                    print(f"   over the one-letter box, reading {k}: "
+                          + str([(w.text, round(w.conf), tuple(round(v / s, 1) for v in mod._union([w])))
+                                 for w in r if mod._overlaps(big, mod._union([w]))]))
+                for label, picture in (("no picture", None), ("picture", mod.Image_open(prep.png))):
+                    lines = mod.merge_lines(*readings, scale=s, picture=picture)
+                    print(f"   A4 merge, {label}: " + str([ln.text for ln in lines if mod._overlaps(big, ln.box)]), flush=True)
 
 
 def trace(dirs):

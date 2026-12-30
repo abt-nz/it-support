@@ -9,7 +9,7 @@ import hashlib
 import re
 import unicodedata
 import uuid
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from . import frames, uia
 from .pcnames import agent_error
@@ -69,6 +69,16 @@ async def _req(s: Session, t_name: str, timeout: float, pending: Callable[[str, 
 def _ai(action: dict[str, str] | None) -> dict[str, Any]:
     """The optional `ai_action` of a request (ai_actions.py): what the PC shows its user. None = no such key in the message."""
     return {} if action is None else {"ai_action": action}
+
+
+class Sent(NamedTuple):
+    """What goes to the PC for one command, in the order `run_exec` and `job_start` take it. For shell=wsl it is not what the agent
+    wrote (wsl.py)."""
+
+    command: str
+    shell: str
+    run_as: str
+    timeout_s: int
 
 
 async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s: int, *, ai_action: dict[str, str] | None = None) -> dict[str, Any]:

@@ -246,8 +246,9 @@ func TestPictureMeterARefusedTileLeavesNoTrace(t *testing.T) {
 	p.queued(at, 70, false) // refused in the middle of a frame
 	p.undo(70, false)
 	queue("a refused middle tile", 1, 1, 100)
+	// the service drops the rest of the cut frame, so the next tile it queues starts a new one
 	p.queued(at, 30, true)
-	queue("the frame goes on", 2, 1, 130)
+	queue("the next frame is its own", 2, 2, 130)
 	p.done(100, false, true)
 	p.done(30, true, true)
 	queue("all accepted tiles add up", 0, 0, 0)

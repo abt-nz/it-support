@@ -85,6 +85,35 @@
     }
   }
 
+  /** Puts tile `t` into `waiting` (draw order): the tiles it covers completely leave, and it takes the turn of the first of
+   *  them, but never before a kept older tile it overlaps. Changes `waiting` and `t.since`; returns the tiles that left. */
+  function placeTile(waiting, t) {
+    const covered = []
+    let at = -1
+    let kept = 0
+    for (let i = 0; i < waiting.length; i++) {
+      const q = waiting[i]
+      if (q.x >= t.x && q.y >= t.y && q.x + q.w <= t.x + t.w && q.y + q.h <= t.y + t.h) {
+        if (at < 0) at = kept
+        covered.push(q)
+        t.since = Math.min(t.since, q.since)
+        continue
+      }
+      waiting[kept++] = q
+      if (at >= 0 && q.x < t.x + t.w && t.x < q.x + q.w && q.y < t.y + t.h && t.y < q.y + q.h) at = kept
+    }
+    waiting.length = kept
+    if (at < 0) waiting.push(t)
+    else waiting.splice(at, 0, t)
+    return covered
+  }
+
+  // The page's own backlog: tiles that arrived and are not drawn yet.
+  const PAGE_LATE_MS = 5000 // the picture is late when the oldest undrawn content is this old
+  const PAGE_CAUGHT_UP_MS = 1000 // and no longer late when nothing undrawn is this old; the gap keeps the banner from flickering
+  const MAX_WAITING_BYTES = 67108864 // JPEG bytes of the waiting tiles at which they are dropped and a full picture is asked for
+  const FULL_PICTURE_MIN_MS = 3000 // at most one such request in this time
+
   /** Client point -> physical pixel of the monitor (the tile header's screen_w/screen_h), clamped to the screen. */
   function mapPoint(cx, cy, rect, sw, sh) {
     if (!rect || !rect.width || !rect.height || !sw || !sh) return { x: 0, y: 0 }
@@ -699,6 +728,7 @@
     SHORT_ATTACH_MS, MAX_SHORT_ATTACHES, retryDelay,
     linkStoreKey, readLinkSecret, writeLinkSecret, dropLinkSecret, pruneLinkSecrets, firstFrame,
     T_TILE, T_CHUNK, TILE_HDR, CHUNK_HDR, CHUNK_MAX, FILE_MAX,
+    placeTile, PAGE_LATE_MS, PAGE_CAUGHT_UP_MS, MAX_WAITING_BYTES, FULL_PICTURE_MIN_MS,
     parseTile, parseChunkHeader, buildChunk, uuidToBytes, bytesToUuid, newTransferId,
     mapPoint, fitSize, keyToEvents, wheelDy, InputBatcher, TouchGestures,
     sha256Js, sha256Hex, basePrefix, wsUrl, ticketFromHash, safeName,
@@ -763,6 +793,7 @@
     let screenLogin = ''
     let screenErr = null // why the PC sends no picture now: {code, step, errno} of the relay's `screen_error`
     let pictureLate = false // the picture waits on the PC, of the relay's `picture_late`
+    let pageLate = false // it waits in this page: a reason of its own, neither ends the other
     let monitorList = []
 
     let ws = null
@@ -793,7 +824,6 @@
     let resumeFallback = false
     let waitSecret = false // two-tab race: another tab of this browser is first-opening the link, wait for its secret
     let lastSession = ''
-    let drawChain = Promise.resolve()
     let tilesDrawn = 0
     const held = new Set()
     const buttons = new Set()
@@ -915,7 +945,7 @@
     function liveBanner() {
       const why = screenErr
       if (why) banner(() => T.screenErrorNow(screenWhy(why)), 'warn')
-      else if (pictureLate) banner(() => T.pictureLate, 'warn')
+      else if (pictureLate || pageLate) banner(() => T.pictureLate, 'warn')
       else banner(() => T.active, 'ok')
     }
 
@@ -981,6 +1011,10 @@
       fillMonitors(m.monitors || [])
       screenErr = null // the relay says it again when a cause still stands
       pictureLate = false // and this too
+      obsolete() // a whole picture follows: nothing older is drawn over it
+      fullWanted = false
+      pageLate = false
+      pump()
       applyState(m.state || 'pending_consent')
     }
 
@@ -1261,7 +1295,7 @@
       }
       if (m.ref === 'screen_config' && Number.isInteger(m.monitor)) {
         // the switch was refused: back to the streamed monitor, or onBinary would drop every one of its tiles
-        expectedMonitor = monitor = m.monitor
+        showMonitor(m.monitor)
         el.monitor.value = String(m.monitor)
         sendScreenConfig() // its tiles were dropped meanwhile: naming the current monitor brings a whole picture again
         addTransfer(T.monitorRefused(reasonText(reason)), 'error')
@@ -1350,30 +1384,74 @@
         screenErr = null
         if (state === 'active') liveBanner()
       }
-      // Decode tiles in parallel (at most MAX_DECODES in flight, FIFO), draw strictly in arrival order: the chain awaits each
-      // decode in turn. A slot is held until its tile is drawn, so decoded bitmaps waiting for their turn stay bounded too.
-      const bmp = takeDecodeSlot().then(() => decode(t))
-      bmp.catch(() => {}) // a failed decode is handled (skipped) in draw(); no unhandled rejection meanwhile
-      drawChain = drawChain.then(() => draw(t, bmp)).catch(() => {}).then(releaseDecodeSlot)
-    }
-
-    const MAX_DECODES = 8
-    let decodesInFlight = 0
-    const decodeWaiters = []
-    function takeDecodeSlot() {
-      if (decodesInFlight < MAX_DECODES) {
-        decodesInFlight += 1
-        return Promise.resolve()
+      t.since = now()
+      // a new screen size: the resize clears the canvas, so what came before is worthless, the dropped content too
+      if (t.screenW !== queuedW || t.screenH !== queuedH) obsolete()
+      queuedW = t.screenW
+      queuedH = t.screenH
+      // the last tile of a full picture asked for after a drop stands for the dropped content until it is drawn
+      if (t.keyframe && t.eof && !fullWanted) {
+        t.since = Math.min(t.since, lost)
+        lost = Infinity
       }
-      return new Promise((res) => decodeWaiters.push(res))
-    }
-    function releaseDecodeSlot() {
-      const next = decodeWaiters.shift()
-      if (next) next() // the slot passes straight to the oldest waiter
-      else decodesInFlight -= 1
+      for (const q of placeTile(waiting, t)) waitingBytes -= q.jpeg.byteLength
+      waitingBytes += t.jpeg.byteLength
+      pump()
+      if (waitingBytes >= MAX_WAITING_BYTES) dropWaiting()
+      checkLate()
     }
 
-    async function draw(t, pending) {
+    // Tiles are decoded in parallel and drawn strictly in queue order. `decoding` (decode started, not yet drawn) is all drawn
+    // before `waiting`, and nothing is inserted or skipped in it; only waiting tiles are skipped (placeTile).
+    const MAX_DECODES = 8
+    const decoding = []
+    const waiting = []
+    let waitingBytes = 0 // JPEG bytes in `waiting`
+    let slots = 0 // decodes running and bitmaps not yet closed, those of obsolete tiles too: <= MAX_DECODES
+    const idle = [] // resolvers of settled()
+    let queuedW = 0 // the screen size of the last tile queued
+    let queuedH = 0
+    // Ages are taken from the monotonic clock: a step of the system clock must not show or hide the notice.
+    const now = () => win.performance.now()
+    let lateTimer = null
+    let lateDue = 0 // when the oldest undrawn content becomes late
+    let lost = Infinity // since when the dropped content has been waiting
+    let fullWanted = false // tiles were dropped and the request for a full picture is not sent yet
+    let fullAt = -Infinity // the last screen_config
+    let fullTimer = null
+
+    function pump() {
+      while (slots < MAX_DECODES && waiting.length) {
+        const t = waiting.shift()
+        waitingBytes -= t.jpeg.byteLength
+        slots += 1
+        decoding.push(t)
+        decode(t).then((bmp) => ready(t, bmp), () => ready(t, null)) // a tile that cannot be decoded is skipped
+      }
+      if (!decoding.length && !waiting.length) idle.splice(0).forEach((res) => res())
+    }
+
+    function ready(t, bmp) {
+      t.done = true
+      t.bmp = bmp
+      if (t.dead) free(t)
+      while (decoding.length && decoding[0].done) {
+        const d = decoding.shift()
+        try { draw(d) } catch (_) {}
+        free(d)
+      }
+      checkLate()
+      pump()
+    }
+
+    // The slot is given back only here, so decoded bitmaps stay bounded and are closed.
+    function free(t) {
+      if (t.bmp && typeof t.bmp.close === 'function') t.bmp.close()
+      slots -= 1
+    }
+
+    function draw(t) {
+      if (!t.bmp) return // cannot be decoded
       if (t.screenW && t.screenH && (canvas.width !== t.screenW || canvas.height !== t.screenH)) {
         canvas.width = t.screenW
         canvas.height = t.screenH
@@ -1381,10 +1459,69 @@
       }
       sw = canvas.width
       sh = canvas.height
-      const bmp = await pending
-      if (ctx) ctx.drawImage(bmp, t.x, t.y)
-      if (bmp && typeof bmp.close === 'function') bmp.close()
+      if (ctx) ctx.drawImage(t.bmp, t.x, t.y)
       tilesDrawn += 1
+    }
+
+    // Everything undrawn is worthless. A decode still running keeps its slot until it ends.
+    function obsolete() {
+      decoding.splice(0).forEach((t) => {
+        t.dead = true
+        if (t.done) free(t)
+      })
+      waiting.length = 0
+      waitingBytes = 0
+      lost = Infinity
+    }
+
+    function showMonitor(mon) {
+      expectedMonitor = mon
+      obsolete()
+      pump()
+      checkLate()
+    }
+
+    // Too much waits, in tiles that do not cover each other: drop it and ask for the whole picture again.
+    function dropWaiting() {
+      for (const q of waiting) lost = Math.min(lost, q.since)
+      waiting.length = 0
+      waitingBytes = 0
+      fullWanted = true
+      askFull()
+      pump() // nothing may be left to draw
+    }
+
+    function askFull() {
+      const wait = fullAt + FULL_PICTURE_MIN_MS - now()
+      if (wait <= 0) {
+        if (attached && state === 'active') sendScreenConfig()
+      } else if (fullTimer === null) {
+        fullTimer = win.setTimeout(() => {
+          fullTimer = null
+          if (fullWanted) askFull()
+        }, Math.ceil(wait))
+      }
+    }
+
+    // Is this page's own picture late? Asked at every tile and decode, and by a timer when neither comes.
+    function checkLate() {
+      if (!pageLate && lateTimer !== null && now() < lateDue) return // the usual case costs nothing
+      // a tile can stand behind a newer one and be older: the oldest is searched for, not taken from the head
+      let from = lost
+      for (const list of [decoding, waiting]) for (const q of list) from = Math.min(from, q.since)
+      const late = now() - from >= (pageLate ? PAGE_CAUGHT_UP_MS : PAGE_LATE_MS) // -Infinity when nothing waits
+      if (late !== pageLate) {
+        pageLate = late
+        if (attached && state === 'active') liveBanner() // not over "connection lost" or the end
+      }
+      if (late || from === Infinity) return
+      lateDue = from + PAGE_LATE_MS
+      if (lateTimer === null) {
+        lateTimer = win.setTimeout(() => {
+          lateTimer = null
+          checkLate()
+        }, Math.max(1, Math.ceil(lateDue - now())))
+      }
     }
 
     // -------- pointer and keyboard
@@ -1503,11 +1640,14 @@
 
     // -------- toolbar
     function sendScreenConfig() {
-      monitor = Number(el.monitor.value) || 0
+      // the shown monitor: the list may lack it, when the PC sent no list
+      monitor = expectedMonitor !== null ? expectedMonitor : Number(el.monitor.value) || 0
+      fullWanted = false // every screen_config brings a full picture
+      fullAt = now()
       send({ t: 'screen_config', monitor, quality: Number(el.quality.value) || 60 })
     }
     el.monitor.addEventListener('change', () => {
-      expectedMonitor = Number(el.monitor.value) || 0
+      showMonitor(Number(el.monitor.value) || 0)
       sendScreenConfig()
     })
     el.quality.addEventListener('change', sendScreenConfig)
@@ -1693,7 +1833,7 @@
 
     return {
       stats: () => ({ tilesDrawn, attached, state, monitor }),
-      settled: () => drawChain,
+      settled: () => new Promise((res) => (decoding.length || waiting.length ? idle.push(res) : res())), // nothing left to draw
     }
   }
 

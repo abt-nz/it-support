@@ -13,8 +13,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   When the picture is more than 5 seconds behind, the viewer page says so, `support_session_status` has `picture_late`
   and the journal gets `PICTURE_LATE` lines for the start and the end of the period, with the number of frames
   dropped. Input stays on and the quality is not lowered. Delay after the relay has confirmed a picture, as on the way to
-  a slow viewer, is not detected. The fresh picture needs an agent built from a version that includes this support; the
-  notice needs the relay too, and with an older agent nothing is shown.
+  a slow viewer, is not detected, apart from what waits in the viewer page itself (next item). The fresh picture needs an
+  agent built from a version that includes this support; the notice needs the relay too, and with an older agent nothing
+  is shown.
+- **The viewer page skips what is already out of date, and says when it is behind.** When the screen picture arrived
+  faster than the browser could draw it, the page fell further and further behind, by tens of seconds, and did not say
+  so. Now a waiting part of the picture that a newer one covers completely is not drawn. When something the page has
+  received and not yet drawn is 5 seconds old, the banner says that the picture is late, until the page has caught up;
+  `support_session_status` and the journal do not show this. If 64 MiB of picture data waits in the page, it drops that
+  and asks for a full picture, so parts of the screen can stay out of date until that arrives.
 - **The agent's log says when the screen picture is late.** `daemon.log` on the PC now gets `picture late:` lines
   while a picture waits more than 5 seconds to leave the PC, `picture no longer late:` when it has caught up, and a
   `pictures so far:` line once a minute, each with what waits, how fast it goes out and how long the relay takes to

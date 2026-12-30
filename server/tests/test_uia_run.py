@@ -174,6 +174,8 @@ if($fake.check){
     if($i -lt 0){ [System.Windows.Automation.AutomationElement]::FocusList.Add($null) }
     else{ [System.Windows.Automation.AutomationElement]::FocusList.Add($made[$i]) }
   }
+  $at=$fake.check.win
+  if($at){ $top.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make($at[0],$at[1],$at[2],$at[3]) }
   [System.Windows.Automation.AutomationElement]::RootElement.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make(0,0,$fake.check.width,720)
   [Sup.Dpi]::Front=$fake.check.front
 }
@@ -675,13 +677,13 @@ def hashed(text):
 class CheckRun:
     """One run of the check: ``code`` and ``id`` as the relay reads them, ``reads`` = how often a value was read. ``focus``: the index of
     the focused control at each look (-1: none), ``front``: the foreground window (the fake one is 4242, its dialog 5151, 0: none),
-    ``width``: of the desktop."""
+    ``width``: of the desktop, ``win``: the rectangle of the foreground top window (None: it reports an empty one)."""
 
-    def __init__(self, tmp_path, when, els, focus=(0,), *, front=4242, width=640, prelude="", **args):
+    def __init__(self, tmp_path, when, els, focus=(0,), *, front=4242, width=640, win=None, prelude="", **args):
         base = ({"x": 150, "y": 110, "vw": 640} if when == "before" else
                 {"id": IDENT, "salt": base64.b64encode(SALT).decode(), "rounds": 1000, "hash": hashed("sample text one"),
                  "spaces": uia.CHECK_SPACES})
-        fake = {"f": [], "o": [], "check": {"els": els, "focus": list(focus), "front": front, "width": width}}
+        fake = {"f": [], "o": [], "check": {"els": els, "focus": list(focus), "front": front, "width": width, "win": win}}
         data = base64.b64encode(json.dumps(fake).encode()).decode()
         path = tmp_path / "check.ps1"
         command = uia.check_command(when, {**base, "wait": 0.3, **args})
@@ -758,6 +760,40 @@ def test_check_the_edges_of_the_field(tmp_path, x, y):
                          ids=["no_focus", "pane", "window", "document_without_patterns"])
 def test_check_an_app_that_reports_no_field(tmp_path, control, focus):
     assert CheckRun(tmp_path, "before", [control], focus).code == "no_info"
+
+
+WIN = (50, 50, 400, 300)
+NO_FIELDS = pytest.mark.parametrize("control", [fld("Pane", ""), fld("Window", ""), fld("Document", "")],
+                                    ids=["pane", "window", "document_without_patterns"])
+
+
+@NO_FIELDS
+@pytest.mark.parametrize("x, y, code", [
+    (50, 50, "no_info"), (449, 349, "no_info"), (49, 110, "elsewhere"), (450, 110, "elsewhere"), (150, 49, "elsewhere"),
+    (150, 350, "elsewhere"),
+], ids=["first_pixel", "last_pixel", "left", "right", "above", "below"])
+def test_check_a_window_without_fields_takes_only_a_click_inside_it(tmp_path, control, x, y, code):
+    assert CheckRun(tmp_path, "before", [control], win=WIN, x=x, y=y).code == code
+
+
+def test_check_a_window_without_a_rectangle_is_still_no_info(tmp_path):
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], x=5000, y=5000).code == "no_info"
+
+
+def test_check_the_point_is_scaled_for_the_window_too(tmp_path):
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=WIN, x=200, y=100, width=1280).code == "no_info"
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=WIN, x=200, y=100, width=2560).code == "elsewhere"
+
+
+def test_check_after_typing_a_window_without_fields_is_no_info_wherever_it_is(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld("Pane", "")], win=(900, 900, 10, 10))
+    assert (r.code, r.reads) == ("no_info", 0)
+
+
+@pytest.mark.parametrize("t", ["Edit", "ComboBox"])
+def test_check_after_a_read_only_value_is_not_read(tmp_path, t):
+    r = CheckRun(tmp_path, "after", [fld(t, ro=True, v=("sample text one",))])
+    assert (r.code, r.reads) == ("no_value", 0)
 
 
 @pytest.mark.parametrize("control, args, code", [

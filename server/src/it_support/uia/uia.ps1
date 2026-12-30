@@ -43,6 +43,8 @@ function Tn($e){ ([string]$e.Current.ControlType.ProgrammaticName) -replace "^Co
 function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); return $e.GetCurrentPattern($y::Pattern)}catch{} }
 #[check
 function Idt($e){ ($e.GetRuntimeId() -join ".")+"/"+$e.Current.ProcessId }
+# whether the click point lies outside the rectangle
+function Miss($r){ $x=$a.x*$sf; $y=$a.y*$sf; $x -lt $r.X -or $y -lt $r.Y -or $x -ge $r.X+$r.Width -or $y -ge $r.Y+$r.Height }
 # "field", "password", "password_unknown", or why the focused element is not taken. Taken: in the foreground window, of a field's type, not a
 # page, and before typing holding the click point (and named as asked), after it the same element as before. Reads no Value
 function Foc($e){
@@ -53,13 +55,17 @@ function Foc($e){
   $f=[Sup.Dpi]::GetForegroundWindow(); if($f -eq [IntPtr]::Zero){return "elsewhere"}
   $w=$e; $n=0; while($w -and $w -ne $AE::RootElement -and $n -lt 200 -and [IntPtr]$w.Current.NativeWindowHandle -ne $f){$w=$RV.GetParent($w);$n++}
   if(-not $w -or $w -eq $AE::RootElement -or $n -ge 200){return "elsewhere"}
-  if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){return "no_info"}
+  if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){
+    # no field to check, but before typing a click outside the foreground window is known to be elsewhere (no rectangle: not known)
+    if($a.when -eq "before"){ $r=$w.Current.BoundingRectangle; if(-not $r.IsEmpty -and (Miss $r)){return "elsewhere"} }
+    return "no_info"
+  }
   if($t -notin "Edit","ComboBox","Spinner","Document","Custom","Group","DataItem"){return "elsewhere"}
   # a page, not a field: Chromium names it RootWebArea, Firefox gives it a read-only Value
   if($t -eq "Document"){ if($c.AutomationId -eq "RootWebArea"){return "elsewhere"}; $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "elsewhere"} }
   if($a.when -eq "before"){
-    $r=$c.BoundingRectangle; $x=$a.x*$sf; $y=$a.y*$sf
-    if($c.IsOffscreen -or $r.IsEmpty -or $x -lt $r.X -or $y -lt $r.Y -or $x -ge $r.X+$r.Width -or $y -ge $r.Y+$r.Height){return "elsewhere"}
+    $r=$c.BoundingRectangle
+    if($c.IsOffscreen -or $r.IsEmpty -or (Miss $r)){return "elsewhere"}
     if(($a.name -and -not (N $c.Name).Contains((N $a.name))) -or ($a.automation_id -and $c.AutomationId -cne $a.automation_id)){return "wrong_field"}
   }elseif($c.IsOffscreen -or (Idt $e) -cne $a.id){return "changed"}
   $p=$e.GetCurrentPropertyValue($AE::IsPasswordProperty,$true)
@@ -273,7 +279,8 @@ try{
     try{
       $e=$AE::FocusedElement; $c=Foc $e
       if($c -eq "field"){
-        $p=Pat $e "Value"; if(-not $p -or (Tn $e) -eq "Document"){Say "no_value"}
+        # a read-only value does not take the text: comparing it would only tell whether it already held that text
+        $p=Pat $e "Value"; if(-not $p -or $p.Current.IsReadOnly -or (Tn $e) -eq "Document"){Say "no_value"}
         $c="no"; $s=[regex]::Replace([string]$p.Current.Value,$a.spaces,"")
         if($s -cne $last){
           $last=$s

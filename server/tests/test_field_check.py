@@ -71,6 +71,9 @@ def test_the_arguments_of_support_type():
         assert (props[key]["type"], props[key]["maxLength"]) == ("string", 100)
     assert set(tool["inputSchema"]["required"]) == {"session_id", "text"}
     assert "focus_elsewhere" in tool["description"] and "never" in tool["description"]
+    for t in mcp_tools.TOOLS:
+        if t["name"] in ("support_type", "support_steps"):
+            assert "salted hash of the text reaches a command line" in t["description"] and "pass check=false" in t["description"]
 
 
 def test_the_limits_of_the_check_fit_the_call():
@@ -106,7 +109,7 @@ def test_a_checked_typing_runs_before_types_and_compares(env):
             assert TEXT not in command and TEXT not in json.dumps(args) and command.endswith(uia.script("check"))
         sha = uia.script_sha256("check")
         assert details(env, "AI_UI") == [
-            f"phase=start op=check when=before monitor=0 x=100 y=50 name='Amount' automation_id='amt' script_sha256={sha}",
+            f"phase=start op=check when=before monitor=0 x=100 y=50 name=Amount automation_id=amt script_sha256={sha}",
             "phase=end op=check when=before result=field exit_code=0",
             f"phase=start op=check when=after script_sha256={sha}",
             "phase=end op=check when=after result=yes exit_code=0",
@@ -114,6 +117,17 @@ def test_a_checked_typing_runs_before_types_and_compares(env):
         assert details(env, "AI_TYPE") == [f"length={len(TEXT)} focus=checked"]
         order = [ln.split(" | ")[3] for ln in env_lines(env) if " | AI_" in ln]
         assert order == ["AI_CLICK", "AI_UI", "AI_UI", "AI_TYPE", "AI_UI", "AI_UI"]
+        await d.close()
+    run(go())
+
+
+def test_a_label_in_the_journal_cannot_pass_for_another_field(env):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        await click(env, d, sid)
+        r = await checked(env, sid, name='x" script_sha256="0', automation_id="a b")
+        assert not r["isError"], r["text"]
+        assert ' name="x"" script_sha256=""0" automation_id="a b" script_sha256=' in details(env, "AI_UI")[0]
         await d.close()
     run(go())
 

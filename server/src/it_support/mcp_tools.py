@@ -332,6 +332,7 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id"], rw="write", tier="medium"),
     _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
           "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
+          "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. " + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "text": _s(desc="Up to 4096 chars"),
            "check": _s("boolean", "true = type only into the field clicked last, and compare afterwards (default false)"),
@@ -341,6 +342,7 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_steps",
           "Fill in a form in one call: steps run in order, do=click (x,y), type (text), keys (chords), wait (ms). Every step is checked for access and journaled; it stops at the first failed step: stopped_at, and steps says what was sent. Do not repeat the sent ones. "
           "type checks first that the focus is in the field clicked last (focus_elsewhere: nothing typed) and compares afterwards, spaces ignored: value=no stops with value_differs, the text was typed. result=checked = focus and text are right; sent = only sent, look at the screen. focus=not_checked: the app does not report its fields. check=false: type without it, e.g. after tab. "
+          "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "Rich editors are typed but not compared (no_value), a Chromium designMode editor is refused as focus_elsewhere, a Firefox field masked by CSS answers no. "
           "Take points from support_read_text or support_ui_find first; a page that moves needs a new look. look = the effect after the last step that ran (look.ok=false: the steps were sent as the answer says, do not repeat it for a look). kind=ai sessions only.",
           {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
@@ -1708,7 +1710,7 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
     else:
         vx, vy, vw = point
         args = {"x": vx, "y": vy, "vw": vw, "name": name, "automation_id": automation_id, "wait": CHECK_BEFORE_S}
-        where = f" monitor={monitor} x={x} y={y} name={name!r} automation_id={automation_id!r}"
+        where = f" monitor={monitor} x={x} y={y} name={quote_value(name)} automation_id={quote_value(automation_id)}"
         try:
             code, ident = await _field_run(c, s, "before", args, where, until, step)
         except (TimeoutError, ops.OpError) as exc:

@@ -26,14 +26,10 @@ import ocr_short_probe as P  # noqa: E402
 
 # (up, down) of B9: from the job "bound" (--bound)
 PAST = tuple(float(v) for v in os.environ.get("SIDE_BOUND", "0,0").split(","))
-A = {"A3": {"DOUBLED_RULE": 3}, "A4": {"DOUBLED_RULE": 4}}
-B = {"B1": {"SIDE_MARKS": 1}, "B6": {"SIDE_MARKS": 1, "SIDE_WHOLE": 1}, "B7": {"SIDE_MARKS": 1, "SIDE_STEP": 1},
-     "B8": {"SIDE_MARKS": 1, "SIDE_WHOLE": 1, "SIDE_STEP": 1}, "B9": {"SIDE_MARKS": 1, "SIDE_WHOLE": 1, "SIDE_PAST": PAST}}
-NEW_B = ("B6", "B7", "B8", "B9")
-CONSTS = {**A, **B, **{f"{a}+{b}": {**A[a], **B[b]} for a in A for b in NEW_B}}
-H.VARIANTS = {"main": ("origin/main", {}, None), "head": ("HEAD", {}, None),
-              **{n: ("HEAD", c, None) for n, c in CONSTS.items()}}
-FIND = ("main", "head", *CONSTS)
+# fourth round: `head` is the checkout (the doubled word takes the one letter and keeps its box), `A4` the file that left it out
+A, B = {}, {}
+H.VARIANTS = {"main": ("origin/main", {}, None), "head": ("HEAD", {}, None), "A4": ("00556813717bc8b5b998294b5643e788360b135f", {}, None)}
+FIND = ("main", "head", "A4")
 STRINGS: list = []  # (font, string) of every piped string
 ROWS: dict[str, list] = {}
 FOLD = str.maketrans("АВЕКМНОРСТХУаеорсухк", "ABEKMHOPCTXYaeopcyxk")
@@ -539,6 +535,7 @@ def one_edge(job):
                 m[f"{case}_right"] += label == "read"
                 if case == "x":
                     m["x_one_letter"] += H.NORM(" ".join(texts)) == "x"
+                    m["x_gone"] += "x" not in H.NORM(" ".join(texts))
             lost = []
             for e in info["els"]:
                 if e["text"] == "|":

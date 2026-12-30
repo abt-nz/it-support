@@ -61,6 +61,11 @@ LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a but
 # Putting the words of two readings together.
 SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
 CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
+# A letter that one reading gives twice in two forms (`xX`) is left out where another reading has it once at that place, at most
+# this many confidence points less sure: _rank would keep the longer word. Measured with the real Tesseract on a test page
+# rendered by Edge (451 pictures): a lone `x` came out as `xX` in 14 of them instead of 44, but in 2 it then was not in the
+# answer at all. No count changed on the sets of drawn pictures of the screen.
+DOUBLED_CONF_MARGIN = 25.0
 ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heights are two lines (two panels, far buttons)
 # The same for two words that a reading put into different Tesseract lines (and no reading into one): near buttons stay two
 # lines with a click point each. Wider than a space between words, so a phrase that Tesseract split is one line again.
@@ -555,27 +560,6 @@ def _cyrillic(text: str) -> bool:
     return any("\u0400" <= ch <= "\u04ff" for ch in text)
 
 
-# scratch switches of the candidate fixes; all off is the code of main
-DOUBLED_RULE = 0  # 1 (A1): a letter read twice in two forms counts as one letter; 2 (A2): and is marked down
-DOUBLED_PENALTY = 25.0
-SIDE_MARKS = 0  # 1 (B1): a `|` on the side of a control is left out beside a text
-SIDE_HEIGHT_MEDIAN = 0  # B2: the height is the median low of the texts, not the tallest
-SIDE_SLACK = EDGE_SLACK  # B3: 2
-SIDE_ANY_SIGN = 0  # B4: every sign without a letter or a digit, not only `|`
-# third round: DOUBLED_RULE 3 (A3): the doubled word gives way only to the same letter read once at its place; 4 (A4): and only
-# when that one is at most DOUBLED_PENALTY less sure
-SIDE_WHOLE = 0  # B6: the height is that of the ink of the whole word
-SIDE_STEP = 0  # B7: the edge counts only when the ground left of it differs from that right of it
-SIDE_PAST = None  # B9: (up, down) in text heights from the middle: the edge must go on past both
-
-
-def _doubled(text: str) -> bool:
-    """One letter read twice in two forms: `xX`, `Xx`."""
-    raw = [ch for ch in text if ch.isalnum()]
-    core = normalize(text)
-    return len(raw) == 2 and len(core) == 2 and core[0] == core[1] and raw[0] != raw[1]
-
-
 def _rank(w: Word, mostly_cyrillic: bool) -> float:
     """Which of two words of different readings at one place stays: the confidence, weighted by the length up to 4 letters (a
     stray sign does not beat a word). A short Cyrillic word is marked down, but never in a mostly Cyrillic line: a Russian line
@@ -583,17 +567,25 @@ def _rank(w: Word, mostly_cyrillic: bool) -> float:
     decides only when they disagree on the alphabet."""
     letters = len(normalize(w.text))
     conf = w.conf
-    if DOUBLED_RULE in (1, 2) and _doubled(w.text):
-        if DOUBLED_RULE == 2:
-            return conf - DOUBLED_PENALTY
-        letters = 1
     if not mostly_cyrillic and letters <= SHORT_WORD and _cyrillic(w.text):
         conf -= CYRILLIC_PENALTY
     return conf * max(1, min(4, letters))
 
 
-def _without_doubled(placed: list[_Placed]) -> list[_Placed]:
-    """Leaves out a letter read twice (`xX`) where another reading has the same letter once at its place."""
+def _doubled(text: str) -> bool:
+    """One letter read twice in two forms: `xX`, `Xx`. The two stand together (not `A/a`), and `ё` beside `е` is no second form
+    (`её` is a word)."""
+    raw = [ch for ch in text if ch.isalnum()]
+    core = normalize(text)
+    if len(raw) != 2 or len(core) != 2 or core[0] != core[1] or raw[0] == raw[1]:
+        return False
+    return "".join(raw) in text and sum(ch in "\u0451\u0401" for ch in raw) != 1
+
+
+def _undoubled(placed: list[_Placed]) -> list[_Placed]:
+    """A letter read twice (``_doubled``) takes the text and the confidence of the same letter (after ``normalize``) read once by
+    another reading at its place, at most DOUBLED_CONF_MARGIN less sure. It keeps its own box, rank and row, so it holds its
+    place against every other word as before and the letter cannot drop out of the answer. Any other such word stays as read."""
     singles = _Places()
     for p in placed:
         if _letters(p.word) == 1 and len(normalize(p.word.text)) == 1:
@@ -602,11 +594,10 @@ def _without_doubled(placed: list[_Placed]) -> list[_Placed]:
     for p in placed:
         if _doubled(p.word.text):
             letter = normalize(p.word.text)[0]
-            there = next((q for q in singles.overlapping(_union([p.word]), p.reading) if normalize(q.word.text) == letter
-                          and (DOUBLED_RULE == 3 or q.word.conf >= p.word.conf - DOUBLED_PENALTY)), None)
+            there = next((q for q in singles.overlapping(_union([p.word]), p.reading)
+                          if normalize(q.word.text) == letter and q.word.conf >= p.word.conf - DOUBLED_CONF_MARGIN), None)
             if there is not None:
-                there.seen.setdefault(p.reading, p.seen[p.reading])
-                continue
+                p = replace(p, word=replace(p.word, text=there.word.text, conf=there.word.conf))
         out.append(p)
     return out
 
@@ -722,52 +713,6 @@ def _ink(picture, w: Word, scale: int) -> Word:
     return replace(w, left=w.left + inked[0], top=w.top + rows[0], width=inked[-1] + 1 - inked[0], height=bottom - top)
 
 
-def _ink_whole(picture, w: Word, scale: int) -> Word:
-    """``_ink`` with the rows taken from the whole width of its ink, not its middle half: ascenders and capitals count wherever
-    they are. The rows go on from those of ``_ink`` over gaps of at most LINE_PAST (the dot of a letter)."""
-    ink = _ink(picture, w, scale)
-    if ink is w:
-        return w
-    counts = picture.crop((w.left + w.width // 4, w.top, w.left + w.width - w.width // 4, w.top + w.height)).histogram()
-    crop = picture.crop((ink.left, w.top, ink.left + ink.width, w.top + w.height))
-    data = crop.tobytes().translate(_off_ground(counts.index(max(counts))))
-    width, full = crop.width, FULL_INK * crop.width
-    rows = {y for y in range(w.height) if 0 < data.count(1, y * width, (y + 1) * width) < full}
-    top, bottom = ink.top - w.top, ink.top - w.top + ink.height - 1
-    for y in sorted((y for y in rows if y < top), reverse=True):
-        if top - y - 1 > LINE_PAST * scale:
-            break
-        top = y
-    for y in sorted(y for y in rows if y > bottom):
-        if y - bottom - 1 > LINE_PAST * scale:
-            break
-        bottom = y
-    return replace(ink, top=w.top + top, height=bottom + 1 - top)
-
-
-def _step_across(picture, columns: list[int], top: int, bottom: int, scale: int) -> bool:
-    """The ground a few pixels left of an edge differs from that right of it: the side of a filled control, not a line."""
-    runs = [[columns[0], columns[0]]]
-    for x in columns[1:]:
-        if x - runs[-1][1] > EDGE_THIN * scale:
-            runs.append([x, x])
-        else:
-            runs[-1][1] = x
-
-    def ground(a: int, b: int) -> int | None:
-        a, b = max(0, a), min(picture.width, b)
-        if b <= a:
-            return None
-        counts = picture.crop((a, top, b, bottom)).histogram()
-        return counts.index(max(counts))
-
-    for lo, hi in runs:
-        left, right = ground(lo - 4 * scale, lo - scale), ground(hi + scale, hi + 4 * scale)
-        if left is not None and right is not None and abs(left - right) > EDGE_STEP:
-            return True
-    return False
-
-
 def _edges(picture, x0: int, x1: int, top: int, bottom: int, scale: int) -> set[int]:
     """The columns of ``picture`` (grayscale, prepared pixels) from ``x0`` to ``x1`` where the grey steps on almost every row from
     ``top`` to ``bottom``."""
@@ -839,42 +784,6 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
     return [pieces[i] for i in sorted(pieces)]
 
 
-def _without_side_marks(part: list[_Placed], picture, scale: int) -> list[_Placed]:
-    """Leaves out a `|` that a reading made of the side of a control, also left of the first and right of the last text."""
-    if picture is None:
-        return part
-    signs = [p.word for p in part if (not _letters(p.word) if SIDE_ANY_SIGN else p.word.text == "|")]
-    words = [p.word for p in part if _letters(p.word) >= 2]
-    if not signs or not words:
-        return part
-    texts = [(_ink_whole if SIDE_WHOLE else _ink)(picture, w, scale) for w in words]
-    heights = [w.height for w in texts]
-    height = statistics.median_low(heights) if SIDE_HEIGHT_MEDIAN else max(heights)
-    middle = statistics.median(w.top + w.height / 2 for w in texts)
-    top, bottom = max(0, round(middle - EDGE_REACH * height)), min(picture.height, round(middle + EDGE_REACH * height))
-    if bottom - top < EDGE_BAND_HEIGHTS * height:
-        return part
-    slack = SIDE_SLACK * scale
-    x0 = min(w.left for w in signs) - slack - scale
-    x1 = max(w.left + w.width for w in signs) + slack + scale
-    found = sorted(_edges(picture, x0, x1, top, bottom, scale))
-    if SIDE_PAST:
-        past = LINE_PAST * scale
-        above, below = round(middle - SIDE_PAST[0] * height), round(middle + SIDE_PAST[1] * height)
-        if above < past or below + past > picture.height:
-            return part
-        beyond = _edges(picture, x0, x1, above - past, above, scale) & _edges(picture, x0, x1, below, below + past, scale)
-        found = [x for x in found if x in beyond]
-
-    def on_edge(w: Word) -> bool:
-        i = bisect.bisect_left(found, w.left - slack)
-        here = found[i:bisect.bisect_right(found, w.left + w.width + slack)]
-        return bool(here) and (not SIDE_STEP or _step_across(picture, here, top, bottom, scale))
-
-    drop = {id(w) for w in signs if on_edge(w)}
-    return [p for p in part if id(p.word) not in drop]
-
-
 def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
     """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide and, with ``picture``,
     at the edges of controls; a row of specks only is left out."""
@@ -891,24 +800,21 @@ def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
                 last = p
             part.append(p)
         parts.append(part)
-    if SIDE_MARKS:
-        parts = [_without_side_marks(part, picture, scale) for part in parts]
     pieces = [piece for part in parts for piece in _cut_at_edges(part, picture, scale)]
     return [_line(piece) for piece in pieces if not all(_speck(p, scale) for p in piece)]
 
 
 def merge_lines(*readings: list[Word], scale: int = 1, picture=None) -> list[Line]:
     """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
-    its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
-    the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
+    its noise lines (``confident_lines``), and a letter it read twice is given as another read it once
+    (``_undoubled``). Where words of different readings overlap, the better one stays (``_rank``; equal: of the earlier
+    reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
     The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart) and at the
     edges of controls that ``picture`` shows (the prepared picture as it is, a grayscale PIL image). The first reading is that
     of this picture; a row of specks that it does not show is left out (``scale``: prepared pixels per monitor pixel)."""
     placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
-    if DOUBLED_RULE in (3, 4):
-        placed = _without_doubled(placed)
     places, kept = _Places(), []
-    for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
+    for p in sorted(_undoubled(placed), key=lambda p: (-p.rank, p.reading)):
         box = _union([p.word])
         there = next(places.overlapping(box, p.reading), None)
         if there is None:

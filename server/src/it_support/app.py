@@ -3,7 +3,8 @@
 """support-mcp: the relay of the Support daemon.
 
 South: `WS /tunnel` (the PC's service dials in), `POST /enroll`, `GET /dist/*`, `POST /dist/update-report`. East: `GET /view*`, `WS /viewer/ws`,
-`GET /viewer/download/<id>` (the web viewer). North: `POST /mcp` (the MCP tools, bearer token per operator),
+`GET /viewer/download/<id>` (the web viewer). North: `POST /mcp` (the MCP tools, bearer token per operator), `PUT /dist/upload` and
+`GET /dist/download` (the one-time file links of `support_file_link`; file_links.py),
 the built-in OAuth 2.1 server for MCP connectors (`/.well-known/oauth-*`, `/oauth/*`; auth/oauth.py).
 Contract: PROTOCOL.md. `GET /healthz` is a liveness probe; a reverse proxy may restrict `/mcp` and `/healthz` to trusted networks."""
 from __future__ import annotations
@@ -29,6 +30,7 @@ from starlette.background import BackgroundTask
 
 from . import argcheck
 from . import bodies
+from . import file_links
 from . import loginslots
 from . import logquery
 from . import mcp_push
@@ -105,7 +107,7 @@ _ANN_WRITE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": 
 _CLOSED_WORLD = {"support_responsibles_list"}
 # The write tools that are NOT destructive. Every other write tool is announced destructive, a new one too until it is listed here.
 _NOT_DESTRUCTIVE = {"support_session_link", "support_scroll", "support_request_read", "support_request_reply", "support_request_close",
-                    "support_responsible_add", "support_delivery_resend", "support_quick_link"}
+                    "support_responsible_add", "support_delivery_resend", "support_quick_link", "support_file_link"}
 
 _AUDIT = logging.getLogger("support.audit")
 # str.splitlines ends a line at these and json.dumps(ensure_ascii=False) keeps them: written as JSON escapes, one event stays one line
@@ -280,6 +282,7 @@ class Relay:
         self.sessions = SessionManager(self)
         self.capacity = Capacity(self)  # who keeps a place when full, the notices about limits and disks (capacity.py)
         self.pools = PoolManager(self)  # pool life cycle on the live relay (pools.py), driven by the admin API
+        self.file_links = file_links.FileLinks(self)  # one-time upload and download links (file_links.py)
         # connections logging in (wsguard); the limiters below count by clientip.rate_key
         self.tunnel_slots = loginslots.LoginSlots(settings.max_preauth, per_key=loginslots.TUNNEL_LOGINS_PER_ADDRESS,
                                                   drop_after_s=loginslots.TUNNEL_LOGIN_DROP_AFTER_S)
@@ -297,6 +300,7 @@ class Relay:
         self.admin_fail_limiter = Limiter(admin.ADMIN_FAIL_LIMIT, admin.ADMIN_FAIL_WINDOW_S)  # wrong/missing admin bearers only
         self.bot_fail_limiter = Limiter(support_bot.BOT_FAIL_LIMIT, support_bot.BOT_FAIL_WINDOW_S)  # wrong/missing bot bearers of POST /bot/reply only
         self.admin_network_log_limiter = Limiter(1, 60)  # admin_network_refused log + audit: once a minute per client IP
+        self.bad_link_limiter = Limiter(file_links.BAD_LINKS_PER_10MIN, 600)  # unknown file link tickets, apart from the install and quick ones
         # per client address: room for an office of about 200 PCs behind one address in one update wave, with tries again
         self.update_report_limiter = Limiter(600, 600, max_keys=1000)
         self.update_report_log_limiter = Limiter(1, 60)  # a report that matches no PC: once a minute per client address
@@ -342,6 +346,7 @@ class Relay:
         prepare_transfers(st.data_dir)
         self.pools.recover()  # a pool close that was cut short is finished
         self.sessions.start()
+        self.file_links.start()  # deletes old uploaded files, now and then every SWEEP_EVERY_S
         self.requests.bot.recover()  # sending -> retrying (resent, same delivery id), retrying keeps its schedule, queued -> queued again; also starts the worker
         self.requests.bot.start()
         self._requests_tick = asyncio.get_running_loop().create_task(self._requests_loop())
@@ -377,6 +382,7 @@ class Relay:
         task = getattr(self, "_requests_tick", None)
         if task is not None:
             task.cancel()
+        self.file_links.stop()
         await self.requests.bot.stop()
         self.mcp_push.close_all()  # open SSE streams end now (cli.RelayServer ends them at the first SIGTERM already)
         await self.sessions.stop()
@@ -424,9 +430,13 @@ def _negotiate_protocol_version(raw: dict[str, Any]) -> str:
     return requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
 
 
-def _tools_list(require_consent: bool = False) -> dict[str, Any]:
+def _tools_list(require_consent: bool = False, file_links: bool = True) -> dict[str, Any]:
+    if file_links:
+        listed = mcp_tools.TOOLS_CONSENT if require_consent else mcp_tools.TOOLS
+    else:
+        listed = mcp_tools.TOOLS_CONSENT_NO_LINKS if require_consent else mcp_tools.TOOLS_NO_LINKS
     tools = []
-    for t in mcp_tools.TOOLS_CONSENT if require_consent else mcp_tools.TOOLS:
+    for t in listed:
         ann = dict(_ANN_READ if t["rw"] == "read" else _ANN_WRITE)
         if t["name"] in _NOT_DESTRUCTIVE:
             ann["destructiveHint"] = False
@@ -441,7 +451,7 @@ async def _tools_call(relay: Relay, request: Request, params: dict[str, Any], op
     args = params.get("arguments") or {}
     if not isinstance(name, str):
         return _mcp_error("the tool name must be a string")
-    if name not in mcp_tools.TOOL_NAMES:
+    if name not in mcp_tools.TOOL_NAMES or (name == mcp_tools.FILE_LINK_TOOL and not relay.settings.file_links):
         return _mcp_error(f"unknown tool: {name}")
     if not isinstance(args, dict):
         return _mcp_error("arguments must be an object")
@@ -754,6 +764,14 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
             **nostore, "Content-Length": str(size + len(trailer)), "Content-Disposition": f'attachment; filename="{st.brand.exe_stem}-quick-{st.instance_id}.exe"'},
             background=BackgroundTask(f.close))
 
+    @app.put("/dist/upload")
+    async def dist_upload(request: Request, k: str = "") -> Any:
+        return await R(request).file_links.upload(request, k)
+
+    @app.get("/dist/download")
+    async def dist_download(request: Request, k: str = "") -> Any:
+        return await R(request).file_links.download(request, k)
+
     # -- viewer
     @app.get("/view/", include_in_schema=False)
     async def view_slash(request: Request) -> Any:
@@ -883,7 +901,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         if method == "ping":
             return _jsonrpc_result(raw, {})
         if method == "tools/list":
-            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent))
+            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent, r.settings.file_links))
         if method == "tools/call":
             return await _tools_call_answer(r, request, raw, op, mcp_session)
         if method.startswith("resources/"):
@@ -916,7 +934,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         if method == "ping":
             return _jsonrpc_result(raw, {})
         if method == "tools/list":
-            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent))
+            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent, r.settings.file_links))
         if method == "tools/call":
             token = gate.delegated(request, auth, rpc_id=rid)
             if isinstance(token, Response):

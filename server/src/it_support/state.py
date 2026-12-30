@@ -97,6 +97,11 @@ CREATE TABLE IF NOT EXISTS support_bot_replies (
   pool_id TEXT, reply_id TEXT NOT NULL, conversation_id TEXT NOT NULL, user_id TEXT NOT NULL, text_sha TEXT NOT NULL,
   request_id TEXT NOT NULL, msg_id INTEGER NOT NULL, result_json TEXT NOT NULL, at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS file_links (
+  ticket_hash TEXT PRIMARY KEY, direction TEXT NOT NULL, user_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL, path TEXT, sha256 TEXT, created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL,
+  token_id TEXT, grant_id TEXT, source_token_id TEXT
+);
 """
 # Columns added after the first schema. They record the credential (static token / OAuth grant) that issued a quick link; rows from
 # before stay all NULL = no credential recorded = only the issuer's own enabled state is checked (such tickets are short-lived).
@@ -887,6 +892,41 @@ class Store:
         with self._lock:
             rows = self._db.execute("SELECT * FROM pcs WHERE machine_id GLOB ? AND state='active'", (QUICK_MACHINE_PREFIX + "*",)).fetchall()
         return [dict(r) for r in rows]
+
+    # -- file links (one-time upload and download tickets, file_links.py)
+    def file_link_issue(self, *, direction: str, user_id: str, agent_id: str, credential: Any, name: str, path: str | None,
+                        sha256: str | None, ttl_s: float, max_open: int, running: int) -> tuple[str, str] | None:
+        """New ticket -> (ticket, link id); None when the unused unexpired links of (user, agent) + ``running`` >= ``max_open``.
+        ``credential`` (auth.store.Credential) is what the link is checked against when it is used."""
+        now = time.time()
+        ticket = secrets.token_urlsafe(24)
+        with self._lock:
+            self._db.execute("DELETE FROM file_links WHERE expires_at<?", (now - 7 * 86400,))
+            n = self._db.execute("SELECT COUNT(*) FROM file_links WHERE user_id=? AND agent_id=? AND used_at IS NULL AND expires_at>?",
+                                 (user_id, agent_id, now)).fetchone()[0]
+            if n + running >= max_open:
+                return None
+            h = _hash(ticket)
+            self._db.execute(
+                "INSERT INTO file_links(ticket_hash,direction,user_id,agent_id,name,path,sha256,created_at,expires_at,"
+                "token_id,grant_id,source_token_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (h, direction, user_id, agent_id, name, path, sha256, now, now + ttl_s, getattr(credential, "token_id", None),
+                 getattr(credential, "grant_id", None), getattr(credential, "source_token_id", None)),
+            )
+        return ticket, quick_id(h)
+
+    def file_link(self, ticket: str, direction: str) -> dict[str, Any] | None:
+        """The row of a link of this direction, also a spent or expired one."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM file_links WHERE ticket_hash=? AND direction=?", (_hash(ticket or ""), direction)).fetchone()
+        return dict(row) if row else None
+
+    def file_link_spend(self, ticket_hash: str) -> bool:
+        """Spend the link (one atomic UPDATE); False when it is spent or expired."""
+        now = time.time()
+        with self._lock:
+            cur = self._db.execute("UPDATE file_links SET used_at=? WHERE ticket_hash=? AND used_at IS NULL AND expires_at>?", (now, ticket_hash, now))
+            return cur.rowcount == 1
 
     # -- pools
     def _pool_state(self, pool_id: str) -> str | None:

@@ -302,7 +302,8 @@ def test_find_text_normal_pass_timeout_is_an_error():
 
 
 def test_find_text_matches_a_doubled_letter_and_a_side_mark_as_they_were_read():
-    """Guard (main passes too): what read_text leaves out of its merge is not on the path of find_text."""
+    """Guard (main passes too): the rule for doubled letters in read_text is not on the path of find_text, and a `|` beside a
+    label does not disturb a match."""
     def readings(*answers):
         left = iter(answers)
         return lambda png, lang, psm, timeout: next(left)

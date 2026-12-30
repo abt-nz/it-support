@@ -573,15 +573,19 @@ def _rank(w: Word, mostly_cyrillic: bool) -> float:
 
 
 def _doubled(text: str) -> bool:
-    """One letter read twice in two forms: `xX`, `Xx`."""
+    """One letter read twice in two forms: `xX`, `Xx`. The two stand together (not `A/a`), and `ё` beside `е` is no second form
+    (`её` is a word)."""
     raw = [ch for ch in text if ch.isalnum()]
     core = normalize(text)
-    return len(raw) == 2 and len(core) == 2 and core[0] == core[1] and raw[0] != raw[1]
+    if len(raw) != 2 or len(core) != 2 or core[0] != core[1] or raw[0] == raw[1]:
+        return False
+    return "".join(raw) in text and sum(ch in "\u0451\u0401" for ch in raw) != 1
 
 
-def _without_doubled(placed: list[_Placed]) -> list[_Placed]:
-    """Leaves out a letter read twice (``_doubled``) where another reading has the same letter (after ``normalize``) once at its
-    place, at most DOUBLED_CONF_MARGIN less sure. Any other such word stays and is ranked like every word (``_rank``)."""
+def _undoubled(placed: list[_Placed]) -> list[_Placed]:
+    """A letter read twice (``_doubled``) takes the text and the confidence of the same letter (after ``normalize``) read once by
+    another reading at its place, at most DOUBLED_CONF_MARGIN less sure. It keeps its own box, rank and row, so it holds its
+    place against every other word as before and the letter cannot drop out of the answer. Any other such word stays as read."""
     singles = _Places()
     for p in placed:
         if _letters(p.word) == 1 and len(normalize(p.word.text)) == 1:
@@ -593,8 +597,7 @@ def _without_doubled(placed: list[_Placed]) -> list[_Placed]:
             there = next((q for q in singles.overlapping(_union([p.word]), p.reading)
                           if normalize(q.word.text) == letter and q.word.conf >= p.word.conf - DOUBLED_CONF_MARGIN), None)
             if there is not None:
-                there.seen.setdefault(p.reading, p.seen[p.reading])
-                continue
+                p = replace(p, word=replace(p.word, text=there.word.text, conf=there.word.conf))
         out.append(p)
     return out
 
@@ -803,15 +806,15 @@ def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
 
 def merge_lines(*readings: list[Word], scale: int = 1, picture=None) -> list[Line]:
     """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
-    its noise lines (``confident_lines``), and a letter it read twice gives way to the same letter read once by another
-    (``_without_doubled``). Where words of different readings overlap, the better one stays (``_rank``; equal: of the earlier
+    its noise lines (``confident_lines``), and a letter it read twice is given as another read it once
+    (``_undoubled``). Where words of different readings overlap, the better one stays (``_rank``; equal: of the earlier
     reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
     The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart) and at the
     edges of controls that ``picture`` shows (the prepared picture as it is, a grayscale PIL image). The first reading is that
     of this picture; a row of specks that it does not show is left out (``scale``: prepared pixels per monitor pixel)."""
     placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
     places, kept = _Places(), []
-    for p in sorted(_without_doubled(placed), key=lambda p: (-p.rank, p.reading)):
+    for p in sorted(_undoubled(placed), key=lambda p: (-p.rank, p.reading)):
         box = _union([p.word])
         there = next(places.overlapping(box, p.reading), None)
         if there is None:

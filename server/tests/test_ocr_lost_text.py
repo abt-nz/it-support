@@ -541,7 +541,8 @@ def test_one_letter_in_two_forms_is_a_doubled_word(text):
     assert findtext._doubled(text) is True
 
 
-@pytest.mark.parametrize("text", ["11", "00", "OO", "ll", "OK", "me", "x", "|"])
+@pytest.mark.parametrize("text", ["11", "00", "OO", "ll", "OK", "me", "x", "|",
+                                  "\u0435\u0451", "\u0415\u0451", "A/a"])
 def test_the_same_sign_twice_two_letters_or_one_sign_are_not_a_doubled_word(text):
     """Guard: signs that real screens show (fails without the fix only because the function is missing)."""
     assert findtext._doubled(text) is False
@@ -597,6 +598,19 @@ def test_a_doubled_word_that_no_other_reading_corrects_stays_as_read():
     assert _texts(same_reading) == ["xX x"]
     got = _texts(same_reading, _line(("other", 600, 80, 90)))
     assert any("xX x" in text for text in got), got
+
+
+def test_the_letter_stays_when_another_word_outranks_the_one_letter_of_the_other_reading():
+    """Fails without the fix (main gives `xX`). The one letter's box is drawn out over a second word, which outranks it: were
+    the doubled word only left out, no x would be in the answer."""
+    a = _line(("xX", 0, 40, 64)) + _line(("\u0442", 45, 12, 68), line=2)
+    assert _both_orders(a, _line(("x", 0, 60, 60))) == ["x \u0442"]
+
+
+def test_a_word_with_both_e_letters_is_not_taken_for_a_doubled_letter():
+    """Guard: as on main."""
+    word = _line(("\u0435\u0451", 0, 40, 90))
+    assert _both_orders(word, _line(("\u0435", 0, 18, 70), ("\u0451", 22, 18, 70))) == ["\u0435\u0451"]
 
 
 @pytest.mark.parametrize("sure, poor", [(r"C:\Temp", r"C:\\Temp"), (r"C:\\Temp", r"C:\Temp")], ids=["one", "two"])

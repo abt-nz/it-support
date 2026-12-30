@@ -1,4 +1,5 @@
-# UIA helper of support_ui_find/act. In: $uiaArgs=base64(UTF-8 JSON). Out: one line @@UIA@@<json>. Never reads Value.
+# UIA helper of support_ui_find/act and of the field check of support_type/steps (`check`). In: $uiaArgs=base64(UTF-8 JSON). Out: one line
+# @@UIA@@<json>. find and act never read Value; check reads it only to compare it, and never prints it.
 $Dpi="unaware"; $LM=[string]$ExecutionContext.SessionState.LanguageMode
 function Emit($o){ $j="@@UIA@@"+(ConvertTo-Json -InputObject $o -Compress -Depth 7); if($LM -ne "FullLanguage"){Write-Output $j; exit 0}; try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; [Environment]::Exit(0) }
 function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height} }
@@ -8,6 +9,12 @@ function Fin($h){
   Emit $h
 }
 function Fail($code,$h){ if(-not $h){$h=@{}}; $h["ok"]=$false; $h["error"]=$code; Fin $h }
+#[check
+# check prints one fixed code and a runtime id: never an exception text, a name or a value (this Fail replaces the one above). It ends
+# with exit 0: [Environment]::Exit costs about 2 s more
+function Say($c,$i){ $j="@@UIA@@"+(ConvertTo-Json -Compress -InputObject @{ok=$true;code=$c;id=[string]$i}); try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; exit 0 }
+function Fail($code,$h){ if($code -eq "uia_unavailable"){Say "unavailable"}; Say "failed" }
+#]
 try{
   if($LM -ne "FullLanguage"){ Fail "uia_unavailable" @{detail="language mode "+$LM} }
   $T0=[Diagnostics.Stopwatch]::StartNew()
@@ -15,8 +22,17 @@ try{
   Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
   $AE=[Windows.Automation.AutomationElement]; $null=$AE::RootElement; $DL=[double]$a.timeout_s-3
 }catch{ Fail "uia_unavailable" @{detail=$_.Exception.Message} }
+#[check
+# client-side providers: native controls (WinForms, Notepad) are only Panes without them. Registered after the first AutomationElement access
+try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)}catch{}
+#]
 try{
+  #[find act
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
+  #]
+  #[check
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+  #]
   if([Sup.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4)) -ne [IntPtr]::Zero){$Dpi="per_monitor_v2"}
 }catch{}
 $TW=[Windows.Automation.TreeWalker]::ControlViewWalker; $NR=@{}
@@ -25,6 +41,30 @@ function NL{ ,(New-Object Collections.Generic.List[object]) }
 function N($s){ if($null -eq $s){return ""}; ([string]$s).ToLowerInvariant().Replace([string][char]0x451,[string][char]0x435).Replace("&","") }
 function Tn($e){ ([string]$e.Current.ControlType.ProgrammaticName) -replace "^ControlType\.","" }
 function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); return $e.GetCurrentPattern($y::Pattern)}catch{} }
+#[check
+function Idt($e){ ($e.GetRuntimeId() -join ".")+"/"+$e.Current.ProcessId }
+# "field", "password", "password_unknown", or why the focused element is not taken. Taken: in the foreground window, of a field's type, not a
+# page, and before typing holding the click point (and named as asked), after it the same element as before. Reads no Value
+function Foc($e){
+  if(-not $e){return "no_info"}
+  $c=$e.Current; $t=Tn $e
+  $w=$e; $q=$RV.GetParent($w); $n=0; while($q -and $q -ne $AE::RootElement -and $n -lt 200){$w=$q;$q=$RV.GetParent($w);$n++}
+  if([IntPtr]$w.Current.NativeWindowHandle -ne [Sup.Dpi]::GetForegroundWindow()){return "elsewhere"}
+  if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){return "no_info"}
+  if($t -notin "Edit","ComboBox","Spinner","Document","Custom","Group","DataItem"){return "elsewhere"}
+  # a page, not a field: Chromium names it RootWebArea, Firefox gives it a read-only Value
+  if($t -eq "Document"){ if($c.AutomationId -eq "RootWebArea"){return "elsewhere"}; $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "elsewhere"} }
+  if($a.when -eq "before"){
+    $r=$c.BoundingRectangle; $x=$a.x*$sf; $y=$a.y*$sf
+    if($c.IsOffscreen -or $r.IsEmpty -or $x -lt $r.X -or $y -lt $r.Y -or $x -ge $r.X+$r.Width -or $y -ge $r.Y+$r.Height){return "elsewhere"}
+    if(($a.name -and -not (N $c.Name).Contains((N $a.name))) -or ($a.automation_id -and $c.AutomationId -cne $a.automation_id)){return "wrong_field"}
+  }elseif($c.IsOffscreen -or (Idt $e) -cne $a.id){return "changed"}
+  $p=$e.GetCurrentPropertyValue($AE::IsPasswordProperty,$true)
+  if($p -isnot [bool]){return "password_unknown"}
+  if($p){"password"}else{"field"}
+}
+#]
+#[find act
 function St($v){ ([string]$v).ToLowerInvariant() }
 function Tog($e,$t){
   if($t -eq "RadioButton"){ $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){return "on"}else{return "off"} } }
@@ -35,6 +75,7 @@ function Sel($e,$t,$h){
   $p=Pat $e "SelectionItem"; if($p -and $t -ne "RadioButton" -and $p.Current.IsSelected){$h["selected"]=$true}
   $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null;$h["selection_note"]="not_reported"} }
 }
+#]
 #[act
 # item state for the act result of select/invoke: radio on|off, item selected|not selected
 function Ss($e,$t){
@@ -47,6 +88,7 @@ function Cs($e){
   for($i=0;$i -lt 4 -and $p;$i++){ if(Pat $p "Selection"){ $h=@{}; Sel $p "" $h; return @{name=[string]$p.Current.Name;sel=$h["selection"]} }; $p=$TW.GetParent($p) }
 }
 #]
+#[find act
 function EI($e){
   $c=$e.Current; $t=Tn $e; $pt=@()
   try{ foreach($x in $e.GetSupportedPatterns()){ $pt+=([string]$x.ProgrammaticName).Replace("PatternIdentifiers.Pattern","") } }catch{}
@@ -119,6 +161,7 @@ function Page($max){
   }catch{}
   $r
 }
+#]
 try{
   #[find
   $op=[string]$a.op; $lim=[int]$a.limit
@@ -128,6 +171,7 @@ try{
     Fin @{ok=$true;op=$op;windows=@($out);truncated=$tr}
   }
   #]
+  #[find act
   # title substring; exact wins
   $nw=N $a.window; $m=@()
   foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
@@ -136,6 +180,7 @@ try{
   if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=$c} }
   $win=$m[0]; $wi=WI $win
   if(Elev $win){ Fail "elevated_window" @{window=$wi} }
+  #]
   #[find
   if($op -eq "find"){
     $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
@@ -203,5 +248,41 @@ try{
   }
   if($NR.x){$res["changed_note"]="not_read"}
   Fin $res
+  #]
+  #[check
+  $RV=[Windows.Automation.TreeWalker]::RawViewWalker; $TC=[Diagnostics.Stopwatch]::StartNew()
+  # a PC that could not become DPI aware: the click point in the coordinates this script sees
+  $sf=1.0; if($Dpi -ne "per_monitor_v2" -and $a.vw){ $sf=$AE::RootElement.Current.BoundingRectangle.Width/[double]$a.vw }
+  if($a.when -eq "before"){
+    # polled: the focus may arrive a moment after the click. A pass that fails keeps the answer of the pass before it
+    $c="no_info"
+    do{
+      try{ $e=$AE::FocusedElement; $c=Foc $e; if($c -in "field","password","password_unknown"){ Say $c (Idt $e) } }catch{}
+      sleep -m 100
+    }while($TC.Elapsed.TotalSeconds -lt [double]$a.wait)
+    Say $c
+  }
+  # after typing. The only read of a Value: of the same element, after Foc said "field" in the same pass. It is compared as a salted slow
+  # hash, without white space, and polled until it matches
+  $last=$null
+  do{
+    $c="failed"
+    try{
+      $e=$AE::FocusedElement; $c=Foc $e
+      if($c -eq "field"){
+        $p=Pat $e "Value"; if(-not $p -or (Tn $e) -eq "Document"){Say "no_value"}
+        $c="no"; $s=[regex]::Replace([string]$p.Current.Value,$a.spaces,"")
+        if($s -cne $last){
+          $last=$s
+          if($s.Length -and $s.Length -le 8192){
+            $dk=New-Object Security.Cryptography.Rfc2898DeriveBytes([Text.Encoding]::UTF8.GetBytes($s),[Convert]::FromBase64String($a.salt),[int]$a.rounds)
+            if([Convert]::ToBase64String($dk.GetBytes(20)) -ceq $a.hash){Say "yes"}
+          }
+        }
+      }elseif($c -in "password","password_unknown"){Say $c}
+    }catch{$c="failed"}
+    sleep -m 150
+  }while($TC.Elapsed.TotalSeconds -lt [double]$a.wait)
+  Say $c
   #]
 }catch{ Fail "uia_failed" @{detail=$_.Exception.Message} }

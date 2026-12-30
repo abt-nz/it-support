@@ -67,6 +67,7 @@ def every_tool(env) -> list[tuple[str, dict, str, str]]:
         ("support_type", {"text": "SECRET-TYPED"}, "input", "type_text"),
         ("support_keys", {"keys": "ctrl+shift+f9"}, "input", "press_keys"),
         ("support_scroll", {"x": 10, "y": 11, "dy": -3}, "input", "scroll"),
+        ("support_steps", {"steps": [{"do": "keys", "keys": "ctrl+shift+f9"}]}, "input", "press_keys"),  # one step: one action
         ("support_file_list", {"path": "C:\\SECRETFOLDER"}, "file_list", "list_files"),
         ("support_file_push", {"file_path": src, "dest_path": "C:\\SECRETFOLDER\\in.bin"}, "file_put", "send_file"),
         ("support_file_pull", {"path": "C:\\SECRETFOLDER\\report.txt"}, "file_get", "get_file"),
@@ -80,7 +81,7 @@ def test_every_tool_for_an_ai_place_has_its_codes():
     assert found == set(ai_actions.TOOL_CODES) == set(VECTORS["tools"])
     for tool, codes in VECTORS["tools"].items():
         assert sorted(ai_actions.TOOL_CODES[tool]) == sorted(codes), tool
-    codes = [c for v in ai_actions.TOOL_CODES.values() for c in v]
+    codes = {c for v in ai_actions.TOOL_CODES.values() for c in v}  # support_steps repeats the codes of the single tools
     assert sorted(codes) == sorted(VECTORS["codes"]) and all(re.fullmatch(r"[a-z][a-z_]{0,31}", c) for c in codes)
     assert ai_actions.FEATURE == VECTORS["feature"]
 

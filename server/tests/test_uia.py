@@ -198,9 +198,9 @@ def test_script_reports_selection_state_without_reading_values():
     assert '$t -ne "RadioButton"' in sel
     assert '"Selection"' in sel and ".GetSelection()" in sel and '$h["selection"]=' in sel and "$x.Current.Name" in sel
     assert "try{Sel $e $t $h}catch{}" in src[src.index("function EI("):]
-    # privacy: no ValuePattern, no Value read, no TextPattern anywhere in the script
+    # privacy: no ValuePattern, no Value read, no TextPattern anywhere in what find and act get (the field check is a part of its own)
     raw = (Path(uia.__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
-    for text in (src, raw):
+    for text in (uia.script("find"), uia.script("act"), uia._part(raw, "find"), uia._part(raw, "act")):
         assert not re.search(r"ValuePattern|TextPattern|\.Current\.Value\b|\"Value\"", text)
 
 
@@ -290,14 +290,14 @@ def test_each_op_gets_only_its_parts():
     opened = None
     for ln in (x.strip() for x in raw.splitlines()):
         if ln.startswith("#["):
-            assert opened is None and ln[2:] in ("find", "act"), ln
+            assert opened is None and ln[2:].split() and set(ln[2:].split()) <= set(uia.OPS), ln
             opened = ln
         elif ln == "#]":
             assert opened is not None, "#] without an opening marker"
             opened = None
     assert opened is None, "a part is not closed"
     whole, find, act = uia.script(), uia.script("find"), uia.script("act")
-    for part in (find, act):
+    for part in (find, act, uia.script("check")):
         assert "#[" not in part and "#]" not in part
         rest = iter(whole.splitlines())
         assert all(ln in rest for ln in part.splitlines())  # the lines of the whole script, in its order

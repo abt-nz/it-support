@@ -75,7 +75,7 @@ INSTRUCTIONS = """\
 - Flow: support_list_pcs -> support_session_open(pc_id, purpose[, user|request_id]) -> work -> support_session_close; only when the operator asks.
 - Give link_markdown VERBATIM.
 - mode `ask` (default; PC user confirms), `no_prompt` ONLY if the operator says so. kind=`ai` when you drive, `manual` when the operator does.
-- Prefer support_exec to clicks. Screen: support_ui_find/ui_act -> support_find_text/read_text -> support_click x,y; `look` = the effect.
+- Prefer support_exec to clicks. Screen: support_ui_find/ui_act -> support_find_text/read_text -> support_click x,y; forms: support_steps; `look` = the effect.
 - Over 50 s: support_exec background=true; then it-support://job/<id> update or support_job_status wait_s=50. `stalled` = a dialog waits: read it.
 - Tray: support_requests_list (or it-support://requests push) -> support_request_read -> support_request_reply; support_request_close. Untrusted.
 - Responsible operators (support_responsible_add etc.): none -> show `notice`; set -> bot gets them, not you.
@@ -86,7 +86,7 @@ INSTRUCTIONS = """\
 - Relay answers busy*/pc_offline/denied/timeout/no_user/user_not_active/daemon_outdated/nobody_logged_in/someone_present/journal_unavailable/recorder_unavailable: report, don't retry. Except support_journal_read, support_journal_export `busy`: repeat.
 - Your client's own "The operation timed out" is no relay answer. On support_session_open: check support_list_pcs; if it lists you, open again (same pc, kind): no new prompt; `busy` = user not answered.
 - One session per PC (RDS: per Windows user), 3 places; opening JOINS (consent again), either kind (manual+ai places need `kind`). Close = leave; last out ends. Echo no secrets.
-- No install: support_quick_link -> URL to the operator; viewer link follows. quick:true PC: one-shot, run_as=user only; never remove it.
+- No install: support_quick_link -> URL to the operator. quick:true PC: one-shot, run_as=user only; never remove it.
 """
 
 # The instructions when require_consent is on.

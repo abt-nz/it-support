@@ -26,6 +26,7 @@ TOOL_CODES: dict[str, tuple[str, ...]] = {
     "support_type": ("type_text",),
     "support_keys": ("press_keys",),
     "support_scroll": ("scroll",),
+    "support_steps": ("click", "type_text", "press_keys"),  # one per step that sends input
     "support_file_list": ("list_files",),
     "support_file_push": ("send_file",),
     "support_file_pull": ("get_file",),

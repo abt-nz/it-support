@@ -263,7 +263,10 @@ func TestResetForgetsTheRate(t *testing.T) {
 	}
 }
 
-func TestNoSampleSpansTheStallClear(t *testing.T) { // R9
+// clearedWhileOpen is a window where a frame of 2 000 bytes spans the stall clear of 15 s: its end is written at 16 and not
+// acked; the returned seq is that of its end.
+func clearedWhileOpen(t *testing.T) (*clockWindow, uint32) {
+	t.Helper()
 	w := newClockWindow(t)
 	w.frame(0, 60_000)
 	w.at(time.Second)
@@ -276,6 +279,11 @@ func TestNoSampleSpansTheStallClear(t *testing.T) { // R9
 	w.at(16 * time.Second)
 	end := w.Assign(0)
 	w.Sent(0, end, 1_000, true)
+	return w, end
+}
+
+func TestNoSampleSpansTheStallClear(t *testing.T) { // R9
+	w, end := clearedWhileOpen(t)
 	w.at(16100 * ms)
 	w.Ack(end)
 	w.wantRate("the frame that was open at the clear", 0, 0, 65_536)
@@ -287,6 +295,14 @@ func TestNoSampleSpansTheStallClear(t *testing.T) { // R9
 	if n := w.Stats(0).StallClears; n != 1 {
 		t.Errorf("StallClears = %d, want 1", n)
 	}
+
+	// A frame that starts before the ack of the spanning one is sampled from its own first tile.
+	w, _ = clearedWhileOpen(t)
+	w.at(16050 * ms)
+	seq = w.frame(0, 60_000)
+	w.at(16300 * ms)
+	w.Ack(seq)
+	w.wantRate("the frame written while the spanning one was unacked", 0, 240_000, 120_000)
 }
 
 // lateAckState is a window with a rate of 800 000 from an ack at 0.25 and 100 000 bytes written then and not acked.

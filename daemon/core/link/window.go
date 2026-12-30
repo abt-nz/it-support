@@ -284,7 +284,8 @@ func (w *ScreenWindow) Assign(stream byte) uint32 {
 		st.first, st.from, st.before = now, now, 0
 		found := false
 		for _, f := range w.inflight {
-			if f.stream != stream {
+			// One with a zero from was open at a reset or a clearing: its first is from before that, so no sample counts it.
+			if f.stream != stream || f.from.IsZero() {
 				continue
 			}
 			if !found {

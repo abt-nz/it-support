@@ -313,6 +313,34 @@ TRACED = ["new_pipe_buttons:blue-roboto14-r0", "new_pipe_buttons:grey-lib20-r6",
           "new_pipe_buttons:outline-roboto14-r6", "new_pipe_cells:ubuntu13", "new_pipe_cells:serif12"]
 
 
+def trace_doubled(dirs):
+    """the Edge pictures where A4 leaves a place without a one-letter word: the words of both readings there, main's and A4's"""
+    names = ("r1/headless/rnd-100", "r1/headless/rnd-049", "r1/headless/rnd-118", "r1/headless/rnd-063")
+    for path, _, name, _ in edge_jobs(dirs):
+        if name not in names:
+            continue
+        data = Path(path).read_bytes()
+        H.MEMO.clear()
+        H.TSV.clear()
+        out = {tag: read(tag, data, True)[1] for tag in ("main", "A4")}
+        mod, s = H.MODS["A4"], H.STATE["scale"]
+        prep = mod.prepare(data, None, None, max_pixels=mod.MONITOR_MAX_PIXELS)
+        readings = [mod.parse_tsv(H.run_cached(png, H.LANG, 11)) for png in (prep.png, mod.normalise(prep).png)]
+        kept = [[w for ws in mod.confident_lines(r) for w in ws] for r in readings]
+        doubled = [w for r in kept for w in r if mod._doubled(w.text)]
+        for d in doubled:
+            box = mod._union([d])
+            print(f"{name}: doubled {d.text!r} at {tuple(round(v / s, 1) for v in box)}")
+            for k, r in enumerate(kept):
+                print(f"   reading {k}: " + str([(w.text, round(w.conf), tuple(round(v / s, 1) for v in mod._union([w])))
+                                                for w in r if mod._overlaps(box, mod._union([w]))]))
+            for tag, rows in out.items():
+                near = [[w[0] for w in row] for row in rows
+                        if any(abs((w[1] + w[3]) / 2 - (d.left + d.width / 2) / s) < 6
+                               and abs((w[2] + w[4]) / 2 - (d.top + d.height / 2) / s) < 8 for w in row)]
+                print(f"   {tag} rows there: {near}", flush=True)
+
+
 def trace(dirs):
     """for B6, B8, B9: every `|` left out that lies on a drawn real one, with what the rule saw (monitor pixels, x y w h)"""
     pics = [(p.name, H.png_of(p.img), p.pipes) for p, _ in pictures() if p.name in TRACED]
@@ -571,6 +599,7 @@ def main():
         print("SIDE_BOUND", value)
         return
     if args.trace is not None:
+        trace_doubled(args.trace)
         trace(args.trace)
         return
     if args.timing:

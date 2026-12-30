@@ -11,10 +11,11 @@ import errno
 import os
 import re
 import secrets
+import shutil
 import stat
 import uuid
 from pathlib import Path
-from typing import Iterator
+from typing import Collection, Iterator
 
 from ._vendor import safe_fs
 from ._vendor import user_scope
@@ -30,6 +31,21 @@ _NOT_A_DIR = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)  # of a sweep: gone, a f
 
 class StorageError(ValueError):
     pass
+
+
+class LowDisk(Exception):
+    """A write would leave less free space than the reserve."""
+
+
+def check_reserve(storage_dir: Path, need: int, reserve: int) -> None:
+    """LowDisk when ``need`` more bytes would leave less than ``reserve`` free on the disk of ``storage_dir``; StorageError when the free
+    space cannot be measured."""
+    try:
+        free = shutil.disk_usage(storage_dir).free
+    except OSError as exc:
+        raise StorageError(f"cannot measure the free space ({exc.__class__.__name__})") from None
+    if free - need < reserve:
+        raise LowDisk
 
 
 def clean_leaf(name: str, default: str = "file") -> str:
@@ -254,6 +270,45 @@ def remove_upload_dir(storage_dir: Path, user_id: str, name: str, agent_id: str 
             os.close(parent)
     except Exception:  # noqa: BLE001 — not there, not empty, or not reachable: the sweep sees to it
         pass
+
+
+def upload_usage(storage_dir: Path, user_id: str, agent_id: str = "", skip: Collection[str] = ()) -> tuple[int, int, float | None]:
+    """What the caller's own upload directories hold, without those named in ``skip``: (regular files, their bytes, the oldest mtime or
+    None), unfinished ``.part`` files too. Every directory is opened from its parent's descriptor, with no symlink followed. What vanishes
+    during the look is passed by; StorageError for anything else that cannot be read."""
+    files = size = 0
+    oldest: float | None = None
+    try:
+        try:
+            slot = safe_fs.open_dir_beneath(storage_dir, *beneath_storage(tmp_parts(user_id, "", "", agent_id)[:-2]))
+        except FileNotFoundError:
+            return 0, 0, None
+        try:
+            for name in os.listdir(slot):
+                if name in skip or not UPLOAD_DIR_RE.fullmatch(name):
+                    continue
+                try:
+                    fd = safe_fs.open_dir_at(slot, name)
+                except OSError as exc:
+                    if exc.errno in _NOT_A_DIR:
+                        continue
+                    raise
+                try:
+                    for entry in os.listdir(fd):
+                        try:
+                            info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISREG(info.st_mode):
+                            files, size = files + 1, size + info.st_size
+                            oldest = info.st_mtime if oldest is None else min(oldest, info.st_mtime)
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(slot)
+    except OSError as exc:
+        raise StorageError(f"cannot read the tmp slot ({exc.__class__.__name__})") from None
+    return files, size, oldest
 
 
 def _sweep_upload_dir(parent: int, name: str, older_than: float) -> tuple[int, int]:

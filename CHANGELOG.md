@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Uploads by a one-time link now have a ceiling for each caller.** The uploaded files of one operator, or of one agent,
+  that the relay still keeps, with its uploads under way, can be at most 100 files and 10 times
+  `IT_SUPPORT_FILE_MAX_BYTES` together (1000 MiB by default). Past that, `support_file_link` or the upload itself answers
+  `upload_limit` and says when the oldest file is deleted; the link is not spent and nothing is deleted to make room.
+- **`support_file_pull` now keeps the disk reserve that uploads keep.** It refuses with `low_disk` when the relay's
+  storage is short of free space, and keeps nothing of that file.
 - **Files can now leave the relay by a one-time link. To switch this off, set `IT_SUPPORT_FILE_LINKS=false`.** The new
   tool `support_file_link` gives an agent a link to download a file that a support tool saved for it (a pulled file, a
   screenshot, a journal export), and a link to upload a file of its own for `support_file_push`. A link starts one

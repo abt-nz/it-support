@@ -4,7 +4,8 @@
 
 A link moves one file between a machine and the caller's support tmp slot. It rests on its secret ticket (the store keeps only its hash),
 starts one transfer within ``LINK_TTL_S`` and is spent by one conditional update after the access check and before the first body byte; a
-refusal before that does not spend it. The files that came in by a link are deleted by age (``storage.sweep_uploads``).
+refusal before that does not spend it. The files that came in by a link are deleted by age (``storage.sweep_uploads``). Until then they count
+against the ceiling of their caller, in files and in bytes, together with the uploads under way (``FileLinks._held``).
 
 A cancelled ``await asyncio.to_thread(...)`` returns while its thread still works, so ``_Upload`` and ``_Source`` own their descriptor and a
 lock: every use takes the lock, and after ``drop`` / ``close`` a late call touches nothing. Closing is started in a thread and not awaited."""
@@ -14,8 +15,8 @@ import asyncio
 import errno
 import functools
 import hashlib
+import math
 import os
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -38,6 +39,8 @@ UPLOAD, DOWNLOAD = "upload", "download"
 # Read at use time.
 LINK_TTL_S = 600.0  # a transfer must start within this
 MAX_OPEN = 5  # links of one caller: unused unexpired ones and running transfers
+MAX_KEPT_FILES = 100  # uploaded files of one caller: those kept and the uploads under way
+MAX_KEPT_SIZES = 10  # ... and their bytes: this many times file_max_bytes
 BAD_LINKS_PER_10MIN = 10  # unknown tickets from one address (clientip.rate_key)
 UPLOAD_GRACE_S = 60.0  # the total time of an upload: this, and the largest file at UPLOAD_MIN_RATE
 UPLOAD_MIN_RATE = 64 * 1024  # bytes per second
@@ -61,10 +64,6 @@ class LinkRefused(Exception):
         self.code, self.message = code, message
 
 
-class LowDisk(Exception):
-    """The upload would leave less free space than the reserve."""
-
-
 class _Failed(Exception):
     """An upload that ends with an error after its link was spent."""
 
@@ -81,6 +80,23 @@ def upload_time_s(limit: int) -> float:
 def _error(status: int, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
     retry = {"Retry-After": "60"} if status == 429 or code == "unavailable" else {}
     return JSONResponse({"error": code}, status_code=status, headers={"Cache-Control": "no-store", **retry, **(headers or {})})
+
+
+def _utc(at: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def _frees_at(oldest: float) -> float:
+    """By when the sweep has deleted the file that was written at ``oldest``."""
+    return oldest + UPLOAD_KEEP_S + SWEEP_EVERY_S
+
+
+def _ceiling_reached(oldest: float | None) -> JSONResponse:
+    """The refusal of an upload over the caller's ceiling; ``oldest``: the mtime of the oldest kept file, None when none is kept."""
+    frees = None if oldest is None else _frees_at(oldest)
+    wait = 60 if frees is None else max(1, math.ceil(frees - time.time()))
+    return JSONResponse({"error": "upload_limit", "frees_at": None if frees is None else _utc(frees)}, status_code=429,
+                        headers={"Cache-Control": "no-store", "Retry-After": str(wait)})
 
 
 def _off_loop(fn: Callable[[], None]) -> None:
@@ -113,12 +129,6 @@ class _Upload:
         self._closed = False
         self._lock = threading.Lock()
 
-    def _free(self) -> int:
-        try:
-            return shutil.disk_usage(self.storage_dir).free
-        except OSError as exc:
-            raise storage.StorageError(f"cannot measure the free space ({exc.__class__.__name__})") from None
-
     def open(self, declared: int, reserve: int) -> None:
         with self._lock:
             if self._closed:
@@ -127,14 +137,12 @@ class _Upload:
                 self.storage_dir.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 raise storage.StorageError(f"cannot write the tmp slot ({exc.__class__.__name__})") from None
-            if self._free() - declared < reserve:
-                raise LowDisk
+            storage.check_reserve(self.storage_dir, declared, reserve)
             self._writer = storage.TmpWriter(self.storage_dir, self.user_id, self.folder, self.name, self.agent_id)
 
     def look(self, rest: int, reserve: int) -> None:
         """``rest``: the bytes of the declared length that are still to come; SPACE_EVERY for a body without one."""
-        if self._free() - rest < reserve:
-            raise LowDisk
+        storage.check_reserve(self.storage_dir, rest, reserve)
 
     def write(self, data: bytes) -> None:
         with self._lock:
@@ -237,6 +245,7 @@ class FileLinks:
         self.relay = relay
         self.running: dict[str, tuple[str, str]] = {}  # ticket_hash -> (user, agent) of the transfers under way; in memory only
         self.opening: set[str] = set()  # ticket_hash of the requests between the look-up of their link and its spending
+        self.reserved: dict[str, tuple[tuple[str, str], int]] = {}  # directory of an upload under way -> ((user, agent), its bytes)
         self._task: asyncio.Task[None] | None = None
 
     # -- deletion of uploaded files
@@ -264,11 +273,25 @@ class FileLinks:
         if errors:
             self.relay.log.warning("old uploaded files: %d files or directories could not be read or removed", errors)
 
+    # -- the ceiling of one caller
+    async def _held(self, user_id: str, agent_id: str, begin: tuple[str, int] | None = None) -> tuple[int, int, float | None]:
+        """(files, bytes, oldest mtime of a kept file or None): the uploaded files of the caller and its uploads under way; StorageError.
+
+        ``begin`` (directory, bytes) reserves for an upload that starts here, and it is not counted. The reservation and the look at the
+        others have no await between them, so parallel uploads see each other; the scan passes by the directories of the others, so one that
+        finishes meanwhile is counted once. The caller of this method removes the reservation."""
+        who = (user_id, agent_id)
+        others = {folder: size for folder, (owner, size) in self.reserved.items() if owner == who}
+        if begin is not None:
+            self.reserved[begin[0]] = who, begin[1]
+        files, size, oldest = await asyncio.to_thread(storage.upload_usage, self.relay.settings.storage_dir, user_id, agent_id, set(others))
+        return files + len(others), size + sum(others.values()), oldest
+
     # -- issue
     async def issue(self, op: Operator, direction: str, *, name: str = "", executor_path: str = "", sha256: str = "",
                     check: Callable[[], None] | None = None) -> dict[str, Any]:
-        """A new link of ``op``, as the answer of ``support_file_link``; LinkRefused. ``check`` runs after the look at the file of a
-        download, which waits, and before the link is made."""
+        """A new link of ``op``, as the answer of ``support_file_link``; LinkRefused. ``check`` runs after the look at the disk (the
+        file of a download, the uploaded files before an upload), which waits, and before the link is made."""
         settings = self.relay.settings
         path: str | None = None
         size = 0
@@ -276,6 +299,18 @@ class FileLinks:
             leaf = storage.clean_leaf(name, "").rstrip(".")  # the cut to 100 characters may leave a dot, which the writer would strip
             if not leaf:
                 raise LinkRefused("invalid_arguments", "name has no usable character (letters, digits, '.', '_', '-')")
+            try:
+                files, held, oldest = await self._held(op.user_id, op.agent_id)
+            except storage.StorageError as exc:
+                raise LinkRefused("storage_failed", str(exc)) from None
+            ceiling = MAX_KEPT_SIZES * settings.file_max_bytes
+            if files >= MAX_KEPT_FILES or held >= ceiling:
+                when = ("wait for your running uploads to end" if oldest is None
+                        else f"the oldest of them is deleted by {_utc(_frees_at(oldest))}")
+                raise LinkRefused("upload_limit", f"your uploaded files, running uploads included, are at the ceiling of {MAX_KEPT_FILES} "
+                                  f"files or {ceiling} bytes; nothing is deleted to make room: {when}")
+            if check is not None:
+                check()
         else:
             try:
                 source = storage.saved_file(settings.storage_dir, op.user_id, executor_path, op.agent_id)
@@ -306,7 +341,7 @@ class FileLinks:
                          **({"agent_id": op.agent_id} if op.agent_id else {}))
         url = f"{settings.public_url}/dist/{direction}?k={ticket}"
         answer = {"link_id": link_id, "direction": direction, "url": url,
-                  "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + LINK_TTL_S)), "name": leaf}
+                  "expires_at": _utc(time.time() + LINK_TTL_S), "name": leaf}
         if direction == UPLOAD:
             return {**answer, "max_bytes": settings.file_max_bytes, "command": f'curl -g -sS -T "FILE" "{url}"', "note": _NOTE}
         return {**answer, "size": size, "command": f'curl -g -fsS -o "support-download-{link_id}.bin" "{url}"',
@@ -397,9 +432,13 @@ class FileLinks:
         taken, result, saved = False, "cancelled", {}
         self.opening.add(row["ticket_hash"])
         try:
+            size = limit if declared is None else declared  # what it may take of the caller's ceiling
             try:
+                files, held, oldest = await self._held(row["user_id"], row["agent_id"], (upload.folder, size))
+                if files + 1 > MAX_KEPT_FILES or held + size > MAX_KEPT_SIZES * limit:
+                    return _ceiling_reached(oldest)
                 await asyncio.to_thread(upload.open, SPACE_EVERY if declared is None else declared, reserve)
-            except LowDisk:
+            except storage.LowDisk:
                 return _error(507, "low_disk")
             except (OSError, storage.StorageError) as exc:
                 self.relay.log.warning("file link upload refused: %s", exc.__class__.__name__ if isinstance(exc, OSError) else exc)
@@ -432,6 +471,7 @@ class FileLinks:
                                  "link_id": quick_id(row["ticket_hash"])}, headers={"Cache-Control": "no-store"})
         finally:
             self.opening.discard(row["ticket_hash"])
+            self.reserved.pop(upload.folder, None)
             if not upload.saved:
                 _off_loop(upload.drop)
             if taken:
@@ -466,7 +506,7 @@ class FileLinks:
             raise _Failed(408, "request_timeout") from None
         except ClientDisconnect:
             raise _Failed(400, "incomplete_body") from None
-        except LowDisk:
+        except storage.LowDisk:
             raise _Failed(507, "low_disk") from None
         except storage.StorageError as exc:
             self.relay.log.warning("file link upload failed: %s", exc)

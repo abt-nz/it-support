@@ -14,17 +14,22 @@ import os
 import re
 import socket
 import sqlite3
+import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from starlette.requests import Request
 
 from conftest import OP_ALICE, OP_BOB, run
-from it_support import file_links, mcp_tools, storage
+from it_support import file_links, mcp_tools, recorder, storage
 from it_support.state import Store
-from test_prelogin_bodies import head, response
+from test_gateway_pools import USER1, USER2, g, gok, pools_env
+from test_jobs_limits_spec import fake_disks
+from test_prelogin_bodies import chunked, head, response, send
 from test_prelogin_raw import until
 from test_review_nits_16 import audit_events
 from test_tools import session
@@ -723,3 +728,698 @@ def test_the_links_are_indexed_also_in_an_existing_database(tmp_path):
         assert "file_links_expires" in plan("DELETE FROM file_links WHERE expires_at<?", 0)
     finally:
         db.close()
+
+
+# ------------------------------------------------------------------ the ceiling on uploaded files: helpers
+
+def kept(env, size: int = 1, *, name: str = "f.bin", mtime: int | None = None, user: str = OP_ALICE, agent: str = "") -> Path:
+    """A file of `size` bytes in an upload directory of its own, as an earlier upload left it: its path on disk."""
+    _, disk = own_file(env, name, b"k" * size, directory=f"upload-{uuid.uuid4().hex}", user=user, agent=agent)
+    if mtime is not None:
+        os.utime(disk, (mtime, mtime))
+    return disk
+
+
+def small_files(env_factory, monkeypatch, *, files: int = 100, sizes: int = 3):
+    """A relay whose largest file is 1000 bytes, so that the byte ceiling is `sizes` thousand."""
+    monkeypatch.setattr(file_links, "MAX_KEPT_FILES", files)
+    monkeypatch.setattr(file_links, "MAX_KEPT_SIZES", sizes)
+    return env_factory(settings={"file_max_bytes": 1000})
+
+
+def an_hour_ago() -> int:
+    """A time of the last hours at second 30 of its minute: so is the time at which such a file is deleted."""
+    return int(time.time()) // 60 * 60 - 3600 + 30
+
+
+def deleted_at(mtime: int) -> int:
+    return int(mtime + file_links.UPLOAD_KEEP_S + file_links.SWEEP_EVERY_S)
+
+
+def iso(at: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+async def upload_url(env, user: str = OP_ALICE) -> str:
+    return (await link(env, user, direction="upload", name="f.bin"))["url"]
+
+
+def limited(r: httpx.Response) -> str | None:
+    """The refusal of a PUT at the ceiling: its `frees_at`."""
+    assert r.status_code == 429, (r.status_code, r.text)
+    body = r.json()
+    assert set(body) == {"error", "frees_at"} and body["error"] == "upload_limit", r.text
+    assert r.headers["cache-control"] == "no-store"
+    if body["frees_at"] is None:
+        assert r.headers["retry-after"] == "60", r.headers["retry-after"]
+    return body["frees_at"]
+
+
+async def first_answer(env, url: str, size: int) -> tuple[int, dict]:
+    """The first answer to a PUT that waits for `100 Continue` before it sends its body."""
+    reader, writer = await connect(env, "PUT", url, {"Content-Length": str(size), "Expect": "100-continue"})
+    try:
+        status, _, body = await answer(reader)
+        return status, json.loads(body) if body else {}
+    finally:
+        drop(writer)
+
+
+async def started_chunked(env, url: str):
+    """An upload without a length, under way: its link is spent and the relay waits for the body."""
+    reader, writer = await connect(env, "PUT", url, {"Transfer-Encoding": "chunked", "Expect": "100-continue"})
+    status, _, _ = await answer(reader)
+    assert status == 100, status
+    return reader, writer
+
+
+async def put_chunked(url: str, body: bytes) -> httpx.Response:
+    async def parts():
+        yield body
+    async with httpx.AsyncClient(timeout=30) as c:
+        return await c.put(url, content=parts())
+
+
+async def upload_over(env) -> None:
+    """Nothing is under way and no directory of an upload is left (the cleaning runs in a thread)."""
+    await until(lambda: env.relay.file_links.running == {} and not upload_dirs(env))
+
+
+def held_scan(monkeypatch, *, after: bool = False):
+    """The first look at what a caller keeps, from now on, waits for `release`: before it reads the disk, or `after`."""
+    inside, release = threading.Event(), threading.Event()
+    real, calls = storage.upload_usage, []
+
+    def scan(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            return real(*args, **kwargs)
+        got = real(*args, **kwargs) if after else None
+        inside.set()
+        release.wait(15)
+        return got if after else real(*args, **kwargs)
+    monkeypatch.setattr(storage, "upload_usage", scan)
+    return inside, release
+
+
+def broken_scan(*args, **kwargs):
+    raise storage.StorageError("cannot read the tmp slot (PermissionError)")
+
+
+# ------------------------------------------------------------------ what a caller keeps (storage.upload_usage)
+
+def slot_file(root: Path, directory: str, name: str, size: int, *, user: str = OP_ALICE, agent: str = "",
+              mtime: int | None = None) -> Path:
+    path = root.joinpath("tmp", user, "support", *([f"agent={agent}"] if agent else []), directory, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"k" * size)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def upload_name(digit: str) -> str:
+    return "upload-" + digit * 32
+
+
+def test_the_ceiling_constants():
+    assert (file_links.MAX_KEPT_FILES, file_links.MAX_KEPT_SIZES) == (100, 10)
+
+
+def test_upload_usage_counts_the_files_of_the_own_upload_directories(tmp_path):
+    root = tmp_path / "storage"
+    assert storage.upload_usage(root, OP_ALICE) == (0, 0, None)
+    root.mkdir()
+    assert storage.upload_usage(root, OP_ALICE) == (0, 0, None)
+
+    base = int(time.time()) - 5000
+    slot_file(root, upload_name("1"), "a.bin", 10, mtime=base + 100)
+    slot_file(root, upload_name("2"), ".0123456789abcdef.part", 20, mtime=base)  # unfinished
+    for directory in ("s_" + "a" * 20, "export", "recordings", "upload-xyz", upload_name("3")[:-1], upload_name("3") + "3",
+                      upload_name("g")):
+        slot_file(root, directory, "other.bin", 1000, mtime=base - 100)
+    support = root / "tmp" / OP_ALICE / "support"
+    (support / "loose.bin").write_bytes(b"k" * 1000)
+    slot_file(root, f"{upload_name('1')}/sub", "deep.bin", 1000, mtime=base - 100)
+    os.mkfifo(support / upload_name("1") / "fifo")
+    os.utime(support / upload_name("1"), (base - 1000, base - 1000))  # the age of a directory is not that of a file
+
+    assert storage.upload_usage(root, OP_ALICE) == (2, 30, base)
+    assert storage.upload_usage(root, OP_ALICE, skip=(upload_name("2"),)) == (1, 10, base + 100)
+    assert storage.upload_usage(root, OP_ALICE, skip={upload_name("1"), upload_name("2")}) == (0, 0, None)
+
+
+def test_upload_usage_keeps_the_slots_apart(tmp_path):
+    root = tmp_path / "storage"
+    slot_file(root, upload_name("1"), "f", 1)
+    slot_file(root, upload_name("2"), "f", 10, agent="a")
+    slot_file(root, upload_name("3"), "f", 100, agent="b")
+    slot_file(root, upload_name("4"), "f", 1000, user=OP_BOB)
+    slot_file(root, upload_name("5"), "f", 10000, user=OP_BOB, agent="a")
+    for agent, size in (("", 1), ("a", 10), ("b", 100)):
+        assert storage.upload_usage(root, OP_ALICE, agent)[:2] == (1, size), agent
+    assert storage.upload_usage(root, OP_ALICE, "c") == (0, 0, None)
+    assert storage.upload_usage(root, OP_BOB)[:2] == (1, 1000)
+
+
+def test_upload_usage_follows_no_symlink(tmp_path):
+    root = tmp_path / "storage"
+    theirs = slot_file(root, upload_name("1"), "big", 1000, user=OP_BOB)
+    support = root / "tmp" / OP_ALICE / "support"
+    (support / upload_name("2")).mkdir(parents=True)
+    os.symlink(theirs, support / upload_name("2") / "link")
+    os.symlink(theirs.parent, support / upload_name("3"))
+    assert storage.upload_usage(root, OP_ALICE) == (0, 0, None)
+
+    third = "33333333-3333-4333-8333-333333333333"
+    (root / "tmp" / third).mkdir()
+    os.symlink(root / "tmp" / OP_BOB / "support", root / "tmp" / third / "support")
+    try:
+        assert storage.upload_usage(root, third) == (0, 0, None)
+    except storage.StorageError:
+        pass  # refused is as good as passed by: what is behind the link is not counted
+
+
+def test_upload_usage_passes_by_what_vanished(tmp_path, monkeypatch):
+    root = tmp_path / "storage"
+    slot_file(root, upload_name("1"), "f", 10)
+    real = os.listdir
+
+    def listdir(path="."):
+        return [*real(path), "vanished", upload_name("f")]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", listdir)
+        got = storage.upload_usage(root, OP_ALICE)
+    assert got[:2] == (1, 10)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any directory")
+def test_upload_usage_fails_closed(tmp_path):
+    root = tmp_path / "storage"
+    folder = slot_file(root, upload_name("1"), "f", 10).parent
+    folder.chmod(0)
+    try:
+        with pytest.raises(storage.StorageError):
+            storage.upload_usage(root, OP_ALICE)
+    finally:
+        folder.chmod(0o700)
+
+
+# ------------------------------------------------------------------ the ceiling at PUT and at issue
+
+def test_the_file_ceiling_allows_a_hundred_files(env):
+    async def go():
+        for _ in range(99):
+            kept(env)
+        first, second = await upload_url(env), await upload_url(env)
+        assert (await put(first, b"x")).status_code == 200  # the hundredth
+        assert limited(await put(second, b"x")) is not None
+        assert not spent(env, second) and len(upload_dirs(env)) == 100
+        assert "100" in await tool_error(env, "upload_limit", direction="upload", name="f")
+    run(go())
+
+
+def test_the_byte_ceiling_is_ten_of_the_largest_file(env_factory):
+    env = env_factory(settings={"file_max_bytes": 1000})
+
+    async def go():
+        oldest = an_hour_ago()
+        kept(env, 500, mtime=oldest)
+        for _ in range(9):
+            kept(env, 1000)
+        url, other = await upload_url(env), await upload_url(env)
+        r = await put(url, b"x" * 501)
+        assert limited(r) == iso(deleted_at(oldest))
+        assert not spent(env, url) and len(upload_dirs(env)) == 10
+        assert (await put(url, b"x" * 500)).status_code == 200  # exactly at the ceiling
+        assert limited(await put(other, b"x")) == iso(deleted_at(oldest))
+        assert "10000" in await tool_error(env, "upload_limit", direction="upload", name="f")
+    run(go())
+
+
+def test_a_refused_upload_keeps_the_link_and_says_when_there_is_room(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, files=2)
+
+    async def go():
+        url = await upload_url(env)
+        oldest = an_hour_ago()
+        first, second = kept(env, mtime=oldest + 600), kept(env, mtime=oldest)
+        before = time.time()
+        r = await put(url, b"x" * 10)
+        after = time.time()
+        assert limited(r) == iso(deleted_at(oldest))
+        assert deleted_at(oldest) - after - 1 <= int(r.headers["retry-after"]) <= deleted_at(oldest) - before + 1
+        assert await first_answer(env, url, 10) == (429, {"error": "upload_limit", "frees_at": iso(deleted_at(oldest))})
+        assert not spent(env, url)
+        assert upload_dirs(env) == sorted([first.parent, second.parent]) and first.exists() and second.exists()  # nothing made or deleted
+        assert env.relay.file_links.running == {} and env.relay.file_links.opening == set()
+
+        second.unlink()
+        r = await put(url, b"x" * 10)
+        assert r.status_code == 200, r.text
+    run(go())
+
+
+def test_a_file_that_is_due_asks_to_retry_in_a_second(env_factory, monkeypatch):
+    monkeypatch.setattr(storage, "sweep_uploads", lambda *args: (0, 0))  # the file stays although it is old
+    env = small_files(env_factory, monkeypatch, files=1)
+
+    async def go():
+        url = await upload_url(env)
+        old = int(time.time()) - 30 * 3600
+        kept(env, mtime=old)
+        r = await put(url, b"x")
+        assert limited(r) == iso(deleted_at(old)) and r.headers["retry-after"] == "1"
+        assert not spent(env, url)
+    run(go())
+
+
+def test_without_a_kept_file_there_is_no_time(env, monkeypatch):
+    async def go():
+        url = await upload_url(env)
+        with monkeypatch.context() as patch:
+            patch.setattr(file_links, "MAX_KEPT_FILES", 0)
+            assert limited(await put(url, b"x")) is None
+            text = await tool_error(env, "upload_limit", direction="upload", name="f")
+        assert not re.search(r"\d{4}-\d{2}-\d{2}", text), text
+        assert not spent(env, url) and rows(env) == 1
+        assert (await put(url, b"x")).status_code == 200
+    run(go())
+
+
+@pytest.mark.parametrize("which", ["files", "bytes"])
+def test_no_link_is_issued_at_the_ceiling(env_factory, monkeypatch, which):
+    env = small_files(env_factory, monkeypatch, files=37 if which == "files" else 100)
+
+    async def go():
+        oldest = an_hour_ago()
+        if which == "files":
+            made = [kept(env, mtime=oldest)] + [kept(env) for _ in range(35)]
+        else:
+            made = [kept(env, 1000, mtime=oldest), kept(env, 1000), kept(env, 999)]
+        await link(env, direction="upload", name="f")  # one below
+        made.append(kept(env))  # at the ceiling
+        text = await tool_error(env, "upload_limit", direction="upload", name="f")
+        assert ("37" if which == "files" else "3000") in text, text
+        when = time.gmtime(deleted_at(oldest))
+        assert time.strftime("%Y-%m-%d", when) in text and time.strftime("%H:%M", when) in text, text
+        assert rows(env) == 1 and all(p.exists() for p in made)
+    run(go())
+
+
+@pytest.mark.parametrize("which", ["files", "bytes"])
+def test_an_unfinished_part_is_counted(env_factory, monkeypatch, which):
+    env = small_files(env_factory, monkeypatch, files=1 if which == "files" else 100)
+
+    async def go():
+        url = await upload_url(env)
+        oldest = an_hour_ago()
+        part = kept(env, 1 if which == "files" else 3000, name=".0123456789abcdef.part", mtime=oldest)
+        assert limited(await put(url, b"x")) == iso(deleted_at(oldest))
+        assert not spent(env, url) and part.exists()
+    run(go())
+
+
+def test_other_directories_of_the_slot_are_not_counted(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, files=1, sizes=1)
+
+    async def go():
+        for directory in ("s_" + "0" * 20, "export", "recordings"):  # pulls, screenshots, exports
+            own_file(env, "f.bin", b"k" * 5000, directory=directory)
+        r = await up(env, b"x" * 1000)
+        assert r.status_code == 200, r.text
+    run(go())
+
+
+def test_no_symlink_in_the_slot_is_counted(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, files=1, sizes=1)
+
+    async def go():
+        theirs = kept(env, 1000, user=OP_BOB)
+        support = env.root / "storage" / "tmp" / OP_ALICE / "support"
+        (support / upload_name("2")).mkdir(parents=True)
+        os.symlink(theirs, support / upload_name("2") / "link")
+        os.symlink(theirs.parent, support / upload_name("3"))
+        r = await up(env, b"x" * 1000)
+        assert r.status_code == 200, r.text
+        assert theirs.exists()
+    run(go())
+
+
+def test_downloads_are_not_affected(env, monkeypatch):
+    async def go():
+        path, _ = own_file(env, "f.bin", b"saved", directory=upload_name("1"))
+        monkeypatch.setattr(file_links, "MAX_KEPT_FILES", 0)
+        monkeypatch.setattr(file_links, "MAX_KEPT_SIZES", 0)
+        monkeypatch.setattr(storage, "upload_usage", broken_scan)
+        got = await link(env, direction="download", executor_path=path)
+        check_download(env, await get(got["url"]), b"saved", "f.bin")
+    run(go())
+
+
+def test_a_scan_that_fails_refuses_and_keeps_the_link(env, monkeypatch):
+    async def go():
+        url = await upload_url(env)
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "upload_usage", broken_scan)
+            refused(await put(url, b"x"), 503, "storage_failed")
+            assert await first_answer(env, url, 1) == (503, {"error": "storage_failed"})
+            r = await env.tool(TOOL, {"direction": "upload", "name": "f"})
+            assert r["isError"] and "storage_failed" in r["text"], r["text"]
+        assert not spent(env, url) and rows(env) == 1 and upload_dirs(env) == []
+        assert env.relay.file_links.running == {} and env.relay.file_links.opening == set()
+        assert (await put(url, b"x")).status_code == 200
+    run(go())
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any directory")
+def test_a_directory_that_cannot_be_read_refuses_and_keeps_the_link(env):
+    async def go():
+        url = await upload_url(env)
+        folder = kept(env).parent
+        folder.chmod(0)
+        try:
+            refused(await put(url, b"x"), 503, "storage_failed")
+            assert not spent(env, url)
+        finally:
+            folder.chmod(0o700)
+        assert (await put(url, b"x")).status_code == 200
+    run(go())
+
+
+# ------------------------------------------------------------------ whose ceiling it is
+
+def test_the_ceiling_of_one_operator_is_not_anothers(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, files=1)
+
+    async def go():
+        url = await upload_url(env)
+        reader, writer = await started_upload(env, url, 100)  # under way: it counts for its caller alone
+        try:
+            await tool_error(env, "upload_limit", direction="upload", name="f")
+            r = await up(env, b"bob", user=OP_BOB)
+            assert r.status_code == 200, r.text
+            await send_rest(writer, b"a" * 100)
+            assert (await answer(reader))[0] == 200
+        finally:
+            drop(writer)
+        await tool_error(env, "upload_limit", direction="upload", name="f")
+        await tool_error(env, "upload_limit", OP_BOB, direction="upload", name="f")
+    run(go())
+
+
+CALLERS = {"agent-a": (USER1, "a"), "agent-b": (USER1, "b"), "another-user": (USER2, "a"), "bearer": (USER1, "")}
+
+
+@pytest.mark.parametrize("full", CALLERS)
+def test_the_ceiling_is_of_one_user_through_one_agent(env_factory, monkeypatch, full):
+    monkeypatch.setattr(file_links, "MAX_KEPT_FILES", 1)
+    env = pools_env(env_factory)
+    env.relay.auth.create_operator("the same user as a bearer", operator_id=USER1)
+    _, env.tokens[USER1] = env.relay.auth.create_token(USER1, "links")
+
+    async def go():
+        user, agent = CALLERS[full]
+        kept(env, user=user, agent=agent)
+        for name, (user, agent) in CALLERS.items():
+            args = {"direction": "upload", "name": "f"}
+            r = await g(env, agent, TOOL, args, user=user) if agent else await env.tool(TOOL, args, user=user)
+            if name == full:
+                assert r["isError"] and "upload_limit" in r["text"], (name, r["text"])
+            else:
+                assert not r["isError"], (name, r["text"])
+                got = await put(r["data"]["url"], b"x")
+                assert got.status_code == 200, (name, got.text)
+    run(go())
+
+
+def test_access_that_ends_while_the_ceiling_is_looked_at(env_factory, monkeypatch):
+    env = pools_env(env_factory)
+
+    async def go():
+        inside, release = held_scan(monkeypatch)
+        call = asyncio.create_task(g(env, "a", TOOL, {"direction": "upload", "name": "f"}))
+        try:
+            await until(inside.is_set)
+
+            async def end() -> None:
+                env.relay.store.principal_end_mark(USER1, "a")
+            await env.on_relay_loop(end)
+        finally:
+            release.set()
+        r = await call
+        assert r["isError"] and "principal_ended" in r["text"], r["text"]
+        assert rows(env) == 0
+        assert await gok(env, "b", TOOL, {"direction": "upload", "name": "f"})
+    run(go())
+
+
+# ------------------------------------------------------------------ uploads under way
+
+@pytest.mark.parametrize("which", ["files", "bytes"])
+@pytest.mark.parametrize("length", [True, False], ids=["content-length", "chunked"])
+def test_parallel_uploads_cannot_pass_the_ceiling_together(env_factory, monkeypatch, which, length):
+    env = small_files(env_factory, monkeypatch, files=2 if which == "files" else 100, sizes=100 if which == "files" else 2)
+
+    async def go():
+        urls = [await upload_url(env) for _ in range(4)]
+        # every upload looks at the disk only once all four are under way
+        together, real, calls = threading.Barrier(4, timeout=15), storage.upload_usage, []
+
+        def scan(*args, **kwargs):
+            calls.append(1)
+            if len(calls) <= 4:
+                together.wait()
+            return real(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "upload_usage", scan)
+            send_one = put if length else put_chunked
+            got = await asyncio.gather(*(send_one(url, b"x" * 1000) for url in urls))
+        assert sorted(r.status_code for r in got) == [200, 200, 429, 429], [r.text for r in got]
+        await until(lambda: env.relay.file_links.running == {} and len(upload_dirs(env)) == 2)
+        for url, r in zip(urls, got):
+            assert spent(env, url) == (r.status_code == 200)
+        for url, r in zip(urls, got):
+            if r.status_code == 429:
+                limited(r)
+                assert limited(await put(url, b"x" * 1000)) is not None  # now the two are kept
+    run(go())
+
+
+def test_an_upload_under_way_counts_with_its_declared_length(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, sizes=2)
+
+    async def go():
+        a, b, c = [await upload_url(env) for _ in range(3)]
+        first = await started_upload(env, a, 1000)
+        second = await started_upload(env, b, 600)
+        try:
+            assert limited(await put(c, b"x" * 401)) is None  # nothing is kept yet
+            assert not spent(env, c)
+            r = await put(c, b"x" * 400)
+            assert r.status_code == 200, r.text
+            for (reader, writer), size in ((first, 1000), (second, 600)):
+                await send_rest(writer, b"y" * size)
+                assert (await answer(reader))[0] == 200
+        finally:
+            drop(first[1])
+            drop(second[1])
+        await tool_error(env, "upload_limit", direction="upload", name="f")
+    run(go())
+
+
+def test_an_upload_without_a_length_counts_as_the_largest_file(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, sizes=2)
+
+    async def go():
+        a, b, c = [await upload_url(env) for _ in range(3)]
+        reader, writer = await started_chunked(env, a)
+        try:
+            r = await put(b, b"x" * 1000)
+            assert r.status_code == 200, r.text
+            assert limited(await put(c, b"x")) is not None
+            assert not spent(env, c)
+            await send_rest(writer, chunked(b"y" * 10, 10) + b"0\r\n\r\n")
+            assert (await answer(reader))[0] == 200
+        finally:
+            drop(writer)
+        r = await put(c, b"x")  # the ten bytes that came count now
+        assert r.status_code == 200, r.text
+    run(go())
+
+
+def test_a_body_without_a_length_needs_room_for_the_largest_file(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch)
+
+    async def go():
+        url = await upload_url(env)
+        kept(env, 1000)
+        kept(env, 1000)
+        last = kept(env, 1)
+        headers, body = {"Transfer-Encoding": "chunked"}, chunked(b"x" * 10, 10) + b"0\r\n\r\n"
+        status, _, got = await send(env, "PUT", url[len(env.base):], headers, body)
+        assert status == 429 and json.loads(got)["error"] == "upload_limit", (status, got)
+        assert not spent(env, url)
+        last.unlink()  # room for exactly the largest file
+        status, _, got = await send(env, "PUT", url[len(env.base):], headers, body)
+        assert status == 200, got
+    run(go())
+
+
+def test_a_running_upload_is_not_counted_again_from_its_part_file(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, files=2, sizes=2)
+    monkeypatch.setattr(file_links, "PIECE", 1)  # every chunk is written as it comes
+
+    async def go():
+        a = await upload_url(env)
+        reader, writer = await started_upload(env, a, 1000)
+        try:
+            await send_rest(writer, b"y" * 900)
+            await until(lambda: sum(p.stat().st_size for d in upload_dirs(env) for p in d.iterdir()) == 900)
+            b = await upload_url(env)  # one file under way, not two
+            r = await put(b, b"x" * 1000)  # 1000 under way and 1000 more: exactly the ceiling
+            assert r.status_code == 200, r.text
+            await send_rest(writer, b"y" * 100)
+            assert (await answer(reader))[0] == 200
+        finally:
+            drop(writer)
+    run(go())
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["ends-before-the-disk-is-read", "ends-after-the-disk-is-read"])
+@pytest.mark.parametrize("files", [1, 2], ids=["not-missed", "not-counted-twice"])
+def test_an_upload_that_ends_during_another_ones_look_is_counted_once(env_factory, monkeypatch, files, after):
+    env = small_files(env_factory, monkeypatch, files=2, sizes=2)
+
+    async def go():
+        a, b = await upload_url(env), await upload_url(env)
+        monkeypatch.setattr(file_links, "MAX_KEPT_FILES", files)
+        reader, writer = await started_upload(env, a, 1000)
+        try:
+            inside, release = held_scan(monkeypatch, after=after)
+            other = asyncio.create_task(put(b, b"x" * 1000))
+            try:
+                await until(inside.is_set)
+                await send_rest(writer, b"y" * 1000)
+                assert (await answer(reader))[0] == 200
+            finally:
+                release.set()
+            r = await other
+        finally:
+            drop(writer)
+        if files == 1:
+            limited(r)
+            assert not spent(env, b)
+        else:
+            assert r.status_code == 200, r.text
+    run(go())
+
+
+# ------------------------------------------------------------------ the room of an upload that ends is free again
+
+@pytest.mark.parametrize("how", ["sha256", "client-leaves", "too-large", "write", "commit", "internal"])
+def test_a_failed_upload_gives_its_room_back(env_factory, monkeypatch, how):
+    env = small_files(env_factory, monkeypatch, files=1)
+
+    async def go():
+        args = {"sha256": sha(b"something else")} if how == "sha256" else {}
+        url = (await link(env, direction="upload", name="f.bin", **args))["url"]
+        if how == "sha256":
+            refused(await put(url, b"x"), 422, "sha256_mismatch")
+        elif how == "client-leaves":
+            _reader, writer = await started_upload(env, url, 1000)
+            await send_rest(writer, b"x" * 100)
+            drop(writer)
+        elif how == "too-large":
+            status, _, got = await send(env, "PUT", url[len(env.base):], {"Transfer-Encoding": "chunked"}, chunked(b"x" * 1001, 500))
+            assert status == 413, got
+        else:
+            error = RuntimeError("boom") if how == "internal" else storage.StorageError("cannot write the tmp slot (OSError)")
+
+            def fail(*a, **k):
+                raise error
+            with monkeypatch.context() as patch:
+                patch.setattr(storage.TmpWriter, "commit" if how == "commit" else "write", fail)
+                r = await put(url, b"x" * 100)
+            assert r.status_code == (500 if how == "internal" else 503), r.text
+        assert spent(env, url)
+        await upload_over(env)
+        r = await up(env, b"x")
+        assert r.status_code == 200, r.text
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["low-disk", "open", "scan"])
+def test_a_refusal_that_keeps_the_link_keeps_no_room(env_factory, monkeypatch, how):
+    env = small_files(env_factory, monkeypatch, files=1)
+
+    async def go():
+        url = await upload_url(env)
+        with monkeypatch.context() as patch:
+            if how == "low-disk":
+                fake_disks(patch, {str(env.root / "storage"): (recorder.reserve_mb(env.settings.min_free_mb) << 20) - 1})
+                refused(await put(url, b"x"), 507, "low_disk")
+            elif how == "open":
+                def fail(*a, **k):
+                    raise storage.StorageError("cannot write the tmp slot (PermissionError)")
+                patch.setattr(storage.TmpWriter, "__init__", fail)
+                refused(await put(url, b"x"), 503, "storage_failed")
+            else:
+                patch.setattr(storage, "upload_usage", broken_scan)
+                refused(await put(url, b"x"), 503, "storage_failed")
+        assert not spent(env, url)
+        await upload_over(env)
+        r = await put(url, b"x")
+        assert r.status_code == 200, r.text
+    run(go())
+
+
+def test_a_refusal_at_the_ceiling_keeps_no_room(env_factory, monkeypatch):
+    env = small_files(env_factory, monkeypatch, files=1)
+
+    async def go():
+        a, b = await upload_url(env), await upload_url(env)
+        _reader, writer = await started_upload(env, a, 1000)
+        try:
+            assert limited(await put(b, b"x")) is None
+        finally:
+            drop(writer)  # the first one fails
+        await upload_over(env)
+        r = await put(b, b"x")
+        assert r.status_code == 200, r.text
+    run(go())
+
+
+@pytest.mark.parametrize("where", ["look", "body"])
+def test_a_cancelled_upload_gives_its_room_back(env_factory, monkeypatch, where):
+    env = small_files(env_factory, monkeypatch, files=1)
+
+    async def go():
+        url = await upload_url(env)
+        if where == "look":
+            inside, release = held_scan(monkeypatch)
+        else:
+            inside, release = threading.Event(), threading.Event()
+
+        async def cancelled() -> None:
+            async def receive():  # the body never comes
+                inside.set()
+                await asyncio.Event().wait()
+            scope = {"type": "http", "method": "PUT", "path": "/dist/upload", "query_string": b"", "scheme": "http",
+                     "headers": [(b"content-length", b"10")], "client": ("127.0.0.1", 1), "server": ("127.0.0.1", env.port)}
+            task = asyncio.create_task(env.relay.file_links.upload(Request(scope, receive), ticket_in(url)))
+            try:
+                await until(inside.is_set)
+            finally:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        try:
+            await env.on_relay_loop(cancelled)
+        finally:
+            release.set()
+        assert spent(env, url) == (where == "body")
+        await upload_over(env)
+        r = await put(url, b"x") if where == "look" else await up(env, b"x")
+        assert r.status_code == 200, r.text
+    run(go())

@@ -28,7 +28,7 @@ jobs:
           python-version: "3.12"
       - name: test pages
         run: |
-          python tools/ocr_short_pages.py pages 270 focused
+          python tools/ocr_short_pages.py pages 270 focused only=f-013,f-031,f-047,f-080,f-146,f-212,f-250,f-252
           mkdir -p shots && cp pages/manifest.json shots/
       - name: pictures by Edge
         shell: pwsh

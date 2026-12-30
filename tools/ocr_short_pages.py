@@ -191,12 +191,15 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     manifest = {}
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 120
+    only = next((a[5:].split(",") for a in sys.argv if a.startswith("only=")), None)
     for name, p in (focused(n) if "focused" in sys.argv else variants(n)):
-        (out / f"{name}.html").write_text(page(p), encoding="utf-8")
-        manifest[name] = {k: v for k, v in p.items() if v != BASE[k]}
         if name == "f-000":
             (out / "base.html").write_text(page(dict(BASE)), encoding="utf-8")
             manifest["base"] = {}
+        if only and name not in only:
+            continue
+        (out / f"{name}.html").write_text(page(p), encoding="utf-8")
+        manifest[name] = {k: v for k, v in p.items() if v != BASE[k]}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     print(len(manifest), "pages")
 

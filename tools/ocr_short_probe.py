@@ -63,6 +63,34 @@ def box(w: ft.Word, scale) -> str:
     return f"[{w.left / scale:g},{w.top / scale:g},{w.width / scale:g},{w.height / scale:g}]"
 
 
+def explain_cut(part, picture, scale) -> str:
+    """what findtext._cut_at_edges looks at in this row, and the edges at the signs, which it does not search"""
+    words = [p.word for p in part if ft._letters(p.word) >= 2]
+    head = f"_cut_at_edges row {[p.word.text for p in part]}: texts of 2+ letters {[w.text for w in words]}"
+    if len(words) < 2:
+        return head + " -> fewer than 2, the row is returned as it is"
+    texts = [ft._ink(picture, w, scale) for w in words]
+    height = statistics.median_low(w.height for w in texts)
+    middle = statistics.median(w.top + w.height / 2 for w in texts)
+    first, last = int(min(map(ft._centre, texts))), int(max(map(ft._centre, texts)))
+
+    def edges(x0, x1, reach, least):
+        top, bottom = max(0, round(middle - reach * height)), min(picture.height, round(middle + reach * height))
+        return [] if bottom - top < least * height else sorted(ft._edges(picture, x0, x1, top, bottom, scale))
+
+    def both(x0, x1):
+        return sorted({round(x / scale) for x in edges(x0, x1, ft.WALL_REACH, ft.WALL_BAND_HEIGHTS)
+                       + edges(x0, x1, ft.EDGE_REACH, ft.EDGE_BAND_HEIGHTS)})
+
+    out = head + f"; searched x {first / scale:g}..{last / scale:g} -> edges {both(first, last)}"
+    for p in part:
+        if not ft._letters(p.word):
+            w = p.word
+            out += (f"; sign {w.text!r} x {w.left / scale:g}..{(w.left + w.width) / scale:g}: edges over it (NOT searched) "
+                    f"{both(w.left - 4 * scale, w.left + w.width + 4 * scale)}")
+    return out
+
+
 def trace_merge(readings, picture, scale):
     """findtext.merge_lines step by step, with what happens to every word; checked against merge_lines itself"""
     fate = {}  # (reading, block, par, line, num) -> list of texts
@@ -107,6 +135,9 @@ def trace_merge(readings, picture, scale):
     lines = []
     for part in parts:
         pieces = ft._cut_at_edges(part, picture, scale)
+        if any(not ft._letters(p.word) for p in part):
+            for p in part:
+                fate[key(p.reading, p.word)].append(explain_cut(part, picture, scale) + f" -> {len(pieces)} piece(s)")
         left_in = {key(p.reading, p.word) for piece in pieces for p in piece}
         before = [p.word.text for p in part]
         for p in part:
@@ -258,7 +289,8 @@ def main():
         shown = [r for r in results if r["name"] == "base" and case in r["cases"]]
         shown += sorted((r for r in results if case in r["cases"] and r["cases"][case]["symptom"] and r["name"] != "base"),
                         key=lambda r: (r["mode"] != "headed", len(manifest.get(r["name"], {}))))[:3]
-        for r in shown:
+        for r in shown + ([x for x in results if case == "press" and x["mode"] == "headed" and case in x["cases"]
+                           and x["cases"][case]["symptom"] and x not in shown]):
             c = r["cases"][case]
             print(f"\n[{r['mode']}/{r['name']} {manifest.get(r['name'])}] {c['label']}\n{c['trace']}")
     print("\n######## other texts of the page that are not read as drawn")

@@ -4,6 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Files can now leave the relay by a one-time link. To switch this off, set `IT_SUPPORT_FILE_LINKS=false`.** The new
+  tool `support_file_link` gives an agent a link to download a file that a support tool saved for it (a pulled file, a
+  screenshot, a journal export), and a link to upload a file of its own for `support_file_push`. A link starts one
+  transfer within 10 minutes and works for whoever has it; `IT_SUPPORT_MCP_ALLOWED_NETWORKS` does not limit it. It stops
+  working when the operator's access ends. Both directions are in the relay's audit log. The relay deletes an uploaded
+  file within 24 hours. Without `IT_SUPPORT_PUBLIC_URL` there are no links. It works with the agents already installed.
+- **If your own reverse proxy limits the size of a request body, raise that limit for `/dist/upload`** (nginx allows
+  1 MiB by default). `deploy/Caddyfile.example` needs no change.
 - **Fewer doubled letters in screen reading.** `support_read_text` could give a lone `x` as `xX` though one of its two
   readings of the screen had it right. This happens less often now. A lone letter or digit can still be missing or read
   twice, a backslash can still be read twice, and the side of a button can still show as `|` beside its label. A whole

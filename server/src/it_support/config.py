@@ -221,6 +221,8 @@ class Settings:
     quick_recording_max_mb: int = 4096  # one recording of a quick PC; unset = this or recording_max_mb when smaller
     op_timeout_s: float = 30.0
     file_max_bytes: int = 100 * 1024 * 1024
+    # one-time links with which an agent uploads a file into the storage or downloads one that a support tool saved for it (file_links.py)
+    file_links: bool = True
     watchdog_s: float = 2.0
     # MCP push (PROTOCOL.md §H "MCP transport"): sessions made by `initialize`, the SSE stream of `GET /mcp`.
     mcp_session_ttl_s: float = 3600.0

@@ -78,6 +78,12 @@ def test_bad_brand_values_are_errors_naming_the_setting(name, bad):
         Settings.from_env({f"IT_SUPPORT_BRAND_{name}": bad})
 
 
+def test_file_links_are_on_unless_switched_off():
+    assert Settings.from_env({}).file_links is True
+    for word in ("false", "off"):
+        assert Settings.from_env({"IT_SUPPORT_FILE_LINKS": word}).file_links is False
+
+
 def test_old_env_names_are_ignored():
     s = Settings.from_env({"SUPPORT_PUBLIC_URL": "https://old", "PROJECT_NUM": "9", "OLD_PROJECTS_ROOT": "/p"})
     assert s.public_url == "" and s.instance_id == "1"

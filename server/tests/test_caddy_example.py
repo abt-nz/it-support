@@ -23,6 +23,8 @@ ALLOWED = [
     "/dist/file?name=it-support-daemon.exe&v=1.2.3",
     "/dist/installer?k=AbC-123_x.y~z",
     "/dist/quick?k=AbC-123_x",
+    "/dist/upload?k=AbC-123_x",
+    "/dist/download?k=AbC-123_x",
     "/view",
     "/view?x=1",
     "/view/",

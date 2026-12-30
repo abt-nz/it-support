@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,7 +95,26 @@ var psCases = []psCase{
 	{name: "multi-line", cmd: "$a = 'л'\r\n\r\nif($a){\r\n  \"v=$a\"\r\n}\r\n", out: "v=л\n", quiet: true},
 }
 
-// uiaCase is the real UIA helper with its arguments, as the relay sends it.
+// uiaPart is the source without the parts of other ops, by the rules of _part in server/src/it_support/uia.py: a line starting "#["
+// opens a part that is kept only when it names op, "#]" ends it.
+func uiaPart(src, op string) string {
+	var out []string
+	skip := false
+	for _, l := range strings.Split(src, "\n") {
+		l = strings.TrimSuffix(l, "\r")
+		switch t := strings.TrimSpace(l); {
+		case strings.HasPrefix(t, "#["):
+			skip = !slices.Contains(strings.Fields(t[2:]), op)
+		case t == "#]":
+			skip = false
+		case !skip:
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// uiaCase is the real UIA helper's find part with its arguments, with the comments and layout that the relay removes.
 func uiaCase(t *testing.T) string {
 	t.Helper()
 	src, err := os.ReadFile("../../../server/src/it_support/uia/uia.ps1")
@@ -102,7 +122,7 @@ func uiaCase(t *testing.T) string {
 		t.Fatal(err)
 	}
 	args := base64.StdEncoding.EncodeToString([]byte(`{"op":"find","name":"OK","timeout_s":30}`))
-	return "$uiaArgs='" + args + "'\n" + string(src)
+	return "$uiaArgs='" + args + "'\n" + uiaPart(string(src), "find")
 }
 
 // runCLM runs cmd in Constrained Language Mode, checks that the mark is the

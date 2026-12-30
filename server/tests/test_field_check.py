@@ -34,9 +34,15 @@ async def opened(env, **dkw):
     return d, pc_id, sid, FieldPC(d)
 
 
-async def click(env, sid, x=100, y=50, **more) -> None:
+async def click(env, d, sid, x=100, y=50, **more) -> None:
+    """A click that the PC has got: the call returns once it is sent, so a mark taken then would come before its frame."""
+    def ups() -> int:
+        return sum(1 for e in d.inputs if e["k"] == "up")
+
+    had = ups()
     r = await env.tool("support_click", {"session_id": sid, "x": x, "y": y, **more})
     assert not r["isError"], r["text"]
+    await d.wait_for(lambda: ups() > had, 5)
 
 
 async def checked(env, sid, text=TEXT, **more) -> dict:
@@ -78,7 +84,7 @@ def test_the_limits_of_the_check_fit_the_call():
 def test_a_checked_typing_runs_before_types_and_compares(env):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         mark = len(d.received)
         r = await checked(env, sid, name="Amount", automation_id="amt")
         assert not r["isError"], r["text"]
@@ -116,7 +122,7 @@ def test_every_typing_step_has_its_own_salt(env):
     async def go():
         d, _, sid, pc = await opened(env)
         for _ in range(2):
-            await click(env, sid)
+            await click(env, d, sid)
             assert (await checked(env, sid))["data"]["value"] == "yes"
         first, second = [a for a in pc.runs if a["when"] == "after"]
         assert first["salt"] != second["salt"] and first["hash"] != second["hash"]
@@ -128,7 +134,7 @@ def test_a_field_that_held_something_answers_no(env):
     async def go():
         d, _, sid, pc = await opened(env)
         pc.held = "old "
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid, "new")
         assert r["data"] == {"ok": True, "length": 3, "sent": True, "focus": "checked", "value": "no"}
         assert details(env, "AI_UI")[-1] == "phase=end op=check when=after result=no exit_code=0"
@@ -139,7 +145,7 @@ def test_a_field_that_held_something_answers_no(env):
 def test_spaces_are_ignored_by_the_comparison(env):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid, "1234 5678")
         args = pc.runs[-1]
         assert args["hash"] == uia.slow_hash("12345678", base64.b64decode(args["salt"]), args["rounds"])
@@ -159,7 +165,7 @@ def test_the_text_and_the_value_are_nowhere(env, caplog, capsys):
         pc.before = {**answer("field", IDENT, stderr=held, more=extra)}
         pc.after = {**answer("no", stderr=held, more=extra)}
         pc.after["stdout"] = held + "\n" + pc.after["stdout"] + held + "\n"
-        await click(env, sid)
+        await click(env, d, sid)
         res = await raw(env, "support_type", {"session_id": sid, "text": SECRET, "check": True})
         assert payload(res)["value"] == "no"
         after = pc.runs[-1]
@@ -182,7 +188,7 @@ def test_a_focus_that_is_not_the_field_types_nothing(env, code, said):
     async def go():
         d, _, sid, pc = await opened(env)
         pc.before = code
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid, name="Amount")
         assert r["isError"] and r["text"].startswith(f"{PREFIX}{said}: ") and "nothing was typed" in r["text"], r["text"]
         if code == "elsewhere":
@@ -203,7 +209,7 @@ def test_a_check_that_the_pc_does_not_finish_types_nothing(env, monkeypatch, pla
     async def go():
         d, _, sid, pc = await opened(env)
         pc.before = plan
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid)
         assert r["isError"] and r["text"].startswith(f"{PREFIX}check_failed: ") and "nothing was typed" in r["text"], r["text"]
         assert details(env, "AI_TYPE") == []
@@ -220,7 +226,7 @@ def test_a_pc_that_goes_offline_before_typing_is_an_error(env):
             await d.ws.close()
         pc.on["before"] = drop
         pc.before = SILENT
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid)
         assert r["isError"] and any(c in r["text"] for c in ("offline", "check_failed", "session_ended", "not_active")), r["text"]
         assert typed(d) == [] and details(env, "AI_TYPE") == []
@@ -235,7 +241,7 @@ def test_access_that_ends_during_the_check_types_nothing(env, monkeypatch, how):
         if how == "left":
             r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "tool tests", "kind": "ai"}, user=OP_BOB)
             assert not r["isError"] and r["data"]["session_id"] == sid, r["text"]
-        await click(env, sid)
+        await click(env, d, sid)
 
         async def end():
             if how == "abort":
@@ -257,7 +263,7 @@ def test_access_that_ends_during_the_check_types_nothing(env, monkeypatch, how):
 def test_a_journal_that_cannot_be_written_stops_before_the_check(env, monkeypatch):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         real = env.relay.journal.append
 
         def append(pc_name, pc_id, session_id, operator, event, detail="", **kw):
@@ -276,7 +282,7 @@ def test_a_journal_that_cannot_be_written_stops_before_the_check(env, monkeypatc
 def test_a_blank_text_is_refused_as_without_check(env):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid, " \t\n ")
         assert r["isError"] and "text is required" in r["text"] and pc.runs == [], r["text"]
         await nothing_typed(env, d, sid)
@@ -307,7 +313,7 @@ def test_an_app_that_does_not_report_its_fields_is_typed_unchecked(env, case):
     async def go():
         d, _, sid, pc = await opened(env)
         pc.before = plan
-        await click(env, sid)
+        await click(env, d, sid)
         res = await raw(env, "support_type", {"session_id": sid, "text": TEXT, "check": True})
         data = payload(res)
         assert data["ok"] is True and data["sent"] is True and data["length"] == len(TEXT)
@@ -323,7 +329,7 @@ def test_an_app_that_does_not_report_its_fields_is_typed_unchecked(env, case):
 def test_the_logon_screen_has_no_script(env):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         env.relay.sessions.get(sid).screen = "logon"
         r = await checked(env, sid)
         assert not r["isError"], r["text"]
@@ -340,7 +346,7 @@ def test_a_password_field_gets_no_hash_and_no_second_run(env, code):
     async def go():
         d, _, sid, pc = await opened(env)
         pc.before = code
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid, SECRET)
         assert not r["isError"], r["text"]
         assert r["data"] == {"ok": True, "length": len(SECRET), "sent": True, "focus": "checked", "value": "not_readable", "why": code}
@@ -361,7 +367,7 @@ def test_a_field_that_cannot_be_compared(env, code, why):
     async def go():
         d, _, sid, pc = await opened(env)
         pc.after = code
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid)
         assert not r["isError"], r["text"]
         assert r["data"] == {"ok": True, "length": len(TEXT), "sent": True, "focus": "checked", "value": "not_readable", "why": why}
@@ -378,7 +384,7 @@ def test_a_second_run_that_fails_is_no_error_of_the_typing(env, monkeypatch, pla
     async def go():
         d, _, sid, pc = await opened(env)
         pc.after = plan
-        await click(env, sid)
+        await click(env, d, sid)
         res = await raw(env, "support_type", {"session_id": sid, "text": TEXT, "check": True})
         data = payload(res)
         assert (data["sent"], data["focus"], data["value"], data["why"]) == (True, "checked", "not_readable", why), data
@@ -402,7 +408,7 @@ def test_a_pc_or_session_lost_after_the_typing_keeps_sent(env, monkeypatch, how,
                 await d.end_session("client_abort")
         pc.on["after"] = lose
         pc.after = SILENT if how == "offline" else None  # after an abort the PC's answer still comes: the recheck refuses it
-        await click(env, sid)
+        await click(env, d, sid)
         r = await checked(env, sid)
         assert not r["isError"], r["text"]
         data = r["data"]
@@ -416,7 +422,7 @@ def test_a_hanging_pc_does_not_hold_the_call_past_its_budget(env, monkeypatch, p
     async def go():
         d, _, sid, pc = await opened(env)
         setattr(pc, phase, SILENT)
-        await click(env, sid)
+        await click(env, d, sid)
         monkeypatch.setattr(mcp_tools, "CALL_MAX_S", 4.0)  # CHECK_CALL_S stays 12 s
         start = time.monotonic()
         r = await checked(env, sid)
@@ -432,7 +438,7 @@ def test_a_hanging_pc_does_not_hold_the_call_past_its_budget(env, monkeypatch, p
 def test_a_look_comes_after_the_comparison(env):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         mark = len(d.received)
         res = await raw(env, "support_type", {"session_id": sid, "text": TEXT, "check": True, "look": {"mode": "image", "delay_ms": 0}})
         data = payload(res)
@@ -461,7 +467,7 @@ def test_without_check_the_answer_is_byte_for_byte_as_before(env, more):
 def test_a_field_name_needs_check(env, args):
     async def go():
         d, _, sid, pc = await opened(env)
-        await click(env, sid)
+        await click(env, d, sid)
         r = await env.tool("support_type", {"session_id": sid, "text": "a", **args})
         assert r["isError"] and "bad_request: " in r["text"] and "need check=true" in r["text"], r["text"]
         assert pc.runs == [] and details(env, "AI_TYPE") == []
@@ -494,14 +500,14 @@ def test_check_needs_a_left_click_of_the_same_place(env):
             del pc.runs[:]
             assert (await checked(env, sid))["data"]["value"] == "yes"
             return pc.runs[0]["x"], pc.runs[0]["y"]
-        await click(env, sid, 10, 20)
+        await click(env, d, sid, 10, 20)
         await bob("support_click", x=70, y=80)
         assert await point() == (10, 20)
         for button in ("right", "middle"):
-            await click(env, sid, 11, 21)
-            await click(env, sid, 12, 22, button=button)
+            await click(env, d, sid, 11, 21)
+            await click(env, d, sid, 12, 22, button=button)
             no_click(await checked(env, sid))
-        await click(env, sid, 13, 23, double=True)
+        await click(env, d, sid, 13, 23, double=True)
         assert await point() == (13, 23)
         del pc.runs[:]
         await bob("support_type", text="b", check=True)
@@ -517,7 +523,7 @@ def test_the_point_is_given_in_virtual_desktop_pixels(env, second_x, x):
 
     async def go():
         d, _, sid, pc = await opened(env, monitors=monitors)
-        await click(env, sid, 10, 20, monitor=1)
+        await click(env, d, sid, 10, 20, monitor=1)
         r = await checked(env, sid)
         assert not r["isError"], r["text"]
         assert (pc.runs[0]["x"], pc.runs[0]["y"], pc.runs[0]["vw"]) == (x, 20, 1440)

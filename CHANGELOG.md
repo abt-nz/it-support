@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A browser popup is no longer taken for the web page.** With History, Downloads, Favorites or the print dialog open in
+  Edge or Chrome, the first `support_ui_find` returned the popup's controls without the page's and did not say so, and
+  `support_ui_act` answered `element_not_found`. Both now wait for the page, at most 6 seconds; if it does not appear the
+  answer has `page: "not_visible"` and still holds the controls that were found. A page without a title, or titled just
+  like the browser, gets that answer too, and such calls take longer.
 - **Screen reading loses less text.** `support_read_text` and `support_find_text` could miss or garble text that was
   plain to see: in a dark panel next to a light one, in and around a focused input, on a coloured button. The relay now
   reads a second, cleaned-up copy of the screenshot (background and long lines removed) in place of the inverted one, and

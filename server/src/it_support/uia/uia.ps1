@@ -14,7 +14,7 @@ try{
   $a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($uiaArgs))|ConvertFrom-Json
   Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
   $AE=[Windows.Automation.AutomationElement]; $null=$AE::RootElement; $DL=[double]$a.timeout_s-3
-}catch{ Fail "uia_unavailable" @{detail=[string]$_.Exception.Message} }
+}catch{ Fail "uia_unavailable" @{detail=$_.Exception.Message} }
 try{
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
   if([Sup.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4)) -ne [IntPtr]::Zero){$Dpi="per_monitor_v2"}
@@ -50,7 +50,7 @@ function Cs($e){
 function EI($e){
   $c=$e.Current; $t=Tn $e; $pt=@()
   try{ foreach($x in $e.GetSupportedPatterns()){ $pt+=([string]$x.ProgrammaticName).Replace("PatternIdentifiers.Pattern","") } }catch{}
-  $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=@($pt)}
+  $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=$pt}
   try{$s=Tog $e $t; if($s){$h.toggle=$s}}catch{}
   if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
   $h
@@ -63,54 +63,57 @@ function WI($e){
 function Wins(){
   $o=NL
   $all=$AE::RootElement.FindAll("Children",[Windows.Automation.Condition]::TrueCondition)
-  foreach($e in $all){ try{ $t=Tn $e; if(($t -eq "Window" -or $t -eq "Pane") -and $e.Current.Name){$o.Add($e)} }catch{} }
+  foreach($e in $all){ try{ if((Tn $e) -in "Window","Pane" -and $e.Current.Name){$o.Add($e)} }catch{} }
   ,$o
 }
 function Elev($e){
   try{ if($TW.GetFirstChild($e)){return $false} }catch{}
   try{$null=[Diagnostics.Process]::GetProcessById($e.Current.ProcessId).Handle; $false}catch{$true}
 }
-# DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web page (RootWebArea) with content sets page and counts its depth from 0
+# DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
+# sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
+# this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools).
+# A document without a name, or named like either browser, does not count: the title ends with that name (.? = a U+200B as Edge writes it)
 function Walk($root,$max){
-  $nm=N $a.name; $ty=[string]$a.control_type; $id=[string]$a.automation_id
-  $st=New-Object Collections.Stack; $st.Push(@($root,0))
+  $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
+  $st=New-Object Collections.Stack; $st.Push(@($root,0,0))
   $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
   while($st.Count -gt 0){
     if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
-    $it=$st.Pop(); $e=$it[0]; $d=[int]$it[1]; $n++
+    $e,$d,$u=$st.Pop(); $n++
     if($d -gt 0){
       try{
         $nn=[string]$e.Current.Name; $tn=Tn $e
-        if($tn -eq "Document" -and $e.Current.AutomationId -eq "RootWebArea" -and $TW.GetFirstChild($e)){$pg=$true;$d=0}
+        if($tn -eq "Window"){$u=1}
+        if($tn -eq "Document" -and $e.Current.AutomationId -eq "RootWebArea" -and $TW.GetFirstChild($e)){
+          $d=0; if($wi.process -notin "msedge","chrome" -or (-not $u -and $nn -notmatch "^(|Microsoft.? Edge|Google Chrome)$" -and (" - "+(N $root.Current.Name)).Contains(" - "+(N $nn)))){$pg=$true}
+        }
         if($nn -and $seen.Count -lt 40){$seen.Add($nn)}
-        $ok=$true
-        if($nm -and -not (N $nn).Contains($nm)){$ok=$false}
-        if($ok -and $ty -and $tn -ne $ty){$ok=$false}
-        if($ok -and $id -and [string]$e.Current.AutomationId -cne $id){$ok=$false}
-        if($ok){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
+        if(-not (($nm -and -not (N $nn).Contains($nm)) -or ($ty -and $tn -ne $ty) -or ($id -and $e.Current.AutomationId -cne $id))){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
       }catch{continue}
     }
     if($d -lt 25){
       $kids=NL
       try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{}
-      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1))) }
+      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u)) }
     }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
   }
   @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg}
 }
 # Chromium / Electron: the first query switches the page's tree on, it comes a little later. While no page has content: wait 0.3 s and walk again
-# (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. Only reads: act acts after this
+# (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. An error ends the wait, the last
+# good walk is the answer. Only reads: act acts after this
 function Page($max){
   $r=Walk $win $max
   try{
     if($win.Current.ClassName -like "Chrome_WidgetWin_*"){
       $q=[Math]::Min($T0.Elapsed.TotalSeconds+6,$DL); $l=0
-      while(-not $r.truncated -and $wi.state -ne "minimized" -and (-not $r.page -or ($l -and $r.n -gt $l)) -and $T0.Elapsed.TotalSeconds -lt $q){
+      try{ while(-not $r.truncated -and $wi.state -ne "minimized" -and (-not $r.page -or ($l -and $r.n -gt $l)) -and $T0.Elapsed.TotalSeconds -lt $q){
         $l=$r.n; sleep -m 300
         $y=Walk ($AE::FromHandle([IntPtr]$win.Current.NativeWindowHandle)) $max
         if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
         $r=$y
-      }
+      } }catch{}
       if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"}
     }
   }catch{}
@@ -128,9 +131,9 @@ try{
   # title substring; exact wins
   $nw=N $a.window; $m=@()
   foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
-  if($m.Count -gt 1){ $x=@($m|Where-Object{(N $_.Current.Name) -eq $nw}); if($x.Count -eq 1){$m=$x} }
-  if($m.Count -eq 0){ $t=@(); foreach($e in (Wins)){ if($t.Count -lt 30){$t+=[string]$e.Current.Name} }; Fail "window_not_found" @{titles=@($t)} }
-  if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=@($c)} }
+  if($m.Count -gt 1){ $x=@($m|?{(N $_.Current.Name) -eq $nw}); if($x.Count -eq 1){$m=$x} }
+  if($m.Count -eq 0){ $t=@(); foreach($e in (Wins)){ if($t.Count -lt 30){$t+=[string]$e.Current.Name} }; Fail "window_not_found" @{titles=$t} }
+  if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=$c} }
   $win=$m[0]; $wi=WI $win
   if(Elev $win){ Fail "elevated_window" @{window=$wi} }
   #[find
@@ -147,14 +150,14 @@ try{
   }
   $ix=$a.index
   if($null -eq $ix){
-    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=@($c);count=$r.hit.Count} }
+    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=$c;count=$r.hit.Count} }
     $ix=0
   }
   if([int]$ix -lt 0 -or [int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range";count=$r.hit.Count} }
-  $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=[string]$a.action; $want=[string]$a.state
+  $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=$a.action; $want=$a.state
   $res=@{ok=$true;op="act";action=$act;window=$wi;element=$ei}
   if(-not $ei.enabled){ Fe "not_enabled" }
-  $ch=($act -eq "select" -or $act -eq "invoke")
+  $ch=($act -in "select","invoke")
   # a read of the item / container that throws sets $NR: changed_note not_read (the action ran, its effect was not read)
   if($ch){ try{$sb=Ss $el $t}catch{$NR.x=1}; try{ if($ei.patterns -contains "SelectionItem"){$cb=Cs $el} }catch{$NR.x=1} }
   try{
@@ -181,7 +184,7 @@ try{
         $p=Pat $el "SelectionItem"; if(-not $p){ Fe "no_pattern" }
         $p.Select(); sleep -m 100; try{$res.after=$(if($p.Current.IsSelected){"on"}else{"off"})}catch{$NR.x=1}
       }
-      {$_ -eq "expand" -or $_ -eq "collapse"}{
+      {$_ -in "expand","collapse"}{
         $p=Pat $el "ExpandCollapse"; if(-not $p){ Fe "no_pattern" }
         $res.before=St $p.Current.ExpandCollapseState
         if($act -eq "expand"){$p.Expand()}else{$p.Collapse()}
@@ -191,7 +194,7 @@ try{
     }
   }catch{
     if($_.Exception.GetType().Name -eq "ElementNotEnabledException"){ Fe "not_enabled" }
-    Fe "act_failed" ([string]$_.Exception.Message)
+    Fe "act_failed" $_.Exception.Message
   }
   if($ch -and -not $res["pending"]){
     sleep -m 100
@@ -201,4 +204,4 @@ try{
   if($NR.x){$res["changed_note"]="not_read"}
   Fin $res
   #]
-}catch{ Fail "uia_failed" @{detail=[string]$_.Exception.Message} }
+}catch{ Fail "uia_failed" @{detail=$_.Exception.Message} }

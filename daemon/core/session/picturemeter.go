@@ -75,7 +75,8 @@ type pictureMeter struct {
 	maxAge                   time.Duration
 	lateSince                time.Time // zero: not late
 	lateTotal, lateMax       time.Duration
-	measured                 bool // the uplink is a screenMeter
+	maxLateAge               time.Duration // the session's largest lateMax
+	measured                 bool          // the uplink is a screenMeter
 	baseStats, lastStats     link.ScreenStats
 }
 
@@ -90,6 +91,7 @@ type meterSnap struct {
 	bytesOut            uint64
 	restarts            [restartCauses]uint64
 	maxAge, late        time.Duration
+	maxLateAge          time.Duration
 	maxTiles, maxBytes  int
 	measured            bool
 	base, stats         link.ScreenStats // at activation, and the last reading
@@ -245,6 +247,7 @@ func (p *pictureMeter) lateness(now time.Time, age time.Duration) (lasted, large
 		p.lateTotal += lasted
 		p.lateSince = time.Time{}
 	}
+	p.maxLateAge = max(p.maxLateAge, p.lateMax)
 	return lasted, largest, over
 }
 
@@ -259,7 +262,8 @@ func (p *pictureMeter) snapshot(now time.Time) meterSnap {
 	return meterSnap{
 		at: now, age: age, tiles: p.tiles, frames: len(p.frames), bytes: p.bytes,
 		framesIn: p.framesIn, framesOut: p.framesOut, bytesOut: p.bytesOut, restarts: p.restarts,
-		maxAge: p.maxAge, late: late, maxTiles: p.maxTiles, maxBytes: p.maxBytes,
+		maxAge: p.maxAge, late: late, maxLateAge: max(p.maxLateAge, p.lateMax),
+		maxTiles: p.maxTiles, maxBytes: p.maxBytes,
 		measured: p.measured, base: p.baseStats, stats: p.lastStats,
 	}
 }
@@ -364,8 +368,8 @@ func (m *Manager) pictureTotals(s *sess) string {
 		acks, acked = ackBuckets(d), megabytes(int(d.AckedBytes))
 		ackMax, cleared = seconds(d.AckMax), strconv.FormatUint(d.StallClears, 10)
 	}
-	return fmt.Sprintf("max_age=%s late=%.0fs max_queue=%dt/%s in=%df out=%df/%s ack_wait=%s writing=%s acks%s acked=%s ack_max=%s cleared=%s %s",
-		seconds(cur.maxAge), cur.late.Seconds(), cur.maxTiles, megabytes(cur.maxBytes), cur.framesIn, cur.framesOut,
+	return fmt.Sprintf("max_age=%s late=%.0fs max_late_age=%s max_queue=%dt/%s in=%df out=%df/%s ack_wait=%s writing=%s acks%s acked=%s ack_max=%s cleared=%s %s",
+		seconds(cur.maxAge), cur.late.Seconds(), seconds(cur.maxLateAge), cur.maxTiles, megabytes(cur.maxBytes), cur.framesIn, cur.framesOut,
 		megabytes(int(cur.bytesOut)), wait, write, acks, acked, ackMax, cleared, restartsField(cur.restarts))
 }
 

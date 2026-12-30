@@ -14,8 +14,9 @@ import "time"
 const (
 	lateEvery = 2 * time.Second // the report is repeated this often
 	// lateClear: late is over after this long without one late look. Above the longest time the relay holds an ack
-	// back (5 s): what is late then, a frame that leaves or an ack that comes, counts at the next look, and the frame
-	// after it is late again 5 s later, so the notice does not flap however long a frame is on the line.
+	// back (5 s): what is late then, a frame that leaves or an ack that comes, counts at the next look. The notice stands
+	// while the picture changes continuously and every frame is late; sparse changes while the relay holds acks, or
+	// frame times around 5 s, give separate periods. A real held ack takes slightly above 5 s and does count.
 	lateClear = 6 * time.Second
 )
 

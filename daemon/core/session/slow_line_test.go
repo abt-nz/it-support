@@ -702,8 +702,10 @@ func TestSlowAcksStayFresh(t *testing.T) {
 	t.Run("large frames", func(t *testing.T) { slowAcks(t, 3*time.Second, 40, 16) })
 }
 
-// The longest the relay holds an ack back is 5 s: that alone is not late, so the report does not come and go. On a
-// slow line a large frame is then late by the time it was on the line: one notice for as long as the hold lasts.
+// The longest the relay holds an ack back is 5 s, and an age of just 5 s, as here, is not late; a real held ack takes
+// slightly above 5 s and does count. On a slow line a large frame is late by the time it was on the line. The notice
+// stands while the picture changes continuously and every frame is late; sparse changes while the relay holds acks, or
+// frame times around 5 s, give separate periods.
 func TestAcksHeldFiveSeconds(t *testing.T) {
 	t.Run("small frames", func(t *testing.T) { slowAcks(t, 5*time.Second, 4, 35) })
 	t.Run("large frames", func(t *testing.T) { slowAcks(t, 5*time.Second, 40, 10) })
@@ -909,7 +911,8 @@ func TestLineStallsAndRecovers(t *testing.T) {
 					t.Errorf("late_age %v in %q", d, lines[0])
 				}
 				_, largest, _ := strings.Cut(over[0], "largest age ")
-				if d, err := time.ParseDuration(largest); err != nil || d < 9*time.Second {
+				oldest, err := time.ParseDuration(largest)
+				if err != nil || oldest < 9*time.Second {
 					t.Errorf("the largest age after a stall of 12 s: %q", over[0])
 				}
 				m.OnMessage(stopMsg(t, "s_1"))
@@ -921,6 +924,9 @@ func TestLineStallsAndRecovers(t *testing.T) {
 				}
 				if d := lineDuration(t, closing[0], "late"); d < 5*time.Second || d > 10*time.Second {
 					t.Errorf("late %v in %q", d, closing[0])
+				}
+				if d := lineDuration(t, closing[0], "max_late_age"); d < oldest {
+					t.Errorf("max_late_age %v in %q, below that of %q", d, closing[0], over[0])
 				}
 			})
 		})

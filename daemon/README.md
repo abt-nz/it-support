@@ -218,8 +218,10 @@ id only):
   session that ends while late has no such line. `late_age` is the age of the oldest picture that has not left the PC,
   dropped and not yet replaced, or not acked; unlike the notice above, these lines end at the first look without it.
 - `session <id>: pictures so far: <fields>` once a minute.
-- The closing `pictures:` line goes on with the session's totals: `max_age`, `late` (the time it was late),
-  `max_queue`, frames in and out, and the waits, acks and restarts.
+- The closing `pictures:` line goes on with the session's totals: `max_age` (the longest a tile frame waited in the
+  service's queue; the queue only), `late` (the time it was late), `max_late_age` (the largest `late_age` while late,
+  0.0s if never; the whole lateness, so it can be far above `max_age`), `max_queue`, frames in and out, and the waits,
+  acks and restarts.
 
 Fields: `age` (of the oldest tile frame in the service's queue), `late_age`, `queue` (tiles/frames/bytes), `unacked`,
 `oldest_unacked` and `ack_max` are the state now. `in`, `out`, `out_rate`, `ack_wait` (waiting for a free slot of the

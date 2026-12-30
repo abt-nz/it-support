@@ -113,6 +113,15 @@ jobs:
         run: |
           pkgs="$(go list ./... | grep -v '/daemon/contracttest$')"
           go test $pkgs
+      # The action log and its sender run beside the requests of the link, and the limiter beside the UI thread. The
+      # race detector needs cgo. The test names are read from the files, so a test added to them runs here too.
+      - name: go test -race (the AI action rows, in the service and the helper)
+        run: |
+          names() { grep -ohP '^func \KTest\w+' "$@" | paste -sd '|'; }
+          session="$(names core/session/actions_test.go)"
+          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go)"
+          CGO_ENABLED=1 go test -race -count=1 -run "^($session)\$" ./core/session
+          CGO_ENABLED=1 go test -race -count=1 -run "^($helper)\$" ./helper
       - name: go test contracttest (the agent against the real relay)
         env:
           IT_SUPPORT_TEST_REQUIRE_RELAY: "1"
@@ -198,6 +207,19 @@ jobs:
           go test ./core/ops -run '^TestJobStatsOfARunningCommand$' -count=1 -v -timeout 5m 2>&1 | tee "$log"
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
           grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
+      # walk needs the common controls v6 manifest: the .syso must lie in the package of the test (see build.sh). The name
+      # does not start with TestWindows: that step's tests run without the manifest.
+      - name: The indicator's check holds while its action rows are updated, in a real window (a skipped test fails the job)
+        run: |
+          sed 's/@[A-Z_]*@/it-support/g' winres/winres.json.tmpl > helper/zz-winres.json
+          go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --in helper/zz-winres.json --out helper/rsrc
+          test -f helper/rsrc_windows_amd64.syso
+          log="$(cygpath -u "$RUNNER_TEMP")/action-rows.log"
+          go test ./helper -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' \
+            -run '^TestActionRowsKeepTheGuard$' -count=1 -v -timeout 5m 2>&1 | tee "$log"
+          rm helper/zz-winres.json helper/rsrc_windows_amd64.syso
+          if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
+          grep -q -- '--- PASS: TestActionRowsKeepTheGuard' "$log" || { echo "::error::TestActionRowsKeepTheGuard did not run"; exit 1; }
       - name: The UI Automation script in Windows PowerShell 5.1 against a fake UI Automation (a skipped test fails the job)
         working-directory: .
         env:

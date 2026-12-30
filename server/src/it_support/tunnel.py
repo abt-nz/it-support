@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import frames, pcjson, picture_late, screen_errors, targets, update_report, wsguard
+from . import ai_actions, frames, pcjson, picture_late, screen_errors, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -102,6 +102,7 @@ class Tunnel:
         self.win_users: list[dict[str, Any]] | None = targets.parse_win_users(hello.get("win_users")) if targets.FEATURE in self.features else None
         self.elevated = hello.get("elevated") is True  # quick mode only: the user started the EXE "as administrator"
         self.support_requests = False  # agreed on this tunnel: the hello listed it AND the welcome answered it (set by serve_tunnel)
+        self.ai_actions = False  # feature ai_actions, agreed the same way: requests may then carry `ai_action`
         self.connected_at = time.time()
         self.last_pong = time.monotonic()
         self.closed = False
@@ -378,6 +379,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             made.features.discard(targets.MULTI_SESSION)  # a quick PC runs one session
             made.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
             made.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
+            made.features.discard(ai_actions.FEATURE)  # its window does not list the AI's actions
         full = relay.registry.count() >= s.max_tunnels and not relay.registry.holds(pc_id)
         out = relay.capacity.choose(row) if full else None  # the tunnel that gives up its place
         if full and out is None:
@@ -414,6 +416,8 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         except Exception:  # noqa: BLE001 — the PC's stored row is informational: the login goes on
             relay.failure_log.exception(pc_id, "tunnel %s: the PC's stored row was not updated", pc_id)
         agree = SUPPORT_REQUESTS in tunnel.features and not is_quick(row)  # an installed PC that asked for it; never a quick one
+        actions = ai_actions.FEATURE in tunnel.features  # a quick PC had it taken away above
+        agreed = [name for name, yes in ((SUPPORT_REQUESTS, agree), (ai_actions.FEATURE, actions)) if yes]
         update = checked_update if relay.dist.release_keys else relay.dist.update_for(tunnel.version_received)
         offer = f"{pc_id}:{update['version']}" if update else ""
         if update and relay.update_offer_limiter.blocked(offer):
@@ -421,11 +425,12 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
         await tunnel.send_json({
             "t": "welcome", "server_time": time.time(), "heartbeat_s": int(s.heartbeat_s),
             "update": update,
-            **({"features": [SUPPORT_REQUESTS]} if agree else {}),
+            **({"features": agreed} if agreed else {}),
         })
         if update:
             relay.update_offer_limiter.hit(offer)  # counted only when the welcome is out
         tunnel.support_requests = agree  # only after the welcome is out: no request_* frame can precede it
+        tunnel.ai_actions = actions
     except BaseException as exc:
         if tunnel is not None:  # the login failed after registry.put: do not leave a dead tunnel counted and bound
             tunnel.closed = True

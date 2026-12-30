@@ -157,6 +157,8 @@ type runner struct {
 	// input, screenshot and clipboard messages are ignored, so nothing is
 	// captured, injected or read without the on-screen indicator.
 	indicatorUp atomic.Bool
+	// actionRows: the last indicator_show kept rows for an AI agent's actions.
+	actionRows atomic.Bool
 	// indMu makes showing, hiding and losing the indicator one after another, so that a report about an
 	// indicator that is gone is not sent. indicatorDead: it failed or was lost, this run shows none again.
 	indMu         sync.Mutex
@@ -273,6 +275,13 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 		}
 	case "indicator_hide":
 		r.hideIndicator()
+	case "indicator_actions":
+		var msg IndicatorActionsMsg
+		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() && r.actionRows.Load() {
+			if s, ok := r.backend.(ActionShower); ok {
+				s.ShowActions(msg)
+			}
+		}
 	case "stream_start":
 		var msg StreamStartMsg
 		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
@@ -327,10 +336,14 @@ func (r *runner) showIndicator(msg IndicatorShowMsg) {
 	if r.indicatorDead {
 		return
 	}
+	if s, ok := r.backend.(ActionShower); ok {
+		s.ReserveActions(msg.AIActions) // before the show: the rows are part of the same re-label
+	}
 	if err := r.backend.ShowIndicator(msg.List()); err != nil {
 		r.indicatorFailed(err)
 		return
 	}
+	r.actionRows.Store(msg.AIActions)
 	r.indicatorUp.Store(true)
 	// The service serves nothing until it reads this (confirmIndicator). Sent
 	// on every indicator_show: first open, respawned helper, re-label.

@@ -97,6 +97,15 @@ func (b *windowsBackend) ShowIndicator(operators []IndicatorOperator) error {
 	return b.indicator.show(b.ui, operators)
 }
 
+func (b *windowsBackend) ReserveActions(on bool) { b.indicator.reserveActions(on) }
+
+func (b *windowsBackend) ShowActions(msg IndicatorActionsMsg) {
+	if b.uiErr != nil {
+		return
+	}
+	b.indicator.showActions(msg)
+}
+
 func (b *windowsBackend) HideIndicator() {
 	if b.uiErr != nil {
 		return

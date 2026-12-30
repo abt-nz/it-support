@@ -81,6 +81,9 @@ type indicatorWindow struct {
 	abortCh chan struct{}
 	lostCh  chan error    // why a shown indicator could no longer be kept on screen
 	guard   chan struct{} // closed by hide(): stops the keep-visible watchdog
+	reserve bool          // the next show() keeps the action rows
+	// actions paces the redraws of the action rows; it has its own lock and draws on the UI thread.
+	actions *latest[IndicatorActionsMsg]
 }
 
 // indicatorLook is one indicator window and what is drawn in it. UI thread only.
@@ -94,6 +97,16 @@ type indicatorLook struct {
 	styled bool
 	// showing is true while show() waits for a relabel to be complete: the guard leaves the window alone.
 	showing bool
+
+	// The action rows: optional, so no part of parts() and check(). walk knows their text only as " ".
+	area     *walk.Composite // hidden without rows
+	rows     [actionRowCount]*walk.Label
+	italic   [actionRowCount]bool // the row has the slanted font of the note
+	rowSize  walk.Size            // the one size of every row, in pixels
+	reserved bool                 // the window keeps rows for an AI operator
+	dropped  bool                 // no room for them (rowsFit)
+	work     pxRect               // the work area when rowsFit was last asked
+	msg      IndicatorActionsMsg  // what the rows say
 }
 
 // fit colours the window, wraps the lines to its width and makes it as high as its content.
@@ -133,8 +146,130 @@ func (l *indicatorLook) fit() {
 		label.SetVisible(i < len(l.lines))
 		_ = label.SetText(text)
 	}
+	l.fitArea()
 	_ = l.mw.SetSize(size)
 	helperWins.layout() // the consent prompt above it moves with it
+	l.drawRows()
+	helperWins.fitRows()
+}
+
+// setReserved takes whether the window keeps the action rows; without them it forgets what they said.
+func (l *indicatorLook) setReserved(on bool) {
+	if !on {
+		l.msg, l.dropped = IndicatorActionsMsg{}, false
+	}
+	l.reserved = on
+}
+
+// fitArea shows the action rows when they are reserved and there is room, and gives each its one size, from the
+// window's width and the font: an update writes text only and never changes a size.
+func (l *indicatorLook) fitArea() {
+	if !l.reserved {
+		l.area.SetVisible(false)
+		return
+	}
+	l.rowSize = walk.Size{
+		Width:  actionsTextWidth(l.mw.ClientBoundsPixels().Width, l.mw.IntFrom96DPI),
+		Height: textHeight(l.rows[0]),
+	}
+	for i, row := range l.rows {
+		_ = row.SetMinMaxSizePixels(l.rowSize, l.rowSize)
+		walk.SetWindowFont(labelInner(row), row.Font()) // upright for the new DPI; drawRows slants the note
+		l.italic[i] = false
+	}
+	l.area.SetVisible(!l.dropped)
+}
+
+// areaHeight is what the action rows add to the window's height, in pixels.
+func (l *indicatorLook) areaHeight() int {
+	return actionRowCount*l.rowSize.Height + (actionRowCount-1)*l.mw.IntFrom96DPI(actionRowGap) +
+		l.mw.IntFrom96DPI(indicatorSpacing)
+}
+
+// baseHeight is the window's height in pixels without the action rows, which give way to everything else.
+func (l *indicatorLook) baseHeight() int {
+	h := l.mw.BoundsPixels().Height
+	if l.reserved && !l.dropped {
+		h -= l.areaHeight()
+	}
+	return h
+}
+
+// setActions takes the latest state. It is drawn now, or when the re-label that show() waits for is complete.
+func (l *indicatorLook) setActions(msg IndicatorActionsMsg) {
+	if !l.reserved || !retiredWindows.live(l.mw) {
+		return
+	}
+	l.msg = msg
+	if !l.showing {
+		l.drawRows()
+	}
+}
+
+// drawRows writes the latest actions into the rows. The text goes straight into the control that draws it: a walk
+// text change asks for a layout, and the rows have their size already. No GDI object is made here; walk keeps one
+// slanted font per DPI.
+func (l *indicatorLook) drawRows() {
+	if !l.reserved || l.dropped {
+		return
+	}
+	rows := Current().ActionRows(l.msg, time.Local)
+	colors := colorsFor(l.state.hc)
+	width := l.rowSize.Width - l.mw.IntFrom96DPI(wrapSlack)
+	for i, label := range l.rows {
+		var row actionRow // the zero value: an unused row
+		if i < len(rows) {
+			row = rows[i]
+		}
+		h := labelInner(label)
+		if slant := row.role == rowNote; slant != l.italic[i] {
+			font := label.Font()
+			if slant {
+				if f, err := walk.NewFont(font.Family(), font.PointSize(), walk.FontItalic); err == nil {
+					font = f
+				}
+			}
+			walk.SetWindowFont(h, font)
+			l.italic[i] = slant
+		}
+		var color walk.Color // 0: the system's window text
+		if !colors.System {
+			switch {
+			case row.role == rowNote:
+				color = toColor(actionNoteColor)
+			case row.role == rowRunning, row.role == rowPast && i == 0:
+				color = toColor(colors.IndicatorText)
+			default:
+				color = toColor(actionPastColor)
+			}
+		}
+		if label.TextColor() != color {
+			label.SetTextColor(color)
+			win.InvalidateRect(h, nil, true) // walk invalidates only the window around the control
+		}
+		text := ""
+		if i < len(rows) {
+			measure, done := labelMeasurer(label)
+			text = fitRow(row, width, measure)
+			done()
+		}
+		if readText(h) != text {
+			writeText(h, text)
+		}
+	}
+}
+
+// settleRows runs when the window of show() is complete: it draws what came meanwhile, and asks once more for a
+// layout that walk dropped if the rows have no place yet (the mandatory check does not look at them).
+func (l *indicatorLook) settleRows() {
+	if !l.reserved || l.dropped {
+		return
+	}
+	l.drawRows()
+	var r win.RECT
+	if win.GetClientRect(labelInner(l.rows[actionRowCount-1]), &r) && r.Bottom == 0 {
+		l.mw.RequestLayout()
+	}
 }
 
 // parts are what the indicator must show: the operator lines and the Abort button.
@@ -180,8 +315,34 @@ func (l *indicatorLook) repair() {
 }
 
 func newIndicatorWindow() *indicatorWindow {
-	return &indicatorWindow{abortCh: make(chan struct{}, 1), lostCh: make(chan error, 1)}
+	return &indicatorWindow{abortCh: make(chan struct{}, 1), lostCh: make(chan error, 1),
+		actions: &latest[IndicatorActionsMsg]{
+			every: actionRedrawEvery,
+			now:   time.Now,
+			after: func(d time.Duration, f func()) {
+				time.AfterFunc(d, func() {
+					if u, err := getUIThread(); err == nil {
+						u.root.Synchronize(f)
+					}
+				})
+			},
+			run: func(msg IndicatorActionsMsg) { // on the UI thread: it must not take ind.mu (show() holds it)
+				if look := helperWins.look; look != nil {
+					look.setActions(msg)
+				}
+			},
+		}}
 }
+
+// reserveActions says whether the next show() keeps the action rows.
+func (ind *indicatorWindow) reserveActions(on bool) {
+	ind.mu.Lock()
+	defer ind.mu.Unlock()
+	ind.reserve = on
+}
+
+// showActions draws msg in the rows at the pace of the window. It never waits.
+func (ind *indicatorWindow) showActions(msg IndicatorActionsMsg) { ind.actions.put(msg) }
 
 // offerLost hands err to whoever listens on ch, without ever blocking.
 func offerLost(ch chan error, err error) {
@@ -211,6 +372,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	ind.mu.Lock()
 	defer ind.mu.Unlock()
 	lines := ServiceIndicatorLines(operators)
+	reserve := ind.reserve
 	deadline := time.Now().Add(indicatorShowTimeout)
 	if look := ind.look; look != nil {
 		done := make(chan error, 1)
@@ -225,6 +387,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			}
 			look.showing = true
 			look.lines = lines
+			look.setReserved(reserve)
 			look.write()
 			done <- nil
 		})
@@ -241,6 +404,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			err := look.check(false)
 			if err == nil {
 				look.showing = false
+				look.settleRows()
 			}
 			return err
 		}, look.put)
@@ -261,12 +425,17 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		var mw *walk.MainWindow
 		var strip *walk.Composite
 		var abort *walk.PushButton
-		look := &indicatorLook{lines: lines}
+		look := &indicatorLook{lines: lines, reserved: reserve}
 		stop := make(chan struct{}) // closed by hide(): the window is done
 		texts := make([]Widget, len(look.labels))
 		for i := range texts {
 			texts[i] = Label{AssignTo: &look.labels[i], NoPrefix: true, Visible: i < len(lines), Alignment: AlignHNearVNear,
 				Font: Font{Family: "MS Shell Dlg 2", PointSize: 8, Bold: true}}
+		}
+		actionRows := make([]Widget, len(look.rows))
+		for i := range actionRows {
+			actionRows[i] = Label{AssignTo: &look.rows[i], Text: " ", NoPrefix: true, EllipsisMode: EllipsisEnd,
+				Alignment: AlignHNearVNear, Font: Font{Family: "MS Shell Dlg 2", PointSize: 8}}
 		}
 		row := []Widget{
 			Composite{Layout: VBox{MarginsZero: true, Spacing: indicatorOperatorGap}, Children: texts},
@@ -293,6 +462,8 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			},
 			Children: []Widget{
 				Composite{Layout: HBox{MarginsZero: true, Spacing: indicatorRowGap}, Children: row},
+				Composite{AssignTo: &look.area, Visible: false, Layout: VBox{MarginsZero: true, Spacing: actionRowGap},
+					Children: actionRows},
 				Composite{AssignTo: &strip, Layout: HBox{MarginsZero: true}, Children: []Widget{
 					PushButton{AssignTo: &abort, Text: Current().IndicatorAbortBtn, OnClicked: func() {
 						if !retiredWindows.counts(mw, stop) {
@@ -325,10 +496,10 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		}
 		look.mw = mw
 		look.fit()
-		helperWins.ind = mw
+		helperWins.ind, helperWins.look = mw, look
 		helperWins.layout() // bottom-right of the work area of the tray's monitor
 		fail := func(msg string) {
-			helperWins.ind = nil
+			helperWins.ind, helperWins.look = nil, nil
 			retire(mw)
 			helperWins.layout()
 			result <- fmt.Errorf("helper: indicator %s", msg)
@@ -372,7 +543,13 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		return err
 	}
 	look, stop := ind.look, ind.guard
-	if err := awaitShown(look.mw, time.Until(deadline), func() error { return look.check(true) }, look.put); err != nil {
+	if err := awaitShown(look.mw, time.Until(deadline), func() error {
+		err := look.check(true)
+		if err == nil {
+			look.settleRows()
+		}
+		return err
+	}, look.put); err != nil {
 		ind.hideLocked(u)
 		return err
 	}
@@ -384,6 +561,11 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		after: func(restored, incomplete bool) {
 			if restored || viewStateOf(look.mw) != look.state {
 				look.fit()
+			}
+			// A resolution or taskbar change at the same DPI changes none of the above, and the rows may no longer
+			// fit, or fit again.
+			if work, _ := trayWorkArea(); work != look.work {
+				helperWins.fitRows()
 			}
 			if incomplete {
 				look.repair()
@@ -412,7 +594,7 @@ func (ind *indicatorWindow) hideLocked(u *uiThread) {
 		return
 	}
 	u.root.Synchronize(func() {
-		helperWins.ind = nil
+		helperWins.ind, helperWins.look = nil, nil
 		retire(look.mw)
 		helperWins.layout()
 		dropLost(ind.lostCh) // a tick that ran while the guard was being stopped
@@ -710,13 +892,15 @@ func (l *consentLook) fit() {
 	work, _ := trayWorkArea()
 	logical := func(px int) int { return px * 96 / state.dpi }
 	workW, workH := logical(work.R-work.L), logical(work.B-work.T)-2*windowGap
-	if ind := helperWins.ind; ind != nil && retiredWindows.live(ind) {
-		workH -= logical(ind.BoundsPixels().Height) + windowGap // the prompt is stacked on the indicator
+	if look := helperWins.look; look != nil && retiredWindows.live(look.mw) {
+		// The prompt is stacked on the indicator; its action rows give way (rowsFit), so they never widen the prompt.
+		workH -= logical(look.baseHeight()) + windowGap
 	}
 	width := fitWidth([]int{consentWidth, consentWidth * 3 / 2, consentWidth * 2}, workW, workH,
 		func(w int) int { return logical(l.sizeTo(w)) })
 	l.sizeTo(width)
 	helperWins.layout()
+	helperWins.fitRows()
 }
 
 // sizeTo lays the prompt out at a logical width and returns its height in pixels.
@@ -764,6 +948,7 @@ func (cd *consentDialog) close(u *uiThread) {
 		retire(mw)
 		if compact {
 			helperWins.layout()
+			helperWins.fitRows() // the action rows that made way for the prompt come back
 		}
 	})
 }

@@ -167,6 +167,7 @@ func (m *Manager) repin(s *sess, u winusers.User, onConsole bool) (taken, banned
 		}
 	}
 	s.win, s.winSet, s.targetSID, s.targetLogin, s.onConsole = u.WinSession, true, u.SID, u.Login, onConsole
+	s.actions.target(u.SID)
 	return false, false
 }
 
@@ -224,6 +225,7 @@ func (m *Manager) followReconcile(s *sess) {
 			return
 		}
 		s.targetSID, s.targetLogin = u.SID, u.Login
+		s.actions.target(u.SID)
 		m.mu.Unlock()
 		m.logf("session %s: a user signed in to Windows session %d", s.id, win)
 		m.sendTarget(s, false)
@@ -377,6 +379,7 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) {
 	s.moving = false
 	win := s.win
 	m.mu.Unlock()
+	s.actions.changed() // the new helper has no rows' text yet
 	m.logf("session %s: now in Windows session %d (%s)", s.id, win, m.screenOf(s))
 	m.sendTarget(s, false)
 	if cfg != nil {

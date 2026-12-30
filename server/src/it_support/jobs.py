@@ -505,11 +505,11 @@ class JobManager:
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
             pass
 
-    async def launch(self, s: Session, job: Job) -> Job:
-        """Send job_start. The caller journaled `AI_EXEC phase=start` already."""
+    async def launch(self, s: Session, job: Job, act: dict[str, Any] | None = None) -> Job:
+        """Send job_start. The caller journaled `AI_EXEC phase=start` already. ``act`` = the `ai_action` keyword of the request, if any."""
         sent = time.time()
         try:
-            res = await ops.job_start(s, job.job_id, job.owner_pid, job.command, job.shell, job.run_as, job.timeout_s)
+            res = await ops.job_start(s, job.job_id, job.owner_pid, job.command, job.shell, job.run_as, job.timeout_s, **(act or {}))
         except BaseException as exc:
             # The request may have reached the PC (no answer in time, tunnel lost, the tool call cancelled): the process may be running there.
             # The job then stays in the registry as `lost` and the PC is told to kill it; only a refusal (or a failure before the send) drops it.
@@ -858,7 +858,8 @@ class JobManager:
         for job in [j for j in self.running_in(s.id) if j.owner_pid == p.pid]:
             await self.request_kill(s, job, by="relay", reason=reason, who=p, wait_s=0)
 
-    async def request_kill(self, s: Session, job: Job, *, by: str, reason: str, who: Participant | None, wait_s: float = 10.0) -> None:
+    async def request_kill(self, s: Session, job: Job, *, by: str, reason: str, who: Participant | None, wait_s: float = 10.0,
+                           act: dict[str, Any] | None = None) -> None:
         """Journal JOB_KILL, ask the PC to kill, and wait up to ``wait_s`` for the end (the PC reports it as a job_event and the output is
         fetched). A PC that never reports it gets the job marked killed after KILL_GRACE_S."""
         if not job.running:
@@ -868,17 +869,17 @@ class JobManager:
             s.log("JOB_KILL", f"job_id={job.job_id} by={by} reason={reason}", who=who)
         except JournalError:
             return
-        if not job.starting:
-            await self._send_kill(s, job, reason)
+        if not job.starting:  # a kill that waits for the start is sent by `launch`, without ``act``
+            await self._send_kill(s, job, reason, act)
         if wait_s > 0 and job.running:
             try:
                 await asyncio.wait_for(asyncio.shield(job.done.wait()), wait_s)
             except asyncio.TimeoutError:
                 pass
 
-    async def _send_kill(self, s: Session, job: Job, reason: str) -> None:
+    async def _send_kill(self, s: Session, job: Job, reason: str, act: dict[str, Any] | None = None) -> None:
         try:
-            await asyncio.wait_for(ops.job_kill(s, job.job_id, reason), KILL_SEND_S)
+            await asyncio.wait_for(ops.job_kill(s, job.job_id, reason, **(act or {})), KILL_SEND_S)
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
             pass
         self._spawn(self._kill_watch(s, job))

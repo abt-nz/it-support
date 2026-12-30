@@ -60,6 +60,9 @@ type Texts struct {
 	// Chat is the support-request window (tray host): chat pane, name form, tray menu, notifications.
 	Chat ChatTexts
 
+	// Actions is the rows of the service's indicator that say what an AI agent does.
+	Actions ActionTexts
+
 	// Format strings: %s is the operator's name (or a list of names), %d a count.
 	indicatorManual   string // the quick window's indicator line
 	indicatorAI       string
@@ -110,6 +113,7 @@ var texts = map[Locale]*Texts{
 		countdown:         "%d s left. Without an answer access will be denied.",
 		quickConnecting:   "Connecting to operator %s…",
 		Chat:              chatEN,
+		Actions:           actionsEN,
 	},
 	LocaleRU: {
 		Locale:            LocaleRU,
@@ -141,6 +145,7 @@ var texts = map[Locale]*Texts{
 		countdown:         "Осталось %d с. Без ответа доступ будет запрещён.",
 		quickConnecting:   "Подключение к оператору %s…",
 		Chat:              chatRU,
+		Actions:           actionsRU,
 	},
 }
 

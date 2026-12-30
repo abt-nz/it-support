@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-# Scratch branch only: a measurement of the screen OCR. Never merged.
+# Scratch branch only: the fix candidates of the screen OCR against main. Never merged.
 name: OCR short texts probe (scratch)
 
 on:
@@ -15,104 +15,24 @@ defaults:
     shell: bash
 
 jobs:
-  render:
-    if: ${{ !contains(github.event.head_commit.message, '[no-render]') }}
-    runs-on: windows-2025
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: test pages
-        run: |
-          python tools/ocr_short_pages.py pages 270 focused only=f-013,f-031,f-047,f-080,f-146,f-212,f-250,f-252
-          mkdir -p shots && cp pages/manifest.json shots/
-      - name: pictures by Edge
-        shell: pwsh
-        run: ./tools/ocr_short_render.ps1 -Pages pages -Out shots -HeadedRandom 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: shots
-          path: shots/
-          retention-days: 7
-
-  read:
-    needs: render
+  drawn:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        tess: [runner, relay-image]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: shots
-          path: shots
-      - name: Pillow (version and hashes of the lock)
-        run: |
-          awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
-          python -m pip install -q --require-hashes -r pillow.lock.txt
-      - name: tesseract of pr.yml (ubuntu packages)
-        if: matrix.tess == 'runner'
-        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core
-      - name: probe with the runner's tesseract
-        if: matrix.tess == 'runner'
-        env:
-          OMP_THREAD_LIMIT: "1"
-        run: python tools/ocr_short_probe.py --shots shots --out results | tee probe.log
-      - name: probe in the base image of server/Dockerfile (the relay's Tesseract)
-        if: matrix.tess == 'relay-image'
-        run: |
-          image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
-          docker run --rm -v "$PWD:/src" -w /src "$image" bash -ec '
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus >/dev/null
-            pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
-            OMP_THREAD_LIMIT=1 python tools/ocr_short_probe.py --shots shots --out results
-          ' | tee probe.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: results-${{ matrix.tess }}
-          path: |
-            results/
-            probe.log
-          retention-days: 7
-
-  baseline:
-    if: ${{ contains(github.event.head_commit.message, '[baseline]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: tesseract and fonts
-        run: tools/ci/apt-install.sh tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core fonts-open-sans fonts-liberation fonts-crosextra-carlito fonts-roboto-unhinted fonts-ubuntu fonts-noto-core fonts-noto-mono
+      - name: fonts
+        run: tools/ci/apt-install.sh fonts-dejavu-core fonts-open-sans fonts-liberation fonts-crosextra-carlito fonts-roboto-unhinted fonts-ubuntu fonts-noto-core fonts-noto-mono
       - name: Pillow (version and hashes of the lock)
         run: |
           awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
-          python -m pip install -q --require-hashes -r pillow.lock.txt
-      - name: probe in the base image of server/Dockerfile (the relay's Tesseract), same fonts
+      - name: probe in the base image of server/Dockerfile (the relay's Tesseract)
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -124,17 +44,65 @@ jobs:
             git config --global --add safe.directory /src
             pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
             tesseract --version | head -1
-            python tools/ocr_heldout.py --out out --shard "$SHARD" --shards 8
+            OMP_THREAD_LIMIT=1 python tools/ocr_decide.py --out out --shard "$SHARD" --shards 12
           '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
         with:
-          name: ocr-heldout-${{ matrix.shard }}
+          name: decide-drawn-${{ matrix.shard }}
           path: out/
           retention-days: 7
 
-  baseline-sum:
-    needs: baseline
+  edge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shots
+          path: shots/r1
+          run-id: "52719449772"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shots
+          path: shots/r2
+          run-id: "52722884449"
+          github-token: ${{ github.token }}
+      - name: Pillow (version and hashes of the lock)
+        run: |
+          awk '/^pillow==/{p=1;print;next} p && /^[[:space:]]/{print;next} {p=0}' server/requirements-test.lock.txt > pillow.lock.txt
+      - name: probe in the base image of server/Dockerfile (the relay's Tesseract)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          image="$(awk '/^FROM python:/{print $2; exit}' server/Dockerfile)"
+          mkdir -p out
+          docker run --rm -e SHARD -v "$PWD:/src" -w /src "$image" bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus git >/dev/null
+            git config --global --add safe.directory /src
+            pip install -q --root-user-action=ignore --require-hashes -r pillow.lock.txt
+            OMP_THREAD_LIMIT=1 python tools/ocr_decide.py --out out --shard "$SHARD" --shards 4 --edge shots/r1 shots/r2
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decide-edge-${{ matrix.shard }}
+          path: out/
+          retention-days: 7
+
+  sum:
+    needs: [drawn, edge]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -143,7 +111,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ocr-heldout-*
+          pattern: decide-*
           path: shards
       - name: totals
-        run: python3 tools/ocr_baseline_sum.py shards | tee baseline.txt
+        run: python3 tools/ocr_decide_sum.py shards result | tee result.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decide-result
+          path: |
+            result/
+            result.txt
+          retention-days: 7

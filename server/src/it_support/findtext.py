@@ -555,6 +555,22 @@ def _cyrillic(text: str) -> bool:
     return any("\u0400" <= ch <= "\u04ff" for ch in text)
 
 
+# scratch switches of the candidate fixes; all off is the code of main
+DOUBLED_RULE = 0  # 1 (A1): a letter read twice in two forms counts as one letter; 2 (A2): and is marked down
+DOUBLED_PENALTY = 25.0
+SIDE_MARKS = 0  # 1 (B1): a `|` on the side of a control is left out beside a text
+SIDE_HEIGHT_MEDIAN = 0  # B2: the height is the median low of the texts, not the tallest
+SIDE_SLACK = EDGE_SLACK  # B3: 2
+SIDE_ANY_SIGN = 0  # B4: every sign without a letter or a digit, not only `|`
+
+
+def _doubled(text: str) -> bool:
+    """One letter read twice in two forms: `xX`, `Xx`."""
+    raw = [ch for ch in text if ch.isalnum()]
+    core = normalize(text)
+    return len(raw) == 2 and len(core) == 2 and core[0] == core[1] and raw[0] != raw[1]
+
+
 def _rank(w: Word, mostly_cyrillic: bool) -> float:
     """Which of two words of different readings at one place stays: the confidence, weighted by the length up to 4 letters (a
     stray sign does not beat a word). A short Cyrillic word is marked down, but never in a mostly Cyrillic line: a Russian line
@@ -562,6 +578,10 @@ def _rank(w: Word, mostly_cyrillic: bool) -> float:
     decides only when they disagree on the alphabet."""
     letters = len(normalize(w.text))
     conf = w.conf
+    if DOUBLED_RULE and _doubled(w.text):
+        if DOUBLED_RULE == 2:
+            return conf - DOUBLED_PENALTY
+        letters = 1
     if not mostly_cyrillic and letters <= SHORT_WORD and _cyrillic(w.text):
         conf -= CYRILLIC_PENALTY
     return conf * max(1, min(4, letters))
@@ -749,6 +769,34 @@ def _cut_at_edges(part: list[_Placed], picture, scale: int) -> list[list[_Placed
     return [pieces[i] for i in sorted(pieces)]
 
 
+def _without_side_marks(part: list[_Placed], picture, scale: int) -> list[_Placed]:
+    """Leaves out a `|` that a reading made of the side of a control, also left of the first and right of the last text."""
+    if picture is None:
+        return part
+    signs = [p.word for p in part if (not _letters(p.word) if SIDE_ANY_SIGN else p.word.text == "|")]
+    words = [p.word for p in part if _letters(p.word) >= 2]
+    if not signs or not words:
+        return part
+    texts = [_ink(picture, w, scale) for w in words]
+    heights = [w.height for w in texts]
+    height = statistics.median_low(heights) if SIDE_HEIGHT_MEDIAN else max(heights)
+    middle = statistics.median(w.top + w.height / 2 for w in texts)
+    top, bottom = max(0, round(middle - EDGE_REACH * height)), min(picture.height, round(middle + EDGE_REACH * height))
+    if bottom - top < EDGE_BAND_HEIGHTS * height:
+        return part
+    slack = SIDE_SLACK * scale
+    x0 = min(w.left for w in signs) - slack - scale
+    x1 = max(w.left + w.width for w in signs) + slack + scale
+    found = sorted(_edges(picture, x0, x1, top, bottom, scale))
+
+    def on_edge(w: Word) -> bool:
+        i = bisect.bisect_left(found, w.left - slack)
+        return i < len(found) and found[i] <= w.left + w.width + slack
+
+    drop = {id(w) for w in signs if on_edge(w)}
+    return [p for p in part if id(p.word) not in drop]
+
+
 def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
     """Words put into rows by place (whichever reading they are of), each row cut where the gap is wide and, with ``picture``,
     at the edges of controls; a row of specks only is left out."""
@@ -765,6 +813,8 @@ def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
                 last = p
             part.append(p)
         parts.append(part)
+    if SIDE_MARKS:
+        parts = [_without_side_marks(part, picture, scale) for part in parts]
     pieces = [piece for part in parts for piece in _cut_at_edges(part, picture, scale)]
     return [_line(piece) for piece in pieces if not all(_speck(p, scale) for p in piece)]
 

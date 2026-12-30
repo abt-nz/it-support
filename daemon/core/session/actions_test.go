@@ -261,7 +261,7 @@ func TestActionsNeedTheAgreedFeature(t *testing.T) {
 }
 
 func TestQuickNeverShowsActions(t *testing.T) {
-	m, up, l, _ := newQuick(t, grantedNoPrompt)
+	m, up, l, _ := newQuick(t, granted) // startAs asks: the quick user allows
 	agreed(m)
 	startAs(t, m, up, "s_1", "p_ai", "Boris", "ai")
 	click(t, m, "s_1", aiAct("click", "p_ai"))
@@ -685,7 +685,8 @@ func TestAnotherUserNeverReadsTheLines(t *testing.T) {
 		m, up, l := newLogonTest(t, grantedNoPrompt)
 		agreed(m)
 		l.setConsole(2, true)
-		l.setUsers(lw(2, "1001", `EXAMPLE\aaron`, winusers.StateActive, false))
+		// locked: a logon start refuses an unlocked user at the console (someone_present)
+		l.setUsers(lw(2, "1001", `EXAMPLE\aaron`, winusers.StateActive, true))
 		startLogonAI(t, m, up)
 		click(t, m, "s_1", with(aiAct("get_file", "p_ai"), "file", "aaron.txt"))
 		waitCodes(t, newest(l), "get_file")

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -199,6 +200,45 @@ func lineQueueTiles(t *testing.T, line string) int {
 		t.Fatalf("queue in %q: %v", line, err)
 	}
 	return n
+}
+
+// A fast line with a long round trip: the lines show the limit in force, the measured rate and the most that was unacked.
+func TestPictureLinesShowTheLimitAndTheRate(t *testing.T) {
+	for _, sockBuf := range []int{0, 1 << 20} {
+		t.Run(fmt.Sprintf("buffer %d", sockBuf), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				up := newLineUp(2_500_000, sockBuf, 250*time.Millisecond)
+				m, logs := startSlowLogged(t, up, 28, false) // frames of 70 kB
+				sleepUntil(time.Now().Add(62 * time.Second))
+				lines := logs.with("session s_1: pictures so far: ")
+				if len(lines) != 1 {
+					t.Fatalf("after a minute: %q", lines)
+				}
+				line := lines[0]
+				found := regexp.MustCompile(` cleared=\S+ limit=262kB est_rate=(\d+)kB/s max_unacked=280kB .*late_age=`).FindStringSubmatch(line)
+				if found == nil {
+					t.Fatalf("no `limit=262kB est_rate=..kB/s max_unacked=280kB` between cleared= and late_age= in %q", line)
+				}
+				if rate, err := strconv.Atoi(found[1]); err != nil || rate < 400 || rate > 2500 {
+					t.Errorf("est_rate %s kB/s on a line of 2500 kB/s, in %q", found[1], line)
+				}
+
+				m.OnMessage(stopMsg(t, "s_1"))
+				m.teardown.Wait()
+				synctest.Wait()
+				closing := logs.with("session s_1: pictures: ")
+				if len(closing) != 1 {
+					t.Fatalf("closing lines: %q", closing)
+				}
+				if !regexp.MustCompile(` cleared=\S+ max_unacked=280kB restarts\[`).MatchString(closing[0]) {
+					t.Errorf("no `max_unacked=280kB` between cleared= and restarts in %q", closing[0])
+				}
+				if strings.Contains(closing[0], " limit=") || strings.Contains(closing[0], " est_rate=") {
+					t.Errorf("the closing line holds a gauge of the moment: %q", closing[0])
+				}
+			})
+		})
+	}
 }
 
 // ---- the meter alone ----
@@ -448,7 +488,8 @@ func TestPicturesSoFarOnceAMinute(t *testing.T) {
 				t.Errorf("line %q", line)
 			}
 			// this uplink has no ScreenStats
-			for _, part := range []string{" ack_wait=- ", " writing=- ", " unacked=- ", " oldest_unacked=- ", " acks[-] ", " acked=- ", " ack_max=- ", " cleared=- "} {
+			for _, part := range []string{" ack_wait=- ", " writing=- ", " unacked=- ", " oldest_unacked=- ", " acks[-] ", " acked=- ", " ack_max=- ", " cleared=- ",
+				" limit=- ", " est_rate=- ", " max_unacked=- "} {
 				if !strings.Contains(line, part) {
 					t.Errorf("no %q in %q", part, line)
 				}
@@ -530,7 +571,7 @@ func TestPictureClosingLineKeepsTheOldTextAndDashesWithoutScreenStats(t *testing
 			t.Errorf("closing line %q", line)
 		}
 		for _, part := range []string{" max_queue=", " in=2f ", " out=2f/1.2MB ", " ack_wait=- ", " writing=- ", " acks[-] ", " acked=- ", " ack_max=- ",
-			" cleared=- ", " restarts[first=1 relay=0 monitor=0 respawn=0 dropped=0 send_error=0]"} {
+			" cleared=- ", " max_unacked=- ", " restarts[first=1 relay=0 monitor=0 respawn=0 dropped=0 send_error=0]"} {
 			if !strings.Contains(line, part) {
 				t.Errorf("no %q in %q", part, line)
 			}
@@ -624,6 +665,7 @@ func TestPictureLinesHoldNoLoginPathOrTitle(t *testing.T) {
 		known := map[string]bool{}
 		for _, w := range strings.Fields("picture pictures late no longer lasted largest age so far from the helper dropped sent send errors " +
 			"max_age max_late_age max_queue queue period in out out_rate ack_wait writing unacked oldest_unacked acks acked ack_max cleared late_age restarts " +
+			"limit est_rate max_unacked " +
 			"first relay monitor respawn send_error fps t f s m h ms MB kB") {
 			known[w] = true
 		}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,15 +43,16 @@ const (
 // an old helper knows nothing of this and runs free. Every tile carries the frame number, the capture time and the
 // tiles of its frame behind the JPEG marker.
 type frameHelper struct {
-	tiles   int
-	old     bool
-	onAsk   func() // a stream_start that asks for a full picture
-	in      chan ipc.Frame
-	closed  chan struct{}
-	once    sync.Once
-	started chan struct{} // cap 1: a stream_start arrived
-	freed   chan struct{} // cap 1: the capture may go on
-	full    atomic.Bool   // the next frame is a full picture
+	tiles     int
+	fullTiles int // of a full picture; 0: as `tiles`
+	old       bool
+	onAsk     func() // a stream_start that asks for a full picture
+	in        chan ipc.Frame
+	closed    chan struct{}
+	once      sync.Once
+	started   chan struct{} // cap 1: a stream_start arrived
+	freed     chan struct{} // cap 1: the capture may go on
+	full      atomic.Bool   // the next frame is a full picture
 
 	mu             sync.Mutex
 	paced, waiting bool
@@ -163,20 +165,24 @@ func (h *frameHelper) capture() {
 			last = now
 			n++
 			var flags byte
+			count := h.tiles
 			if h.full.Swap(false) {
 				flags = link.TileFlagKeyframe
+				if h.fullTiles > 0 {
+					count = h.fullTiles
+				}
 			}
 			h.mu.Lock()
-			h.waiting, h.waitSeq, h.since = h.paced, seq+uint32(h.tiles), now
+			h.waiting, h.waitSeq, h.since = h.paced, seq+uint32(count), now
 			h.mu.Unlock()
-			for i := range h.tiles {
+			for i := range count {
 				jpeg := make([]byte, modelTileSize-link.TileHeaderLen)
 				jpeg[0], jpeg[1] = 0xff, 0xd8
 				binary.BigEndian.PutUint32(jpeg[2:6], n)
 				binary.BigEndian.PutUint64(jpeg[6:14], uint64(now.UnixNano()))
-				binary.BigEndian.PutUint16(jpeg[14:16], uint16(h.tiles))
+				binary.BigEndian.PutUint16(jpeg[14:16], uint16(count))
 				f := flags
-				if i == h.tiles-1 {
+				if i == count-1 {
 					f |= link.TileFlagEndOfFrame
 				}
 				seq++
@@ -202,15 +208,17 @@ func startModel(h *frameHelper, sessionID string) Helper {
 }
 
 type frameLauncher struct {
-	tiles int
-	old   bool
-	up    *lineUp
+	tiles     int
+	fullTiles int // of a full picture; 0: as `tiles`
+	old       bool
+	up        *lineUp
 }
 
 func (l *frameLauncher) UserPresent() bool { return true }
 
 func (l *frameLauncher) Launch(ctx context.Context, sessionID string) (Helper, error) {
 	h := newFrameHelper(l.tiles, l.old)
+	h.fullTiles = l.fullTiles
 	h.onAsk = func() { l.up.asked(0) }
 	return startModel(h, sessionID), nil
 }
@@ -245,6 +253,7 @@ type picture struct {
 	complete int           // frames that arrived whole
 	fulls    int           // full pictures among them
 	maxLag   time.Duration // the longest time from a capture to the arrival of that frame whole
+	lagPeak  time.Duration // the same since the last takeLag
 }
 
 func (p *picture) brokeLocked() {
@@ -273,6 +282,7 @@ func (p *picture) take(tile link.Tile) {
 		p.last, p.captured = n, captured
 		p.complete++
 		p.maxLag = max(p.maxLag, time.Since(captured))
+		p.lagPeak = max(p.lagPeak, time.Since(captured))
 		if p.full {
 			p.whole = true
 			p.fulls++
@@ -291,6 +301,15 @@ func (p *picture) age(t *testing.T) time.Duration {
 	return time.Since(p.captured)
 }
 
+// takeLag is the longest lag since the call before.
+func (p *picture) takeLag() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	lag := p.lagPeak
+	p.lagPeak = 0
+	return lag
+}
+
 type pictureState struct {
 	complete, fulls int
 	brokenAt        time.Time
@@ -305,8 +324,11 @@ func (p *picture) state() pictureState {
 
 // ---- the line ----
 
+// lineMark is when the last byte of one write arrives; setRate moves it while it is under way. Under lineUp.fmu.
+type lineMark struct{ at time.Time }
+
 type lineArrival struct {
-	at    time.Time
+	mark  *lineMark
 	seq   uint32
 	frame []byte
 }
@@ -325,7 +347,8 @@ type lateReport struct {
 }
 
 // lineUp is the Uplink: the real flow-control window in front of a line of `rate` bytes per second (0: no limit). The
-// first sockBuf bytes that wait are taken at once, as the OS buffer does. Acks come ackDelay after a frame arrived.
+// first sockBuf bytes that wait are taken at once, as the OS buffer does. Acks come ackDelay after a frame arrived,
+// with `bunch` set only on its multiples. setRate changes the rate, also for what is under way.
 type lineUp struct {
 	*fakeUp // keeps the JSON messages
 
@@ -333,6 +356,8 @@ type lineUp struct {
 	rate     int
 	sockBuf  int
 	ackDelay time.Duration
+	bunch    time.Duration // acks leave together, at multiples of it since `began`; 0: each on its own
+	began    time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -340,6 +365,8 @@ type lineUp struct {
 
 	fmu        sync.Mutex
 	freeAt     time.Time     // when the line has sent all it was given
+	marks      []*lineMark   // the writes that are under way
+	changed    chan struct{} // closed when the rate changes
 	open       map[byte]bool // a frame of the stream is being written
 	pics       map[byte]*picture
 	muted      map[byte]bool // no acks for these streams
@@ -357,6 +384,7 @@ var _ ScreenUplink = (*lineUp)(nil)
 func newLineUp(rate, sockBuf int, ackDelay time.Duration) *lineUp {
 	ctx, cancel := context.WithCancel(context.Background())
 	u := &lineUp{fakeUp: newFakeUp(), win: link.NewScreenWindow(), rate: rate, sockBuf: sockBuf, ackDelay: ackDelay, ctx: ctx, cancel: cancel,
+		began: time.Now(), changed: make(chan struct{}),
 		line: make(chan struct{}, 1), open: map[byte]bool{}, pics: map[byte]*picture{}, muted: map[byte]bool{}, asks: map[byte]int{},
 		arrivals: make(chan lineArrival, 1<<14), acks: make(chan lineAck, 1<<14)}
 	go u.relay()
@@ -409,17 +437,67 @@ func (u *lineUp) lates() []lateReport {
 	return append([]lateReport(nil), u.reports...)
 }
 
-// reserve puts n bytes on the line and says when the last of them arrives.
-func (u *lineUp) reserve(n int) time.Time {
+// reserve puts n bytes on the line; the mark says when the last of them arrives.
+func (u *lineUp) reserve(n int) *lineMark {
 	u.fmu.Lock()
 	defer u.fmu.Unlock()
-	if now := time.Now(); u.freeAt.Before(now) {
+	now := time.Now()
+	if u.freeAt.Before(now) {
 		u.freeAt = now
 	}
 	if u.rate > 0 {
 		u.freeAt = u.freeAt.Add(time.Duration(n) * time.Second / time.Duration(u.rate))
 	}
-	return u.freeAt
+	u.marks = slices.DeleteFunc(u.marks, func(m *lineMark) bool { return !m.at.After(now) })
+	m := &lineMark{at: u.freeAt}
+	u.marks = append(u.marks, m)
+	return m
+}
+
+// setRate changes the rate of the line, also for the bytes that are under way. 0: no limit. The line is busy without a
+// gap from now to freeAt, so every time to come scales with the old rate over the new one.
+func (u *lineUp) setRate(rate int) {
+	u.fmu.Lock()
+	defer u.fmu.Unlock()
+	now := time.Now()
+	move := func(at time.Time) time.Time {
+		left := at.Sub(now)
+		if left <= 0 {
+			return at
+		}
+		if rate == 0 {
+			return now
+		}
+		return now.Add(time.Duration(float64(left) * float64(u.rate) / float64(rate)))
+	}
+	for _, m := range u.marks {
+		m.at = move(m.at)
+	}
+	u.freeAt, u.rate = move(u.freeAt), rate
+	close(u.changed)
+	u.changed = make(chan struct{})
+}
+
+// waitMark sleeps until all but the last `ahead` bytes before m have arrived; false when the line was shut.
+func (u *lineUp) waitMark(m *lineMark, ahead int) bool {
+	for {
+		u.fmu.Lock()
+		at, changed := m.at, u.changed
+		if u.rate > 0 {
+			at = at.Add(-onLine(ahead, u.rate))
+		}
+		u.fmu.Unlock()
+		d := time.Until(at)
+		if d <= 0 {
+			return u.ctx.Err() == nil
+		}
+		select {
+		case <-time.After(d):
+		case <-changed:
+		case <-u.ctx.Done():
+			return false
+		}
+	}
 }
 
 // wait sleeps until `at`; false when the line was shut.
@@ -478,12 +556,8 @@ func (u *lineUp) SendBinary(f []byte) error {
 	defer func() { <-u.line }()
 	seq := u.win.Assign(stream)
 	binary.BigEndian.PutUint32(f[4:8], seq)
-	at := u.reserve(len(f))
-	var buffered time.Duration
-	if u.rate > 0 {
-		buffered = time.Duration(u.sockBuf) * time.Second / time.Duration(u.rate)
-	}
-	if !u.wait(at.Add(-buffered)) {
+	mark := u.reserve(len(f))
+	if !u.waitMark(mark, u.sockBuf) {
 		return link.ErrNotConnected
 	}
 	eof := f[1]&link.TileFlagEndOfFrame != 0
@@ -492,7 +566,7 @@ func (u *lineUp) SendBinary(f []byte) error {
 	u.open[stream] = !eof
 	u.fmu.Unlock()
 	select {
-	case u.arrivals <- lineArrival{at: at, seq: seq, frame: append([]byte(nil), f...)}:
+	case u.arrivals <- lineArrival{mark: mark, seq: seq, frame: append([]byte(nil), f...)}:
 	case <-u.ctx.Done():
 		return link.ErrNotConnected
 	}
@@ -526,7 +600,7 @@ func (u *lineUp) relay() {
 		case <-u.ctx.Done():
 			return
 		case a := <-u.arrivals:
-			if !u.wait(a.at) {
+			if !u.waitMark(a.mark, 0) {
 				return
 			}
 			tile, err := link.DecodeTile(a.frame)
@@ -535,8 +609,12 @@ func (u *lineUp) relay() {
 			}
 			u.pic(tile.Stream).take(tile)
 			if tile.EndOfFrame() {
+				at := time.Now().Add(u.ackDelay)
+				if u.bunch > 0 {
+					at = u.began.Add((at.Sub(u.began) + u.bunch - 1) / u.bunch * u.bunch)
+				}
 				select {
-				case u.acks <- lineAck{at: time.Now().Add(u.ackDelay), seq: a.seq, stream: tile.Stream}:
+				case u.acks <- lineAck{at: at, seq: a.seq, stream: tile.Stream}:
 				case <-u.ctx.Done():
 					return
 				}
@@ -573,6 +651,49 @@ func (u *lineUp) shut() {
 }
 
 // ---- the tests ----
+
+// The model itself: a rate that changes moves what is under way, and wakes whoever waits for it.
+func TestLineModelSlowsWhatIsUnderWay(t *testing.T) {
+	// run writes 100 000 bytes on a line of 1 MB/s, slows it to 100 kB/s at 50 ms, lets `then` happen and says when
+	// the whole write and all but its last 20 000 bytes had arrived.
+	run := func(t *testing.T, then func(up *lineUp), whole, part time.Duration) {
+		synctest.Test(t, func(t *testing.T) {
+			up := newLineUp(1_000_000, 0, 0)
+			defer up.shut()
+			start := time.Now()
+			mark := up.reserve(100_000)
+			arrives := func(ahead int) <-chan time.Duration {
+				done := make(chan time.Duration, 1)
+				go func() {
+					if up.waitMark(mark, ahead) {
+						done <- time.Since(start)
+					}
+				}()
+				return done
+			}
+			all, most := arrives(0), arrives(20_000)
+			synctest.Wait()
+			time.Sleep(50 * time.Millisecond)
+			up.setRate(100_000)
+			then(up)
+			if got := <-most; got != part {
+				t.Errorf("all but 20 000 bytes arrived at %v, want %v", got, part)
+			}
+			if got := <-all; got != whole {
+				t.Errorf("the write arrived at %v, want %v", got, whole)
+			}
+		})
+	}
+	t.Run("slower", func(t *testing.T) {
+		run(t, func(*lineUp) {}, 550*time.Millisecond, 350*time.Millisecond)
+	})
+	t.Run("then no limit", func(t *testing.T) {
+		run(t, func(up *lineUp) {
+			time.Sleep(50 * time.Millisecond)
+			up.setRate(0)
+		}, 100*time.Millisecond, 100*time.Millisecond)
+	})
+}
 
 // slowManager is a manager on the line, taken down with the test. It must be called inside a bubble.
 func slowManager(t *testing.T, up *lineUp, l Launcher) (*Manager, *logLines) {

@@ -13,6 +13,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   the command runs all the same and the answer has `note_not_shown`. The journal line of the command holds the note. The
   agent can find these lines in its own screenshots and text reading. This needs a relay and an agent built from a
   version that includes this support; otherwise the window is as before. The quick-support window is not changed.
+- **Fewer doubled letters in screen reading.** `support_read_text` could give a lone `x` as `xX` though one of its two
+  readings of the screen had it right. This happens less often now. A lone letter or digit can still be missing or read
+  twice, a backslash can still be read twice, and the side of a button can still show as `|` beside its label; the tool
+  text now says so.
 - **The screen picture stays fresh on a slow connection, and you are told when it is late.** The viewer and the
   recording could run a minute or more behind the PC, and nothing said so. Now the program on the PC takes the next
   picture only when the one before has left it, so on a slow line frames in between are skipped, in the recording too.

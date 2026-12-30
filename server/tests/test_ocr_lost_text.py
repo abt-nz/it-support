@@ -531,6 +531,137 @@ def test_read_lines_cuts_a_row_at_the_edge_that_its_picture_shows():
     assert [(ln.text, ln.click) for ln in got.lines] == [("Archived", (120, 60)), ("Retention", (176, 60))]
 
 
+# ------------------------------------------------------------------ a letter read twice in two forms (x as xX)
+# "Fails without the fix": the answer of main differs. "Guard": main passes too; it pins what the fix must not take.
+
+@pytest.mark.parametrize("text", ["xX", "Xx", "\u0425\u0445", "Aa", "\u043eo"],
+                         ids=["xX", "Xx", "cyrillic", "Aa", "both-alphabets"])
+def test_one_letter_in_two_forms_is_a_doubled_word(text):
+    """Fails without the fix (no such function)."""
+    assert findtext._doubled(text) is True
+
+
+@pytest.mark.parametrize("text", ["11", "00", "OO", "ll", "OK", "me", "x", "|",
+                                  "\u0435\u0451", "\u0415\u0451", "A/a"])
+def test_the_same_sign_twice_two_letters_or_one_sign_are_not_a_doubled_word(text):
+    """Guard: signs that real screens show (fails without the fix only because the function is missing)."""
+    assert findtext._doubled(text) is False
+
+
+@pytest.mark.parametrize("doubled, conf, letter, its_conf", [
+    ("xX", 64, "\u0445", 77),
+    ("xX", 53, "x", 60),
+    ("Xx", 90, "x", 80),
+    ("\u0425\u0445", 90, "x", 80),
+    ("xX", 90, "x.", 80),
+], ids=["cyrillic-letter", "latin-letter", "Xx", "cyrillic-doubled", "letter-with-a-dot"])
+def test_a_doubled_word_gives_way_to_the_one_letter_of_the_other_reading(doubled, conf, letter, its_conf):
+    """Fails without the fix: the two letters outweigh the one."""
+    assert _both_orders(_line((doubled, 0, 40, conf)), _line((letter, 5, 20, its_conf))) == [letter]
+
+
+@pytest.mark.parametrize("its_conf, kept", [(65, "x"), (64, "xX")], ids=["25-less", "26-less"])
+def test_a_much_less_sure_letter_does_not_take_the_place_of_a_doubled_word(its_conf, kept):
+    """25-less fails without the fix; 26-less is the guard of the margin."""
+    assert findtext.DOUBLED_CONF_MARGIN == 25.0
+    assert _both_orders(_line(("xX", 0, 40, 90)), _line(("x", 5, 20, its_conf))) == [kept]
+
+
+@pytest.mark.parametrize("left, kept", [(29, "x"), (30, "xX x")], ids=["more-than-half", "half"])
+def test_only_a_letter_at_the_place_of_the_doubled_word_takes_it(left, kept):
+    """More-than-half fails without the fix; half is the guard: more than half of the smaller box."""
+    assert _both_orders(_line(("xX", 0, 40, 90)), _line(("x", left, 20, 90))) == [kept]
+
+
+@pytest.mark.parametrize("doubled, conf, other, its_conf", [
+    ("Aa", 95, "A", 60),  # a real pair, far surer than the one letter
+    ("Ss", 80, "55", 70),  # a real pair read as digits by the other reading: lost when doubled words were marked down
+    ("Oo", 80, "00", 70),
+    ("xX", 90, "k", 80),  # another letter
+    ("xX", 90, "|", 90),  # no letter at all
+    ("11", 90, "1", 80),
+    ("OO", 90, "O", 80),
+    ("OK", 90, "0", 80),
+    ("me", 90, "m", 80),
+], ids=["Aa", "Ss-55", "Oo-00", "another-letter", "a-side", "11", "OO", "OK", "me"])
+def test_a_word_of_two_stays_where_the_rule_does_not_apply(doubled, conf, other, its_conf):
+    """Guard: as on main."""
+    assert _both_orders(_line((doubled, 0, 40, conf)), _line((other, 5, 20, its_conf))) == [doubled]
+
+
+def test_a_doubled_word_that_no_other_reading_corrects_stays_as_read():
+    """Guard: nothing is rewritten, and words of one reading never drop each other."""
+    word = _line(("xX", 0, 40, 60))
+    for got in (_texts(word), _texts(word, []), _texts([], word), _texts(word, list(word))):
+        assert got == ["xX"], got
+    same_reading = _line(("xX", 0, 40, 60), ("x", 5, 20, 90))
+    assert _texts(same_reading) == ["xX x"]
+    got = _texts(same_reading, _line(("other", 600, 80, 90)))
+    assert any("xX x" in text for text in got), got
+
+
+def test_the_letter_stays_when_another_word_outranks_the_one_letter_of_the_other_reading():
+    """Fails without the fix (main gives `xX`). The one letter's box is drawn out over a second word, which outranks it: were
+    the doubled word only left out, no x would be in the answer."""
+    a = _line(("xX", 0, 40, 64)) + _line(("\u0442", 45, 12, 68), line=2)
+    assert _both_orders(a, _line(("x", 0, 60, 60))) == ["x \u0442"]
+
+
+def test_a_word_with_both_e_letters_is_not_taken_for_a_doubled_letter():
+    """Guard: as on main."""
+    word = _line(("\u0435\u0451", 0, 40, 90))
+    assert _both_orders(word, _line(("\u0435", 0, 18, 70), ("\u0451", 22, 18, 70))) == ["\u0435\u0451"]
+
+
+@pytest.mark.parametrize("sure, poor", [(r"C:\Temp", r"C:\\Temp"), (r"C:\\Temp", r"C:\Temp")], ids=["one", "two"])
+def test_backslashes_are_given_as_the_surer_reading_has_them(sure, poor):
+    """Guard: recognised text is never rewritten."""
+    assert _both_orders(_line((sure, 0, 160, 90)), _line((poor, 0, 160, 70))) == [sure]
+
+
+@pytest.mark.parametrize("both, text", [(True, "x"), (False, "xX")], ids=["both-readings", "one-reading"])
+def test_read_lines_gives_the_one_letter_when_it_has_both_readings(both, text):
+    """Both-readings fails without the fix; one-reading is a guard: there is nothing to choose from."""
+    runner = Run(_tsv(_w("xX", 200, 100, w=40, conf=60)), _tsv(_w("x", 205, 100, w=30, conf=77)))
+    got = findtext.read_lines(png(640, 360), "eng", both=both, run=runner)
+    assert [ln.text for ln in got.lines] == [text]
+
+
+@pytest.mark.parametrize("per_row", [1, 50, findtext.MAX_WORDS], ids=["a-column", "a-page", "one-row"])
+def test_the_merge_of_many_doubled_words_and_side_marks_is_not_quadratic(per_row):
+    """Guard: two full readings, every second word `|`, every other one doubled in one reading and one letter in the other."""
+    def reading(letter):
+        return [findtext.Word(i // per_row, 1, 1, i % per_row, 60 * (i % per_row), 40 * (i // per_row), 50, 30, 90.0,
+                              "|" if i % 2 else letter) for i in range(findtext.MAX_WORDS)]
+    a, b = reading("xX"), reading("x")
+    started = time.process_time()
+    got = findtext.merge_lines(a, b)
+    assert time.process_time() - started < 5.0
+    assert len(got) == min(findtext.READ_MAX_LINES, findtext.MAX_WORDS // per_row)
+    assert not any("xX" in ln.text for ln in got)  # fails without the fix
+
+
+# ------------------------------------------------------------------ a `|` beside a label is not removed
+
+@pytest.mark.parametrize("words, row", [
+    ([("Name", 40, 100), ("|", 112, 115)], "Name |"),
+    ([("Home", 40, 100), ("|", 112, 115), ("About", 124, 240)], "Home | About"),
+    ([("x", 40, 52), ("|", 112, 115)], "x |"),  # no word of two letters or more
+    ([("|", 100, 103), ("|", 112, 115)], "| |"),
+], ids=["after-a-name", "between-texts", "no-long-word", "only-signs"])
+@pytest.mark.parametrize("shown", ["no-picture", "picture", "as-tall-as-the-text"])
+def test_a_drawn_side_mark_stays(words, row, shown):
+    """Guard: a real `|` (shorter than a control's side) is kept, with or without a picture to look at."""
+    strokes = [((x0, 52, x0 + 2, 78), 0) if text == "|" else None for text, x0, _x1 in words]
+    letters = [s for text, x0, x1 in words if text != "|" for s in _strokes(x0, x1)]
+    picture, y = _screen(*[s for s in strokes if s], *letters), 56
+    if shown == "as-tall-as-the-text":
+        picture, y = picture.crop((0, 56, 600, 74)), 0
+    elif shown == "no-picture":
+        picture = None
+    assert _cut(_boxes(*words, y=y), picture) == [row]
+
+
 # ------------------------------------------------------------------ the cleaned-up picture
 
 SIZES = {2: (640, 300), 1: (2600, 900)}  # monitor pictures read at x2 and, being too large for that, at x1
@@ -813,6 +944,9 @@ def test_the_tool_texts_say_what_to_do_about_lost_text():
     assert "exact=false" in find and "do not click" in find and "without checking" in find
     read = tools["support_read_text"]["description"].lower()
     assert "narrow `region`" in read and "faint text may be missing" in read and "expected text" in read
+    for words in ("lone letter or digit", "read twice (x as xx)", "cyrillic", "backslash doubled", "without notice",
+                  "support_screenshot image=true", "`|` beside its label"):  # fails without the fix
+        assert words in read, words
     with_look = [t for t in tools.values() if "look" in t["inputSchema"]["properties"]]
     assert with_look
     for tool in with_look:

@@ -45,7 +45,7 @@ function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); r
 function Idt($e){ ($e.GetRuntimeId() -join ".")+"/"+$e.Current.ProcessId }
 # whether the click point lies outside the rectangle
 function Miss($r){ $x=$a.x*$sf; $y=$a.y*$sf; $x -lt $r.X -or $y -lt $r.Y -or $x -ge $r.X+$r.Width -or $y -ge $r.Y+$r.Height }
-# "field", "password", "password_unknown", or why the focused element is not taken. Taken: in the foreground window, of a field's type, not a
+# "field", "password", "password_unknown", "read_only" (before typing), or why the focused element is not taken. Taken: in the foreground window, of a field's type, not a
 # page, and before typing holding the click point (and named as asked), after it the same element as before. Reads no Value
 function Foc($e){
   if(-not $e){return "no_info"}
@@ -56,8 +56,9 @@ function Foc($e){
   $w=$e; $n=0; while($w -and $w -ne $AE::RootElement -and $n -lt 200 -and [IntPtr]$w.Current.NativeWindowHandle -ne $f){$w=$RV.GetParent($w);$n++}
   if(-not $w -or $w -eq $AE::RootElement -or $n -ge 200){return "elsewhere"}
   if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){
-    # no field to check, but before typing a click outside the foreground window is known to be elsewhere (no rectangle: not known)
-    if($a.when -eq "before"){ $r=$w.Current.BoundingRectangle; if(-not $r.IsEmpty -and (Miss $r)){return "elsewhere"} }
+    # no field to check, but before typing a click outside both the foreground window and the focused element (it may be in a popup the window
+    # owns) is known to be elsewhere. Not known for a window without a size, nor on a PC without per-monitor awareness (the scale is a guess)
+    if($a.when -eq "before" -and $Dpi -eq "per_monitor_v2"){ $r=$w.Current.BoundingRectangle; if($r.Width -gt 0 -and $r.Height -gt 0 -and (Miss $r) -and (Miss $c.BoundingRectangle)){return "elsewhere"} }
     return "no_info"
   }
   if($t -notin "Edit","ComboBox","Spinner","Document","Custom","Group","DataItem"){return "elsewhere"}
@@ -70,7 +71,10 @@ function Foc($e){
   }elseif($c.IsOffscreen -or (Idt $e) -cne $a.id){return "changed"}
   $p=$e.GetCurrentPropertyValue($AE::IsPasswordProperty,$true)
   if($p -isnot [bool]){return "password_unknown"}
-  if($p){"password"}else{"field"}
+  if($p){return "password"}
+  # typing cannot change it. Asks for the flag only, never the Value
+  if($a.when -eq "before"){ $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "read_only"} }
+  "field"
 }
 #]
 #[find act

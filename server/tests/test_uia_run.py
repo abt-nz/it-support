@@ -32,7 +32,7 @@ namespace System.Windows.Automation {
   public class AutomationPattern { public string ProgrammaticName; public AutomationPattern(string n) { ProgrammaticName = n; } }
   public class ControlType { public string ProgrammaticName = ""; }
   public struct Box {
-    public double X, Y, Width, Height; public bool IsEmpty { get { return Width <= 0; } }
+    public double X, Y, Width, Height; public bool IsEmpty { get { return Width < 0; } }  // as Rect: only Rect.Empty
     public static Box Make(double x, double y, double w, double h) { Box b = new Box(); b.X = x; b.Y = y; b.Width = w; b.Height = h; return b; }
   }
   public class AutomationProperty { }
@@ -135,8 +135,9 @@ namespace System.Windows.Automation {
 namespace Sup {
   public static class Dpi {
     public static long Front = 0;
+    public static bool Aware = false;  // whether the process can become per-monitor aware
     public static IntPtr GetForegroundWindow() { return new IntPtr(Front); }
-    public static IntPtr SetThreadDpiAwarenessContext(IntPtr c) { return IntPtr.Zero; }  // an unaware process, as without the class
+    public static IntPtr SetThreadDpiAwarenessContext(IntPtr c) { return new IntPtr(Aware ? 1 : 0); }  // 0: as without the class
   }
 }
 '@
@@ -178,6 +179,7 @@ if($fake.check){
   if($at){ $top.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make($at[0],$at[1],$at[2],$at[3]) }
   [System.Windows.Automation.AutomationElement]::RootElement.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make(0,0,$fake.check.width,720)
   [Sup.Dpi]::Front=$fake.check.front
+  [Sup.Dpi]::Aware=[bool]$fake.check.aware
 }
 """
 
@@ -677,13 +679,13 @@ def hashed(text):
 class CheckRun:
     """One run of the check: ``code`` and ``id`` as the relay reads them, ``reads`` = how often a value was read. ``focus``: the index of
     the focused control at each look (-1: none), ``front``: the foreground window (the fake one is 4242, its dialog 5151, 0: none),
-    ``width``: of the desktop, ``win``: the rectangle of the foreground top window (None: it reports an empty one)."""
+    ``width``: of the desktop, ``win``: the rectangle of the foreground top window (None: 0x0), ``aware``: the PC takes per-monitor DPI awareness."""
 
-    def __init__(self, tmp_path, when, els, focus=(0,), *, front=4242, width=640, win=None, prelude="", **args):
+    def __init__(self, tmp_path, when, els, focus=(0,), *, front=4242, width=640, win=None, aware=False, prelude="", **args):
         base = ({"x": 150, "y": 110, "vw": 640} if when == "before" else
                 {"id": IDENT, "salt": base64.b64encode(SALT).decode(), "rounds": 1000, "hash": hashed("sample text one"),
                  "spaces": uia.CHECK_SPACES})
-        fake = {"f": [], "o": [], "check": {"els": els, "focus": list(focus), "front": front, "width": width, "win": win}}
+        fake = {"f": [], "o": [], "check": {"els": els, "focus": list(focus), "front": front, "width": width, "win": win, "aware": aware}}
         data = base64.b64encode(json.dumps(fake).encode()).decode()
         path = tmp_path / "check.ps1"
         command = uia.check_command(when, {**base, "wait": 0.3, **args})
@@ -712,8 +714,15 @@ def test_check_every_kind_of_field(tmp_path, t, p):
     assert CheckRun(tmp_path, "before", [fld(t, p)]).code == "field"
 
 
-def test_check_a_read_only_input_is_a_field(tmp_path):
-    assert CheckRun(tmp_path, "before", [fld(ro=True)]).code == "field"
+@pytest.mark.parametrize("t", ["Edit", "ComboBox"])
+def test_check_a_read_only_field_is_told_before_typing(tmp_path, t):
+    r = CheckRun(tmp_path, "before", [fld(t, ro=True, v=("SECRET-VALUE",))])
+    assert (r.code, r.id) == ("read_only", "")  # no value is read before typing: CheckRun asserts it
+
+
+@pytest.mark.parametrize("pw, code", [("yes", "password"), ("unsupported", "password_unknown")])
+def test_check_a_read_only_password_field_is_told_as_a_password_field(tmp_path, pw, code):
+    assert CheckRun(tmp_path, "before", [fld(ro=True, pw=pw)]).code == code
 
 
 @pytest.mark.parametrize("control, kw", [
@@ -763,7 +772,7 @@ def test_check_an_app_that_reports_no_field(tmp_path, control, focus):
 
 
 WIN = (50, 50, 400, 300)
-NO_FIELDS = pytest.mark.parametrize("control", [fld("Pane", ""), fld("Window", ""), fld("Document", "")],
+NO_FIELDS = pytest.mark.parametrize("t, p", [("Pane", ""), ("Window", ""), ("Document", "")],
                                     ids=["pane", "window", "document_without_patterns"])
 
 
@@ -772,21 +781,31 @@ NO_FIELDS = pytest.mark.parametrize("control", [fld("Pane", ""), fld("Window", "
     (50, 50, "no_info"), (449, 349, "no_info"), (49, 110, "elsewhere"), (450, 110, "elsewhere"), (150, 49, "elsewhere"),
     (150, 350, "elsewhere"),
 ], ids=["first_pixel", "last_pixel", "left", "right", "above", "below"])
-def test_check_a_window_without_fields_takes_only_a_click_inside_it(tmp_path, control, x, y, code):
-    assert CheckRun(tmp_path, "before", [control], win=WIN, x=x, y=y).code == code
+def test_check_a_window_without_fields_takes_only_a_click_inside_it(tmp_path, t, p, x, y, code):
+    # the focused element lies within the window, away from every point outside it
+    control = fld(t, p, rect=(60, 60, 20, 20))
+    assert CheckRun(tmp_path, "before", [control], win=WIN, aware=True, x=x, y=y).code == code
 
 
-def test_check_a_window_without_a_rectangle_is_still_no_info(tmp_path):
-    assert CheckRun(tmp_path, "before", [fld("Pane", "")], x=5000, y=5000).code == "no_info"
+def test_check_a_click_in_an_owned_popup_outside_its_owner_is_no_info(tmp_path):
+    popup = fld("Pane", "", rect=(500, 100, 100, 50))
+    assert CheckRun(tmp_path, "before", [popup], win=WIN, aware=True, x=550, y=120).code == "no_info"
+    assert CheckRun(tmp_path, "before", [popup], win=WIN, aware=True, x=620, y=120).code == "elsewhere"
 
 
-def test_check_the_point_is_scaled_for_the_window_too(tmp_path):
-    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=WIN, x=200, y=100, width=1280).code == "no_info"
-    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=WIN, x=200, y=100, width=2560).code == "elsewhere"
+@pytest.mark.parametrize("win", [None, (50, 50, 0, 300), (50, 50, 400, 0), (0, 0, -1, -1)],
+                         ids=["zero_size", "no_width", "no_height", "empty"])
+def test_check_a_window_without_a_size_is_still_no_info(tmp_path, win):
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=win, aware=True, x=5000, y=5000).code == "no_info"
+
+
+@pytest.mark.parametrize("width", [640, 2560])
+def test_check_a_pc_without_dpi_awareness_does_not_test_the_window(tmp_path, width):
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=WIN, x=5000, y=5000, width=width).code == "no_info"
 
 
 def test_check_after_typing_a_window_without_fields_is_no_info_wherever_it_is(tmp_path):
-    r = CheckRun(tmp_path, "after", [fld("Pane", "")], win=(900, 900, 10, 10))
+    r = CheckRun(tmp_path, "after", [fld("Pane", "")], win=(900, 900, 10, 10), aware=True)
     assert (r.code, r.reads) == ("no_info", 0)
 
 

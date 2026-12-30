@@ -1632,6 +1632,7 @@ _FOCUS_ELSEWHERE = ("focus_elsewhere: the keyboard focus is not in a field at th
                     "(a popup may be open), click the field again. In Firefox, the first time after its start: click an empty spot of the page, "
                     "then the field again. An app that does not report its fields: type without check.")
 _WRONG_FIELD = "wrong_field: the field at that point is not the one named; nothing was typed"
+_READ_ONLY = "read_only: the field at that point cannot be changed; nothing was typed"
 _CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
 _VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
                   "(ctrl+a)")
@@ -1721,6 +1722,8 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
             raise ToolError(_FOCUS_ELSEWHERE)
         if code == "wrong_field":
             raise ToolError(_WRONG_FIELD)
+        if code == "read_only":
+            raise ToolError(_READ_ONLY)
         why = code
     focus, value = "checked", ""  # "": compared after typing
     if code not in ("field", "password", "password_unknown"):
@@ -1766,6 +1769,7 @@ async def _send_click(c: Ctx, s: Session, monitor: int, x: int, y: int, cell: An
     """Journal and send a click, for support_click and a click step. A left click is the place's last one: the field check looks there."""
     c.log(s, "AI_CLICK", f"monitor={monitor} x={x} y={y} cell={cell} button={button} double={double}{tail}")
     await _switch_monitor(s, monitor)
+    _recheck(c, s)  # the switch waits for the PC's socket: access or the place may have ended meanwhile
     ev: list[dict[str, Any]] = [{"k": "move", "x": x, "y": y}]
     for _ in range(2 if double else 1):
         ev += [{"k": "down", "b": button}, {"k": "up", "b": button}]

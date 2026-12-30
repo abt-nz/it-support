@@ -76,7 +76,7 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   take a region of the screen.
 - **Typed text goes into the field that was meant.** `support_type` has the new optional arguments `check`, `name` and
   `automation_id`. With `check` it types only when the keyboard focus is in the field clicked last (else
-  `focus_elsewhere`, nothing is typed), and says whether the field then holds exactly this text, spaces ignored: yes,
+  `focus_elsewhere`, nothing is typed; a read-only field is refused too), and says whether the field then holds exactly this text, spaces ignored: yes,
   no, not readable or not compared. The field's text is never returned, a password field is never read, and the PC gets
   only a salted slow hash of the text to compare with. An app that does not report its fields is typed into unchecked,
   and the answer says so. Rich text editors are not compared, and in Firefox the first checked typing after the browser

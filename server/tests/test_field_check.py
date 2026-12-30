@@ -197,7 +197,7 @@ def test_the_text_and_the_value_are_nowhere(env, caplog, capsys):
 
 # ------------------------------------------------------------------ before typing: refused, nothing typed
 
-@pytest.mark.parametrize("code, said", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field")])
+@pytest.mark.parametrize("code, said", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), ("read_only", "read_only")])
 def test_a_focus_that_is_not_the_field_types_nothing(env, code, said):
     async def go():
         d, _, sid, pc = await opened(env)

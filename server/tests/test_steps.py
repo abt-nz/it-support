@@ -231,8 +231,9 @@ def test_a_bad_look_is_refused_before_the_first_step(env):
 
 # ------------------------------------------------------------------ it stops at the first failed step
 
-@pytest.mark.parametrize("before, error", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), (SILENT, "check_failed")],
-                         ids=["elsewhere", "wrong_field", "silent"])
+@pytest.mark.parametrize("before, error", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), ("read_only", "read_only"),
+                                           (SILENT, "check_failed")],
+                         ids=["elsewhere", "wrong_field", "read_only", "silent"])
 def test_a_refused_typing_stops_the_list(env, monkeypatch, before, error):
     monkeypatch.setattr(mcp_tools, "CHECK_CALL_S", 0.5)
 
@@ -349,6 +350,21 @@ def test_access_is_checked_again_between_two_steps_without_a_wait(env, monkeypat
         assert data["ok"] is False and data["stopped_at"] in (2, 3) and data["steps"][-1]["error"] == "access_ended", data
         await asyncio.sleep(0.3)
         assert presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+def test_access_that_ends_during_a_monitor_switch_stops_the_click(env, monkeypatch):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+
+        async def switch(s, monitor):
+            revoke_access(env, monkeypatch)
+        monkeypatch.setattr(mcp_tools, "_switch_monitor", switch)
+        data = data_of(await steps(env, sid, [click_(), keys_("a")]))
+        assert data["sent"] == 0 and failed_at(data, 1, "access_ended")
+        await asyncio.sleep(0.3)
+        assert not sent(d, "input")
         await d.close()
     run(go())
 

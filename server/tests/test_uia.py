@@ -471,7 +471,7 @@ def test_clm_blocked_handles_hostile_stderr_fast(frag):
 
 # -- the field check (`check`): a part of its own, its own command and its own answer
 
-BEFORE_CODES = ("field", "password", "password_unknown", "elsewhere", "wrong_field", "no_info", "unavailable", "failed")
+BEFORE_CODES = ("field", "password", "password_unknown", "elsewhere", "wrong_field", "read_only", "no_info", "unavailable", "failed")
 AFTER_CODES = ("yes", "no", "changed", "password", "password_unknown", "no_value", "elsewhere", "no_info", "unavailable", "failed")
 CODES_WITH_ID = ("field", "password", "password_unknown")
 IDENT = "42.197.7/4321"

@@ -330,6 +330,28 @@ func TestARowTooWideIsShortened(t *testing.T) {
 	}
 }
 
+// A name that "…" would make longer stays: a short stem with a long extension.
+func TestAFileNameNeverGrows(t *testing.T) {
+	sent := actionsMsg(t, map[string]any{"past": []any{pastAction("send_file",
+		map[string]any{"who": strings.Repeat("N", 80), "file": "a.geojson"})}})
+	want := rowTime() + "AI (NN…): Sends the file “a.geojson” to this computer"
+	if got := rowTexts(t, LocaleEN, sent, modelMeasure(want)); !reflect.DeepEqual(got, []string{want}) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A row that fits is whole, also when its shortened names would be wider than the whole ones.
+func TestARowThatFitsKeepsItsNamesBesideAWideEllipsis(t *testing.T) {
+	wide := func(s string) int { return modelMeasure(s) + 3*modelRune*strings.Count(s, "…") }
+	msg := actionsMsg(t, map[string]any{"past": []any{pastAction("send_file",
+		map[string]any{"who": "NNNNNNNN", "file": "report-2026.xlsx"})}})
+	row := TextsFor(LocaleEN).ActionRows(msg, rowsZone)[0]
+	want := rowTime() + "AI (NNNNNNNN): Sends the file “report-2026.xlsx” to this computer"
+	if got := row.fit(wide(want), wide); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // The program's own words of a row with a file and a name are cut only when they do not fit beside the least of both.
 func TestTheWordsOfAFileRowOutlastTheNames(t *testing.T) {
 	name := strings.Repeat("N", 80)

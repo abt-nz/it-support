@@ -161,6 +161,9 @@ const (
 // them. If the words of a file row do not fit even so, both names stay that short and the end of the words is cut. A
 // row without a file is then what fitRow makes of it, as is a note, where fitRow cuts the agent's words.
 func (row actionRow) fit(width int, measure func(string) int) string {
+	if measure(row.text) <= width {
+		return row.text // "…" can be wider than the letters it replaces
+	}
 	name, file := row.name, showntext.Middle(row.file, rowFileMin)
 	cutName := func(n int) {
 		if rs := []rune(row.name); len(rs) > n+1 {
@@ -173,8 +176,11 @@ func (row actionRow) fit(width int, measure func(string) int) string {
 		return fitRow(row, width, measure)
 	}
 	for n := rowFileMin - 1; n >= rowFileLeast && measure(text) > width; n-- {
-		file = showntext.Middle(row.file, n)
-		text = row.render(name, file) + row.keep
+		// beside a long extension Middle can give a longer name than before
+		if f := showntext.Middle(row.file, n); measure(f) < measure(file) {
+			file = f
+			text = row.render(name, file) + row.keep
+		}
 	}
 	for n := rowNameMin - 1; n >= rowNameLeast && measure(text) > width; n-- {
 		cutName(n)

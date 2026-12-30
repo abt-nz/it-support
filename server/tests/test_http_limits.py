@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
-"""Request headers have a time limit and a size limit, and so has the rest of a body after an early answer; an answer has a
-time for data its client has not acknowledged, and a request sent ahead waits unread (httpguard.py).
+"""Request headers have a time limit and a size limit, and so has the rest of a body after an early answer; a connection that
+closes ahead of the rest of a body leaves the client time to read the answer; an answer has a time for data its client has not
+acknowledged, and a request sent ahead waits unread (httpguard.py).
 
 Kinds of test: raw sockets against the real relay with short limits, one connection driven without a socket on a clock the test
 moves, for the documented numbers themselves, and the protocol class on a server of its own on both event loops, for what only a
@@ -182,6 +183,7 @@ def test_limit_values():
     assert httpguard.HEADERS_DEADLINE_S == 30.0 and httpguard.REST_DEADLINE_S == 30.0
     assert httpguard.MAX_HEADERS == LIMIT and httpguard.REFUSAL_LINGER_S == 2.0
     assert httpguard.ANSWER_CREDIT_S == 600.0 and httpguard.ANSWER_RATE == 2 * KIB and httpguard.ANSWER_LOOK_S == 5.0
+    assert httpguard.LINGER_LOOK_S == 0.25 and httpguard.LINGER_QUICK_S == 5.0
     assert httpguard.http_options() == {"http": httpguard.RelayHttpProtocol}
     assert issubclass(httpguard.RelayHttpProtocol, HttpToolsProtocol)
 
@@ -556,7 +558,8 @@ class Conn:
     """The relay's HTTP class on a recording transport. The application answers by path: `/read` after the whole body,
     `/gate...` when `go[path]` is set, `/stream...` starts at once and ends when `go[path]` is set, `/listen...` starts at
     once and, when `go[path]` is set, waits to be told of the disconnect (`told`), `/fail` starts and raises, `/close` with
-    Connection: close, `/204` with 204, anything else at once without reading."""
+    Connection: close, `/late...` answers at once, notes what `receive` says (`told`) and raises when `go[path]` is set
+    (`/late_close` with Connection: close), `/204` with 204, anything else at once without reading."""
 
     def __init__(self, *, half_close: bool = True, stuck: bool = False, app_state: dict | None = None,
                  sock: FakeSock | None = None) -> None:
@@ -594,6 +597,13 @@ class Conn:
                     return
                 if not message["more_body"]:
                     break
+        if path.startswith("/late"):
+            closing = [(b"connection", b"close")] if path == "/late_close" else []
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2"), *closing]})
+            await send({"type": "http.response.body", "body": b"ok"})
+            self.told.append((await receive())["type"])
+            await self.go[path].wait()
+            raise RuntimeError("an application that fails after its answer")
         if path.startswith("/gate"):
             await self.go[path].wait()
         if path.startswith(("/listen", "/fail")):
@@ -796,7 +806,7 @@ def test_a_next_request_behind_the_rest_gets_its_own_headers_time():
 
 def test_an_answer_that_closes_the_connection_is_not_followed_by_an_abort():
     async def scenario(conn):
-        conn.feed(request("/close", "POST", "Content-Length: 100\r\n", b"abc"))
+        conn.feed(request("/close", "POST", "Content-Length: 3\r\n", b"abc"))
         await conn.answered()
         assert conn.wire.closing
         await conn.clock.advance(100)
@@ -1293,11 +1303,16 @@ def _takes_any_upgrade(monkeypatch):
     monkeypatch.setattr(httpguard.RelayHttpProtocol, "_should_upgrade", HttpToolsProtocol._should_upgrade)
 
 
+def _no_linger(monkeypatch):
+    monkeypatch.setattr(httpguard.RelayHttpProtocol, "_body_is_due", lambda self: False)
+
+
 BROKEN = [_no_deadline, _no_counting, _limit_too_small, _limit_too_large, _no_keep_alive, _no_upgrade_rule,
-          _no_look, _wrong_credit, _no_pause, _takes_any_upgrade]
+          _no_look, _wrong_credit, _no_pause, _takes_any_upgrade, _no_linger]
 WHY = {_no_upgrade_rule: "upgrade that is not taken", _no_look: "a peer that does not read uses up no time",
        _wrong_credit: "a peer that does not read uses up no time", _no_pause: "requests sent ahead are read on",
-       _takes_any_upgrade: "an upgrade behind an unfinished answer is handed over"}
+       _takes_any_upgrade: "an upgrade behind an unfinished answer is handed over",
+       _no_linger: "closed at once with the answer"}
 
 
 @pytest.mark.parametrize("breaking", BROKEN, ids=[f.__name__.strip("_") for f in BROKEN])
@@ -2008,6 +2023,257 @@ def test_without_the_kernel_a_buffer_that_empties_and_fills_counts_as_progress(m
     peer.drive(scenario)
 
 
+# ------------------------------------------------------------------ a close while the rest of a body is still to come
+
+DUE = request("/close", "POST", "Content-Length: 100\r\n", b"abc")  # answered at once with close, 97 bytes to come
+NO_CYCLE = b"POST http://[ HTTP/1.1\r\nHost: relay\r\nContent-Length: 100\r\n\r\n"  # a 400 before any request is served
+EARLY = {"declared": DUE,
+         "chunked": request("/close", "POST", CHUNKED, chunk(b"abc")),
+         "expect_100_no_body": request("/close", "POST", "Content-Length: 100\r\nExpect: 100-continue\r\n"),
+         "http_1_0": b"POST /a HTTP/1.0\r\nHost: relay\r\nContent-Length: 100\r\n\r\nabc"}
+# each of these closes with nothing to wait for
+PLAIN = {"answer_that_breaks_off": request("/fail", "POST", "Content-Length: 100\r\n", b"abc"),
+         "whole_declared_body": request("/close", "POST", "Content-Length: 3\r\n", b"abc"),
+         "whole_chunked_body": request("/close", "POST", CHUNKED, chunk(b"abc") + b"0\r\n\r\n"),
+         "length_0": request("/close", "POST", "Content-Length: 0\r\n"),
+         "request_queued_behind": request("/close") + request("/read", "POST", "Content-Length: 100\r\n", b"abc"),
+         "upgrade_with_body": request("/read", "POST", "Connection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 100\r\n")}
+
+
+async def ended_2_seconds_later(conn: Conn) -> None:
+    """The connection has just begun to wait: open after one second, aborted after three."""
+    assert conn.open, "closed at once with the answer"
+    await conn.clock.advance(1)
+    assert conn.open, "ended too early"
+    await conn.clock.advance(2)
+    assert conn.wire.aborts == 1, "not aborted in time"
+
+
+@pytest.mark.parametrize("half_close", [True, False], ids=["half_close", "no_half_close"])
+@pytest.mark.parametrize("case", EARLY)
+def test_an_early_answer_with_close_leaves_the_client_2_seconds(case, half_close, logged):
+    async def scenario(conn):
+        conn.feed(EARLY[case])
+        await conn.answered()
+        assert conn.wire.written.count(b"HTTP/1.1 ") == 1 and b"connection: close" in conn.wire.written.lower()
+        assert conn.wire.eof is half_close
+        assert conn.protocol in conn.protocol.connections
+        await ended_2_seconds_later(conn)
+        await until(lambda: conn.wire.lost)
+        assert conn.protocol not in conn.protocol.connections
+
+    drive(scenario, half_close=half_close)
+    assert said([r for r in logged if r.name == "support" or r.levelno >= logging.ERROR]) == []
+
+
+def test_bytes_that_arrive_do_not_extend_the_2_seconds():
+    async def scenario(conn):
+        conn.feed(request("/close", "POST", "Content-Length: 100000\r\n", b"abc"))
+        await conn.answered()
+        for _ in range(3):
+            await conn.clock.advance(0.4)
+            conn.feed(b"x" * 1000)
+        assert conn.open and conn.protocol in conn.protocol.connections
+        await conn.clock.advance(1.3)
+        assert conn.wire.aborts == 1, "not aborted in time"
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("framing", ["declared", "chunked"])
+def test_after_an_early_answer_nothing_more_is_parsed_or_served(framing):
+    data, rest = ((DUE, b"d" * 97) if framing == "declared" else
+                  (request("/close", "POST", CHUNKED, chunk(b"abc")), b"0\r\n\r\n"))
+
+    async def scenario(conn):
+        conn.feed(data)
+        await conn.answered()
+        written = bytes(conn.wire.written)
+        # the rest of the body with a request behind it, more requests, an upgrade, no HTTP at all
+        for later in (rest + request("/a"), request("/b"), upgrade_request(), b"\x00\x01 not a request\r\n\r\n"):
+            conn.feed(later)
+            await settle()
+        assert conn.calls == ["/close"] and bytes(conn.wire.written) == written
+        await conn.cut_after(2)
+
+    drive(scenario)
+
+
+def test_what_still_comes_in_is_read_also_when_reading_was_paused():
+    async def scenario(conn):
+        conn.feed(request("/gate", "POST", f"Content-Length: {200 * KIB}\r\n", b"x" * (100 * KIB)))
+        await settle()
+        assert conn.wire.paused
+        conn.protocol.shutdown()  # the answer to come closes the connection
+        conn.go["/gate"].set()
+        await conn.answered()
+        assert not conn.wire.paused, "what still comes in is not read"
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("how", ["closes", "resets"])
+def test_a_client_that_goes_first_ends_the_wait(how):
+    async def scenario(conn):
+        conn.feed(DUE)
+        await conn.answered()
+        assert conn.open
+        await (_peer_closes if how == "closes" else _peer_resets)(conn)
+        await conn.clock.advance(100)
+        assert conn.wire.lost and conn.wire.aborts == 0
+        assert conn.protocol not in conn.protocol.connections
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_the_2_seconds_count_from_when_the_client_has_taken_the_answer(source, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        peer.hold(MIB)
+        conn.feed(DUE)
+        await conn.answered()
+        assert conn.wire.eof and conn.open
+        await conn.clock.advance(100)
+        assert conn.open, "a slow reader was cut"
+        peer.take(MIB // 2)
+        await conn.clock.advance(10)
+        assert conn.open, "cut before the whole answer was taken"
+        peer.take(MIB // 2)
+        await conn.clock.advance(httpguard.ANSWER_LOOK_S)  # the next look sees it
+        await ended_2_seconds_later(conn)
+
+    peer.drive(scenario)
+
+
+def test_the_looks_are_close_together_only_in_the_first_5_seconds(monkeypatch):
+    peer = Peer(monkeypatch, "kernel")  # it counts the looks
+
+    async def scenario(conn):
+        peer.hold(MIB)
+        conn.feed(DUE)
+        await conn.answered()
+        for _ in range(4):
+            before = peer.looks
+            await conn.clock.advance(0.5)
+            assert peer.looks > before, "no look within half a second"
+        await conn.clock.advance(10)
+        before = peer.looks
+        await conn.clock.advance(1)
+        assert peer.looks == before, "still looked at every quarter of a second"
+        await conn.clock.advance(httpguard.ANSWER_LOOK_S)
+        assert peer.looks == before + 1 and conn.open
+
+    peer.drive(scenario)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("data, status", [(DUE, b"200"), (NO_CYCLE, b"400")], ids=["early_answer", "400_for_a_bad_target"])
+def test_an_early_answer_that_is_never_taken_is_ended_by_the_time_credit(data, status, source, logged, monkeypatch):
+    peer = Peer(monkeypatch, source)
+
+    async def scenario(conn):
+        peer.hold(MIB)
+        conn.feed(data)
+        await conn.has_written(b"HTTP/1.1 " + status)
+        assert conn.wire.eof and conn.open
+        await conn.clock.advance(590)
+        assert conn.wire.aborts == 0, "ended too early"
+        await conn.clock.advance(11)
+        assert conn.wire.aborts == 1, "not aborted in time"
+
+    peer.drive(scenario)
+    lines = [line for line in said(logged) if line.startswith("support: ")]
+    assert len(lines) == 1 and lines[0].startswith("support: http: an answer was not read in time"), lines
+    assert said([r for r in logged if r.levelno >= logging.ERROR]) == []
+
+
+@pytest.mark.parametrize("when", ["during_the_wait", "with_the_rest_due", "before_the_answer", "after_a_431"])
+def test_shutdown_leaves_the_client_its_2_seconds(when):
+    async def scenario(conn):
+        if when == "during_the_wait":
+            conn.feed(DUE)
+            await conn.answered()
+            conn.protocol.shutdown()
+        elif when == "with_the_rest_due":  # a kept connection: its 30 seconds for the rest give way to the 2
+            conn.feed(OWES)
+            await conn.answered()
+            assert not conn.wire.eof
+            conn.protocol.shutdown()
+        elif when == "before_the_answer":
+            conn.feed(request("/gate", "POST", "Content-Length: 100\r\n", b"abc"))
+            await settle()
+            conn.protocol.shutdown()
+            conn.go["/gate"].set()
+            await conn.answered()
+        else:
+            conn.feed(sized(LIMIT + 3))
+            await settle()
+            conn.protocol.shutdown()
+        assert conn.wire.eof
+        await ended_2_seconds_later(conn)
+
+    drive(scenario)
+
+
+def test_an_application_that_runs_on_after_its_answer_does_not_change_the_wait():
+    async def scenario(conn):
+        conn.feed(request("/late_close", "POST", "Content-Length: 100\r\n", b"abc"))
+        await conn.answered()
+        await until(lambda: conn.told == ["http.disconnect"])
+        await conn.clock.advance(1)
+        assert conn.open
+        conn.go["/late_close"].set()  # it raises, and uvicorn closes once more
+        await until(lambda: not conn.protocol.tasks)
+        assert conn.open
+        await conn.clock.advance(1.5)
+        assert conn.wire.aborts == 1, "not aborted in time"
+
+    drive(scenario)
+
+
+def test_an_error_of_the_application_after_its_answer_closes_the_same_way():
+    async def scenario(conn):
+        conn.feed(request("/late", "POST", "Content-Length: 100\r\n", b"abc"))
+        await conn.answered()
+        await until(lambda: conn.told == ["http.disconnect"])
+        assert conn.open and not conn.wire.eof  # the connection is kept, for the rest of the body
+        conn.go["/late"].set()
+        await until(lambda: not conn.protocol.tasks)
+        assert conn.wire.eof
+        await ended_2_seconds_later(conn)
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("case", PLAIN)
+def test_a_close_with_nothing_to_wait_for_is_at_once(case):
+    async def scenario(conn):
+        conn.feed(PLAIN[case])
+        await until(lambda: conn.wire.closing)
+        assert not conn.wire.eof and conn.wire.aborts == 0
+        await conn.clock.advance(100)
+        assert conn.wire.lost and conn.wire.aborts == 0 and len(conn.calls) <= 1
+
+    drive(scenario)
+
+
+def test_a_client_gone_before_the_sending_side_is_closed_is_no_error(logged):
+    def gone() -> None:
+        raise OSError("not connected")
+
+    async def scenario(conn):
+        conn.wire.write_eof = gone
+        conn.feed(DUE)
+        await conn.answered()
+        await until(lambda: conn.wire.lost and not conn.protocol.tasks)
+        assert conn.wire.aborts == 1
+
+    drive(scenario)
+    assert said([r for r in logged if r.levelno >= logging.ERROR]) == []
+
+
 # ------------------------------------------------------------------ the same over real sockets, on both event loops
 
 LOOPS = ["asyncio", "uvloop"]
@@ -2185,6 +2451,157 @@ def test_the_kernel_count_is_right(kind):
 
             await until(all_accounted_for)
             transport.abort()
+
+    on_loop(kind, go())
+
+
+def closing_early(status: int, size: int, go: asyncio.Event):
+    """An application that asks for no body and, when `go` is set, answers `size` bytes with Connection: close."""
+    async def app(scope, receive, send):
+        await go.wait()
+        headers = [(b"content-length", b"%d" % size), (b"connection", b"close")]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": bytes(size)})
+    return app
+
+
+UPLOAD = b"PUT /upload HTTP/1.1\r\nHost: relay\r\nContent-Length: %d\r\n\r\n" % (64 * MIB)
+
+
+async def keep_sending(sock: socket.socket, piece: bytes, every: float) -> None:
+    """`piece` again and again, as far as the socket takes it, until the connection is gone."""
+    while True:
+        try:
+            sock.send(piece)
+        except BlockingIOError:
+            pass
+        except OSError:
+            return
+        await asyncio.sleep(every)
+
+
+async def all_of_it(sock: socket.socket) -> bytes:
+    """Everything that can still be read. A connection that was reset ends here too."""
+    got = bytearray()
+    with contextlib.suppress(ConnectionError):
+        while part := await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, 64 * KIB), 30):
+            got += part
+    return bytes(got)
+
+
+@pytest.mark.parametrize("rule", [True, False], ids=["with_the_rule", "closed_at_once"])
+@pytest.mark.parametrize("kind", LOOPS)
+def test_a_client_that_is_still_sending_reads_the_whole_early_answer(kind, rule, monkeypatch):
+    """`closed_at_once` is the control: without the rule the same client loses part of the answer to a reset. The answer is
+    larger than the client's receive buffer and smaller than the relay's send buffer."""
+    monkeypatch.setattr(httpguard, "_kernel_ok", True)
+    if not rule:
+        monkeypatch.setattr(httpguard.RelayHttpProtocol, "_body_is_due", lambda self: False)
+    size, piece = 128 * KIB, bytes(64 * KIB)
+
+    async def go():
+        answer_now = asyncio.Event()
+        async with served(closing_early(413, size, answer_now)) as (port, state), client(port, 4096) as sock:
+            await asyncio.get_running_loop().sock_sendall(sock, UPLOAD)
+
+            def reading_stopped() -> bool:
+                with contextlib.suppress(BlockingIOError):
+                    sock.send(piece)
+                return any(c.flow.read_paused for c in state.connections)
+
+            await until(reading_stopped)  # nothing asks for the body
+            with contextlib.suppress(BlockingIOError):
+                while True:  # until the kernel takes no more: bytes wait unread at the relay
+                    sock.send(piece)
+            answer_now.set()
+            sender = asyncio.create_task(keep_sending(sock, piece, 0.01))
+            try:
+                top, _, body = (await all_of_it(sock)).partition(b"\r\n\r\n")
+            finally:
+                sender.cancel()
+            if rule:
+                assert top.startswith(b"HTTP/1.1 413 ") and len(body) == size, (top, len(body))
+            else:
+                assert len(body) < size, "the control shows nothing: the whole answer survived a close with unread bytes"
+
+    on_loop(kind, go())
+
+
+@pytest.mark.parametrize("kind", LOOPS)
+def test_a_client_that_goes_on_sending_is_ended_after_2_seconds(kind):
+    async def go():
+        answer_now = asyncio.Event()
+        answer_now.set()
+        async with served(closing_early(200, 2, answer_now)) as (port, state), client(port, 64 * KIB) as sock:
+            start = now()
+            await asyncio.get_running_loop().sock_sendall(sock, UPLOAD)
+            top, got = await read_head(sock)
+            assert top.startswith(b"HTTP/1.1 200 "), top
+            assert got + await read_bytes(sock, 3 - got) == 2  # the answer, then the end of the stream
+            sender = asyncio.create_task(keep_sending(sock, b"x", 0.1))
+            try:
+                await asyncio.sleep(1)
+                assert len(state.connections) == 1, "ended too early, or no longer in the server's list"
+                await until(lambda: not state.connections)  # the bytes that keep arriving extend nothing
+                lasted(start, 2.0)
+            finally:
+                sender.cancel()
+
+    on_loop(kind, go())
+
+
+@pytest.mark.parametrize("kind", LOOPS)
+def test_a_slow_client_gets_the_whole_early_answer(kind, monkeypatch):
+    """Reading takes three times the time the client has once it has taken the answer, and it goes on sending meanwhile."""
+    monkeypatch.setattr(httpguard, "_kernel_ok", True)
+    monkeypatch.setattr(httpguard, "REFUSAL_LINGER_S", 0.5)
+    size = 128 * KIB
+
+    async def go():
+        answer_now = asyncio.Event()
+        answer_now.set()
+        async with served(closing_early(413, size, answer_now)) as (port, state), client(port, 4096) as sock:
+            await asyncio.get_running_loop().sock_sendall(sock, UPLOAD)
+            top, got = await read_head(sock)
+            assert top.startswith(b"HTTP/1.1 413 "), top
+            sender = asyncio.create_task(keep_sending(sock, b"x", 0.05))
+            try:
+                while got < size:
+                    await asyncio.sleep(0.2)  # ahead of each burst: nothing is waited for once the last byte is here
+                    burst = min(16 * KIB, size - got)
+                    read = await read_bytes(sock, burst)
+                    got += read
+                    assert read == burst, f"cut after {got} of {size} bytes"
+                await until(lambda: not state.connections)
+            finally:
+                sender.cancel()
+
+    on_loop(kind, go())
+
+
+@pytest.mark.parametrize("how", ["shutdown", "client_closes", "client_half_closes"])
+@pytest.mark.parametrize("kind", LOOPS)
+def test_a_waiting_connection_ends_at_shutdown_or_when_the_client_goes(kind, how, monkeypatch):
+    if how != "shutdown":
+        monkeypatch.setattr(httpguard, "REFUSAL_LINGER_S", 60.0)  # only the client can end it in time
+
+    async def go():
+        answer_now = asyncio.Event()
+        answer_now.set()
+        async with served(closing_early(200, 2, answer_now)) as (port, state), client(port, 64 * KIB) as sock:
+            await asyncio.get_running_loop().sock_sendall(sock, UPLOAD)
+            top, got = await read_head(sock)
+            assert top.startswith(b"HTTP/1.1 200 "), top
+            assert got + await read_bytes(sock, 3 - got) == 2
+            assert len(state.connections) == 1
+            if how == "shutdown":
+                for connection in list(state.connections):
+                    connection.shutdown()
+            elif how == "client_closes":
+                sock.close()
+            else:
+                sock.shutdown(socket.SHUT_WR)
+            await until(lambda: not state.connections)
 
     on_loop(kind, go())
 
@@ -2368,8 +2785,7 @@ def test_a_broken_body_of_a_queued_request_is_answered_400_in_its_turn():
         await settle()
         assert conn.open and b" 400 " not in conn.wire.written and len(conn.protocol.pipeline) == 1
         conn.go["/gate"].set()
-        await until(lambda: conn.wire.closing)
-        await settle()
+        await conn.has_written(INVALID)
         written = bytes(conn.wire.written)
         at = written.index(b"HTTP/1.1 ", 1)
         assert written.startswith(b"HTTP/1.1 200") and written[:at].endswith(b"\r\n\r\nok"), written
@@ -2377,7 +2793,8 @@ def test_a_broken_body_of_a_queued_request_is_answered_400_in_its_turn():
         lines = top.lower().split(b"\r\n")
         assert lines[0].startswith(b"http/1.1 400 ") and b"connection: close" in lines, lines
         assert b"content-type: text/plain; charset=utf-8" in lines and body == INVALID, written
-        assert conn.calls == ["/gate"] and conn.wire.aborts == 0
+        assert conn.calls == ["/gate"] and conn.wire.eof  # the body of that request is not all here
+        await ended_2_seconds_later(conn)
 
     drive(scenario)
 
@@ -2404,7 +2821,8 @@ def test_a_broken_body_before_the_answer_is_answered_400_and_the_application_is_
         await until(lambda: not conn.protocol.tasks)  # at once, not when the connection is gone
         written = bytes(conn.wire.written)
         assert written.startswith(b"HTTP/1.1 400 ") and written.count(b"HTTP/1.1 ") == 1, written
-        assert written.endswith(INVALID) and conn.wire.closing and not conn.wire.lost
+        assert written.endswith(INVALID) and conn.wire.eof
+        await ended_2_seconds_later(conn)
 
     drive(scenario, stuck=True)
 

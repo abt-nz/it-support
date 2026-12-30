@@ -243,4 +243,8 @@ func TestSlowRealLinkLags(t *testing.T) {
 	if later-early < time.Second {
 		t.Errorf("the lag grew by %v from %v, want at least 1 s", later-early, early)
 	}
+	// the numbers the session logs: the link counted the writes and the acks under the session's stream, 0
+	if st := l.ScreenStats(0); st.WrittenBytes == 0 || st.AckedBytes == 0 || st.Write <= 0 {
+		t.Errorf("screen statistics of stream 0: %+v", st)
+	}
 }

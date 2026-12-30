@@ -44,6 +44,9 @@ type screenMeter interface {
 	ScreenStats(stream byte) link.ScreenStats
 }
 
+// The assertion in readScreenStats is optional; this one stops the link from losing the method unnoticed.
+var _ screenMeter = (*link.Link)(nil)
+
 // meterFrame is a frame of the queue: its tiles that have not left yet.
 type meterFrame struct {
 	at           time.Time // arrival of its first tile

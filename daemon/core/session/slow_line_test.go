@@ -422,7 +422,9 @@ func lagKeepsGrowing(t *testing.T, up *lineUp, logs *logLines) {
 	for _, line := range late {
 		most = max(most, lineQueueTiles(t, line))
 	}
-	if most < 1850 || most > tileQueueCap/2+2 { // under 2048 while the gate waits for a full picture
+	// Less than half while the gate waits for a full picture. It decides at a frame start, so above half there are at
+	// most that whole frame and the tile being sent.
+	if most < 1850 || most > tileQueueCap/2+up.pic.tiles+1 {
 		t.Errorf("the longest queue in the late lines is %d tiles, want about %d", most, tileQueueCap/2)
 	}
 }

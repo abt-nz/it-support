@@ -1,2 +1,2 @@
-{"parts": "choose", "rules": ["same_path36","same_path33_one"], "final_ref": "",
+{"parts": "all", "rules": ["same_path33_one"], "final_ref": "",
  "limit": 0, "reuse_run": "52758913822", "fresh_run": "52757318813", "r1_run": "52757318813", "r2_run": "52757318813", "r1_name": "shots-r1", "r2_name": "shots-r2", "keep": "false"}

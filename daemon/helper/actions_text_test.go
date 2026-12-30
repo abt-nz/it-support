@@ -365,8 +365,20 @@ func TestTheWordsOfAFileRowOutlastTheNames(t *testing.T) {
 				t.Errorf("%v: %q, want %q", c.l, got, want)
 			}
 		}
-		if got := fitted(modelMeasure(least) - 1); !strings.Contains(got, "NNNNNN…") || !strings.HasSuffix(got, "… ×12") {
-			t.Errorf("%v, no room: %q", c.l, got)
+		// then the end of the words, with the names as short as before
+		words := []rune(strings.TrimSuffix(least, " ×12"))
+		want := string(words[:len(words)-2]) + "… ×12"
+		if got := fitted(modelMeasure(least) - 1); got != want {
+			t.Errorf("%v, no room: %q, want %q", c.l, got, want)
 		}
+	}
+
+	// seen on Windows: the longer names came back and left "н…" of the last words
+	anna := actionsMsg(t, map[string]any{"past": []any{pastAction("send_file",
+		map[string]any{"who": "Анна Кузнецова", "file": "quarterly-report-for-th…rtment-2026.xlsx", "count": 12})}})
+	seen := rowTime() + "ИИ (Анна К…): Отправляет файл «quar…26.xlsx» н… ×12"
+	want := rowTime() + "ИИ (Ан…): Отправляет файл «q….xlsx» на компьют… ×12"
+	if got := rowTexts(t, LocaleRU, anna, modelMeasure(seen)); !reflect.DeepEqual(got, []string{want}) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

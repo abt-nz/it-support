@@ -158,7 +158,8 @@ const (
 
 // fit is the text of row in at most width, as measure sees it. The names are shortened as fitRow does; where that
 // would still cut the program's own words, the file name and then the operator's name get shorter than fitRow makes
-// them. If the words do not fit even so, the row is what fitRow makes of it. In a note fitRow cuts the agent's words.
+// them. If the words of a file row do not fit even so, both names stay that short and the end of the words is cut. A
+// row without a file is then what fitRow makes of it, as is a note, where fitRow cuts the agent's words.
 func (row actionRow) fit(width int, measure func(string) int) string {
 	name, file := row.name, showntext.Middle(row.file, rowFileMin)
 	cutName := func(n int) {
@@ -179,10 +180,14 @@ func (row actionRow) fit(width int, measure func(string) int) string {
 		cutName(n)
 		text = row.render(name, file) + row.keep
 	}
-	if measure(text) > width {
+	switch {
+	case measure(text) <= width:
+		return text
+	case row.file == "":
 		return fitRow(row, width, measure)
 	}
-	return text
+	// without a name and a file, fitRow only cuts the end
+	return fitRow(actionRow{text: text, keep: row.keep}, width, measure)
 }
 
 // ActionRows is msg as at most actionRowCount rows, the top one first: the running commands, the agent's note and two

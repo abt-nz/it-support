@@ -207,12 +207,13 @@ Fields: `age`, `queue` (tiles/frames/bytes) and `unacked`, `oldest_unacked`, `ac
 `acks[...]` (frames by the time from the end of writing them to their `screen_ack`), `acked` and `cleared` (the
 window was freed after 15 s without an ack) are those of `period`, the time since the last line of the same kind.
 `restarts[...]` counts, since the session began, the full-picture restarts by cause. A full-picture restart, or a
-session that starts, respawns or ends on the same connection, forgets the frames in flight: their acks are in
+session that starts, respawns or ends, forgets the frames of its stream that are in flight: their acks are in
 neither `acks[...]` nor `acked`, so read those two together with `restarts[...]`. `in` counts the frames that
 reached the queue, not those the service dropped before it (the tile counters of the `pictures:` line have those).
-The window is one per connection: `ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait
-behind another session's tile is in neither time), and `ack_max` is the largest of the connection for the session's
-stream number, which an earlier session may have used. A field is `-` when the link keeps no such numbers. 1 kB and
+The window is one per stream: `ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait
+behind another session's tile being written is in neither time), and `ack_max` is the largest of the connection for the
+session's stream number, which an earlier session may have used. A new frame of a stream starts when nothing of it is
+unacked, or at most 64 KiB in fewer than 4 frames are (`core/link/window.go`). A field is `-` when the link keeps no such numbers. 1 kB and
 1 MB are 1000 and 1000000 bytes.
 
 ## Service ↔ tray host pipe

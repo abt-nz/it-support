@@ -179,7 +179,7 @@ func TestScreenStatsAStallClearIsCountedAndIsNotAnAck(t *testing.T) {
 		noAck("after a late ack", 1)
 
 		w.Sent(0, seq, 1000, true)
-		w.Reset()
+		w.Reset(0)
 		noAck("after a reset", 1)
 		if st := w.Stats(0); st.Unacked != 0 || st.OldestUnacked != 0 || st.WrittenBytes != 1000*(MaxUnackedFrames+1) {
 			t.Fatalf("after a reset: %+v", st)

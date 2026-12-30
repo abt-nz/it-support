@@ -996,10 +996,10 @@ func (l *Link) ReplyError(id, code string) error {
 	return l.Send(map[string]any{"t": "res", "id": id, "ok": false, "error": code})
 }
 
-// SendBinary writes one §B frame. A SCREEN_TILE passes the flow-control window: its seq header field is
-// REWRITTEN IN PLACE with the link's own counter, and the first tile of a frame blocks while
-// MaxUnackedFrames frames are unacked (until an ack, StallTimeout, or the connection drops). Mark the
-// last tile of every frame with TileFlagEndOfFrame (MarkEndOfFrame). A CHUNK is written as is.
+// SendBinary writes one §B frame. A SCREEN_TILE passes the flow-control window of its stream (byte 3): its seq header
+// field is REWRITTEN IN PLACE with the link's own counter, and the first tile of a frame blocks while a new frame may
+// not start (see PipelineBytes; until an ack, StallTimeout, or the connection drops). Mark the last tile of every frame
+// with TileFlagEndOfFrame (MarkEndOfFrame). A CHUNK is written as is.
 func (l *Link) SendBinary(frame []byte) error {
 	wc := l.current()
 	if wc == nil {
@@ -1024,14 +1024,21 @@ func (l *Link) SendBinary(frame []byte) error {
 }
 
 func (l *Link) sendTile(wc *wsConn, frame []byte) error {
+	stream := frame[3]
+	// The first tile of a frame waits BEFORE tileMu: one stream's wait holds no other stream back. A dropped connection
+	// closes its window, which wakes the wait with ErrNotConnected.
+	if !wc.win.frameOpen(stream) {
+		if err := wc.win.WaitFrame(context.Background(), stream); err != nil {
+			return err
+		}
+	}
+	// assign, write and Sent under one lock: the order of the seqs is the order on the wire.
 	l.tileMu.Lock()
 	defer l.tileMu.Unlock()
-	stream := frame[3]
-	// A dropped connection closes its window, which wakes Acquire with ErrNotConnected.
-	seq, err := wc.win.Acquire(context.Background(), stream)
-	if err != nil {
-		return err
+	if wc.win.isClosed() {
+		return ErrNotConnected
 	}
+	seq := wc.win.Assign(stream)
 	frame[4], frame[5], frame[6], frame[7] = byte(seq>>24), byte(seq>>16), byte(seq>>8), byte(seq)
 	if err := wc.write(websocket.BinaryMessage, frame); err != nil {
 		return err
@@ -1040,11 +1047,28 @@ func (l *Link) sendTile(wc *wsConn, frame []byte) error {
 	return nil
 }
 
-// ResetScreenWindow forgets unacked frames: call it when a session starts or stops and when the relay
-// asks for a keyframe, so a stale count cannot hold the new stream back.
+// WaitScreen blocks until a new frame of stream may be sent: see PipelineBytes. ErrNotConnected without a tunnel or
+// when it drops.
+func (l *Link) WaitScreen(ctx context.Context, stream byte) error {
+	wc := l.current()
+	if wc == nil {
+		return ErrNotConnected
+	}
+	return wc.win.WaitFrame(ctx, stream)
+}
+
+// ResetScreen forgets the unacked frames of one stream (its session starts, moves or ends), so a stale count cannot
+// hold the new stream back.
+func (l *Link) ResetScreen(stream byte) {
+	if wc := l.current(); wc != nil {
+		wc.win.Reset(stream)
+	}
+}
+
+// ResetScreenWindow is ResetScreen for every stream.
 func (l *Link) ResetScreenWindow() {
 	if wc := l.current(); wc != nil {
-		wc.win.Reset()
+		wc.win.ResetAll()
 	}
 }
 

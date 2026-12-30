@@ -326,7 +326,7 @@ func (u *lineUp) SendBinary(f []byte) error {
 	return nil
 }
 
-func (u *lineUp) ResetScreenWindow() { u.win.Reset() }
+func (u *lineUp) ResetScreenWindow() { u.win.ResetAll() }
 
 func (u *lineUp) ScreenStats(stream byte) link.ScreenStats { return u.win.Stats(stream) }
 

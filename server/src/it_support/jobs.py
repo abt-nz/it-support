@@ -112,6 +112,7 @@ class Captured:
     def __init__(self) -> None:
         self.segments: list[tuple[int, bytes]] = []
         self.total = 0
+        self.total_known = False  # the PC gave ``total`` (in the job event or a page): without that 0 means unknown
 
     def add(self, start: int, text: str, span: int | None = None) -> None:
         """``span``: the raw length of ``text`` by its offsets. Each replaced byte adds 2 to the encoded length."""
@@ -625,6 +626,7 @@ class JobManager:
         """stderr first, then stdout, both within OUTPUT_FETCH_S. What arrived stays in the job when this raises."""
         for stream, cap in (("stdout", job.stdout), ("stderr", job.stderr)):
             cap.total = _int(m.get(f"{stream}_total"), 0, 0, 2 ** 53)  # known even when nothing arrives
+            cap.total_known = _count(m.get(f"{stream}_total"), None) is not None
         try:
             async with asyncio.timeout(OUTPUT_FETCH_S):
                 whole = [await self._fetch_stream(s, job, "stderr", job.stderr), await self._fetch_stream(s, job, "stdout", job.stdout)]
@@ -641,7 +643,7 @@ class JobManager:
             page = _page(await ops.job_output(s, job.job_id, stream, offset, want), want)
             if page["data"] and page["offset"] < offset:
                 raise JobError("bad job_output from the PC")  # it would repeat what is held
-            cap.total = page["total"]
+            cap.total, cap.total_known = page["total"], True
             if page["gap"]:
                 job.truncated = True
             if not page["data"]:
@@ -1025,7 +1027,7 @@ class JobManager:
         else:
             cap = job.stdout if stream == "stdout" else job.stderr
             total = cap.total
-            if not job.output_available and not cap.held():
+            if not job.output_available and not cap.held() and not (cap.total_known and not total):
                 raise JobError("not_available: the relay holds no output of this job")
         if not total:
             return {"data": "", "offset": 0, "next_offset": 0}
@@ -1043,6 +1045,8 @@ class JobManager:
                 moved, at = page["next_offset"] > at, page["next_offset"]
                 if not moved or left <= 0 or total - at < 4:  # under 4 bytes: a rune cut at the end, not another page
                     break
+        if not job.running and not job.output_available and not any(parts):  # the fetch stopped before the window
+            raise JobError("not_available: the end of this output was not fetched; use support_job_output from offset 0")
         out = {"data": wrap("".join(parts)), "offset": start, "next_offset": at}
         if gap:
             out["gap"] = True

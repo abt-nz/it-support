@@ -258,6 +258,39 @@ def test_an_ended_job_whose_output_was_not_fetched_says_so(env):
     run(go())
 
 
+@pytest.mark.parametrize("state", ["killed", "lost"])
+def test_a_job_settled_with_the_session_has_no_known_end(env, state):
+    async def go():
+        d, _, sid, jid = await held(env, stdout="abc")
+        if state == "killed":
+            await d.end_session()
+        else:
+            await d.close()
+        await until(lambda: not job_of(env, jid).running)
+        st = await status(env, jid)
+        assert st["state"] == state and st["output_available"] is False
+        for stream in STREAMS:  # the relay never learnt a total: 0 is not "empty"
+            assert error_of(st["tail"][stream]).startswith("not_available")
+        await d.close()
+    run(go())
+
+
+def test_a_fetch_that_stopped_before_the_end_gives_no_empty_tail(env, monkeypatch):
+    monkeypatch.setattr(jobsmod, "PAGE_BYTES", 512)
+
+    async def go():
+        d, _, _, jid = await held(env, stdout=numbered(5000))
+        d.job_output_hook = lambda m, f: {"ok": False, "error": "busy"} if m["offset"] else f
+        await d._job_end(d.jobs[jid], "exited", exit_code=0)
+        await until(lambda: not job_of(env, jid).running)
+        st = await status(env, jid)
+        assert st["output_available"] is False and st["stdout_total"] == 5000
+        assert error_of(st["tail"]["stdout"]) == "not_available: the end of this output was not fetched; use support_job_output from offset 0"
+        assert st["tail"]["stderr"] == EMPTY
+        await d.close()
+    run(go())
+
+
 # ------------------------------------------------------------------ pages and segments
 
 def serve(d, size: int, seen: list):

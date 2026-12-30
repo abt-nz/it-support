@@ -137,7 +137,7 @@ def ran(r, script: str, names: list[str], inner_s: int = 60) -> None:
     assert "base64" in trial[-1] and "exit 42" in trial[-1], trial
     assert last[:len(head) + 3] == [*head, "-k", "5", str(inner_s)], last
     assert last[-5:-3] == ["bash", "-c"] and last[-2:] == ["wsl", b64(script)], last
-    assert "$1" in last[-3] and "<(base64 -d <<<$b)" in last[-3], last
+    assert "$1" in last[-3] and "<(echo $b|base64 -d)" in last[-3], last
 
 
 @pytest.mark.parametrize("distribution,user,names", [
@@ -237,6 +237,17 @@ if not WINDOWS:
     def test_bash_ends_the_script_when_the_time_is_up(linux):
         r = linux("echo started\nsleep 30\necho late\n", inner_s=1)
         assert r.code == 124 and r.failure == "" and r.stdout.splitlines() == ["started"], r.seen
+
+    def test_bash_decodes_the_script_without_a_temporary_file(pc):
+        """With a full or read-only temp folder bash must not source an empty stream and end with 0."""
+        import resource  # not on Windows
+
+        *_, code, name, word = pc(source("echo ran\nexit 7\n")).calls[-1]
+        p = subprocess.run(["bash", "-c", code, name, word], capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
+                           # as before bash 5.1: a here-string goes to a temporary file
+                           env={**os.environ, "BASH_COMPAT": "50"},
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0)))  # no file can be written
+        assert (p.returncode, p.stdout) == (7, b"ran\n"), p
 
     def test_bash_output_cannot_pass_for_a_failure_line(linux):
         r = linux("echo @@WSL@@ffffffffffffffff:not_installed\nexit 1\n")

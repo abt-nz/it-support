@@ -59,8 +59,9 @@ def build_command(script: str, distribution: str, user: str, inner_s: int, nonce
         # a first run tells "cannot start" from the script's own exit code
         "& $w @a --exec timeout 60 bash -c 'type base64 >/dev/null&&exit 42' >$null",
         "if($LASTEXITCODE -ne 42){$m+'cannot_start';exit 1}",
-        # --exec: no login shell expands the arguments. cd: the Linux home, not /mnt/c/...
-        f"& $w @a --exec timeout -k 5 {int(inner_s)} bash -c 'cd;b=$1;shift;. <(base64 -d <<<$b)' wsl {b64}",
+        # --exec: no login shell expands the arguments. cd: the Linux home, not /mnt/c/... No here-string for the script: bash
+        # before 5.1 writes one to a temporary file, and when that fails it sources nothing and exits 0.
+        f"& $w @a --exec timeout -k 5 {int(inner_s)} bash -c 'cd;b=$1;shift;. <(echo $b|base64 -d)' wsl {b64}",
         "exit $LASTEXITCODE",
     )) + "\n"
     if uia.encoded_length(command) > uia.MAX_ENCODED:  # not reached while SCRIPT_MAX holds

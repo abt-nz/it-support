@@ -612,6 +612,7 @@ def test_a_cancelled_join_is_over(env):
         v = await r.viewer()
         d.join_gate = r.gate
         had = len(d.joins)
+        env.token_for(OP_BOB)  # creates the operator: the join below does not come through a tool, and the watchdog drops an unknown one
 
         async def start():
             return asyncio.create_task(env.relay.sessions.open_participant(
@@ -625,6 +626,7 @@ def test_a_cancelled_join_is_over(env):
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         await env.on_relay_loop(cancel)
+        assert [p.left_reason for p in r.s.participants.values() if p.operator.user_id == OP_BOB] == ["join_failed"]  # the cancel, no revocation
         await ok(env, "support_keys", r.sid, keys="enter")
         await v.wait(lambda: len(v.of("pc_prompt")) >= 2, 30)
         assert v.of("pc_prompt") == [OPEN, CLOSED]

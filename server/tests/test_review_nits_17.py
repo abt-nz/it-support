@@ -28,6 +28,13 @@ def scripted(statuses):
     return seen, httpx.MockTransport(handler)
 
 
+async def _until(pred, timeout=30.0):
+    end = asyncio.get_running_loop().time() + timeout
+    while not pred():
+        assert asyncio.get_running_loop().time() < end, "condition not reached"
+        await asyncio.sleep(0.005)
+
+
 def test_drop_runs_on_done_synchronously_once_with_attempts_so_far():
     done: list = []
 
@@ -53,11 +60,7 @@ def test_drop_after_some_retries_reports_the_attempts_made():
         seen, tr = scripted([500])
         n = Notifier("http://h.test/x", transport=tr, retry_delays_s=(0, 0.01, 60))
         await n.notify(EV, key="a", on_done=lambda r, a: done.append((r, a)))
-        end = asyncio.get_running_loop().time() + 3
-        while len(seen) < 2:
-            assert asyncio.get_running_loop().time() < end
-            await asyncio.sleep(0.005)
-        await asyncio.sleep(0.02)
+        await _until(lambda: n._pending["a"].attempts == 2)  # counted, not only seen: an attempt still in flight is not reported
         assert n.drop("a") is True
         await n.aclose()
         return seen
@@ -74,7 +77,7 @@ def test_drop_only_affects_its_own_key_and_non_retrying_notices():
         await n.notify(EV, key="a", on_done=lambda r, a: done["a"].append((r, a)))
         await n.notify(EV, key="b", on_done=lambda r, a: done["b"].append((r, a)))
         assert n.drop("a") is True
-        await asyncio.sleep(0.4)
+        await _until(lambda: not n._tasks)
         await n.aclose()
         _, tr2 = scripted([200])
         n2 = Notifier("http://h.test/x", transport=tr2, retry_delays_s=(0, 0.05))

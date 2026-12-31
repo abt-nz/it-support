@@ -187,7 +187,7 @@ def test_empty_url_is_disabled():
 
 # ------------------------------------------------------------------ retries and delivery_id
 
-async def _until(pred, timeout=3.0):
+async def _until(pred, timeout=30.0):
     end = time.monotonic() + timeout
     while not pred():
         assert time.monotonic() < end, "condition not reached"
@@ -243,8 +243,8 @@ def test_which_statuses_are_retried(status, retried):
 
     async def go():
         n = _notifier(_scripted([status], seen))
-        await n.notify(EVENT)
-        await asyncio.sleep(0.2)
+        assert await n.notify(EVENT) == ("retrying" if retried else "failed")
+        await _until(lambda: not n._tasks)
         await n.aclose()
     run(go())
     assert len(seen) == (3 if retried else 1)

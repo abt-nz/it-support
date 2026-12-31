@@ -13,6 +13,7 @@ import (
 	"image/png"
 	"net"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,6 +283,11 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 				s.ShowActions(msg)
 			}
 		}
+	case "indicator_place":
+		var msg IndicatorPlaceMsg
+		if json.Unmarshal(payload, &msg) == nil {
+			go r.handleIndicatorPlace(msg) // it waits for the window thread; the reader does not
+		}
 	case "stream_start":
 		var msg StreamStartMsg
 		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
@@ -356,6 +362,18 @@ func (r *runner) hideIndicator() {
 	r.indicatorUp.Store(false)
 	r.stopStream() // no indicator, no stream
 	r.backend.HideIndicator()
+}
+
+// handleIndicatorPlace answers a request for a corner: exactly one result for every request. "busy" where there is
+// nothing to move (no confirmed indicator, a backend that cannot) or the request is no longer wanted.
+func (r *runner) handleIndicatorPlace(msg IndicatorPlaceMsg) {
+	result, reason := "busy", ""
+	until := time.UnixMilli(msg.Expires)
+	if m, ok := r.backend.(IndicatorMover); ok && slices.Contains(placeCorners, msg.Corner) &&
+		r.indicatorUp.Load() && time.Now().Before(until) {
+		result, reason = m.PlaceIndicator(msg.Corner, msg.WaitS, until)
+	}
+	_ = r.conn.WriteJSON(IndicatorPlaceResultMsg{T: "indicator_place_result", Req: msg.Req, Result: result, Reason: reason})
 }
 
 // indicatorFailed is the end of a run whose indicator cannot be shown or kept:

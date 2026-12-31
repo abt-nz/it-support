@@ -1,0 +1,7 @@
+{
+  "doc": "The words of the request `indicator_place` and its answer (PROTOCOL.md \"Place of the session indicator\"): the hello feature, the corners an AI place may ask for, the results, and the reasons of the result `refused`.",
+  "feature": "indicator_place",
+  "corners": ["top_left", "top_right", "bottom_left", "bottom_right"],
+  "results": ["moved", "unchanged", "refused", "busy"],
+  "reasons": ["screen_locked", "being_dragged", "person_placed", "prompt_open", "pointer_near", "too_soon"]
+}

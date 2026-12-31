@@ -20,7 +20,8 @@ from test_tools import session, tmp_slot
 from test_viewer import attach, open_session, ticket_of
 
 VECTORS = json.loads((Path(__file__).parent / "vectors" / "ai_actions_v1.json").read_text(encoding="utf-8"))
-FEATURES = [*DEFAULT_FEATURES, VECTORS["feature"]]
+OLD_FEATURES = [*DEFAULT_FEATURES, "indicator_place"]  # what the calls below need of the PC, without the actions
+FEATURES = [*OLD_FEATURES, VECTORS["feature"]]
 LONG = "quarterly-report-for-the-accounting-department-2026.xlsx"
 
 
@@ -68,6 +69,7 @@ def every_tool(env) -> list[tuple[str, dict, str, str]]:
         ("support_keys", {"keys": "ctrl+shift+f9"}, "input", "press_keys"),
         ("support_scroll", {"x": 10, "y": 11, "dy": -3}, "input", "scroll"),
         ("support_steps", {"steps": [{"do": "keys", "keys": "ctrl+shift+f9"}]}, "input", "press_keys"),  # one step: one action
+        ("support_indicator_place", {"corner": "top_left"}, "indicator_place", "move_indicator"),
         ("support_file_list", {"path": "C:\\SECRETFOLDER"}, "file_list", "list_files"),
         ("support_file_push", {"file_path": src, "dest_path": "C:\\SECRETFOLDER\\in.bin"}, "file_put", "send_file"),
         ("support_file_pull", {"path": "C:\\SECRETFOLDER\\report.txt"}, "file_get", "get_file"),
@@ -107,7 +109,7 @@ def test_one_action_for_each_call_and_nothing_of_the_arguments_in_it(env):
         assert act == {"code": "run_command", "by": pid}
         _r, kill = await one_action(env, d, "", "support_job_kill", {"job_id": r["data"]["job_id"]}, "job_kill")
         assert kill == {"code": "stop_command", "by": pid}
-        text = json.dumps(seen + [act, kill])
+        text = json.dumps(seen + [act, kill]).replace(pid, "")  # a random id may hold "f9"
         assert "SECRET" not in text and "f9" not in text, text
         await d.close()
     run(go())
@@ -209,7 +211,7 @@ def test_what_a_person_does_through_the_viewer_names_nothing(env):
 
 def test_without_the_feature_no_request_has_the_field(env):
     async def go():
-        d, pc_id, sid, _pid = await ai_session(env, features=DEFAULT_FEATURES)
+        d, pc_id, sid, _pid = await ai_session(env, features=OLD_FEATURES)
         d.files["C:\\SECRETFOLDER\\report.txt"] = b"r"
         for tool, args, frame, _code in every_tool(env):
             mark = len(d.received)
@@ -220,7 +222,7 @@ def test_without_the_feature_no_request_has_the_field(env):
         r = await env.tool("support_exec", {"session_id": sid, "command": "sleep", "background": True})
         await env.tool("support_job_kill", {"job_id": r["data"]["job_id"]})
         await asyncio.sleep(0.2)
-        assert {"exec", "job_start", "job_kill", "file_put", "input"} <= {m["t"] for m in d.received}
+        assert {"exec", "job_start", "job_kill", "file_put", "input", "indicator_place"} <= {m["t"] for m in d.received}
         assert carried(d) == [] and "features" not in d.welcome
         await d.close()
     run(go())

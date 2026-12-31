@@ -73,13 +73,16 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   session cannot stop or take over the first one's helper. A second support session for a Windows session that
   already has one is refused (`busy`) before anything is shown.
 - **Two separate windows, same fail-closed rules.** The SYSTEM helper's consent prompt and indicator are
-  compact (about 360 logical px wide, DPI aware) windows anchored to the bottom-right corner of the work area
+  compact (about 360 logical px wide, DPI aware) windows at the bottom-right corner of the work area
   of the monitor that holds the notification area (the primary monitor when there is none), fully on screen,
-  always on top. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
+  always on top. The PC user can drag the indicator elsewhere inside the work area, and an AI agent can ask for
+  another corner of it, but not move it from where the user dragged it; both last until the session ends or the
+  helper is restarted. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
   colours. Neither takes the keyboard focus when it is shown, and no button has it: a key meant for another
   program presses nothing. After the user switches to a window, Tab moves to its buttons. Long names and
-  purposes wrap and the window grows with them. When a join prompt and the indicator are up together, the prompt sits directly above the
-  indicator, or beside it when there is no room above, without overlap. The prompt has no Minimize and no
+  purposes wrap and the window grows with them. A join prompt is at the usual corner; where the indicator stands
+  there, the prompt sits directly above it, or beside it when there is no room above, without overlap. A moved
+  indicator that would leave the prompt no room is shown at the usual corner while the prompt is up. The prompt has no Minimize and no
   Maximize button and is shown again if something minimizes or hides it (Win+D); [X], Esc and Alt+F4 count
   as Deny. Once a helper process (the installed service's or the quick exe) keeps 200 closed windows, a new
   consent prompt is not shown and counts as Deny. Allow (green check) and Deny (red cross) are equal in size
@@ -134,14 +137,14 @@ another helper program for integration tests.
 | `core/link/` | WSS tunnel, enrollment, proof of possession, device key, §B frame codec (`PROTOCOL.md`), flow-control window |
 | `core/showntext/` | the rules for text the PC user reads that is not the PC's own: the agent's note and file names (the relay has the same in `server/src/it_support/ai_actions.py`; shared vectors `server/tests/vectors/shown_text_v1.json`) |
 | `core/update/` | signed manifest check, download, swap, rollback |
-| `core/session/` | the session state machine (§A): consent, the PC's consent policy (`consent.go`: a latch checked at every start and join, again before activation and admission, and polled), no prompt for a locked Windows session, the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events, the log of AI actions for the indicator (`actions.go`). The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
+| `core/session/` | the session state machine (§A): consent, the PC's consent policy (`consent.go`: a latch checked at every start and join, again before activation and admission, and polled), no prompt for a locked Windows session, the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events, the log of AI actions for the indicator (`actions.go`), an AI agent's request for another corner and its limit (`place.go`). The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
 | `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
 | `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
 | `core/winfs/` | Windows file handles for the state directory check, `--install-service` and uploads: open relative to an open folder, links and owners, rename by handle, and a check of owner and rights (it only reads; the caller names the trusted accounts) |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -196,6 +199,14 @@ The AI actions (hello feature `ai_actions`, `core/session/actions.go`) add `indi
 `indicator_actions`, the whole state of the rows, not answered. One goroutine per session sends it after each change,
 so a stuck pipe holds nothing else. The helper paces the redraws (`helper/actionpace.go`, at most one in 250 ms) and
 writes the row texts straight into the controls, with no walk layout.
+
+The place of the indicator (hello feature `indicator_place`, PROTOCOL.md "Place of the session indicator") adds S→H
+`indicator_place` and H→S `indicator_place_result`: the helper judges the request, the service (`core/session/place.go`)
+adds the lock state and the clock of the limit. The place itself is state of the helper (usual, the agent's corner, the
+person's), written at the end of a drag and on an accepted request. While a window is held its thread runs only window
+messages, so `helper/drag_windows.go` watches the move loop (from the press on the title bar or frame) and the menu
+loop: it keeps a dragged indicator inside a work area and ends a hold after 10 s, or 2 s after the indicator or a join
+prompt needs the thread.
 
 The picture is paced (`helper/pace.go`, `core/session/stream.go`). Every S→H `stream_start` carries `paced:true`, and
 after a frame with an end-of-frame tile the helper captures no next one until S→H `frame_left {seq}` names that tile's
@@ -320,7 +331,7 @@ normally), shows an unread variant, and its menu has "Chat with support" and "Ex
 The SYSTEM helper's consent dialog and indicator (`ui_windows.go`) are separate compact windows (about 360
 logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure geometry is unit tested) at the
 bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator
-(beside it when there is no room above). Their height follows their content. The exception are the action rows of the
+(beside it when there is no room above). The indicator can be moved from there (above). Their height follows their content. The exception are the action rows of the
 indicator (`helper/texts_actions.go`): four one-line rows of a fixed height between the operator lines and Abort, the
 note in italics, long rows shortened with `…`. `rowsFit` (`anchor.go`) leaves them out where they would not fit. No
 window is excluded from screen capture, so the agent can find its own lines in a screenshot.
@@ -363,7 +374,13 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    [X], and names the operator ("... is connected to this computer"); with one ordinary name it is as small as
    before, a long name wraps and nothing is cut. Abort ends the session at once. During the session Alt+F4 does
    nothing and the indicator comes back after Win+D. Add a second and third operator: the join prompt shows
-   above the indicator (or beside it) without overlapping it, and moves when the indicator grows. In an AI session
+   above the indicator (or beside it) without overlapping it, and moves when the indicator grows.
+   Moving the indicator: drag it to each edge and to a second monitor (also one with another scaling): it stays
+   whole inside the work area and Abort is always visible; let operators join and leave: the place stays. Hold it
+   for over 10 s: the hold ends by itself. Win+L and unlock keep the place. Unplug the monitor it is on, then plug
+   it back; change the resolution and the scaling. With the window moved, and again dropped onto the prompt's
+   place, start a join: the prompt is whole and nothing overlaps. Ask for a corner from the agent before a drag
+   (it moves) and after one (`person_placed`). In an AI session
    the indicator has the action rows ("No actions yet" first): run a command with a note, click and take a
    screenshot, and check the running row, the note and the past lines; they are gone when the AI place leaves. Switch high
    contrast on and off while each window is up: system colours, then ours, within about half a second. Change
@@ -385,7 +402,7 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    Stop the service: both end.
 7. At the logon screen (nobody logged on) a `no_prompt` session uses the classic helper with its indicator at
    the primary monitor's corner of the default desktop: it is not visible on the logon screen, only after the
-   sign-in.
+   sign-in. After a sign-in that starts a new helper the window is at the usual corner.
 8. Uninstall: the service and trays are gone; `HKCU\Software\<Manufacturer>\<RegistryProduct>\SupportRequests`
    (values `FullName` and `Company`) stay in each user's profile. There is no Run key and no scheduled task at any time
    (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `schtasks /query`).

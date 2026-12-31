@@ -310,7 +310,7 @@ func TestActionRowsOnRealScreens(t *testing.T) {
 						prompt = pxSize{px(consentWidth), px(ch)}
 						want = want && overlapArea(wa, mon, rows, prompt, s.dpi) <= overlapArea(wa, mon, ind, prompt, s.dpi)
 					}
-					got := rowsFit(wa, ind, rows, prompt, s.dpi)
+					got := rowsFit(placement{}, placeScreen{wa, mon, wa}, ind, rows, prompt, s.dpi, s.dpi)
 					if got != want {
 						t.Errorf("%s %s, indicator %d, prompt %d: rowsFit = %v, want %v", s.name, edge, ih, ch, got, want)
 					}
@@ -329,7 +329,7 @@ func TestActionRowsOnTheSmallestScreens(t *testing.T) {
 	rows := size(144, IndicatorWidth, ordinary+modelRows)
 	for _, ch := range []int{200, 280, 360} {
 		prompt := size(144, consentWidth, ch)
-		if !rowsFit(wa, size(144, IndicatorWidth, ordinary), rows, prompt, 144) {
+		if !rowsFit(placement{}, placeScreen{wa, mon, wa}, size(144, IndicatorWidth, ordinary), rows, prompt, 144, 144) {
 			t.Errorf("853x440, prompt %d: the rows are dropped", ch)
 		}
 		if a := overlapArea(wa, mon, rows, prompt, 144); a != 0 {
@@ -338,7 +338,46 @@ func TestActionRowsOnTheSmallestScreens(t *testing.T) {
 	}
 	// 640x320 logical px: the prompt has no place of its own, and the rows would only make it cover more
 	wa = pxRect{0, 0, 1280, 640}
-	if rowsFit(wa, size(192, IndicatorWidth, ordinary), size(192, IndicatorWidth, ordinary+modelRows), size(192, consentWidth, 240), 192) {
+	if rowsFit(placement{}, placeScreen{wa, mon, wa}, size(192, IndicatorWidth, ordinary), size(192, IndicatorWidth, ordinary+modelRows), size(192, consentWidth, 240), 192, 192) {
 		t.Error("1280x720 at 200%: the rows stay under a join prompt")
+	}
+}
+
+// A moved indicator keeps its rows beside a prompt where there is room for both, and drops them where only the rows
+// would send it back to the usual corner.
+func TestAMovedIndicatorKeepsItsRowsBesideAPrompt(t *testing.T) {
+	ind, rows, prompt := pxSize{360, 150}, pxSize{360, 220}, pxSize{360, 200}
+	mon, wa := pxRect{0, 0, 1920, 1080}, pxRect{0, 0, 1920, 1040}
+	for name, p := range map[string]placement{
+		"agent's corner top_left":   {kind: placeAgent, corner: "top_left"},
+		"agent's corner top_right":  {kind: placeAgent, corner: "top_right"},
+		"person's place, mid left":  personPlacement(wa, rectOf(30, 400, 360, 150)),
+		"person's place, mid right": personPlacement(wa, rectOf(1500, 600, 360, 150)),
+	} {
+		if !rowsFit(p, placeScreen{wa, mon, wa}, ind, rows, prompt, 96, 96) {
+			t.Errorf("%s: the rows are dropped", name)
+		}
+	}
+
+	// top_left on a narrow work area: the prompt is at its usual place under the indicator, with no place beside it
+	topLeft := placement{kind: placeAgent, corner: "top_left"}
+	for _, c := range []struct {
+		height int
+		want   bool
+	}{{460, true}, {400, false}} {
+		small := pxRect{0, 0, 720, c.height}
+		sc := placeScreen{work: small, mon: pxRect{0, 0, 720, c.height + 40}}
+		if _, _, home := placeBoth(topLeft, sc, ind, prompt, 96, 96); home {
+			t.Fatalf("720x%d: the indicator without rows goes home, the case proves nothing", c.height)
+		}
+		if _, _, home := placeBoth(topLeft, sc, rows, prompt, 96, 96); home == c.want {
+			t.Fatalf("720x%d: with rows home = %v", c.height, home)
+		}
+		if got := rowsFit(topLeft, sc, ind, rows, prompt, 96, 96); got != c.want {
+			t.Errorf("720x%d: rowsFit = %v, want %v", c.height, got, c.want)
+		}
+		if !rowsFit(topLeft, sc, ind, rows, pxSize{}, 96, 96) {
+			t.Errorf("720x%d: no prompt, and the rows are dropped", c.height)
+		}
 	}
 }

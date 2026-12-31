@@ -12,6 +12,8 @@
 //	CONFHELPER_ABORT_FILE  when this file appears the helper sends `abort` (the PC user pressed Abort)
 //	CONFHELPER_LOG         file that receives one line per message the service sent
 //	CONFHELPER_STREAM      tiles (default) | fail: answer stream_start with screen_error and send no tile
+//	CONFHELPER_PLACE       moved (default) | silent | a reason: indicator_place is refused with it. A request
+//	                       with wait_s is refused as too_soon where it would be moved
 package main
 
 import (
@@ -116,6 +118,18 @@ func main() {
 			case "hidden":
 				_ = conn.Send(map[string]any{"t": "indicator_state", "shown": false, "error": "cannot create the window"})
 			}
+		case "indicator_place":
+			res := map[string]any{"t": "indicator_place_result", "req": m["req"], "result": "moved"}
+			waitS, _ := m["wait_s"].(float64)
+			switch r := env("CONFHELPER_PLACE", "moved"); {
+			case r == "silent":
+				continue
+			case r != "moved":
+				res["result"], res["reason"] = "refused", r
+			case waitS > 0:
+				res["result"], res["reason"] = "refused", "too_soon"
+			}
+			_ = conn.Send(res)
 		case "stream_start":
 			if stop != nil {
 				close(stop)

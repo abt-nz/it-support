@@ -145,6 +145,7 @@ type Timeouts struct {
 	ConsentGrace time.Duration // added to consent timeout_s (the helper times out first)
 	Clip         time.Duration
 	Screenshot   time.Duration
+	Place        time.Duration // indicator_place_result after indicator_place; 0 = the default
 	EOFIdle      time.Duration // a tile run that stops without end-of-frame gets it after this
 	KeyWait      time.Duration // how long to wait for the full picture that was asked for before asking again
 	FrameMaxWait time.Duration // a frame whose sending has not begun by then is dropped; 0 = the default
@@ -158,16 +159,24 @@ type Timeouts struct {
 // DefaultTimeouts per §A/§E (indicator rule: 10 s, a margin over the helper's 5 s show timeout).
 var DefaultTimeouts = Timeouts{
 	Hello:        10 * time.Second,
-	Indicator:    10 * time.Second, // the helper's own show timeout is 5 s; the daemon waits twice that
+	Indicator:    10 * time.Second, // the helper shows in 5 s, at most 8 s while its window is held by the person
 	Respawn:      20 * time.Second, // process launch + pipe accept + hello (<=10 s) + indicator (10 s)
 	ConsentGrace: 5 * time.Second,
 	Clip:         10 * time.Second,
 	Screenshot:   25 * time.Second,
+	Place:        3 * time.Second,
 	EOFIdle:      100 * time.Millisecond,
 	KeyWait:      3 * time.Second,
 	FrameMaxWait: 3 * time.Second,
 	FollowPoll:   2 * time.Second,
 	FollowWait:   30 * time.Second,
+}
+
+func (t Timeouts) placeWait() time.Duration {
+	if t.Place <= 0 {
+		return DefaultTimeouts.Place
+	}
+	return t.Place
 }
 
 func (t Timeouts) followPoll() time.Duration {
@@ -503,6 +512,11 @@ type sess struct {
 
 	actions actionLog // what the AI operators did (actions.go); has its own lock
 
+	// The indicator's place (place.go). placeMu: one request at a time. movedAt, guarded by Manager.mu, is when the
+	// agent last moved the window: the limit counts from it, whatever helper is there now.
+	placeMu sync.Mutex
+	movedAt time.Time
+
 	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
 	tgtMu   sync.Mutex
 	sentTgt targetState
@@ -537,6 +551,9 @@ type helperConn struct {
 
 	probeMu sync.Mutex
 	probes  map[string]chan probeAnswer // probe_windows requests in flight, by req
+
+	place    chan placeAnswer // the answer to indicator_place placeReq
+	placeReq string           // guarded by Manager.mu
 }
 
 func newHelperConn(h Helper, gen int) *helperConn {
@@ -546,6 +563,7 @@ func newHelperConn(h Helper, gen int) *helperConn {
 		consent:   make(chan string, 1),
 		indicator: make(chan bool, 1),
 		clip:      make(chan clipAnswer, 1),
+		place:     make(chan placeAnswer, 1),
 		lost:      make(chan struct{}),
 	}
 }

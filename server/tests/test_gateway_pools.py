@@ -185,7 +185,7 @@ def test_sessions_belong_to_one_pool_and_one_principal(env_factory):
                            ("support_type", {"text": "x"}), ("support_keys", {"keys": "a"}), ("support_scroll", {"x": 1, "y": 1, "dy": 1}),
                            ("support_file_list", {"path": "C:\\"}), ("support_clipboard_get", {}), ("support_clipboard_set", {"text": "x"}),
                            ("support_file_pull", {"path": "C:\\x"}), ("support_job_list", {}),
-                           ("support_steps", {"steps": [{"do": "keys", "keys": "a"}]})):
+                           ("support_steps", {"steps": [{"do": "keys", "keys": "a"}]}), ("support_indicator_place", {"corner": "top_left"})):
             r = await g(env, "b", tool, {"session_id": sid, **args})
             missing = await g(env, "b", tool, {"session_id": "s_nope", **args})
             assert r["isError"] and "unknown_session" in r["text"] and r["text"] == missing["text"], (tool, r["text"])

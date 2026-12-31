@@ -195,6 +195,7 @@ TOOLS = {  # tool, arguments, the request the PC refuses, the relay's default te
     "file_push": ("support_file_push", {"file_path": None, "dest_path": "C:\\drop\\a.bin"}, "file_put", "file_put failed"),
     "clipboard_get": ("support_clipboard_get", {}, "clip_get", "clip_get failed"),
     "clipboard_set": ("support_clipboard_set", {"text": "x"}, "clip_set", "clip_set failed"),
+    "indicator_place": ("support_indicator_place", {"corner": "top_left"}, "indicator_place", "indicator_place failed"),
 }
 
 
@@ -203,7 +204,7 @@ def test_each_tool_answers_the_marked_text(env, tool):
     name, args, kind, default = TOOLS[tool]
 
     async def go():
-        d, _, sid = await session(env)
+        d, _, sid = await session(env, features=[*DEFAULT_FEATURES, "indicator_place"])
         call = {"session_id": sid, **args}
         if "file_path" in args:
             call["file_path"] = tmp_file(env, "a.bin", b"abc")

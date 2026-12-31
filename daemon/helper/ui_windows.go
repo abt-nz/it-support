@@ -375,6 +375,8 @@ func dropLost(ch chan error) {
 
 // indicatorShowTimeout bounds how long show() waits for the window to be
 // there and complete. A wedged message loop must not look like "shown".
+// A window that the person holds (drag_windows.go) keeps the thread too:
+// show() first waits for the hold to end (yieldHold, at most 3 s more).
 const indicatorShowTimeout = 5 * time.Second
 
 // show creates (or re-labels) the indicator and returns nil only when the
@@ -386,6 +388,8 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	defer ind.mu.Unlock()
 	lines := ServiceIndicatorLines(operators)
 	reserve := ind.reserve
+	resume := yieldHold() // no new hold begins before show() returns
+	defer resume()
 	deadline := time.Now().Add(indicatorShowTimeout)
 	if look := ind.look; look != nil {
 		done := make(chan error, 1)
@@ -505,12 +509,25 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		// No minimize, maximize or [X]: nothing in the window offers to hide or close it (the watchdog below
 		// covers the rest).
 		dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX|win.WS_SYSMENU)
+		// The person can drag the window, inside the work area. Where it is dropped is its place from then on; the
+		// fit also undoes a resize by the frame.
+		watchHold(mw, true, func(at pxRect, moved bool) {
+			if moved && helperWins.ind == mw {
+				helperWins.place = personPlacement(workAreaNear(at), at)
+			}
+			mw.Synchronize(func() {
+				if retiredWindows.live(mw) {
+					look.fit()
+				}
+			})
+		})
 		if icon, err := badgeIcon(); err == nil {
 			_ = mw.SetIcon(icon)
 		}
 		look.mw = mw
 		look.fit()
 		helperWins.ind, helperWins.look = mw, look
+		helperWins.place = placement{}
 		helperWins.layout() // bottom-right of the work area of the tray's monitor
 		fail := func(msg string) {
 			helperWins.ind, helperWins.look = nil, nil
@@ -573,13 +590,17 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		check:  func() error { return look.check(false) },
 		place:  helperWins.layout,
 		after: func(restored, incomplete bool) {
+			// Moved by something else (Win+Shift+arrow, another program), a monitor gone, a new work area.
+			if helperWins.astray() {
+				helperWins.layout()
+			}
 			refit := restored || viewStateOf(look.mw) != look.state
 			if refit {
 				look.fit()
 			}
 			// A resolution or taskbar change at the same DPI changes none of the above, and the rows may no longer
 			// fit, or fit again.
-			if work, _ := trayWorkArea(); work != look.work {
+			if work := helperWins.place.area(helperWins.screen()); work != look.work {
 				refit = true
 				helperWins.fitRows()
 			}
@@ -613,10 +634,50 @@ func (ind *indicatorWindow) hideLocked(u *uiThread) {
 	}
 	u.root.Synchronize(func() {
 		helperWins.ind, helperWins.look = nil, nil
+		helperWins.place = placement{}
 		retire(look.mw)
 		helperWins.layout()
 		dropLost(ind.lostCh) // a tick that ran while the guard was being stopped
 	})
+}
+
+// place asks for the indicator in another corner. It answers by until at the latest and moves nothing after it. It
+// does not take ind.mu, which show() holds.
+func (ind *indicatorWindow) place(corner string, waitS int, until time.Time) (result, reason string) {
+	// Off the UI thread, at once: a held window keeps that thread from answering.
+	if currentDesktopName() != "default" {
+		return "refused", "screen_locked"
+	}
+	if drag.held.Load() != 0 {
+		return "refused", "being_dragged"
+	}
+	u, err := getUIThread()
+	if err != nil {
+		return "busy", ""
+	}
+	// Claimed once, by whoever is first: the closure to judge the request, or the caller to give up.
+	var claimed atomic.Bool
+	answer := make(chan [2]string, 1)
+	u.root.Synchronize(func() {
+		if !claimed.CompareAndSwap(false, true) {
+			return
+		}
+		result, reason := "busy", ""
+		if !time.Now().After(until) {
+			result, reason = helperWins.move(corner, waitS)
+		}
+		answer <- [2]string{result, reason}
+	})
+	select {
+	case a := <-answer:
+		return a[0], a[1]
+	case <-time.After(time.Until(until)):
+		if claimed.CompareAndSwap(false, true) {
+			return "busy", ""
+		}
+		a := <-answer // claimed just now: the closure sends at once
+		return a[0], a[1]
+	}
 }
 
 // ---- consent dialog ----
@@ -649,6 +710,8 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 	// real deadline agree (timeout_s<=0 means the 60 s default).
 	deadline := time.Now().Add(ConsentWait(req.TimeoutS))
 
+	// A held window keeps the thread that makes the prompt: the hold gets a short time and is then ended.
+	go func() { yieldHold()() }()
 	u.root.Synchronize(func() {
 		select {
 		case <-stop:
@@ -717,11 +780,13 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		if look != nil {
 			noFocusOnShow(mw, look.allow, look.deny)
 			dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX)
+			// A held prompt keeps the thread as a held indicator does. Its place is neither clamped nor kept.
+			watchHold(mw, false, func(pxRect, bool) {})
 			if icon, err := badgeIcon(); err == nil {
 				_ = mw.SetIcon(icon)
 			}
 			helperWins.consent = mw
-			look.fit() // bottom-right, directly above the indicator when one is up
+			look.fit() // bottom-right, next to the indicator when that stands there
 		}
 		win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0,
 			win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
@@ -907,12 +972,16 @@ func (l *consentLook) fit() {
 			_ = b.btn.SetImage(icon)
 		}
 	}
-	work, _ := trayWorkArea()
+	sc := helperWins.screen()
+	work := sc.work
 	logical := func(px int) int { return px * 96 / state.dpi }
 	workW, workH := logical(work.R-work.L), logical(work.B-work.T)-2*windowGap
 	if look := helperWins.look; look != nil && retiredWindows.live(look.mw) {
-		// The prompt is stacked on the indicator; its action rows give way (rowsFit), so they never widen the prompt.
-		workH -= logical(look.baseHeight()) + windowGap
+		// An indicator in the prompt's column takes its height: the prompt is stacked on it. Its action rows give way
+		// (rowsFit), so they never widen the prompt.
+		if ind, _ := helperWins.want(); ind.overlaps(promptColumn(sc, 2*consentWidth*state.dpi/96, state.dpi)) {
+			workH -= logical(look.baseHeight()) + windowGap
+		}
 	}
 	width := fitWidth([]int{consentWidth, consentWidth * 3 / 2, consentWidth * 2}, workW, workH,
 		func(w int) int { return logical(l.sizeTo(w)) })

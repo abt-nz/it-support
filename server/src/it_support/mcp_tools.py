@@ -399,7 +399,7 @@ TOOLS: list[dict[str, Any]] = [
           "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
           "note with why=changed: the focus left the field while typing, part of the text may be elsewhere. "
           "Rich editors, designMode, CSS-masked fields: as for support_type. "
-          "Take points from support_read_text or support_ui_find; a moving page needs a new look. look = effect after the last step run (look.ok=false: steps were sent as answered, do not repeat for a look). " + _UNDER_WINDOW + _ASKED + "kind=ai sessions only.",
+          "Take points from support_read_text or support_ui_find; a moving page needs a new look. look = effect after the last step run (look.ok=false: steps were sent as answered, do not repeat it for a look). " + _UNDER_WINDOW + _ASKED + "kind=ai sessions only.",
           {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
           ["session_id", "steps"], rw="write", tier="medium"),
     _tool("support_keys", "Press key chords: 'ctrl+c', 'win+r enter' (space-separated). "
@@ -2292,6 +2292,7 @@ async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     _check_monitor(s, monitor)  # before the journal line: nothing is logged for a click that will not happen
     look = _look_arg(s, a, monitor)
     if window:
+        _not_asked(c, s)  # during a join: prompt_open, not a check on the PC and its answer
         await _window_there(c, s, window, c.started + CALL_MAX_S, "", point=(monitor, x, y))
     await _send_click(c, s, monitor, x, y, cell, button, double, _look_note(look))
     res: dict[str, Any] = {"ok": True, "x": x, "y": y}
@@ -2415,6 +2416,7 @@ async def _run_step(c: Ctx, s: Session, step: dict[str, Any], tail: str, until: 
         raise ToolError("out_of_time: no time left in this call for this step, which was not started: send the remaining steps in a new call")
     if do == "click":
         if window:
+            _not_asked(c, s)  # as in support_click
             await _window_there(c, s, window, until, tail, point=(step["monitor"], step["x"], step["y"]))
         await _send_click(c, s, step["monitor"], step["x"], step["y"], None, step["button"], step["double"], tail)
     elif do == "keys":

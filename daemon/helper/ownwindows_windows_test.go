@@ -467,7 +467,11 @@ func (o *ownRig) minimizeControls(t *testing.T, h win.HWND) {
 		minimized := waitFor(3*time.Second, func() bool { return win.IsIconic(h) })
 		t.Logf("PROBE the person's click on the minimize box of %s: minimized %v\n%s", name, minimized, saw())
 	}
-	try("the same window again", h, true)
+	if win.IsIconic(h) { // it minimized after the wait: it has no minimize box to click
+		t.Log("PROBE the same window again: skipped, it is minimized by now")
+	} else {
+		try("the same window again", h, true)
+	}
 	work, _ := trayWorkArea()
 	plain := o.plain(t, "minimize control", win.WS_OVERLAPPEDWINDOW, win.WS_EX_TOPMOST,
 		pxRect{work.L + 40, work.T + 330, work.L + 300, work.T + 530}, false)

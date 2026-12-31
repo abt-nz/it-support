@@ -459,6 +459,25 @@ def test_steps_stop_at_the_first_input_while_a_join_is_asked(env, step):
     run(go())
 
 
+def test_a_click_tied_to_a_window_answers_prompt_open_before_the_window_check(env):
+    async def go():
+        r = await rig(env)
+        d = r.d
+        task = await r.join()
+        mark = len(d.received)
+        await refused_for_the_prompt(env, r.sid, "support_click", {"x": 10, "y": 20, "window": "Setup"})
+        got = await ok(env, "support_steps", r.sid, steps=[{"do": "click", "x": 10, "y": 20, "window": "Setup"}])
+        assert (got["ok"], got["sent"], got["stopped_at"]) == (False, 0, 1)
+        assert got["steps"][0]["error"] == "prompt_open"
+        assert [m for m in d.received[mark:] if m["t"] == "exec"] == []  # the window check did not start
+        assert [details(env, r.s, event) for event in ["AI_UI", *ACTION_EVENTS]] == [[], [], [], [], []]
+        await nothing_sent(env, d, r.sid, mark)
+        r.gate.set()
+        await task
+        await d.close()
+    run(go())
+
+
 def test_a_refusal_for_the_prompt_forgets_the_caller_s_last_click(env):
     async def go():
         r = await rig(env)

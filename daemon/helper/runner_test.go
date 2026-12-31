@@ -485,6 +485,7 @@ type promptBackend struct {
 	Backend
 	mu     sync.Mutex
 	got    []ResolvedInputEvent
+	fail   func(ResolvedInputEvent) bool // when set, the send ends at the first event it picks, as SendInput's does
 	shown  chan *ConsentCountdown
 	closed chan chan struct{}
 }
@@ -492,7 +493,12 @@ type promptBackend struct {
 func (b *promptBackend) SendInputEvents(evs []ResolvedInputEvent) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.got = append(b.got, evs...)
+	for _, ev := range evs {
+		if b.fail != nil && b.fail(ev) {
+			return errors.New("SendInput failed")
+		}
+		b.got = append(b.got, ev)
+	}
 	return nil
 }
 
@@ -729,6 +735,22 @@ func TestConsentPromptPausesRemoteInput(t *testing.T) {
 	}
 	close(gone)
 	p.resumed()
+}
+
+func TestAFailedReleaseDoesNotStopTheOthers(t *testing.T) {
+	p := startPromptRun(t)
+	p.input(true, downMsg)
+	p.input(false, keyMsg("ShiftLeft", true))
+	p.waitEvents(2)
+	p.b.mu.Lock()
+	p.b.fail = func(ev ResolvedInputEvent) bool { return ev.Kind == "key" && !ev.KeyDown } // the first release
+	p.b.mu.Unlock()
+
+	p.ask()
+	got := p.waitEvents(3)
+	if want := (ResolvedInputEvent{Kind: "up", Button: "left", Viewer: true}); !reflect.DeepEqual(got[2:], []ResolvedInputEvent{want}) {
+		t.Fatalf("released %+v, want %+v", got[2:], want)
+	}
 }
 
 func TestASecondPromptKeepsInputPaused(t *testing.T) {

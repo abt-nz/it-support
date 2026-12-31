@@ -154,7 +154,7 @@ _STEP = _s("object", additionalProperties=False, required=["do"], properties={
 CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")  # of support_indicator_place
 _UNDER_WINDOW = ("A click or a key on the it-support window or its prompt does nothing; typing then goes to the program that had the focus. "
                  "Move the window first with support_indicator_place. ")
-_ASKED = "prompt_open: the PC user is being asked, nothing was sent: repeat later. "  # of the input tools (_not_asked)
+_ASKED = "prompt_open: the PC user is being asked, this input was not sent: repeat it later. "  # of the input tools (_not_asked)
 # why the window was not moved: the code of the refusal -> the rest of its text
 PLACE_WHY = {
     "person_placed": "the PC user dragged the window to where it is and it stays there: work around it",
@@ -1318,7 +1318,7 @@ def _not_asked(c: Ctx, s: Session) -> None:
     """Before input of the agent: none is sent while the PC user is asked about one more operator, and the point of the last click goes."""
     if s.prompt_open:
         s.last_click.pop(c.who.pid, None)
-        raise ToolError("prompt_open: the PC user is being asked about another operator; nothing was sent. Repeat in a few seconds")
+        raise ToolError("prompt_open: the PC user is being asked about another operator; this input was not sent. Repeat it in a few seconds")
 
 
 def _region_arg(a: dict[str, Any]) -> dict[str, Any] | None:
@@ -2149,6 +2149,7 @@ async def _send_click(c: Ctx, s: Session, monitor: int, x: int, y: int, cell: An
     c.log(s, "AI_CLICK", f"monitor={monitor} x={x} y={y} cell={cell} button={button} double={double}{tail}")
     await _switch_monitor(s, monitor)
     _recheck(c, s)  # the switch waits for the PC's socket: access or the place may have ended meanwhile
+    _not_asked(c, s)  # and a join may have started
     ev: list[dict[str, Any]] = [{"k": "move", "x": x, "y": y}]
     for _ in range(2 if double else 1):
         ev += [{"k": "down", "b": button}, {"k": "up", "b": button}]

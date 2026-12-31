@@ -22,7 +22,7 @@ pytest.importorskip("PIL")
 from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, run  # noqa: E402
 from fake_daemon import DEFAULT_FEATURES  # noqa: E402
 from field_helpers import FieldPC, typed  # noqa: E402
-from it_support import input_guard  # noqa: E402
+from it_support import input_guard, mcp_tools  # noqa: E402
 from it_support.auth import Operator  # noqa: E402
 from it_support.journal import JournalError  # noqa: E402
 from test_jobs import until  # noqa: E402
@@ -97,7 +97,7 @@ async def nothing_sent(env, d, sid, mark) -> None:
 async def refused_for_the_prompt(env, sid, name="support_keys", args=None, user=OP_ALICE) -> None:
     r = await env.tool(name, {"session_id": sid, **(args or {"keys": "enter"})}, user=user)
     assert r["isError"], (name, r["text"])
-    assert "prompt_open:" in r["text"] and "nothing was sent" in r["text"], r["text"]
+    assert "prompt_open:" in r["text"] and "this input was not sent" in r["text"], r["text"]
 
 
 class Rig:
@@ -497,6 +497,33 @@ def test_a_join_that_starts_during_the_field_check_stops_the_typing(env, how):
         await ok(env, "support_keys", r.sid, keys="f9")  # behind anything sent before it
         await d.wait_for(lambda: any(e.get("code") == "F9" for e in d.inputs), 30)
         assert typed(d) == []
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["click", "steps"])
+def test_a_join_that_starts_during_the_monitor_switch_stops_the_click(env, monkeypatch, how):
+    async def go():
+        r = await rig(env)
+        d = r.d
+        tasks = []
+        switch = mcp_tools._switch_monitor
+
+        async def join_during_the_switch(s, monitor) -> None:
+            tasks.append(await r.join())
+            await switch(s, monitor)
+        monkeypatch.setattr(mcp_tools, "_switch_monitor", join_during_the_switch)
+        mark = len(d.received)
+        if how == "click":
+            await refused_for_the_prompt(env, r.sid, "support_click", {"x": 10, "y": 20})
+        else:
+            got = await ok(env, "support_steps", r.sid, steps=[{"do": "click", "x": 10, "y": 20}, {"do": "keys", "keys": "tab"}])
+            assert (got["sent"], got["stopped_at"]) == (0, 1)
+            assert got["steps"][0]["error"] == "prompt_open"
+        assert tasks
+        await nothing_sent(env, d, r.sid, mark)
+        r.gate.set()
+        await tasks[0]
         await d.close()
     run(go())
 

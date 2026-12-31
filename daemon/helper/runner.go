@@ -494,7 +494,11 @@ func monitorsEqual(a, b []Monitor) bool {
 func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg) {
 	if release := r.gate.pause(); len(release) > 0 {
 		// the desktop worker is attached to the input desktop; a full queue must not hold the prompt
-		go r.deskPost(func() { _ = r.backend.SendInputEvents(release) })
+		go r.deskPost(func() {
+			for _, ev := range release { // one by one: a release that fails must not stop the others
+				_ = r.backend.SendInputEvents([]ResolvedInputEvent{ev})
+			}
+		})
 	}
 	countdown := NewConsentCountdown()
 	r.backend.ShowConsentDialog(msg, countdown)

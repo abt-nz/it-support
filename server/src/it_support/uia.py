@@ -26,7 +26,7 @@ from .surrogates import replace_surrogates
 
 MARKER = "@@UIA@@"
 OPS = ("find", "act", "check")  # find: the windows (no `window`) or the controls of one; check: the field check, with its own command
-ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus")
+ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus", "activate")  # activate: the window itself, not a control
 STATES = ("on", "off")
 ARG_STRING_MAX = 100  # window / name / automation_id / control_type (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
 ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index")
@@ -52,6 +52,7 @@ WINDOW_STATES = frozenset(("normal", "maximized", "minimized"))
 PATTERN_NAMES = frozenset((
     "Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem SynchronizedInput "
     "Table TableItem Text Toggle Transform Value VirtualizedItem Window").split())
+ACTIVATE_HOW = frozenset(("already", "raised", "restored", "minimized_and_restored"))  # uia.ps1 `how`: the way the window came to the front
 PAGE_STATES = frozenset(("woken", "not_visible"))  # uia.ps1 `page`: the web page of a Chromium window appeared during the call / did not appear
 
 # -- the field check
@@ -108,9 +109,12 @@ def minify(src: str) -> str:
 
 def _names(op: str, action: str = "") -> tuple[str, ...]:
     """The part names of one run. ``act`` marks what every action needs, an action's name what only that one needs (``expand`` serves
-    collapse too). ``act`` without an action names all of them: for a reader of the text, never sent."""
+    collapse too). activate brings the window forward and needs no code for controls. ``act`` without an action names all of them: for a
+    reader of the text, never sent."""
     if op != "act":
         return (op,)
+    if action == "activate":
+        return ("activate",)
     return ("act", *([a for a in ACTIONS if a != "collapse"] if not action else ["expand" if action == "collapse" else action]))
 
 

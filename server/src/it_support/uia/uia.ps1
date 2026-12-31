@@ -9,7 +9,7 @@ function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]
 function Fin($h){
   $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}
   try{$h["desktop"]=Rc ($AE::RootElement.Current.BoundingRectangle)}catch{}
-  #[find act
+  #[find act activate
   # the windows of other programs that lie over a click point (Pc)
   if($OV.Count){$h["over"]=@($OV.Values|?{$_})}
   #]
@@ -40,6 +40,10 @@ try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.C
 try{
   #[find act
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p);'
+  $W32=[Sup.Dpi]
+  #]
+  #[activate
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h);'
   $W32=[Sup.Dpi]
   #]
   #[check
@@ -89,11 +93,13 @@ function Foc($e){
   "field"
 }
 #]
-#[find act
+#[find act activate
 function St($v){ ([string]$v).ToLowerInvariant() }
 # the owner at the top of a window (GA_ROOTOWNER): a dialog counts as the window it belongs to
 function Ro($h){ $W32::GetAncestor([IntPtr]$h,3) }
 function Fg{ $RW -ne [IntPtr]::Zero -and (Ro ($W32::GetForegroundWindow())) -eq $RW }
+#]
+#[find act
 function Tog($e,$t){
   if($t -eq "RadioButton"){ $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){return "on"}else{return "off"} } }
   $p=Pat $e "Toggle"; if($p){ return St $p.Current.ToggleState }
@@ -125,6 +131,8 @@ function EI($e){
   if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
   Pc $h; $h
 }
+#]
+#[find act activate
 # cv: whether the window at the point the relay offers as click (the middle of the rectangle) is another program's. None when that cannot be
 # told, and for a hidden element: its rectangle is not on the screen. $OV: by top window (GA_ROOT), what WI says of another program's, or null
 # for this window (found by its handle: the frame of a Store app is a process they all share) and for the other windows of its program.
@@ -145,6 +153,8 @@ function Wins(){
   foreach($e in $all){ try{ if((Tn $e) -in "Window","Pane" -and $e.Current.Name){$o.Add($e)} }catch{} }
   ,$o
 }
+#]
+#[find act
 # DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
 # sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
 # this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools).
@@ -216,7 +226,7 @@ try{
     Fin @{ok=$true;op=$op;windows=@($out);truncated=$tr}
   }
   #]
-  #[find act
+  #[find act activate
   # title substring; exact wins
   $nw=N $a.window; $m=@()
   foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
@@ -314,6 +324,22 @@ try{
   #[act
   if($NR.x){$res["changed_note"]="not_read"}
   Fin $res
+  #]
+  #[activate
+  # the window to the front: restored only when it is minimized, then asked for the foreground; only when that did not help it is minimized and
+  # restored. Each time the foreground window is read back by its root owner (Fg). ShowWindowAsync: a window that hangs does not block it.
+  # $hw is the window itself, not its owner: some programs have a hidden one
+  function Wt($c){ for($i=0;$i -lt 20;$i++){ if(& $c){return $true}; sleep -m 50 }; $false }
+  function Up{ $null=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); Wt {Fg} }
+  function Back{ $null=$W32::ShowWindowAsync($hw,9); $null=Wt {-not $W32::IsIconic($hw)} }
+  $hw=[IntPtr]$win.Current.NativeWindowHandle; $how="already"
+  if($W32::IsIconic($hw)){ $how="restored"; Back }elseif(-not $wi.foreground){$how="raised"}
+  $up=Fg; if(-not $up){$up=Up}
+  if(-not $up){ $how="minimized_and_restored"; $null=$W32::ShowWindowAsync($hw,6); $null=Wt {$W32::IsIconic($hw)}; Back; $up=Up }
+  # read once more after a moment: the foreground, the state and the place as they stay
+  sleep -m 200; $up=(Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
+  if(-not $up){ Fail "activate_failed" @{window=$wi} }
+  Fin @{ok=$true;window=$wi;how=$how}
   #]
   #[check
   $RV=[Windows.Automation.TreeWalker]::RawViewWalker; $TC=[Diagnostics.Stopwatch]::StartNew()

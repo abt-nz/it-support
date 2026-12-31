@@ -12,6 +12,7 @@ import uuid
 from typing import Any, Callable, Iterable, NamedTuple
 
 from . import frames, uia
+from . import paste
 from .pcnames import agent_error
 from .sessions import LINE_PC_OFFLINE, Participant, Session, TransferLine
 from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
@@ -448,6 +449,34 @@ async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = 
     res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "clip_set failed")
+
+
+PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (10 s) after the up to 2 s for its clipboard
+
+
+class PasteRefused(OpError):
+    """The PC did not enter the text and said why. ``code``: a word of ``paste.CODES``; ``clipboard``: one of ``paste.CLIPBOARD``,
+    "" when the PC had not changed it. The message is the relay's own."""
+
+    def __init__(self, code: str, clipboard: str) -> None:
+        super().__init__(f"{code}: {paste.WHY[code]}{paste.CLIPBOARD_WHY.get(clipboard, '')}")
+        self.code = code
+        self.clipboard = clipboard
+
+
+async def paste_text(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> str:
+    """Enter ``text`` by paste: what became of the user's clipboard. An OpError with ``maybe_sent`` means that the outcome is not
+    known. ``text`` may be a password: it goes into the request only."""
+    res = await _req(s, "paste_text", PASTE_TIMEOUT_S, text=text, **_ai(ai_action))
+    word = res.get("clipboard") if res.get("clipboard") in paste.CLIPBOARD else ""
+    if res.get("ok"):
+        if word:
+            return word
+    elif res.get("error") in paste.CODES:
+        raise PasteRefused(res["error"], word)
+    elif str(res.get("error")).partition(":")[0] in paste.REFUSED_EARLY:
+        raise _fail(res, "paste_text failed")
+    raise _unanswered(paste.UNKNOWN)  # timeout, helper_lost, session_ended, failed, or a word the relay does not know
 
 
 PLACE_TIMEOUT_S = 10.0  # the PC answers within about 3 s

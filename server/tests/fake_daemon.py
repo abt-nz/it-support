@@ -60,6 +60,9 @@ Uploads: a ``file_put`` without ``path`` (feature ``upload_desktop``, NOT in the
 Place of the indicator (feature ``indicator_place``, NOT in the default features: the fake is an old PC there): every ``indicator_place`` is recorded in ``places``;
 ``place_result`` is the res fields of the answer (default ``{"result": "moved"}``); a callable gets the message and gives them (None: no answer; may be async).
 
+Paste (feature ``paste_text``, NOT in the default features: the fake is an old PC there): every ``paste_text`` is recorded in ``pastes``;
+``paste_result`` is the res fields of the answer (default ``{"clipboard": "restored"}``); a callable gets the message and gives them (None: no answer; may be async).
+
 Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_found``; ``list_errors`` {path: error} answers that error instead (None: no answer);
 ``list_gate`` (an asyncio.Event) holds every answer back until it is set.
 
@@ -246,6 +249,8 @@ class FakeDaemon:
         self.exec_result: Any = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
         self.places: list[dict] = []  # indicator_place requests
         self.place_result: Any = {"result": "moved"}
+        self.pastes: list[dict] = []  # paste_text requests
+        self.paste_result: Any = {"clipboard": "restored"}
         self.folder_execs: list[dict] = []  # the preparations of a protected upload folder
         self.folder_gate: asyncio.Event | None = None
         self.folder_result: Any = None
@@ -514,6 +519,12 @@ class FakeDaemon:
                 self._later(self._place_called(m))
             else:
                 await self._res(m, **self.place_result)
+        elif t == "paste_text":
+            self.pastes.append(m)
+            if callable(self.paste_result):
+                self._later(self._paste_called(m))
+            else:
+                await self._res(m, **self.paste_result)
 
     async def _file_list(self, m: dict) -> None:
         path = m.get("path")
@@ -529,6 +540,14 @@ class FakeDaemon:
     async def _place_called(self, m: dict) -> None:
         """``place_result`` as a callable: like ``exec_result``."""
         out = self.place_result(m)
+        if inspect.isawaitable(out):
+            out = await out
+        if out is not None:
+            await self._res(m, **out)
+
+    async def _paste_called(self, m: dict) -> None:
+        """``paste_result`` as a callable: like ``exec_result``."""
+        out = self.paste_result(m)
         if inspect.isawaitable(out):
             out = await out
         if out is not None:

@@ -1,0 +1,28 @@
+{
+ "doc": "Entering text by paste (PROTOCOL.md): the words the program on the PC and the relay share, and the characters both refuse: line breaks and control characters, as inclusive code point ranges.",
+ "feature": "paste_text",
+ "errors": [
+  "secure_desktop",
+  "prompt_open",
+  "own_window",
+  "no_focus",
+  "modifier_held",
+  "clipboard_busy",
+  "clipboard_not_text",
+  "clipboard_failed",
+  "keys_failed",
+  "not_read",
+  "busy"
+ ],
+ "clipboard": [
+  "restored",
+  "changed_by_other",
+  "not_restored"
+ ],
+ "max_chars": 4096,
+ "refused": [
+  [0, 31],
+  [127, 159],
+  [8232, 8233]
+ ]
+}

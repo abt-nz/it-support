@@ -76,6 +76,11 @@ func (b *windowsBackend) GetClipboardText() (string, error)  { return clipboardG
 func (b *windowsBackend) SetClipboardText(text string) error { return clipboardSetText(text) }
 func (b *windowsBackend) CursorPos() (int, int, error)       { return getCursorPos() }
 
+// BeginPaste makes windowsBackend a Paster (paste_windows.go).
+func (b *windowsBackend) BeginPaste(text []uint16, until time.Time, send func(chord func() error) (bool, error)) (PasteRun, string) {
+	return beginPasteWindows(text, until, send)
+}
+
 func (b *windowsBackend) ShowConsentDialog(req ConsentRequestMsg, countdown *ConsentCountdown) {
 	if b.uiErr != nil {
 		countdown.Deny() // no UI thread: fail closed, never silently granted

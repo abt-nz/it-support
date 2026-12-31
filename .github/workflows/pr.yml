@@ -116,14 +116,14 @@ jobs:
           pkgs="$(go list ./... | grep -v '/daemon/contracttest$')"
           go test $pkgs
       # The action log and its sender run beside the requests of the link, and the limiter beside the UI thread; a move
-      # of the indicator waits beside both, and the pause of remote input and the counting of what it dropped run beside
-      # the desktop worker. The race detector needs cgo. The test names are read from the files, so a test
+      # of the indicator waits beside both, the pause of remote input and the counting of what it dropped run beside
+      # the desktop worker, and a paste waits beside it for its read. The race detector needs cgo. The test names are read from the files, so a test
       # added to them runs here too.
-      - name: go test -race (the AI action rows, the place of the indicator and the pause of remote input)
+      - name: go test -race (the AI action rows, the place of the indicator, the pause of remote input and paste)
         run: |
           names() { grep -ohP '^func \KTest\w+' "$@" | paste -sd '|'; }
-          session="$(names core/session/actions_test.go core/session/place_test.go)"
-          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go)"
+          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go)"
+          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go helper/paste_runner_test.go)"
           CGO_ENABLED=1 go test -race -count=1 -run "^($session)\$" ./core/session
           CGO_ENABLED=1 go test -race -count=1 -run "^($helper)\$" ./helper
       - name: go test contracttest (the agent against the real relay)
@@ -213,18 +213,18 @@ jobs:
           grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
       # walk needs the common controls v6 manifest: the .syso must lie in the package of the test (see build.sh). The name
       # does not start with TestWindows: that step's tests run without the manifest.
-      - name: The indicator's check holds over its action rows, its place over real drags, the helper windows leave the keyboard alone, and remote input leaves them alone, in real windows (a skipped test fails the job)
+      - name: The indicator's check holds over its action rows, its place over real drags, the helper windows leave the keyboard alone, remote input leaves them alone, and a paste enters its text exactly, in real windows (a skipped test fails the job)
         run: |
           sed 's/@[A-Z_]*@/it-support/g' winres/winres.json.tmpl > helper/zz-winres.json
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --in helper/zz-winres.json --out helper/rsrc
           test -f helper/rsrc_windows_amd64.syso
           log="$(cygpath -u "$RUNNER_TEMP")/action-rows.log"
           go test ./helper -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' \
-            -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows|TestRemoteInputLeavesOurWindows)$' -count=1 -v -timeout 10m 2>&1 | tee "$log"
+            -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows|TestRemoteInputLeavesOurWindows|TestPasteOnWindows)$' -count=1 -v -timeout 15m 2>&1 | tee "$log"
           rm helper/zz-winres.json helper/rsrc_windows_amd64.syso
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
           if grep -q 'NOT CHECKED' "$log"; then echo "::warning::a part of the keyboard test was not checked: see the NOT CHECKED lines"; fi
-          for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows TestRemoteInputLeavesOurWindows; do
+          for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows TestRemoteInputLeavesOurWindows TestPasteOnWindows; do
             grep -q -- "--- PASS: $t " "$log" || { echo "::error::$t did not run"; exit 1; }
           done
       - name: The UI Automation script in Windows PowerShell 5.1 against a fake UI Automation (a skipped test fails the job)

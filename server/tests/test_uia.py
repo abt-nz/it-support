@@ -9,6 +9,7 @@ UiaError(code, message).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import time
@@ -119,6 +120,22 @@ def test_to_monitor_primary_and_negative_x_monitor():
 def test_to_monitor_estimated_rescale():
     out = uia.to_monitor({"x": 100, "y": 50, "w": 40, "h": 20}, MON2, 1.5)
     assert _box(out) == (150, 75, 60, 30)
+
+
+@pytest.mark.parametrize("rect, monitor, middle", [
+    ({"x": 100, "y": 50, "w": 40, "h": 20}, 0, True),
+    ({"x": 100, "y": 50, "w": 41, "h": 21}, 0, True),
+    ({"x": -1000, "y": 200, "w": 100, "h": 40}, 1, True),
+    ({"x": -999, "y": 200, "w": 41, "h": 21}, 1, True),
+    ({"x": 1900, "y": 50, "w": 40, "h": 20}, 0, False),
+    ({"x": 100, "y": 1070, "w": 40, "h": 20}, 0, False),
+    ({"x": -30, "y": 200, "w": 100, "h": 40}, 0, False),
+], ids=["even", "odd", "negative_x", "negative_x_odd", "over_the_right_edge", "over_the_bottom_edge", "across_two_monitors"])
+def test_to_monitor_says_whether_its_click_is_the_middle_of_the_rectangle(rect, monitor, middle):
+    """The script looks up the window at the middle of the whole rectangle; only there may its word about that point be passed on."""
+    out = uia.to_monitor(rect, MON2, 1.0)
+    assert (out["monitor"], out["middle"]) == (monitor, middle)
+    assert uia.to_monitor(rect, MON2, 1.5) is None or uia.to_monitor(rect, MON2, 1.5)["middle"] is False  # a scaled one: never
 
 
 @pytest.mark.parametrize("code", ["not_enabled", "elevated_window", "no_pattern", "uia_unavailable", "window_not_found",
@@ -335,6 +352,67 @@ def _function(src, name):
         if not depth:
             return src[start:i + 1]
     raise AssertionError(f"function {name} is not closed")
+
+
+# what only one action has: its `Can` (whether a control supports it) and its arm of the switch
+CAN = {"invoke": 'Pat $e "Invoke"', "toggle": "Tog $e (Tn $e)", "select": 'Pat $e "SelectionItem"', "expand": 'Pat $e "ExpandCollapse"',
+       "collapse": 'Pat $e "ExpandCollapse"', "focus": "$e.Current.IsKeyboardFocusable"}
+ARM = {"invoke": '"invoke"{', "toggle": '"toggle"{', "select": '"select"{', "expand": '{$_ -in "expand","collapse"}{',
+       "collapse": '{$_ -in "expand","collapse"}{', "focus": '"focus"{'}
+WINDOW_CALLS = ("SetForegroundWindow", "ShowWindowAsync", "IsIconic", "GetLastActivePopup")
+
+
+def test_every_action_on_a_control_is_listed_here():
+    assert set(CAN) == set(ARM) == set(uia.ACTIONS) - {"activate"}
+
+
+@pytest.mark.parametrize("action", CAN)
+def test_an_action_gets_only_its_can_and_its_arm(action):
+    src = uia.script("act", action)
+    assert src.count("function Can(") == 1 and _function(src, "Can") == f"function Can($e){{{CAN[action]}}}"
+    assert src.count("switch($act)") == 1
+    assert sorted(arm for arm in set(ARM.values()) if arm in src) == [ARM[action]] and src.count(ARM[action]) == 1
+
+
+def test_activate_gets_no_walk_and_no_code_for_controls():
+    src = uia.script("act", "activate")
+    assert not re.search(r"\bWalk\b", src)
+    for text in ("function Page(", "function EI(", "function Tog(", "function Can(", "switch($act)", "GetNextSibling",
+                 "RegisterClientSideProviders"):
+        assert text not in src, text
+    for text in ("function Wins(", "function WI(", "function Pc(", *WINDOW_CALLS):
+        assert text in src, text
+    others = [run for run in SENT if run != ("act", "activate")]
+    assert all(call not in uia.script(*run) for run in others for call in WINDOW_CALLS)  # nothing else brings a window forward
+    find = uia.script("find")
+    assert "function Can(" not in find and "switch($act)" not in find
+    assert all("WindowFromPoint" in uia.script(*run) for run in SENT if run != ("check",)) and "WindowFromPoint" not in uia.script("check")
+
+
+@pytest.mark.parametrize("args", [{}, {"action": ""}, {"action": None}, {"action": "restore"}, {"action": "Invoke"}, {"action": "act"}],
+                         ids=["missing", "empty", "none", "unknown", "other_case", "the_op"])
+def test_build_command_refuses_an_unknown_or_missing_action(args):
+    with pytest.raises(uia.UiaError) as e:
+        uia.build_command("act", {"window": "w", "name": "n", **args})
+    assert e.value.code == "bad_args"
+
+
+def test_each_action_has_the_digest_of_the_script_it_sends():
+    sha = {a: uia.script_sha256("act", a) for a in uia.ACTIONS}
+    for action in uia.ACTIONS:
+        assert uia.build_command("act", {"window": "w", "action": action}).endswith(uia.script("act", action)), action
+        assert sha[action] == hashlib.sha256(uia.script("act", action).encode("utf-8")).hexdigest(), action
+    assert sha["collapse"] == sha["expand"]  # one part serves both; every other action has a script of its own
+    assert len({*sha.values(), uia.script_sha256("find"), uia.script_sha256("check")}) == len(uia.ACTIONS) - 1 + 2
+
+
+@pytest.mark.parametrize("op", ["find", "act"])
+def test_the_control_type_is_cut_at_its_own_maximum(op):
+    args = {"window": "w" * 150, "control_type": "B" * 150, **({"action": "invoke"} if op == "act" else {})}
+    literal = re.match(r"\$uiaArgs='([A-Za-z0-9+/=]+)'\n", uia.build_command(op, args)).group(1)
+    sent = json.loads(base64.b64decode(literal))
+    assert uia.CONTROL_TYPE_MAX == 32
+    assert sent["control_type"] == "B" * 32 and sent["window"] == "w" * uia.ARG_STRING_MAX
 
 
 def test_script_waits_for_a_chromium_page_before_it_acts():
@@ -609,11 +687,14 @@ def test_the_check_script_says_codes_and_nothing_of_the_element():
 
 def test_the_scripts_register_the_client_side_providers_after_their_first_element():
     # `$null=` : the first real access (a function above also names RootElement). Registered before it, the check was `unavailable`
-    for op in ("check", "find", "act"):
-        src = uia.script(op)
-        assert src.count("RegisterClientSideProviders") == 1 and src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders"), op
+    for run in SENT:
+        src = uia.script(*run)
+        if run == ("act", "activate"):  # it looks at no control
+            assert "RegisterClientSideProviders" not in src
+            continue
+        assert src.count("RegisterClientSideProviders") == 1 and src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders"), run
         # find and act leave out the provider of the window frame (it adds a title bar with a second Close), the check takes them all
-        assert ('?{$_.ClassName -ne "#nonclient"}' in src) is (op != "check"), op
+        assert ('?{$_.ClassName -ne "#nonclient"}' in src) is (run != ("check",)), run
 
 
 def test_the_check_command_at_every_maximum_fits_and_keeps_the_id_whole():

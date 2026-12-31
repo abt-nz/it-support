@@ -695,7 +695,6 @@ def test_the_texts_say_what_the_window_check_does():
         assert said in texts["support_click"], said
     for said in ("window_not_there", "window_unknown", "1-2 s"):
         assert said in texts["support_steps"], said
-    assert len(texts["support_steps"]) < 2048  # some clients cut a longer text
 
 
 # ------------------------------------------------------------------ input that Windows did not take (feature input_failed)

@@ -202,23 +202,25 @@ TOOLS: list[dict[str, Any]] = [
                       maxLength=40, pattern=targets.SEEN_PATTERN)},
           [], rw="read", tier="low"),
     _tool("support_session_open",
-          "Open a remote-support session on a PC, or JOIN the one already running (up to 3 places at once; joined=true in the answer). You may hold one manual and one ai place in the same session: open again with the other kind to join with a second place (the PC user is asked again in ask mode): blocks up to 90 s for the user's consent in `ask` mode (the PC's helper start, the prompt, the on-screen indicator). Returns link_markdown: put it in your reply verbatim. idle_limit_s: without a call for this long your place leaves, see support_session_status. "
-          "Your MCP client's own timeout (\"The operation timed out\", no answer from the relay; Claude Code gives up after 60 s by default) is not the relay's `timeout`: "
-          "look at support_list_pcs: when a session there lists you in `operators`, call support_session_open again with the same pc and kind (and the same user/request_id, if you passed one): "
-          "it returns your own place with no new prompt; `busy` then means the PC user has not answered yet. Not listed: refused or not answered, report it. "
-          "(If you also hold a place of the other kind, being listed proves nothing: call again only if `you` in support_session_status has this kind.) "
-          "On a PC with several logged-on users (RDS) pass user or request_id: it JOINS that user's running session or opens one beside the others (one session per Windows user, in parallel). "
-          "Without user/request_id it joins the only running session; with several running, or several users active, target_required lists the sessions and users: pick, don't guess. "
-          "busy_other_user: that Windows session already has a session, or the PC's old program runs one session per PC. "
+          "Open a remote-support session on a PC, or JOIN the one already running (joined=true in the answer; up to 3 places at once). Returns link_markdown: put it in your reply verbatim. "
+          "`ask` mode blocks up to 90 s for the user's consent (PC helper start, prompt, on-screen indicator). "
           "Nobody logged in at the PC (or only a locked/disconnected user): mode=ask is refused with nobody_logged_in (nobody could answer); "
-          "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in), the answer's screen is logon|locked|desktop, "
-          "and the session follows the user who signs in (screen and target change; read them with support_session_status). "
-          "target.login and the logins in refusals (users=, sessions=) are reported by the PC, also when shown plain; a value that has not the shape of a name is wrapped as untrusted data.",
+          "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in); "
+          "the answer's screen is logon|locked|desktop; the session follows whoever signs in (screen and target change: see support_session_status). "
+          "Several logged-on users (RDS): pass user or request_id. "
+          "Without them it joins the only running session; with several running, or several users active, target_required lists the sessions and users: pick, don't guess. "
+          "busy_other_user: that Windows session already has a session, or the PC's old program runs one session per PC. "
+          "target.login and the logins in refusals (users=, sessions=) are reported by the PC, also when shown plain; a value that has not the shape of a name is wrapped as untrusted data. "
+          "Your MCP client's own timeout (\"The operation timed out\", no answer from the relay; Claude Code gives up after 60 s by default) is not the relay's `timeout`: "
+          "check support_list_pcs. If a session there lists you in `operators`, call support_session_open again with the same pc and kind (and the same user/request_id, if passed): "
+          "you get your own place with no new prompt; `busy` then means the PC user has not answered yet. Not listed: refused or not answered, report it. "
+          "(If you also hold a place of the other kind, being listed proves nothing: call again only if `you` in support_session_status has this kind.) "
+          "idle_limit_s: without a call for this long your place leaves, see support_session_status.",
           {"pc": _PC, "purpose": _s(desc="Why: the operator's request, one sentence (journaled)"),
            "mode": _s(enum=["ask", "no_prompt"], desc="ask = the user on the PC confirms (default); no_prompt only when the operator says so"),
-           "kind": _s(enum=["manual", "ai"], desc="ai (default) = you drive on their behalf (required for every tool that acts on or looks at the PC: exec, screen, UI, click/type/keys/scroll, files, clipboard, job kill); pass manual when the operator will drive through the link; the viewer link of an ai place gives the person who opens it their own manual place (same operator), which stays when you close (the close result then has viewer_place_left; end it with support_session_close kind=manual); End in that viewer also closes your ai place"),
+           "kind": _s(enum=["manual", "ai"], desc="ai (default) = you drive on their behalf (required for every tool that acts on or looks at the PC: exec, screen, UI, click/type/keys/scroll, files, clipboard, job kill); pass manual when the operator will drive through the link; the viewer link of an ai place gives the person who opens it their own manual place (same operator), which stays when you close (the close result then has viewer_place_left; end it with support_session_close kind=manual); End in that viewer also closes your ai place. You may hold one manual and one ai place in the same session: to add the second, open again with the other kind (in ask mode the PC user is asked again)"),
            "request_id": _s(desc="A tray request (rq_...): open for the Windows user who wrote it; must be a request of this PC"),
-           "user": _s(desc="Windows user: DOMAIN\\name, name or SID (S-1-...). Prefer the SID; a wrapped login copied whole is accepted"),
+           "user": _s(desc="Windows user: DOMAIN\\name, name or SID (S-1-...). Prefer the SID; a wrapped login copied whole is accepted. Passing user or request_id JOINS that user's running session or opens one beside the others (one session per Windows user, in parallel)"),
            "win_session": _s("integer", "Windows session id from support_list_pcs users: only to break target_ambiguous", minimum=1)},
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
@@ -518,8 +520,8 @@ def _consent_tools() -> list[dict[str, Any]]:
     tools = copy.deepcopy(TOOLS)
     tool = next(t for t in tools if t["name"] == "support_session_open")
     tool["description"] = swap_text(tool["description"], [(
-        "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in), the answer's screen is logon|locked|desktop, "
-        "and the session follows the user who signs in (screen and target change; read them with support_session_status).",
+        "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in); "
+        "the answer's screen is logon|locked|desktop; the session follows whoever signs in (screen and target change: see support_session_status).",
         "this relay refuses mode=no_prompt (consent_required): a user must sign in or unlock the PC first.")])
     props = tool["inputSchema"]["properties"]
     props["mode"] = _s(enum=["ask"], desc="the user on the PC confirms; this relay allows no other mode")

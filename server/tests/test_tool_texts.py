@@ -7,13 +7,21 @@ import json
 
 import pytest
 
-from it_support import mcp_tools
+from it_support import app, mcp_tools
 
 TOOL_SETS = pytest.mark.parametrize("tools", [mcp_tools.TOOLS, mcp_tools.TOOLS_CONSENT], ids=["default", "consent"])
 
 
 def tool(tools, name: str) -> dict:
     return next(t for t in tools if t["name"] == name)
+
+
+def test_every_text_an_agent_reads_is_under_2048_characters():
+    texts = {(where, t["name"]): t["description"]
+             for where in ("TOOLS", "TOOLS_CONSENT", "TOOLS_NO_LINKS", "TOOLS_CONSENT_NO_LINKS") for t in getattr(mcp_tools, where)}
+    texts.update({("app", name): getattr(app, name).strip() for name in ("INSTRUCTIONS", "INSTRUCTIONS_CONSENT")})
+    # some clients cut a longer text, so an agent would not see its end
+    assert [(where, name, len(text)) for (where, name), text in texts.items() if len(text) >= 2048] == []
 
 
 @TOOL_SETS

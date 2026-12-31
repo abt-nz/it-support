@@ -4,6 +4,20 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An AI agent no longer clicks into a window that lies over the one it works on.** `support_ui_find` and `support_ui_act`
+  now say when another program's window covers the click point of a control: `covered` is true, there is no `click`, and
+  `covered_by` and `cover_note` name the covering window and say what to do. `window.foreground` says whether the window is
+  in front. When it cannot be told, `covered` is left out; a dialog or menu of the same program is not seen.
+- **`support_ui_act` can bring a window to the front.** The new `action=activate` takes only `window`: it restores a
+  minimized window and brings it forward, or answers `activate_failed`. No other tool does this by itself. The call is in
+  the journal, and the PC user sees "Uses a control in a window" as for the other actions.
+- **`support_ui_act` asks back less often.** When several controls match, one inside the other (a button and the text in it),
+  and only one of them can do the action, that one is taken, and `element.picked` says so. Otherwise it is
+  `element_ambiguous`, as before.
+- **`support_ui_find` and `support_ui_act` recognise the controls of WinForms and plain Windows programs.** They came as
+  `Pane` without actions; now a button is a `Button` that can be invoked. The `automation_id` of a WinForms control is now
+  the control's name, no longer a number that changed with every start. When a `control_type` filter leaves nothing, the
+  answer counts the types it took away (`filtered`).
 - **The session indicator can be moved.** The PC user can drag it anywhere inside the work area, and it stays there until
   the session ends or its helper on the PC restarts; before, the program put it back by the clock. The new tool
   `support_indicator_place` lets an AI agent ask for another corner when the window covers what it works on. The agent

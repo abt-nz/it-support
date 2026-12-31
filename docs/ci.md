@@ -305,6 +305,10 @@ Before a release that touches the wrapper or the output decoding, on a PC with t
    error and readable non-ASCII text, and no `CLIXML`, no XML tags, no `_x000D_`.
 9. On a freshly started Electron app `support_ui_find` with `control_type=Button` lists buttons of the page at the first call;
    restart the app, then `support_ui_act` finds one of them at the first call and acts once.
+10. On a PC in use, with one program's window over another's: `support_ui_find` gives the controls below it `covered` and no
+    `click`, and names the upper window; `support_ui_act` `action=activate` brings the lower one to the front, also when it is
+    minimized, and `how` says in which way (Windows may refuse this to a background process, which a runner does not show).
+    A control under the session indicator is `covered` with `program=it_support`.
 
 ## Local equivalents
 

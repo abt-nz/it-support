@@ -58,7 +58,7 @@ $form.Add_Shown({
 [Windows.Forms.Application]::Run($form)
 """
 # the window of find and act: a text box, a button Send and a button Open, which shows a modal dialog with an owner.
-# WPF: its controls have native UI Automation providers, and find and act register no client-side ones for WinForms controls. Open has its
+# WPF: its controls have UI Automation providers of their own, so what is checked here does not depend on the client-side ones. Open has its
 # own peer because WPF's Invoke only posts the click and returns, so it would never be pending
 ACT_FORM = r"""param([string]$Out)
 $ErrorActionPreference='Stop'

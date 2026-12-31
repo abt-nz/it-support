@@ -253,11 +253,12 @@ def test_a_report_does_not_touch_last_error(env):
         s = session_of(env, data["session_id"])
         await d.send({"t": "error", "session_id": s.id, "error": "sas_failed", "detail": "not allowed"})
         await until(lambda: s.last_error is not None)
-        before = (await status(env, s))["last_error"]
+        before = dict(s.last_error)  # the server's own: each status answer wraps `detail` in its own marker id
         await d.send(report(s.id))
         await barrier(env, d)
         st = await status(env, s)
-        assert st["last_error"] == before and without_time(st["input_refused"]) == [("prompt", "agent", 1)]
+        assert s.last_error == before and without_time(st["input_refused"]) == [("prompt", "agent", 1)]
+        assert st["last_error"]["error"] == "sas_failed" and "not allowed" in st["last_error"]["detail"], st["last_error"]
         await d.close()
     run(go())
 
@@ -508,9 +509,11 @@ def test_a_join_that_starts_during_the_monitor_switch_stops_the_click(env, monke
         d = r.d
         tasks = []
         switch = mcp_tools._switch_monitor
+        here = asyncio.get_running_loop()
 
         async def join_during_the_switch(s, monitor) -> None:
-            tasks.append(await r.join())
+            # the hook runs on the relay's loop; the join and its task belong to the test's loop, which awaits them
+            tasks.append(await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(r.join(), here)))
             await switch(s, monitor)
         monkeypatch.setattr(mcp_tools, "_switch_monitor", join_during_the_switch)
         mark = len(d.received)
@@ -613,21 +616,22 @@ def test_a_cancelled_join_is_over(env):
 
 def test_two_joins_end_the_pause_only_when_both_are_over(env):
     async def go():
-        r = await rig(env)
-        d = r.d
+        # there are 3 places: Alice takes only a manual one (for the viewer), Bob is the agent, Carol the second join
+        d, pc_id, sid = await session(env, kind="manual", features=FEATS)
+        r = Rig(env, d, pc_id, sid, None)
         v = await r.viewer()
         first_gate = r.gate
-        first = await r.join()
+        first = await r.join(kind="ai")
         r.gate = asyncio.Event()
         second = await r.join(OP_CAROL)
         await v.wait(lambda: v.of("pc_prompt"), 30)
         first_gate.set()
         assert not (await first)["isError"]
-        await refused_for_the_prompt(env, r.sid)
+        await refused_for_the_prompt(env, r.sid, user=OP_BOB)
         assert v.of("pc_prompt") == [OPEN]
         r.gate.set()
         assert not (await second)["isError"]
-        await ok(env, "support_keys", r.sid, keys="enter")
+        await ok(env, "support_keys", r.sid, OP_BOB, keys="enter")
         await v.wait(lambda: len(v.of("pc_prompt")) >= 2, 30)
         assert v.of("pc_prompt") == [OPEN, CLOSED]
         await v.ws.close()

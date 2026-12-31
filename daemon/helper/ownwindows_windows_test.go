@@ -9,17 +9,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/lxn/walk"
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 
 	"github.com/abt-nz/it-support/daemon/core/link"
 )
@@ -276,10 +280,16 @@ func wantSessionStyles(t *testing.T, what string, h win.HWND) {
 func (o *ownRig) minimizes(t *testing.T, h win.HWND, when string) {
 	t.Helper()
 	x, y := captionButton(t, h, win.HTMINBUTTON)
+	before := o.sceneOf(t, h, x, y)
+	saw := o.spy(t, h)
 	o.click(t, x, y, h)
 	if !waitFor(3*time.Second, func() bool { return win.IsIconic(h) }) {
-		t.Fatalf("DEFECT: %s: the quick window does not minimize", when)
+		t.Errorf("DEFECT: %s: the quick window does not minimize\nbefore the click: %s\nafter it: %s\nmessages:\n%s",
+			when, before, o.sceneOf(t, h, x, y), saw())
+		o.minimizeControls(t, h)
+		t.FailNow()
 	}
+	saw()
 	time.Sleep(1200 * time.Millisecond)
 	if !win.IsIconic(h) {
 		t.Errorf("DEFECT: %s: the quick window does not stay minimized", when)
@@ -350,6 +360,145 @@ func (o *ownRig) hideSession(t *testing.T, w *walkQuickWindow, h win.HWND) {
 	}) {
 		t.Fatal("DEFECT: after the session the quick window has no Close button")
 	}
+}
+
+// ---- what a failure says ----
+
+var procOwnUnhookWindowsHookEx = modUser32.NewProc("UnhookWindowsHookEx")
+
+// msgSpy records, for the text of a failure, the mouse messages that the window thread takes from its queue and what
+// is sent to one window. Its hook is put on after the program's, so it runs before it and sees also what that one
+// drops.
+var msgSpy struct {
+	sync.Mutex
+	start time.Time
+	old   uintptr // the window's own procedure
+	lines []string
+}
+
+func spySay(format string, a ...any) {
+	msgSpy.Lock()
+	defer msgSpy.Unlock()
+	msgSpy.lines = append(msgSpy.lines,
+		fmt.Sprintf("+%dms ", time.Since(msgSpy.start).Milliseconds())+fmt.Sprintf(format, a...))
+}
+
+var msgSpyHook = syscall.NewCallback(func(code, wParam, lParam uintptr) uintptr {
+	if int32(code) >= 0 {
+		m := *(**mouseHookStruct)(unsafe.Pointer(&lParam))
+		spySay("queue %#x hwnd %#x at %d,%d hit %d extra %#x code %d",
+			wParam, m.hwnd, m.pt.X, m.pt.Y, int32(m.hit), m.extra, int32(code))
+	}
+	r, _, _ := procCallNextHookEx.Call(0, code, wParam, lParam)
+	return r
+})
+
+var msgSpyProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
+	switch uint32(msg) {
+	case win.WM_MOUSEACTIVATE, win.WM_ACTIVATE, win.WM_NCLBUTTONDOWN, win.WM_NCLBUTTONUP, win.WM_LBUTTONDOWN,
+		win.WM_LBUTTONUP, win.WM_CAPTURECHANGED, win.WM_SYSCOMMAND, win.WM_SIZE, win.WM_SHOWWINDOW,
+		win.WM_ENTERSIZEMOVE, win.WM_EXITSIZEMOVE, win.WM_ENTERMENULOOP:
+		spySay("sent %#x wp %#x lp %#x", msg, wp, lp)
+	}
+	msgSpy.Lock()
+	old := msgSpy.old
+	msgSpy.Unlock()
+	return win.CallWindowProc(old, win.HWND(h), uint32(msg), wp, lp)
+})
+
+// spy puts msgSpy on the window thread and on h, a window of this process. The function it gives takes it off and
+// gives what it saw.
+func (o *ownRig) spy(t *testing.T, h win.HWND) (saw func() string) {
+	t.Helper()
+	msgSpy.Lock()
+	msgSpy.start, msgSpy.lines = time.Now(), nil
+	msgSpy.Unlock()
+	var hook, old uintptr
+	o.onUI(t, func() {
+		hook, _, _ = procSetWindowsHookEx.Call(whMouse, msgSpyHook, 0, uintptr(windows.GetCurrentThreadId()))
+		old = win.SetWindowLongPtr(h, win.GWLP_WNDPROC, msgSpyProc)
+		msgSpy.Lock()
+		msgSpy.old = old
+		msgSpy.Unlock()
+	})
+	off := sync.OnceFunc(func() {
+		if !o.tryUI(func() {
+			win.SetWindowLongPtr(h, win.GWLP_WNDPROC, old)
+			procOwnUnhookWindowsHookEx.Call(hook)
+		}, 5*time.Second) {
+			t.Log("PROBE the window thread does not answer: the spy stays on")
+		}
+	})
+	t.Cleanup(off)
+	return func() string {
+		off()
+		msgSpy.Lock()
+		defer msgSpy.Unlock()
+		return strings.Join(msgSpy.lines, "\n")
+	}
+}
+
+// sceneOf is the state of h, of the point x,y and of h's thread.
+func (o *ownRig) sceneOf(t *testing.T, h win.HWND, x, y int) string {
+	t.Helper()
+	g := focusOf(t, h)
+	return fmt.Sprintf("style %#x, ex %#x, rect %v, iconic %v, visible %v, enabled %v; at %d,%d: hit %d, %s under it; "+
+		"cursor %v, left button down %v, in front %s; thread: flags %#x, active %#x, focus %#x, capture %#x, "+
+		"menu %#x, move/size %#x, held %#x",
+		uint32(win.GetWindowLong(h, win.GWL_STYLE)), uint32(win.GetWindowLong(h, win.GWL_EXSTYLE)), rectOfWindow(h),
+		win.IsIconic(h), win.IsWindowVisible(h), win.IsWindowEnabled(h), x, y,
+		int32(win.SendMessage(h, win.WM_NCHITTEST, 0, lparam(x, y))), o.describe(focusRootAt(x, y)),
+		cursorNow(), keyIsDown(win.VK_LBUTTON), o.inFront(),
+		g.flags, g.active, g.focus, g.capture, g.menuOwner, g.moveSize, drag.held.Load())
+}
+
+// minimizeControls tells which windows of this runner take the person's click on the minimize box, after h did not:
+// h once more, a plain window on the hooked thread, and the window of a program that has no hooks.
+func (o *ownRig) minimizeControls(t *testing.T, h win.HWND) {
+	t.Helper()
+	try := func(name string, h win.HWND, spied bool) {
+		t.Helper()
+		x, y := captionButton(t, h, win.HTMINBUTTON)
+		saw := func() string { return "" }
+		if spied {
+			saw = o.spy(t, h)
+		}
+		o.click(t, x, y, h)
+		minimized := waitFor(3*time.Second, func() bool { return win.IsIconic(h) })
+		t.Logf("PROBE the person's click on the minimize box of %s: minimized %v\n%s", name, minimized, saw())
+	}
+	try("the same window again", h, true)
+	work, _ := trayWorkArea()
+	plain := o.plain(t, "minimize control", win.WS_OVERLAPPEDWINDOW, win.WS_EX_TOPMOST,
+		pxRect{work.L + 40, work.T + 330, work.L + 300, work.T + 530}, false)
+	try("a plain window on the hooked thread", plain.h, true)
+	try("the program before, which has no hooks", o.before.h, false)
+	procFocusShowWindowAsync.Call(uintptr(o.before.h), win.SW_RESTORE)
+}
+
+// said is what a program has said since mark.
+func said(p *focusProgram, mark int) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.lines[mark:])
+}
+
+// releaseControl does the press on the margin, the move and the release as the person, whose input no hook takes: it
+// shows where Windows itself gives such a release.
+func (o *ownRig) releaseControl(t *testing.T, ind win.HWND) {
+	t.Helper()
+	o.front(t, o.before)
+	mark := o.before.mark()
+	saw := o.spy(t, ind)
+	mx, my := marginOf(ind)
+	o.pressAt(t, mx, my, ind)
+	x, y := focusClientMiddle(o.before.h)
+	o.cursorTo(t, x, y)
+	time.Sleep(100 * time.Millisecond)
+	o.release(t)
+	_, up := o.before.waitLine(mark, "up", 3*time.Second)
+	t.Logf("PROBE the same by the person: the other program gets \"up\": %v, it said %q\nmessages of our thread:\n%s",
+		up, said(o.before, mark), saw())
 }
 
 // ---- the runner over a pipe ----
@@ -810,16 +959,28 @@ func TestRemoteInputLeavesOurWindows(t *testing.T) {
 
 			// pressed on our window, released over the other program: the release passes
 			mark = o.before.mark()
+			saw := o.spy(t, ind)
+			var atRelease string
 			o.by(who, func() {
 				mx, my := marginOf(ind)
 				o.pressAt(t, mx, my, ind)
 				x, y := focusClientMiddle(o.before.h)
 				o.cursorTo(t, x, y)
 				time.Sleep(100 * time.Millisecond)
+				atRelease = o.sceneOf(t, ind, x, y)
 				o.release(t)
 			})
-			says(mark, who.String()+" release after a press on the indicator", "up")
+			_, up := o.before.waitLine(mark, "up", 3*time.Second)
+			trace := saw()
+			if !up {
+				t.Errorf("DEFECT: %s release after a press on the indicator: the other program does not get \"up\"\n"+
+					"it said %q\nbefore the release: %s\nleft button down now: %v\nmessages of our thread:\n%s",
+					who, said(o.before, mark), atRelease, keyIsDown(win.VK_LBUTTON), trace)
+			}
 			o.wantRefused(t, who.String()+" press on the margin", map[string]int{"indicator " + who.String(): 1})
+			if !up {
+				o.releaseControl(t, ind)
+			}
 		}
 	})
 

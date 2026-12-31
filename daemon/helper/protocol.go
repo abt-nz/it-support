@@ -122,6 +122,9 @@ type IndicatorShowMsg struct {
 	// Operators is every connected operator (up to 3), the first one is Operator/Kind. A service that predates
 	// several operators sends only Operator/Kind.
 	Operators []IndicatorOperator `json:"operators,omitempty"`
+	// AIActions keeps rows in the window for what the AI agent does (`indicator_actions`). Set only when the
+	// relay agreed the feature and an AI operator is connected; absent, the window has no rows.
+	AIActions bool `json:"ai_actions,omitempty"`
 }
 
 // List is the operators the indicator must name: Operators, or the single Operator/Kind of an older service.
@@ -130,6 +133,37 @@ func (m IndicatorShowMsg) List() []IndicatorOperator {
 		return m.Operators
 	}
 	return []IndicatorOperator{{Name: m.Operator, Kind: m.Kind}}
+}
+
+// IndicatorActionsMsg is what the AI agent does and did, for the indicator's rows: the whole state, never a
+// difference. It is not answered. Names are set only when the rows have to say whose AI it is.
+type IndicatorActionsMsg struct {
+	T       string          `json:"t"`                 // "indicator_actions"
+	Running *RunningActions `json:"running,omitempty"` // absent: no command runs
+	Past    []PastAction    `json:"past"`              // newest first
+}
+
+// RunningActions are the commands that run now. Shell and RunAs are set only with Count 1; Note is the agent's
+// own words about the newest one.
+type RunningActions struct {
+	Count   int      `json:"count"`
+	Who     []string `json:"who,omitempty"`
+	Shell   string   `json:"shell,omitempty"`  // "powershell" | "cmd"
+	RunAs   string   `json:"run_as,omitempty"` // "system" | "user"
+	Note    string   `json:"note,omitempty"`
+	NoteWho string   `json:"note_who,omitempty"`
+}
+
+// PastAction is one line of what was done: Code names the action (texts_actions.go), At is when it started
+// (unix seconds), Count how many equal ones it stands for.
+type PastAction struct {
+	Code  string `json:"code"`
+	At    int64  `json:"at"`
+	Count int    `json:"count"`
+	Who   string `json:"who,omitempty"`
+	File  string `json:"file,omitempty"`
+	Shell string `json:"shell,omitempty"`
+	RunAs string `json:"run_as,omitempty"`
 }
 
 type IndicatorHideMsg struct {

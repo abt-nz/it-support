@@ -1,0 +1,82 @@
+{
+  "doc": "The field `ai_action` of a relay request and the message `indicator_actions` of the service to its helper (PROTOCOL.md \"AI actions\"). tools: every tool for an AI place only -> the codes it may send. codes: what else a code may carry. requests: one valid field per request type that may carry it. bad: values the PC drops while it serves the request. In requests and bad, \"by\": \"p_ai\" stands for the participant id of a connected AI place, \"p_human\" for that of a connected manual one.",
+  "feature": "ai_actions",
+  "tools": {
+    "support_exec": ["run_command"],
+    "support_job_kill": ["stop_command"],
+    "support_screenshot": ["screenshot"],
+    "support_find_text": ["find_text"],
+    "support_read_text": ["read_text"],
+    "support_ui_find": ["list_windows", "find_control"],
+    "support_ui_act": ["use_control"],
+    "support_click": ["click"],
+    "support_type": ["type_text"],
+    "support_keys": ["press_keys"],
+    "support_scroll": ["scroll"],
+    "support_file_list": ["list_files"],
+    "support_file_push": ["send_file"],
+    "support_file_pull": ["get_file"],
+    "support_clipboard_get": ["read_clipboard"],
+    "support_clipboard_set": ["write_clipboard"]
+  },
+  "codes": {
+    "run_command": {"file": false, "note": true},
+    "stop_command": {"file": false, "note": false},
+    "screenshot": {"file": false, "note": false},
+    "find_text": {"file": false, "note": false},
+    "read_text": {"file": false, "note": false},
+    "list_windows": {"file": false, "note": false},
+    "find_control": {"file": false, "note": false},
+    "use_control": {"file": false, "note": false},
+    "click": {"file": false, "note": false},
+    "type_text": {"file": false, "note": false},
+    "press_keys": {"file": false, "note": false},
+    "scroll": {"file": false, "note": false},
+    "list_files": {"file": false, "note": false},
+    "send_file": {"file": true, "note": false},
+    "get_file": {"file": true, "note": false},
+    "read_clipboard": {"file": false, "note": false},
+    "write_clipboard": {"file": false, "note": false}
+  },
+  "requests": [
+    {"t": "exec", "ai_action": {"code": "run_command", "by": "p_ai", "note": "Installs the printer driver"}},
+    {"t": "job_start", "ai_action": {"code": "run_command", "by": "p_ai"}},
+    {"t": "job_kill", "ai_action": {"code": "stop_command", "by": "p_ai"}},
+    {"t": "screenshot", "ai_action": {"code": "read_text", "by": "p_ai"}},
+    {"t": "file_list", "ai_action": {"code": "list_files", "by": "p_ai"}},
+    {"t": "file_get", "ai_action": {"code": "get_file", "by": "p_ai", "file": "report.docx"}},
+    {"t": "file_put", "ai_action": {"code": "send_file", "by": "p_ai", "file": "setup.exe"}},
+    {"t": "clip_get", "ai_action": {"code": "read_clipboard", "by": "p_ai"}},
+    {"t": "clip_set", "ai_action": {"code": "write_clipboard", "by": "p_ai"}},
+    {"t": "input", "ai_action": {"code": "click", "by": "p_ai"}}
+  ],
+  "bad": [
+    "click",
+    5,
+    true,
+    [],
+    null,
+    {},
+    {"code": "Click", "by": "p_ai"},
+    {"code": "run-command", "by": "p_ai"},
+    {"code": "_click", "by": "p_ai"},
+    {"code": "1click", "by": "p_ai"},
+    {"code": "", "by": "p_ai"},
+    {"code": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "by": "p_ai"},
+    {"code": 7, "by": "p_ai"},
+    {"code": "click"},
+    {"by": "p_ai"},
+    {"code": "click", "by": 7},
+    {"code": "click", "by": ""},
+    {"code": "click", "by": "p_nobody"},
+    {"code": "click", "by": "p_human"}
+  ],
+  "helper_message": {
+    "t": "indicator_actions",
+    "running": {"count": 2, "who": ["Alice", "Bob"], "note": "Installs the printer driver", "note_who": "Alice"},
+    "past": [
+      {"code": "send_file", "at": 1767000120, "count": 2, "who": "Alice", "file": "setup.exe"},
+      {"code": "run_command", "at": 1767000000, "count": 1, "who": "Bob", "shell": "powershell", "run_as": "system"}
+    ]
+  }
+}

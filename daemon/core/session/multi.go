@@ -189,9 +189,11 @@ func (m *Manager) join(req joinReq) {
 		m.logf("session %s: join: indicator not confirmed: %v", s.id, err)
 		m.removeOperator(s, pid)
 		m.relabel(s, hc)
+		s.actions.changed()
 		m.replyErr(req.ID, "helper_failed")
 		return
 	}
+	s.actions.changed() // after the relabel: it reserved the rows, and names may be needed now
 	m.logf("session %s: operator joined (%d connected, consent=%s)", s.id, len(m.operatorNames(s)), consent)
 	res := map[string]any{"consent": consent}
 	if m.logonOK() && s.winSet {
@@ -200,13 +202,17 @@ func (m *Manager) join(req joinReq) {
 	m.reply(req.ID, res)
 }
 
-// removeOperator drops pid from the connected list; reports whether it was there.
+// removeOperator drops pid from the connected list; reports whether it was there. With the last AI operator gone,
+// the log of actions goes too.
 func (m *Manager) removeOperator(s *sess, pid string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, o := range s.operators {
 		if o.pid == pid {
 			s.operators = append(s.operators[:i:i], s.operators[i+1:]...)
+			if !s.hasAILocked() {
+				s.actions.clear()
+			}
 			return true
 		}
 	}
@@ -302,6 +308,7 @@ func (m *Manager) leave(req leaveReq) {
 				m.logf("session %s: leave: indicator not confirmed: %v", s.id, err)
 			}
 		}
+		s.actions.changed()
 	}
 	m.reply(req.ID, nil)
 }

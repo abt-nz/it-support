@@ -34,6 +34,8 @@
 //     (session_target, res.screen); Ctrl+Alt+Del ({k:"sas"} in input) is stripped and sent by the service itself.
 //   - the picture (stream.go): each session has its own queue and sender; the helper captures the next frame only
 //     when the one before has left the PC, and a frame that waited too long gives way to a current full picture.
+//   - AI actions (feature "ai_actions"; actions.go): the indicator also shows what the AI operators are doing;
+//     those rows are optional and never refuse or delay a request.
 //   - no screen image (screenerror.go): the helper's screen_error goes to the relay as a code, a step and a Windows
 //     error number; the PC's own log gets the context and, at the end, the tile counters.
 //   - a user logoff, a console switch, the service stopping, or the tunnel
@@ -248,6 +250,8 @@ type Manager struct {
 	stall *StallHooks // background-job stall detection (stall.go); nil = off; guarded by mu
 
 	sas func() error // sends Ctrl+Alt+Del (SendSAS) for the console session; nil = unsupported (guarded by mu)
+
+	aiActions bool // the relay of this tunnel serves "ai_actions" (never for a quick PC; guarded by mu)
 
 	// The PC's consent policy (consent.go), guarded by mu. consentOn is a latch: it never goes back to false.
 	consentPolicy            ConsentPolicy
@@ -496,6 +500,8 @@ type sess struct {
 	pics         pictureCount
 	meter        pictureMeter
 	lateSending  atomic.Bool // a picture_late is on its way
+
+	actions actionLog // what the AI operators did (actions.go); has its own lock
 
 	// tgtMu serialises "read the target and screen, send session_target"; sentTgt is the last one sent.
 	tgtMu   sync.Mutex

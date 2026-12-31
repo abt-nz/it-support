@@ -66,8 +66,14 @@ async def _req(s: Session, t_name: str, timeout: float, pending: Callable[[str, 
         raise _unanswered("PC went offline") from None
 
 
-async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s: int) -> dict[str, Any]:
-    res = await _req(s, "exec", timeout_s + 15, shell=shell, command=command, run_as=run_as, timeout_s=timeout_s, max_output=1048576)
+def _ai(action: dict[str, str] | None) -> dict[str, Any]:
+    """The optional `ai_action` of a request (ai_actions.py): what the PC shows its user. None = no such key in the message."""
+    return {} if action is None else {"ai_action": action}
+
+
+async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s: int, *, ai_action: dict[str, str] | None = None) -> dict[str, Any]:
+    res = await _req(s, "exec", timeout_s + 15, shell=shell, command=command, run_as=run_as, timeout_s=timeout_s, max_output=1048576,
+                     **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "exec failed")
     for key in ("exit_code", "duration_ms"):
@@ -80,9 +86,10 @@ async def run_exec(s: Session, command: str, shell: str, run_as: str, timeout_s:
 JOB_REQ_TIMEOUT_S = 15.0
 
 
-async def job_start(s: Session, job_id: str, participant_id: str, command: str, shell: str, run_as: str, timeout_s: int) -> dict[str, Any]:
+async def job_start(s: Session, job_id: str, participant_id: str, command: str, shell: str, run_as: str, timeout_s: int, *,
+                    ai_action: dict[str, str] | None = None) -> dict[str, Any]:
     res = await _req(s, "job_start", OP_TIMEOUT_S, job_id=job_id, participant_id=participant_id, shell=shell, command=command, run_as=run_as,
-                     timeout_s=timeout_s, max_output=1048576)
+                     timeout_s=timeout_s, max_output=1048576, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "job_start failed")
     return res
@@ -102,8 +109,8 @@ async def job_output(s: Session, job_id: str, stream: str, offset: int, max_byte
     return res
 
 
-async def job_kill(s: Session, job_id: str, reason: str) -> None:
-    res = await _req(s, "job_kill", JOB_REQ_TIMEOUT_S, job_id=job_id, reason=reason)
+async def job_kill(s: Session, job_id: str, reason: str, *, ai_action: dict[str, str] | None = None) -> None:
+    res = await _req(s, "job_kill", JOB_REQ_TIMEOUT_S, job_id=job_id, reason=reason, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "job_kill failed")
 
@@ -211,8 +218,8 @@ async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **field
         tun.transfers.pop(tid, None)
 
 
-async def screenshot(s: Session, monitor: int) -> tuple[bytes, int, int]:
-    return await _fetch_png(s, "screenshot", 64 << 20, "screenshot", monitor=monitor)
+async def screenshot(s: Session, monitor: int, *, ai_action: dict[str, str] | None = None) -> tuple[bytes, int, int]:
+    return await _fetch_png(s, "screenshot", 64 << 20, "screenshot", monitor=monitor, **_ai(ai_action))
 
 
 STALL_SHOT_MAX_BYTES = 16 << 20
@@ -235,7 +242,8 @@ async def job_shot(s: Session, job_id: str, stall_seq: int, index: int, max_byte
 
 
 async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int, line: TransferLine | None = None,
-               stated: Callable[[int], None] | None = None) -> tuple[int, str]:
+               stated: Callable[[int], None] | None = None, *,
+               ai_action: dict[str, str] | None = None) -> tuple[int, str]:
     """file_get: stream the PC file into ``sink``; verifies size and sha256 against the daemon's res. ``line`` learns of a refusal by
     the PC as soon as it is here; a download that the PC accepted settles only when this returns. ``stated`` gets the size the PC
     answered. What ``sink`` or ``stated`` raises ends the transfer and comes out as it is, a ValueError of ``sink`` as OpError."""
@@ -250,7 +258,7 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         if line is not None:
             line.answered = refusal
     try:
-        res = await _req(s, "file_get", 60, pending, transfer_id=tid, path=path, max_bytes=max_bytes)
+        res = await _req(s, "file_get", 60, pending, transfer_id=tid, path=path, max_bytes=max_bytes, **_ai(ai_action))
         if not res.get("ok"):
             raise _fail(res, "file_get failed")
         size = _stated_size(res)
@@ -282,7 +290,7 @@ def _named_path(res: dict[str, Any]) -> str | None:
 
 
 async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Iterable[bytes], overwrite: bool,
-               line: TransferLine | None = None) -> str | None:
+               line: TransferLine | None = None, *, ai_action: dict[str, str] | None = None) -> str | None:
     """file_put: send the request, stream CHUNKs (R->D), wait for the res. Returns the path the PC answered, None when it named none.
     ``line`` learns of the PC's answer as soon as it is here."""
     tun = s.require_active()
@@ -298,7 +306,7 @@ async def push(s: Session, dest_path: str, size: int, sha256: str, chunks: Itera
             line.answered = answered
     try:
         rid, fut = await tun.send_request("file_put", pending, session_id=s.id, transfer_id=tid, path=dest_path, size=size, sha256=sha256,
-                                          overwrite=overwrite)
+                                          overwrite=overwrite, **_ai(ai_action))
     except TunnelClosed:
         raise OpError("PC went offline") from None
     try:
@@ -406,8 +414,8 @@ class Upload:
         self.s.tunnel.drop_request(self.rid)
 
 
-async def clip_get(s: Session) -> str:
-    res = await _req(s, "clip_get", OP_TIMEOUT_S)
+async def clip_get(s: Session, *, ai_action: dict[str, str] | None = None) -> str:
+    res = await _req(s, "clip_get", OP_TIMEOUT_S, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "clip_get failed")
     text = str(res.get("text") or "")
@@ -416,14 +424,14 @@ async def clip_get(s: Session) -> str:
     return text
 
 
-async def clip_set(s: Session, text: str) -> None:
-    res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text)
+async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> None:
+    res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "clip_set failed")
 
 
-async def file_list(s: Session, path: str) -> list[dict[str, Any]]:
-    res = await _req(s, "file_list", OP_TIMEOUT_S, path=path)
+async def file_list(s: Session, path: str, *, ai_action: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    res = await _req(s, "file_list", OP_TIMEOUT_S, path=path, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "file_list failed")
     return [e for e in (res.get("entries") or []) if isinstance(e, dict)]
@@ -437,14 +445,14 @@ def _input_tunnel(s: Session, events: list[dict[str, Any]]) -> Tunnel:
     return tun
 
 
-async def send_input(s: Session, events: list[dict[str, Any]]) -> None:
+async def send_input(s: Session, events: list[dict[str, Any]], *, ai_action: dict[str, str] | None = None) -> None:
     """Forward input events. Journals nothing itself: the agent tools write their own lines, the web viewer's input goes through
     ``send_viewer_input``."""
     tun = _input_tunnel(s, events)
     if any(e.get("k") == "sas" for e in events):
         s.last_error = None  # a fresh attempt: an older sas_failed must not be read as the answer to this one
     try:
-        await tun.send_json({"t": "input", "session_id": s.id, "ev": events})
+        await tun.send_json({"t": "input", "session_id": s.id, "ev": events, **_ai(ai_action)})
     except TunnelClosed:
         raise OpError("PC went offline") from None
 

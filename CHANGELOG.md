@@ -93,6 +93,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **The tool texts say what an agent can reach.** An agent's own machine has no way into the relay's storage and cannot
   fetch an `executor_path`; the texts name what works, advise `run_as=user` for what does not need SYSTEM, and advise to
   take a region of the screen.
+- **Bash scripts in WSL without quoting.** `support_exec` has `shell=wsl`, with the optional `distribution` and
+  `linux_user`: the command is a bash script of at most 7000 bytes of UTF-8, passed to the WSL of the logged-on user as
+  it is, with UTF-8 output, also as a background job. It never runs as SYSTEM. A missing WSL or distribution is its own
+  error, apart from the script's exit code. The journal and the job status show the script as the agent wrote it.
+  Stopping a job, ending the session or Abort may not reach processes inside WSL; they end at the script's timeout at
+  the latest, unless they detached themselves. It works with the programs already installed on the PCs.
 
 ## [0.1.1]
 

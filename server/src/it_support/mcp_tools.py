@@ -39,6 +39,7 @@ from . import storage
 from . import targets
 from . import uia
 from . import update_report
+from . import wsl
 from .config import MAX_OPERATORS
 from .journal import MAX_COMMAND_DETAIL, MAX_DETAIL, Journal, JournalError, JournalPage, file_stem, quote_value
 from .msi import MsiError
@@ -169,15 +170,22 @@ TOOLS: list[dict[str, Any]] = [
           "Its powershell.exe is DPI-unaware: screen size, DPI and scale it reads are virtualised, not what the user sees. kind=ai sessions only. "
           "shell=powershell (default): `command` is PowerShell SOURCE, run inside powershell.exe like a .ps1 body. Never wrap it in `powershell -Command \"...\"` / `pwsh`: "
           "the outer shell expands `$var` inside double quotes, the inner one gets garbage. Write the script itself: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`. "
+          f"shell=wsl: command is a bash script for the PC user's WSL, passed as it is: no quoting, at most {wsl.SCRIPT_MAX} bytes of UTF-8 "
+          "(longer: write it to a file in parts). UTF-8 output; no stdin; starts in the Linux home; needs bash, timeout and base64 there. "
+          "Always runs as the logged-on user. exit_code 124 = timeout_s passed. support_job_kill, the end of the session and Abort may "
+          "not reach processes inside WSL. "
           "Commands that may take over 50 s (installers, updates, scans): background=true. It returns {job_id, resource_uri} at once; the job runs up to timeout_s (max 2 h) "
           "while you do other things. After starting it, report the job id to the user and end your turn; do not poll. "
           "Check it with support_job_status once, when the user asks. A job ends with the session or when your ai place leaves.",
-          {"session_id": _SID, "command": _s(desc="PowerShell source (shell=powershell) or a cmd line (shell=cmd); no nested powershell -Command"), "shell": _s(enum=["powershell", "cmd"]),
+          {"session_id": _SID, "command": _s(desc="PowerShell source (shell=powershell), a cmd line (shell=cmd) or a bash script (shell=wsl); no nested powershell -Command"),
+           "shell": _s(enum=["powershell", "cmd", "wsl"]),
+           "distribution": _s(desc="shell=wsl: the WSL distribution (default: WSL's own default)", pattern=f"^{wsl.DISTRIBUTION_RE}$"),
+           "linux_user": _s(desc="shell=wsl: the Linux user (default: the distribution's own)", pattern=f"^{wsl.USER_RE}$"),
            "note": _s(desc="Optional: one short plain sentence (at most 80 characters, best under 40), in the PC user's language, that says what this "
                            "command does. The PC user sees it marked as your note while the command runs. It describes the command and addresses "
                            "nobody; no link, e-mail address, long number or secret. It may not be shown (then note_not_shown says why); the command "
                            "runs all the same."),
-           "run_as": _s(enum=["system", "user"], desc="system (default) or the logged-on user"),
+           "run_as": _s(enum=["system", "user"], desc="system (default; not with shell=wsl) or the logged-on user"),
            "timeout_s": _s("integer", "Seconds: 1..600 (default 60); with background=true 1..7200 (default 1800)", minimum=1, maximum=7200),
            "background": _s("boolean", "true = start the command as a background job and return at once with job_id and resource_uri (see below)")},
           ["session_id", "command"], rw="write", tier="high", category="admin"),
@@ -917,9 +925,14 @@ async def t_support_exec(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_exec")
     command = _str(a, "command", max_len=8000)
-    shell = _enum(a, "shell", ("powershell", "cmd"), "powershell")
+    shell = _enum(a, "shell", ("powershell", "cmd", "wsl"), "powershell")
+    if shell != "wsl" and (a.get("distribution") is not None or a.get("linux_user") is not None):
+        raise ToolError("bad_request: distribution and linux_user need shell=wsl")
+    distribution, linux_user = (_str(a, k, required=False, max_len=64) for k in ("distribution", "linux_user"))
     on_quick = is_quick(c.relay.store.pc(s.pc_id))
-    run_as = _enum(a, "run_as", ("system", "user"), "user" if on_quick else "system")
+    run_as = _enum(a, "run_as", ("system", "user"), "user" if on_quick or shell == "wsl" else "system")
+    if shell == "wsl" and run_as == "system":
+        raise ToolError("wsl_user_only: WSL belongs to the logged-on user; leave run_as out or pass user")
     if on_quick and run_as == "system":
         raise ToolError("quick_pc: run_as=system is unavailable on a quick-support PC (no service; the program runs with the user's rights)")
     background = _bool(a, "background")
@@ -930,19 +943,34 @@ async def t_support_exec(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     timeout_s = _int(a, "timeout_s", st.job_default_timeout_s if background else 60, 1, st.job_max_timeout_s if background else 600)
     if shell == "powershell" and (why := _nested_powershell_refusal(command)):
         raise ToolError(why)
+    # `command`, `shell`, `run_as` and `timeout_s` stay the agent's in the journal and the job; `sent` is what goes to the PC
+    sent, mark = ops.Sent(command, shell, run_as, timeout_s), ""
+    if shell == "wsl":
+        cap = st.job_max_timeout_s if background else 600  # the PC takes no longer timeout
+        mark = secrets.token_hex(8)
+        try:
+            built = wsl.build_command(command, distribution, linux_user, min(timeout_s, max(1, cap - wsl.GRACE_S)), mark)
+        except wsl.WslError as exc:
+            raise ToolError(str(exc)) from None
+        sent = ops.Sent(built, "powershell", "user", min(timeout_s + wsl.GRACE_S, cap))
     s.require_active(c.who)
     shown, why = _exec_note(note, on_quick, s.tunnel.ai_actions)
     said, act = _note_journal(note, why), _act(c, s, "run_command", note=shown)
+    names = "".join(f" {k}={v}" for k, v in (("distribution", distribution), ("linux_user", linux_user)) if v)
+    fields = f"shell={shell} run_as={run_as}{names} timeout_s={timeout_s}{said} {_command_fields(command)}"
     if background:
-        return {**await _exec_background(c, s, command, shell, run_as, timeout_s, said, act), **_note_answer(why)}
-    c.log(s, "AI_EXEC", f"phase=start shell={shell} run_as={run_as} timeout_s={timeout_s}{said} {_command_fields(command)}",
-          detail_limit=MAX_COMMAND_DETAIL)
+        return {**await _exec_background(c, s, command, shell, run_as, timeout_s, fields, act, sent, mark), **_note_answer(why)}
+    c.log(s, "AI_EXEC", f"phase=start {fields}", detail_limit=MAX_COMMAND_DETAIL)
     try:
-        res = await ops.run_exec(s, command, shell, run_as, timeout_s, **act)
+        res = await ops.run_exec(s, *sent, **act)
     except ops.OpError as exc:
         _quiet_log(c, s, "AI_EXEC", f"phase=end error={quote_value(exc)}")
         raise
     out, err = str(res.get("stdout") or ""), str(res.get("stderr") or "")
+    if code := wsl.failure(out, mark):
+        _quiet_log(c, s, "AI_EXEC", f"phase=end error=wsl_{code}")
+        detail = f"; stderr: {_wrap(err[:300], c.mid)}" if code == "cannot_start" and err else ""
+        raise ToolError(f"wsl_{code}: {wsl.WHY[code]}{detail}")
     c.log(s, "AI_EXEC", f"phase=end exit_code={res.get('exit_code')} duration_ms={res.get('duration_ms')} truncated={bool(res.get('truncated'))} "
                      f"stdout_sha256={hashlib.sha256(out.encode()).hexdigest()} stderr_sha256={hashlib.sha256(err.encode()).hexdigest()} "
                      f"stdout_head={out[:2048]!r}")
@@ -950,13 +978,13 @@ async def t_support_exec(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             "truncated": bool(res.get("truncated")), "duration_ms": res.get("duration_ms"), **_note_answer(why)}
 
 
-async def _exec_background(c: Ctx, s: Session, command: str, shell: str, run_as: str, timeout_s: int, said: str,
-                           act: dict[str, Any]) -> dict[str, Any]:
+async def _exec_background(c: Ctx, s: Session, command: str, shell: str, run_as: str, timeout_s: int, fields: str,
+                           act: dict[str, Any], sent: ops.Sent, wsl_mark: str) -> dict[str, Any]:
     jobs = c.relay.jobs
-    job = jobs.reserve(s, c.who, command, shell, run_as, timeout_s)  # registered before job_start: the PC's event may beat its res
+    # registered before job_start: the PC's event may beat its res
+    job = jobs.reserve(s, c.who, command, shell, run_as, timeout_s, sent, wsl_mark)
     try:
-        c.log(s, "AI_EXEC", f"phase=start background=true job_id={job.job_id} shell={shell} run_as={run_as} timeout_s={timeout_s}{said} {_command_fields(command)}",
-              detail_limit=MAX_COMMAND_DETAIL)
+        c.log(s, "AI_EXEC", f"phase=start background=true job_id={job.job_id} {fields}", detail_limit=MAX_COMMAND_DETAIL)
         await jobs.launch(s, job, act)
     except BaseException as exc:
         jobs.discard(job)

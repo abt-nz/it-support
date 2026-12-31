@@ -40,7 +40,7 @@ def test_the_push_path_is_on_the_relay(tools):
 
 @TOOL_SETS
 def test_exec_still_runs_as_system_by_default(tools):
-    assert tool(tools, "support_exec")["inputSchema"]["properties"]["run_as"]["description"].startswith("system (default)")
+    assert tool(tools, "support_exec")["inputSchema"]["properties"]["run_as"]["description"].startswith("system (default; not with shell=wsl)")
 
 
 @pytest.mark.parametrize("listed,off", [(mcp_tools.TOOLS, mcp_tools.TOOLS_NO_LINKS), (mcp_tools.TOOLS_CONSENT, mcp_tools.TOOLS_CONSENT_NO_LINKS)],

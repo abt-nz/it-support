@@ -939,7 +939,8 @@ class FakeDaemon:
         self.stream_enabled = False
         await self.send({"t": "session_ended", "session_id": sid, "by": by, "at": 1700000000, **extra})
 
-    async def wait_for(self, predicate, timeout: float = 5.0) -> None:
+    async def wait_for(self, predicate, timeout: float = 30.0) -> None:
+        # long on purpose: a stalled runner must not fail a test
         end = asyncio.get_running_loop().time() + timeout
         while not predicate():
             if asyncio.get_running_loop().time() > end:

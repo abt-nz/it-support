@@ -663,10 +663,16 @@ class Ctx:
         return None if not self.agent else (self.scope or None)
 
     def check_not_ended(self) -> None:
-        """After a wait, before any data or side effect: the token was checked before the call began, and `principals/end` may have come since."""
-        reason = self.relay.store.principal_end_refusal(self.op.user_id, self.agent, self.began)
+        """After a wait, before any data or side effect: the token and the pool were checked before the call began, and `principals/end` or a
+        suspension or close of the pool may have come since. Only the state now counts."""
+        store = self.relay.store
+        reason = store.principal_end_refusal(self.op.user_id, self.agent, self.began) or store.pool_refusal(self.agent)
         if reason == "principal_ended":
             raise ToolError("principal_ended: your access was ended while this call was waiting")
+        if reason in ("pool_suspended", "pool_closed"):
+            raise ToolError(f"{reason}: this agent's support pool was {reason.removeprefix('pool_')} while this call was waiting")
+        if reason == "pool_unavailable":
+            raise ToolError("pool_unavailable: the pool of this agent does not exist")
         if reason:
             raise ToolError(f"{reason}: the relay cannot check your access; try again later")
 

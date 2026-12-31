@@ -58,7 +58,10 @@ Uploads: a ``file_put`` without ``path`` (feature ``upload_desktop``, NOT in the
 "real_path": ...}`` is the answer to every complete ``file_put``.
 
 Place of the indicator (feature ``indicator_place``, NOT in the default features: the fake is an old PC there): every ``indicator_place`` is recorded in ``places``;
-``place_result`` is the res fields of the answer (default ``{"result": "moved"}``); a callable gets the message and gives them (None: no answer; may be async)."""
+``place_result`` is the res fields of the answer (default ``{"result": "moved"}``); a callable gets the message and gives them (None: no answer; may be async).
+
+Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_found``; ``list_errors`` {path: error} answers that error instead (None: no answer);
+``list_gate`` (an asyncio.Event) holds every answer back until it is set."""
 from __future__ import annotations
 
 import asyncio
@@ -216,6 +219,9 @@ class FakeDaemon:
         self.stopped_by_relay: list[dict] = []
         self.clipboard = "clip-from-pc"
         self.files: dict[str, bytes] = {"C:\\data\\report.txt": b"hello report"}
+        self.missing_folders: set[str] = set()
+        self.list_errors: dict[str, str | None] = {}
+        self.list_gate: asyncio.Event | None = None
         self.uploads: dict[str, dict] = {}
         self.file_get_script: dict = {}
         self.jobs: dict[str, dict] = {}
@@ -473,8 +479,7 @@ class FakeDaemon:
             await self._res(m, w=self.SCREEN[0], h=self.SCREEN[1], size=len(data), sha256=hashlib.sha256(data).hexdigest())
             await self._send_chunks(m["transfer_id"], data)
         elif t == "file_list":
-            await self._res(m, entries=[{"name": "report.txt", "dir": False, "size": 12, "mtime": 1700000000},
-                                        {"name": "sub", "dir": True, "size": 0, "mtime": 1700000001}])
+            await self._gated(self.list_gate, lambda: self._file_list(m))
         elif t == "file_put":
             self.uploads[m["transfer_id"]] = {"req": m, "buf": bytearray(), "next": 0}
         elif t == "file_get":
@@ -500,6 +505,17 @@ class FakeDaemon:
                 self._later(self._place_called(m))
             else:
                 await self._res(m, **self.place_result)
+
+    async def _file_list(self, m: dict) -> None:
+        path = m.get("path")
+        if path in self.list_errors:
+            if self.list_errors[path] is not None:
+                await self._res(m, ok=False, error=self.list_errors[path])
+        elif path in self.missing_folders:
+            await self._res(m, ok=False, error="not_found: The system cannot find the path specified.")
+        else:
+            await self._res(m, entries=[{"name": "report.txt", "dir": False, "size": 12, "mtime": 1700000000},
+                                        {"name": "sub", "dir": True, "size": 0, "mtime": 1700000001}])
 
     async def _place_called(self, m: dict) -> None:
         """``place_result`` as a callable: like ``exec_result``."""

@@ -1570,7 +1570,7 @@ class WindowRun:
     user32 knows, the topmost first; ``at``: the window at every point (0: none); ``fronts``: the window in front at each look."""
 
     def __init__(self, tmp_path, windows, *, at=0, spots=None, fronts=(), roots=(), shell=DESK, aware=True, when=None, window="report",
-                 x=10, y=20, wait=0.0, own="it-support"):
+                 x=10, y=20, wait=0.0, own="it-support", prelude=""):
         when = when or ("front" if fronts else "point")
         if spots is None:
             spots = [[*FAR[0], at]] if at else []
@@ -1579,8 +1579,8 @@ class WindowRun:
         data = base64.b64encode(json.dumps(fake).encode()).decode()
         place = {"x": x, "y": y} if when == "point" else {"wait": wait}
         path = tmp_path / "window.ps1"
-        path.write_text(FAKE.replace("FRAMES", data) + uia.window_command({"when": when, "window": window, "own": own, **place}),
-                        encoding="ascii")
+        command = uia.window_command({"when": when, "window": window, "own": own, **place})
+        path.write_text(FAKE.replace("FRAMES", data) + prelude + command, encoding="ascii")
         env = {**os.environ, "TERM": "dumb", "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
         start = time.monotonic()
         p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
@@ -1635,12 +1635,13 @@ def test_window_a_titled_window_of_the_same_program_is_judged_by_its_own_title(t
     ([win(POP), win(MAIN, "Report")], "yes"),
     ([win(POP), win(MID, "Other document"), win(MAIN, "Report")], "no"),
     ([win(POP), win(MID), win(MAIN, "Report")], "yes"),
+    ([win(POP), win(MID, "  "), win(MAIN, "Report")], "yes"),
     ([win(POP), win(MID, "Tool tip", hidden=True), win(MAIN, "Report")], "yes"),
     ([win(POP), win(MID, "Foreign", THIRD_ID), win(MAIN, "Report")], "yes"),
     ([win(POP), win(MAIN, "Report", THIRD_ID)], "no"),
     ([win(MAIN, "Report"), win(POP)], "no"),
-], ids=["first_below", "only_a_later_one", "untitled_between", "invisible_between", "another_program_between", "another_program",
-        "above_it"])
+], ids=["first_below", "only_a_later_one", "untitled_between", "blank_title_between", "invisible_between", "another_program_between",
+        "another_program", "above_it"])
 def test_window_an_untitled_popup_without_owner_belongs_to_the_first_titled_window_below(tmp_path, windows, code):
     r = WindowRun(tmp_path, windows, at=POP)
     assert r.code == code
@@ -1678,6 +1679,12 @@ def test_window_a_point_needs_the_exact_scale(tmp_path):
 
 def test_window_a_call_of_windows_that_fails_is_failed_without_its_text(tmp_path):
     assert WindowRun(tmp_path, [win(MAIN, "Report", broken=True)], at=MAIN).got == ("failed", "", "")
+
+
+@pytest.mark.parametrize("when", ["point", "front"])
+def test_window_without_the_calls_of_windows_is_unavailable(tmp_path, when):
+    r = WindowRun(tmp_path, [win(MAIN, "Report")], at=MAIN, when=when, prelude="function Add-Type{throw 'SECRET-EXCEPTION'}\n")
+    assert (r.got, r.looks, r.points) == (("unavailable", "", ""), 0, [])
 
 
 @pytest.mark.parametrize("x, y", [(-950, -30), (-1, 500), (500, -1), (65535, 65535)])

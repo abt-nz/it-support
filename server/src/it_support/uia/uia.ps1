@@ -141,7 +141,7 @@ function Look($h){
   $q=Pd $h; if((Te $h).Trim() -or $q -eq (Pd ($W32::GetShellWindow()))){return "no"}
   $x=$W32::GetWindow($h,2)
   for($n=0;$x -ne $z -and $n -lt 2000;$n++){
-    if((Pd $x) -eq $q -and $W32::IsWindowVisible($x)){ $t=Nt (Te $x); if($t){ if($t.Contains($nw)){return "yes"}; return "no" } }
+    if((Pd $x) -eq $q -and $W32::IsWindowVisible($x)){ $t=Nt (Te $x); if($t.Trim()){ if($t.Contains($nw)){return "yes"}; return "no" } }
     $x=$W32::GetWindow($x,2)
   }
   "no"
@@ -449,6 +449,7 @@ try{
   Fin @{ok=$true;window=$wi;how=$how}
   #]
   #[window
+  if(-not $W32){Say "unavailable"}
   $nw=Nt $a.window; if(-not $nw){Say "failed"}
   if($a.when -eq "point"){
     # the point is in the pixels of the screen: without per-monitor awareness this process would look at another one

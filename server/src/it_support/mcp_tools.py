@@ -371,7 +371,7 @@ TOOLS: list[dict[str, Any]] = [
           + _UNDER_WINDOW + "kind=ai sessions only.",
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "cell": _s(desc="Grid cell, e.g. C7"),
            "button": _s(enum=["left", "right", "middle"]), "double": _s("boolean"), "monitor": _MON,
-           "window": _s(desc="Click only when this window is at the point: a part of its title (as support_ui_find shows it)",
+           "window": _s(desc="Click only when this window is at the point: a short part of its title, such as the document or program name",
                         minLength=1, maxLength=uia.ARG_STRING_MAX), "look": _LOOK},
           ["session_id"], rw="write", tier="medium"),
     _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
@@ -2218,7 +2218,9 @@ async def _window_there(c: Ctx, s: Session, window: str, until: float, tail: str
     except Exception as exc:
         error = _look_error(c, exc)[0]
         _quiet_log(c, s, "AI_UI", f"phase=end {head} error={error}{tail}")
-        if error == "pc_offline" or not isinstance(exc, (TimeoutError, ops.OpError)):
+        if error == "pc_offline":  # the text of a lost tunnel has no code of its own
+            raise ToolError("pc_offline: the PC went offline") from None
+        if not isinstance(exc, (TimeoutError, ops.OpError)):
             raise
         code = "timeout" if error == "timeout" else "failed"
     else:

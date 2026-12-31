@@ -247,7 +247,7 @@ def edge(folder: Path) -> None:
 
 # -- WindowFromPoint and SetForegroundWindow
 
-NATIVE = r"""Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h); [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr h); [DllImport("user32")] public static extern bool SystemParametersInfo(uint a,uint b,ref uint v,uint f);'
+NATIVE = r"""Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h); [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr h); [DllImport("user32")] public static extern bool EnableWindow(IntPtr h,bool b); [DllImport("user32")] public static extern bool SystemParametersInfo(uint a,uint b,ref uint v,uint f);'
 $W32=[Sup.Dpi]; $null=$W32::SetThreadDpiAwarenessContext([IntPtr](-4))
 """
 # a form that writes "<handle> <middle x> <middle y>"; it enables itself when $Out.enable appears
@@ -258,15 +258,14 @@ Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $form=New-Object Windows.Forms.Form
 $form.Text='@TITLE@'; $form.StartPosition='Manual'; $form.TopMost=@TOPMOST@
 $form.Location=New-Object Drawing.Point(@LEFT@,@TOP@); $form.Size=New-Object Drawing.Size(360,260)
-$form.Enabled=@ENABLED@
 function Say($path,$text){ [IO.File]::WriteAllText($path+'.tmp',$text); [IO.File]::Move($path+'.tmp',$path) }
 $timer=New-Object Windows.Forms.Timer; $timer.Interval=200
-$timer.Add_Tick({ if(-not $form.Enabled -and [IO.File]::Exists($Out+'.enable')){ $form.Enabled=$true; Say ($Out+'.enabled') 'true' } })
+$timer.Add_Tick({ if(-not $W32::IsWindowEnabled($form.Handle) -and [IO.File]::Exists($Out+'.enable')){ $null=$W32::EnableWindow($form.Handle,$true); Say ($Out+'.enabled') 'true' } })
 $dialog=New-Object Windows.Forms.Form
 $dialog.Text='@TITLE@ dialog'; $dialog.StartPosition='Manual'; $dialog.Location=New-Object Drawing.Point(600,400); $dialog.Size=New-Object Drawing.Size(300,120)
 $shown={ $b=$form.Bounds; Say $Out ([string]$form.Handle+' '+($b.X+($b.Width -shr 1))+' '+($b.Y+($b.Height -shr 1))+' '+[string]$dialog.Handle) }
 $dialog.Add_Shown($shown)
-$form.Add_Shown({ $form.Activate(); $timer.Start(); if(@MODAL@){ $null=$dialog.ShowDialog($form) }else{ & $shown } })
+$form.Add_Shown({ $form.Activate(); if(-not @ENABLED@){ $null=$W32::EnableWindow($form.Handle,$false) }; $timer.Start(); if(@MODAL@){ $null=$dialog.ShowDialog($form) }else{ & $shown } })
 [Windows.Forms.Application]::Run($form)
 """
 AT = r"""param([long]$x,[long]$y,[long]$a,[long]$b)
@@ -276,7 +275,7 @@ $h=$W32::GetAncestor($W32::WindowFromPoint(($y -shl 32) -bor ($x -band 0xfffffff
 $pr=""; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 try{$pr=[Diagnostics.Process]::GetProcessById([Windows.Automation.AutomationElement]::FromHandle($h).Current.ProcessId).ProcessName}catch{}
 $is=if([long]$h -eq $a){"first"}elseif([long]$h -eq $b){"second"}else{"other"}
-"is=$is process=$pr first_enabled=$($W32::IsWindowEnabled([IntPtr]$a))"
+"is=$is process=$pr first_enabled=$($W32::IsWindowEnabled([IntPtr]$a)) second_enabled=$($W32::IsWindowEnabled([IntPtr]$b))"
 """
 # the order of the design's activate, read back by root owner
 RAISE = r"""param([long]$t,[int]$min)

@@ -7,7 +7,8 @@
 // removed and the in-process recorder detaches. The hook records only events that are injected (LLKHF_INJECTED) or VK_PACKET, with
 // their unit. For a physical key only the fact "physical key" is kept (a line "P"), never which key, its scan code or its time. The
 // in-process recorder cannot see the injected flag: it keeps values only for VK_PACKET keys and for characters with no scan code, and
-// writes "P" for everything else. A program that re-injects physical keys (a remapper) makes them injected: do not type during a run.
+// writes "P" for everything else. One exception, "layout-ctrl": the left-Ctrl release that Windows itself adds at a layout change
+// (ru to en-US; scan 0x21D, not marked injected). The in-process recorder sees it as a Ctrl release without a press. A program that re-injects physical keys (a remapper) makes them injected: do not type during a run.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -28,6 +29,8 @@ public class Rec : IMessageFilter
     public static int Clamp(int ms) { return Math.Max(100, Math.Min(MaxWindowMs, ms)); }
 
     static bool Open() { return clock.IsRunning && clock.ElapsedMilliseconds < windowMs; }
+
+    static bool ctrlDown;
 
     public static string Hex(string s)
     {
@@ -71,6 +74,8 @@ public class Rec : IMessageFilter
         bool key = msg == 0x100 || msg == 0x101 || msg == 0x104 || msg == 0x105;
         bool ch = msg == 0x102 || msg == 0x103 || (msg >= 0x106 && msg <= 0x109) || msg == 0x286;
         long scan = (l >> 16) & 0xff;
+        if ((msg == 0x100 || msg == 0x104) && w == 0x11) ctrlDown = true;
+        if (msg == 0x101 && w == 0x11 && scan == 0x1D && (l & 0x1000000) == 0 && !ctrlDown) return "layout-ctrl";
         if ((key && w != 0xE7) || (ch && scan != 0)) return "P";
         long value = key || ch ? w : (msg == 0x50 || msg == 0x51 ? l : 0);
         return layer + "\t" + ms + "\t" + msg + "\t" + value + "\t" + Hex(text);
@@ -134,6 +139,7 @@ public class Rec : IMessageFilter
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
 
     [StructLayout(LayoutKind.Sequential)]
     struct Point { public int x, y; }
@@ -145,6 +151,7 @@ public class Rec : IMessageFilter
     // one keyboard hook event as it may be kept
     public static string Key(long ms, int msg, uint vk, uint scan, uint flags, long extra)
     {
+        if ((flags & 0x10) == 0 && vk == 0xA2 && scan == 0x21D && (flags & 0x80) != 0) return "layout-ctrl\t" + ms;
         if ((flags & 0x10) == 0 && vk != 0xE7) return "P";
         return "K\t" + ms + "\t" + msg + "\t" + vk + "\t" + scan + "\t" + flags + "\t" + extra;
     }
@@ -191,7 +198,8 @@ public class Rec : IMessageFilter
         t.Tick += delegate
         {
             if (clock.IsRunning && mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
-            if (clock.IsRunning ? Open() : life.ElapsedMilliseconds < waitMs) return;
+            // a closed form ends the recording at once
+            if (IsWindowVisible(box) && (clock.IsRunning ? Open() : life.ElapsedMilliseconds < waitMs)) return;
             t.Stop();
             bool removed = keyHook != IntPtr.Zero && UnhookWindowsHookEx(keyHook);
             if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);

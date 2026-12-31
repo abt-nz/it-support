@@ -6,57 +6,19 @@ on:
 permissions:
   contents: read
 jobs:
-  layout-change:
-    strategy:
-      fail-fast: false
-      matrix:
-        # where the layout change during the text comes from; reverse is en-US to ru, bare has no recorder inside the form
-        group: [request, app, hotkey, inform, reverse, bare]
+  laptop-scripts:
     runs-on: windows-2025
-    timeout-minutes: 65
-    defaults:
-      run:
-        shell: bash
-    env:
-      CGO_ENABLED: "0"
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: daemon/go.mod
-          cache-dependency-path: daemon/go.sum
-      - name: Layouts en-US and ru, Alt+Shift changes them
+      - name: Layouts en-US and ru
         shell: powershell
         run: |
           $l = New-WinUserLanguageList en-US
           $l.Add('ru-RU')
           Set-WinUserLanguageList $l -Force
-          $k = 'HKCU:\Keyboard Layout\Toggle'
-          if (-not (Test-Path $k)) { New-Item -Force $k | Out-Null }
-          Set-ItemProperty $k -Name 'Hotkey' -Value '1'
-          Set-ItemProperty $k -Name 'Language Hotkey' -Value '1'
-          Set-ItemProperty $k -Name 'Layout Hotkey' -Value '3'
-      - name: Build the recorder
+      - name: Check laptop-l2.ps1 and laptop-l3.ps1 (Windows PowerShell 5.1)
         shell: powershell
-        run: |
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\rec", "$env:RUNNER_TEMP\out" | Out-Null
-          $csc = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:exe "/out:$env:RUNNER_TEMP\rec\layout.exe" .github\probe\layout.cs
-          if ($LASTEXITCODE) { exit 1 }
-          & $csc /nologo /target:library "/out:$env:RUNNER_TEMP\rec\layout.dll" .github\probe\layout.cs
-          if ($LASTEXITCODE) { exit 1 }
-      - name: Probe
-        working-directory: daemon
-        env:
-          IT_SUPPORT_TYPE_PROBE: ${{ matrix.group }}
-          PROBE_REC_DIR: ${{ runner.temp }}\rec
-          PROBE_OUT: ${{ runner.temp }}\out
-        run: go test -count=1 -v -timeout 58m -run '^TestTypedTextProbe$' ./helper
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: probe-${{ matrix.group }}
-          path: ${{ runner.temp }}\out
-          retention-days: 7
+        run: .github\probe\check-laptop.ps1

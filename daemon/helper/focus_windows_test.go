@@ -806,27 +806,84 @@ func frontBefore(seen []win.HWND, h, ours win.HWND) (prior win.HWND, back bool) 
 	return prior, slices.Contains(seen[arrived:], ours)
 }
 
-// ends lets the active program end while subject is up: taken says that subject was in front at any moment after
-// that, prior is the window that was in front right before the active program, last what is in front at the end.
-// service says that subject is a window of the service: it fails the case when it is in front while the active
-// program is up.
-func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell, service bool) (taken bool, prior, last win.HWND) {
+// putsInFront says that the case puts the window of subject in front on purpose, right before the program that ends.
+// A click does that to the prompt, not to the indicator.
+func (c focusCell) putsInFront(subject string) bool {
+	return c.history || (c.clicked && subject == "prompt")
+}
+
+// afterLast splits a trail at the last reading of h; found is false when h is not in it.
+func afterLast(seen []win.HWND, h win.HWND) (before, after []win.HWND, found bool) {
+	for i := len(seen) - 1; i >= 0; i-- {
+		if seen[i] == h {
+			return seen[:i], seen[i+1:], true
+		}
+	}
+	return nil, nil, false
+}
+
+// ends shows the window of subject, h, and lets the active program end while it is up. taken says that h was in front
+// at any moment after the active program was there for the last time, prior is the window that was in front right
+// before the active program came, last what is in front at the end. The foreground is read from before h is shown. A
+// window of the service, the indicator or the prompt, fails the case when it is in front before the test puts it
+// there, or while the active program is up; so it does when the scene fails after that.
+func (r *focusRig) ends(t *testing.T, subject string, c focusCell, show func() win.HWND) (h win.HWND, taken bool, prior, last win.HWND) {
 	t.Helper()
+	ours := func(when string) {
+		t.Helper()
+		if subject == "indicator" || subject == "prompt" {
+			t.Errorf("DEFECT: the %s got the keyboard %s (%s)", subject, when, c.name)
+		} else {
+			t.Logf("the %s window got the keyboard %s (%s)", subject, when, c.name)
+		}
+	}
+	lead := r.trail(t)
+	h = show()
+	var activeH win.HWND // 0: not started yet
+	put := false         // the test put h in front during lead
+	// judgeLead gives the verdict on lead, once: at its place below, or when a failed precondition ends the case.
+	judgeLead := sync.OnceValue(func() []win.HWND {
+		t.Helper()
+		seen := lead()
+		back := false
+		if activeH != 0 {
+			prior, back = frontBefore(seen, activeH, h)
+		}
+		switch {
+		case back:
+			ours("while the active program was up")
+		case h != 0 && !put && slices.Contains(seen, h): // 0: show failed
+			ours("before the active program was in front")
+		}
+		return seen
+	})
+	defer func() { judgeLead() }()
 	r.front(t, r.before)
-	if c.history && !r.handOver(t, subject) {
-		t.Fatalf("PRECONDITION: %s cannot be made active; in front: %s", r.describe(subject), r.inFront())
+	if c.putsInFront(subject) {
+		early := lead
+		lead = r.trail(t) // before the first trail stops: no gap between the two, each polls every 2 ms
+		if slices.Contains(early(), h) {
+			ours("before the test put it in front")
+		}
+		put = true
+	}
+	if c.history && !r.handOver(t, h) {
+		t.Fatalf("PRECONDITION: %s cannot be made active; in front: %s", r.describe(h), r.inFront())
 	}
 	if c.clicked {
-		x, y := marginOf(subject)
-		r.click(t, x, y, subject)
+		x, y := marginOf(h)
+		r.click(t, x, y, h)
 		time.Sleep(300 * time.Millisecond)
-		t.Logf("after a click on %s in front is %s", r.describe(subject), r.inFront())
+		t.Logf("after a click on %s in front is %s", r.describe(h), r.inFront())
 	}
-	// from here until the active program ends: it may take the front as soon as it shows its window
-	lead := r.trail(t)
+	// the active program may take the front as soon as it shows its window
 	active := r.start(t, "active", r.activeAt, c.topmost)
-	defer active.stop(t)
-	s, a, b := rectOfWindow(subject), rectOfWindow(active.h), rectOfWindow(r.before.h)
+	activeH = active.h
+	defer func() {
+		judgeLead() // while the active program is still up
+		active.stop(t)
+	}()
+	s, a, b := rectOfWindow(h), rectOfWindow(active.h), rectOfWindow(r.before.h)
 	if s.overlaps(a) || s.overlaps(b) || a.overlaps(b) {
 		t.Fatalf("PRECONDITION: the windows overlap: ours %v, active %v, before %v", s, a, b)
 	}
@@ -843,16 +900,13 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell, service boo
 		t.Fatalf("PRECONDITION: the active program has a topmost window: %v, want %v", top, c.topmost)
 	}
 	r.logDesk(t)
-	stop := r.trail(t) // before the first trail stops: no moment goes unrecorded
-	prior, back := frontBefore(lead(), active.h, subject)
-	switch {
-	case back && service:
-		t.Errorf("DEFECT: %s got the keyboard while the active program was up (%s)", r.describe(subject), c.name)
-	case back:
-		t.Logf("%s got the keyboard while the active program was up (%s)", r.describe(subject), c.name)
-	}
+	stop := r.trail(t) // before the lead trail stops: no gap between the two, each polls every 2 ms
+	seen := judgeLead()
 	if !held {
 		t.Fatalf("PRECONDITION: the active program is not in front before its end, but %s", holder)
+	}
+	if now := seen[len(seen)-1]; now != active.h {
+		t.Fatalf("PRECONDITION: the active program is not in front right before its end, but %s", r.describe(now))
 	}
 	if c.killed {
 		if err := active.cmd.Process.Kill(); err != nil {
@@ -861,11 +915,24 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell, service boo
 	} else {
 		active.send(t, "close")
 	}
-	if !active.gone(5 * time.Second) {
-		t.Fatal("PRECONDITION: the active program does not end")
+	ended := active.gone(5 * time.Second)
+	seen = stop()
+	up, after, found := afterLast(seen, active.h)
+	switch {
+	case slices.Contains(up, h):
+		ours("while the active program was up, right before its end")
+	case !found && !put && slices.Contains(seen, h):
+		ours("around the end of the active program")
 	}
-	seen := stop()
-	return slices.Contains(seen, subject), prior, seen[len(seen)-1]
+	switch {
+	case !ended:
+		t.Fatal("PRECONDITION: the active program does not end")
+	case !found:
+		t.Fatal("PRECONDITION: no reading of the active program in front right before its end")
+	case len(after) == 0:
+		t.Fatal("PRECONDITION: no reading of the window in front after the end of the active program")
+	}
+	return h, slices.Contains(after, h), prior, after[len(after)-1]
 }
 
 func (r *focusRig) record(subject string, cell int, taken bool) {
@@ -878,8 +945,7 @@ func (r *focusRig) judge(t *testing.T, subject string, h win.HWND, cell int, tak
 	t.Helper()
 	r.record(subject, cell, taken)
 	c := focusCells[cell]
-	// The cases that put our window in front right before the program. A click does that to the prompt only.
-	if c.history || (c.clicked && subject == "prompt") {
+	if c.putsInFront(subject) {
 		r.judgeReturn(t, subject, h, c, taken, prior, last)
 		return
 	}
@@ -1300,8 +1366,9 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 		controlStyle, controlEx = style, ex
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
 			// A new one for every case: a window that was active before is not what is on screen in a session.
-			w := r.plain(t, "control", style, ex, spot, false)
-			taken, _, last := r.ends(t, w.h, c, false)
+			_, taken, _, last := r.ends(t, "control", c, func() win.HWND {
+				return r.plain(t, "control", style, ex, spot, false).h
+			})
 			r.record("control", i, taken)
 			switch {
 			case taken:
@@ -1322,7 +1389,7 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 			return r.plain(t, "probe", style, ex|win.WS_EX_NOACTIVATE|win.WS_EX_APPWINDOW, spot, true)
 		}
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
-			taken, _, last := r.ends(t, probe(t).h, c, false)
+			_, taken, _, last := r.ends(t, "new styles", c, func() win.HWND { return probe(t).h })
 			r.record("new styles", i, taken)
 			t.Logf("PROBE a program ends (%s): the probe window was taken: %v; in front: %s", c.name, taken, r.describe(last))
 		})
@@ -1363,18 +1430,22 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 
 	r.part(t, "the indicator when the active program ends", func(t *testing.T) {
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
-			h := r.indicator(t)
-			r.stillBefore(t, "the indicator was shown")
-			taken, prior, last := r.ends(t, h, c, true)
+			h, taken, prior, last := r.ends(t, "indicator", c, func() win.HWND {
+				ind := r.indicator(t)
+				r.stillBefore(t, "the indicator was shown")
+				return ind
+			})
 			r.judge(t, "indicator", h, i, taken, prior, last)
 		})
 	})
 
 	r.part(t, "the prompt when the active program ends", func(t *testing.T) {
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
-			_, h := r.openPrompt(t, focusRequest())
-			r.stillBefore(t, "the prompt was shown")
-			taken, prior, last := r.ends(t, h, c, true)
+			h, taken, prior, last := r.ends(t, "prompt", c, func() win.HWND {
+				_, prompt := r.openPrompt(t, focusRequest())
+				r.stillBefore(t, "the prompt was shown")
+				return prompt
+			})
 			r.judge(t, "prompt", h, i, taken, prior, last)
 		})
 	})

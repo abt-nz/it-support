@@ -178,6 +178,8 @@ type runner struct {
 	gate inputGate
 	// refusals reports what was dropped (refusals.go); set by run() before anything is dispatched.
 	refusals *refusals
+	// failures reports what Windows did not take (inputfailed.go); set by run() as refusals is.
+	failures *inputFailures
 }
 
 // errDeskStopped is what a desktop job reports when the worker has already been stopped (the run is ending).
@@ -238,6 +240,8 @@ func (r *runner) run(ctx context.Context) error {
 	go r.refusals.run(ctx)
 	hookRefusals.Store(r.refusals)
 	defer hookRefusals.CompareAndSwap(r.refusals, nil)
+	r.failures = newInputFailures(func(m InputFailedMsg) { _ = r.conn.WriteJSON(m) })
+	go r.failures.run(ctx)
 
 	go r.watchAbort(ctx, cancel)
 	go r.watchIndicator(ctx)
@@ -496,7 +500,10 @@ func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg
 		// the desktop worker is attached to the input desktop; a full queue must not hold the prompt
 		go r.deskPost(func() {
 			for _, ev := range release { // one by one: a release that fails must not stop the others
-				_ = r.backend.SendInputEvents([]ResolvedInputEvent{ev})
+				if err := r.sendOne(ev); err != nil {
+					r.gate.stillHeld(ev) // the next prompt tries it again
+					r.failures.note(failedKind(ev), ev.Viewer, 0, callErrno(err))
+				}
 			}
 		})
 	}
@@ -516,30 +523,49 @@ func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg
 
 func (r *runner) handleInput(msg InputMsg) {
 	resolved, err := ResolveInputEvents(r.monitorsSnapshot(), r.getCurrentMonitor(), msg.Ev)
-	if err != nil {
-		return
-	}
 	for i := range resolved {
 		resolved[i].Viewer = msg.Viewer
 	}
-	r.deskPost(func() { r.sendInput(resolved) })
+	r.deskPost(func() { r.sendInput(resolved, msg.Viewer, err != nil) })
 }
 
-// sendInput sends a batch one event at a time through the gate (on the desktop worker thread). An error ends the
-// batch; what a prompt held back is reported.
-func (r *runner) sendInput(evs []ResolvedInputEvent) {
-	one := func(ev ResolvedInputEvent) error { return r.backend.SendInputEvents([]ResolvedInputEvent{ev}) }
-	refused, viewer := 0, false
+// sendOne is Backend.SendInputEvents for one event.
+func (r *runner) sendOne(ev ResolvedInputEvent) error {
+	return r.backend.SendInputEvents([]ResolvedInputEvent{ev})
+}
+
+// sendInput sends a batch one event at a time through the gate (on the desktop worker thread). After the first event
+// that Windows does not take, or from the start with noMonitor (a move named a monitor that is not there), only
+// releases of what remote input holds down are sent. What a prompt held back and what was not entered are reported;
+// a press or a character is counted in one of the two, once. Nothing is sent again.
+func (r *runner) sendInput(evs []ResolvedInputEvent, viewer, noMonitor bool) {
+	refused, lost := 0, 0
+	failed, errno := "", uint32(0) // the kind of the first event that was not entered, "" = none
+	if noMonitor {
+		failed = link.InputFailedMove
+	}
 	for _, ev := range byCharacter(evs) {
-		paused, err := r.gate.send(ev, one)
-		if err != nil {
-			break
+		if failed != "" && !r.gate.holds(ev) {
+			if countsAsRefused(ev) {
+				lost++
+			}
+			continue
 		}
+		paused, err := r.gate.send(ev, r.sendOne)
 		if paused && countsAsRefused(ev) {
-			refused, viewer = refused+1, ev.Viewer // one batch is one sender's
+			refused++
+		}
+		if err != nil && failed == "" {
+			failed, errno = failedKind(ev), callErrno(err)
+			if countsAsRefused(ev) {
+				lost++
+			}
 		}
 	}
 	r.refusals.note(link.RefusedWindowPrompt, viewer, refused)
+	if failed != "" {
+		r.failures.note(failed, viewer, lost, errno)
+	}
 }
 
 // sendDesktop tells the service the input desktop changed (called on the desktop worker thread).

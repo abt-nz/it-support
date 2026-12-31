@@ -6,7 +6,6 @@
 package helper
 
 import (
-	"errors"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -24,22 +23,13 @@ var (
 	procSetThreadDesktop          = modUser32.NewProc("SetThreadDesktop")
 	procCloseDesktop              = modUser32.NewProc("CloseDesktop")
 	procGetUserObjectInformationW = modUser32.NewProc("GetUserObjectInformationW")
+	procSendInput                 = modUser32.NewProc("SendInput") // win.SendInput throws the error number away
 )
 
 const (
 	uoiName           = 2 // UOI_NAME
 	desktopGenericAll = 0x10000000
 )
-
-// callErrno is the Windows error number in the third result of LazyProc.Call (0 = the call set none). Go clears the
-// last error before each call, so it is of that very call.
-func callErrno(err error) uint32 {
-	var e syscall.Errno
-	if errors.As(err, &e) {
-		return uint32(e)
-	}
-	return 0
-}
 
 // monEnum is one EnumDisplayMonitors call in flight.
 type monEnum struct{ out []Monitor }

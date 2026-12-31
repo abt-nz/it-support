@@ -123,8 +123,8 @@ func sendUnicodeText(s string, mark uintptr) error {
 }
 
 func sendOneInput(p unsafe.Pointer, size uintptr, what string) error {
-	if win.SendInput(1, p, int32(size)) != 1 {
-		return fmt.Errorf("helper: SendInput(%s) failed", what)
+	if n, _, err := procSendInput.Call(1, uintptr(p), size); uint32(n) != 1 {
+		return fmt.Errorf("helper: SendInput(%s): %w", what, err) // callErrno reads the number from it
 	}
 	return nil
 }

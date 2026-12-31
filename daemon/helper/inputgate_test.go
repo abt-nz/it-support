@@ -150,6 +150,60 @@ func TestInputGateNestedPrompts(t *testing.T) {
 	}
 }
 
+// holds says whether an event is the release of something that remote input holds: only those are sent after a failure.
+func TestInputGateHoldsOnlyReleasesOfWhatIsHeld(t *testing.T) {
+	var g inputGate
+	failing := gateSent{fail: errors.New("SendInput failed")}
+	check := func(what string, ev ResolvedInputEvent, want bool) {
+		t.Helper()
+		if got := g.holds(ev); got != want {
+			t.Errorf("%s: holds(%+v) = %v, want %v", what, ev, got, want)
+		}
+	}
+	check("nothing pressed", buttonUp("left", false), false)
+
+	_, _ = g.send(buttonDown("middle", false), failing.one)
+	_, _ = g.send(keyEvent(0x42, true, false), failing.one)
+	check("a press that failed", buttonUp("middle", false), false)
+	check("a press that failed", keyEvent(0x42, false, false), false)
+
+	through(t, &g, buttonDown("left", false), keyEvent(0x10, true, false))
+	check("held button", buttonUp("left", false), true)
+	check("held key", keyEvent(0x10, false, false), true)
+	check("a press of what is held", buttonDown("left", false), false)
+	check("a press of what is held", keyEvent(0x10, true, false), false)
+	check("another button", buttonUp("right", false), false)
+	check("another key", keyEvent(0x11, false, false), false)
+	check("not a release", ResolvedInputEvent{Kind: "wheel", Wheel: 120}, false)
+	check("not a release", ResolvedInputEvent{Kind: "move"}, false)
+
+	_, _ = g.send(buttonUp("left", false), failing.one)
+	check("a release that failed", buttonUp("left", false), true)
+	through(t, &g, buttonUp("left", false))
+	check("released", buttonUp("left", false), false)
+}
+
+// A release of a prompt that Windows did not take is still held, so the next prompt tries it again.
+func TestInputGateStillHeld(t *testing.T) {
+	var g inputGate
+	through(t, &g, keyEvent(0x10, true, true))
+	release := keyEvent(0x10, false, true)
+	if got := g.pause(); !reflect.DeepEqual(got, []ResolvedInputEvent{release}) {
+		t.Fatalf("released %+v", got)
+	}
+	g.stillHeld(release)
+	g.stillHeld(release) // no double entry
+	g.resume()
+	if !g.holds(release) {
+		t.Fatal("not held")
+	}
+	through(t, &g, buttonDown("left", false))
+	want := []ResolvedInputEvent{buttonUp("left", false), release}
+	if got := g.pause(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("released %+v, want %+v", got, want)
+	}
+}
+
 // Race test: once pause has returned, no event is sent, and whatever was pressed and not released is in the release.
 func TestInputGateNothingIsSentAfterPauseReturned(t *testing.T) {
 	for round := 0; round < 50; round++ {

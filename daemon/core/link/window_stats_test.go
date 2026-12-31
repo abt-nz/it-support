@@ -267,7 +267,9 @@ func TestScreenStatsOfTwoStreamsAndSub(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		got := w.Stats(1).Sub(before)
 		want := ScreenStats{Write: 5 * time.Millisecond, WrittenBytes: 340, AckedBytes: 300, Acks: [len(AckBounds) + 1]uint64{0: 1},
-			AckMax: 1200 * time.Millisecond, Unacked: 1, OldestUnacked: 10 * time.Millisecond}
+			AckMax: 1200 * time.Millisecond, Unacked: 1, OldestUnacked: 10 * time.Millisecond,
+			// the gauges are those of the later reading: 300 bytes in 55 ms, and the most that was unacked at once
+			Limit: 65536, Rate: 5454, MaxUnackedBytes: 300}
 		if got != want {
 			t.Errorf("Sub = %+v, want %+v", got, want)
 		}

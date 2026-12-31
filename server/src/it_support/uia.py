@@ -28,7 +28,8 @@ MARKER = "@@UIA@@"
 OPS = ("find", "act", "check")  # find: the windows (no `window`) or the controls of one; check: the field check, with its own command
 ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus", "activate")  # activate: the window itself, not a control
 STATES = ("on", "off")
-ARG_STRING_MAX = 100  # window / name / automation_id / control_type (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
+CONTROL_TYPE_MAX = 32  # an ASCII word (mcp_tools); cut here too, so that the longest command is a known one
+ARG_STRING_MAX = 100  # window / name / automation_id (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
 ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index")
 
 # powershell.exe gets the whole wrapper (the daemon's psWrap: prelude + try/catch around the command as one single-quoted literal)
@@ -184,7 +185,7 @@ def build_command(op: str, args: dict[str, Any]) -> str:
         if k not in ARG_KEYS:
             raise UiaError("bad_args", f"unknown argument {k!r}")
         if v is not None and v != "":
-            payload[k] = v[:ARG_STRING_MAX] if isinstance(v, str) else v
+            payload[k] = v[:CONTROL_TYPE_MAX if k == "control_type" else ARG_STRING_MAX] if isinstance(v, str) else v
     return _encode(op, payload, action)
 
 

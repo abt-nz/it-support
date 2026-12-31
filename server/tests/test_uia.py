@@ -148,7 +148,7 @@ def test_the_word_lists_hold_every_documented_word(name, words):
 
 def test_script_is_small_and_checks_language_mode_before_touching_any_type():
     for run in SENT:
-        assert len(uia.script(*run).encode("utf-8")) <= 9250, run
+        assert len(uia.script(*run).encode("utf-8")) <= 9300, run
     src = uia.script()
     # constrained language mode blocks static calls on non-core types: the check comes before Stopwatch / Add-Type / [Windows.Automation...]
     first_try = src.index("try{\nif($LM -ne \"FullLanguage\")")
@@ -266,9 +266,9 @@ def _schema_max_args(op):
     return out
 
 
-@pytest.mark.parametrize("op", ["find", "act"])
-def test_schema_valid_call_at_every_maximum_fits_the_command_line(op):
-    args = _schema_max_args(op)
+@pytest.mark.parametrize("op, action", [("find", ""), *(("act", a) for a in uia.ACTIONS)])
+def test_schema_valid_call_at_every_maximum_fits_the_command_line(op, action):
+    args = {**_schema_max_args(op), **({"action": action} if action else {})}
     assert len(args["window"]) == uia.ARG_STRING_MAX == len(args["name"]) == len(args["automation_id"])
     cmd = uia.build_command(op, args)  # raises args_too_long when it does not fit
     assert uia.encoded_length(cmd) <= uia.MAX_ENCODED
@@ -277,10 +277,11 @@ def test_schema_valid_call_at_every_maximum_fits_the_command_line(op):
 def test_command_line_margin_and_ceiling_case():
     # Windows CreateProcess takes 32767 characters: -EncodedCommand's base64 plus `powershell.exe -NoProfile ... -EncodedCommand ` (~250)
     assert uia.MAX_ENCODED <= 32767 - 2000
-    # the unreachable ceiling: all four strings at ARG_STRING_MAX (control_type is 32 in the schema and an ASCII token in the tool)
+    # the unreachable ceiling: all four strings longer than their limit (control_type is an ASCII token in the tool): build_command cuts them
     args = {"window": "ж" * uia.ARG_STRING_MAX, "name": "ж" * uia.ARG_STRING_MAX, "automation_id": "ж" * uia.ARG_STRING_MAX,
-            "control_type": "ж" * uia.ARG_STRING_MAX, "action": "collapse", "state": "off", "index": 49, "limit": 100, "timeout_s": 60}
-    assert uia.encoded_length(uia.build_command("act", args)) <= uia.MAX_ENCODED
+            "control_type": "ж" * uia.ARG_STRING_MAX, "state": "off", "index": 49, "limit": 100, "timeout_s": 60}
+    for action in uia.ACTIONS:
+        assert uia.encoded_length(uia.build_command("act", {**args, "action": action})) <= uia.MAX_ENCODED, action
 
 
 def test_a_command_over_the_limit_is_still_refused(monkeypatch):

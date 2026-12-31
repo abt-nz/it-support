@@ -333,7 +333,7 @@ TOOLS: list[dict[str, Any]] = [
           "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page may not have been read: maybe only the window frame or a popup, dialog or side pane (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. Minimized window (no click points): restore it by its taskbar button, then call support_ui_find again. kind=ai sessions only.",
           {"session_id": _SID, "window": _s(desc="Part of the window title; omit to list windows", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
-           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=32),
+           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=uia.CONTROL_TYPE_MAX),
            "automation_id": _s(desc="Exact AutomationId", maxLength=uia.ARG_STRING_MAX),
            "limit": _s("integer", "Controls or windows returned, 1..100 (default 30)", minimum=1, maximum=100),
            "timeout_s": _s("integer", "Seconds the PC script may run, 5..60 (default 20)", minimum=5, maximum=60)},
@@ -346,7 +346,7 @@ TOOLS: list[dict[str, Any]] = [
           {"session_id": _SID, "window": _s(desc="Part of the window title", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
            "automation_id": _s(desc="Exact AutomationId", maxLength=uia.ARG_STRING_MAX),
-           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=32),
+           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=uia.CONTROL_TYPE_MAX),
            "index": _s("integer", "0-based position among several matches (see candidates)", minimum=0, maximum=49),
            "action": _s(enum=list(uia.ACTIONS)),
            "state": _s(enum=list(uia.STATES), desc="Required by toggle"), "look": _LOOK},
@@ -1616,6 +1616,9 @@ def _uia_el(c: Ctx, e: Any, geo: _UiaGeo, minimized: bool = False) -> dict[str, 
         v["selection"], v["selection_note"] = None, "not_reported"  # SelectionPattern is there but the PC returned no selection: not read, not "nothing selected"
     if isinstance(e.get("index"), int) and not isinstance(e.get("index"), bool):
         v["index"] = e["index"]
+    picked = e.get("picked")
+    if isinstance(picked, dict) and _uia_count(picked.get("index")) and _uia_count(picked.get("of")) and picked["index"] < picked["of"] > 1:
+        v["picked"] = {"index": picked["index"], "of": picked["of"]}
     at = {} if minimized else _uia_geo_of(e.get("rect"), geo, e.get("cv"))
     if not v["enabled"]:
         at.pop("click", None)  # a disabled control ignores a click too: keep the box, offer no click point
@@ -1734,7 +1737,7 @@ def _uia_str_arg(a: dict[str, Any], key: str) -> str:
 
 
 def _uia_type_arg(a: dict[str, Any]) -> str:
-    v = _str(a, "control_type", required=False, max_len=32).strip()
+    v = _str(a, "control_type", required=False, max_len=uia.CONTROL_TYPE_MAX).strip()
     if v and not _TOKEN.match(v):
         raise ToolError("control_type must be a UI Automation control type such as Button, CheckBox, RadioButton")
     return v

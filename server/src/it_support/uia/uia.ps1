@@ -138,7 +138,7 @@ function EI($e){
 # for this window (found by its handle: the frame of a Store app is a process they all share) and for the other windows of its program.
 # POINT is 8 bytes by value: one long, x in the low half. The relay drops cv without per-monitor awareness and for a minimized window
 function Pc($h){ try{ $r=$h.rect; if($r -and -not $h.offscreen){
-  $w=$W32::GetAncestor($W32::WindowFromPoint(([long]($r.y+($r.h -shr 1)) -shl 32) -bor ([long]($r.x+($r.w -shr 1)) -band 0xffffffffL)),2); $k=[string]$w
+  $w=$W32::GetAncestor($W32::WindowFromPoint(([long]($r.y+($r.h -shr 1)) -shl 32) -bor ([long]($r.x+($r.w -shr 1)) -band 0xffffffffL)),2); $k="$w"
   if(-not $OV.ContainsKey($k)){ $o=WI ($AE::FromHandle($w)); if($o.pid -eq $wi.pid -and $o.process -ne "ApplicationFrameHost"){$o=$null}; $OV[$k]=$o }
   $h.cv=[bool]$OV[$k]
 } }catch{} }
@@ -161,16 +161,19 @@ function Wins(){
 # A document without a name, or named like either browser, does not count: the title ends with that name (.? = a U+200B as Edge writes it)
 function Walk($root,$max){
   $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
-  $st=New-Object Collections.Stack; $st.Push(@($root,0,0))
+  $st=New-Object Collections.Stack; $st.Push(@($root,0,0,0))
   #]
   #[find
   $rm=@{}; $rh=0
+  #]
+  #[act
+  $ol=$true
   #]
   #[find act
   $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
   while($st.Count -gt 0){
     if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
-    $e,$d,$u=$st.Pop(); $n++
+    $e,$d,$u,$an=$st.Pop(); $n++
     if($d -gt 0){
       try{
         $nn=[string]$e.Current.Name; $tn=Tn $e
@@ -185,6 +188,10 @@ function Walk($root,$max){
         # for an empty answer: the controls that only control_type took away, by type, and how many of them are hidden
         if($y -and -not $x -and -not $hit.Count){ $rm[$tn]++; if($e.Current.IsOffscreen){$rh++} }
   #]
+  #[act
+        # $an: how many hits are parents of this one; $ol: every hit so far lies below all the hits before it, on one line of parents
+        if($x){ if($an -ne $hit.Count){$ol=$false}; $an++ }
+  #]
   #[find act
         if($x){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
       }catch{continue}
@@ -192,10 +199,17 @@ function Walk($root,$max){
     if($d -lt 25){
       $kids=NL
       try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{}
-      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u)) }
+      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u,$an)) }
     }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
   }
-  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh}
+  #]
+  #[find
+  @{hit=$hit;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh}
+  #]
+  #[act
+  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg;line=$ol -and -not $tr}
+  #]
+  #[find act
 }
 # Chromium / Electron: the first query switches the page's tree on, it comes a little later. While no page has content: wait 0.3 s and walk again
 # (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. An error ends the wait, the last
@@ -235,8 +249,9 @@ try{
   if($m.Count -gt 1){ Fail "window_ambiguous" @{candidates=@($m|select -First 10|%{WI $_})} }
   $win=$m[0]; $wi=WI $win; $OV=@{}; $x=$win.Current.NativeWindowHandle; $OV["$x"]=$null
   try{ $RW=Ro $x; $wi.foreground=Fg }catch{}; Pc $wi
-  $x=$null; try{$x=$TW.GetFirstChild($win)}catch{}
-  if(-not $x){ try{$null=[Diagnostics.Process]::GetProcessById($wi.pid).Handle}catch{ Fail "elevated_window" @{window=$wi} } }
+  # without a child: elevated when its process cannot be opened
+  try{$kid=$TW.GetFirstChild($win)}catch{}
+  if(-not $kid){ try{$null=[Diagnostics.Process]::GetProcessById($wi.pid).Handle}catch{ Fail "elevated_window" @{window=$wi} } }
   #]
   #[find
   if($op -eq "find"){
@@ -244,19 +259,37 @@ try{
     $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
   }
   #]
+  # Can: whether a control supports the action (focus: can take the keyboard focus)
+  #[invoke
+  function Can($e){ Pat $e "Invoke" }
+  #]
+  #[toggle
+  function Can($e){ Tog $e (Tn $e) }
+  #]
+  #[select
+  function Can($e){ Pat $e "SelectionItem" }
+  #]
+  #[expand
+  function Can($e){ Pat $e "ExpandCollapse" }
+  #]
+  #[focus
+  function Can($e){ $e.Current.IsKeyboardFocusable }
+  #]
   #[act
   function Fe($c,$d){ $h=@{window=$wi;element=$ei}; if($d){$h.detail=$d}; Fail $c $h }
   $r=Page 51
   if($r.hit.Count -eq 0){
     Fail "element_not_found" @{window=$wi;near=@($r.seen);truncated=$r.truncated}
   }
-  $ix=$a.index
+  $ix=$a.index; $pk=$null
+  # all matches one inside the other, seen to the end of the walk, and only one of them can do the action: that one
+  if($null -eq $ix -and $r.line){ $y=@(0..($r.hit.Count-1)|?{try{Can $r.hit[$_]}catch{}}); if($y.Count -eq 1){ $ix=$y[0]; $pk=@{index=$ix;of=$r.hit.Count} } }
   if($null -eq $ix){
     if($r.hit.Count -gt 1){ Fail "element_ambiguous" @{window=$wi;candidates=@(for($i=0;$i -lt 10 -and $i -lt $r.hit.Count;$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $h }catch{} })} }
     $ix=0
   }
   if([int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range"} }
-  $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=$a.action; $want=$a.state
+  $el=$r.hit[[int]$ix]; $ei=EI $el; $ei.picked=$pk; $t=$ei.type; $act=$a.action
   $res=@{ok=$true;window=$wi;element=$ei}
   if(-not $ei.enabled){ Fe "not_enabled" }
   #]
@@ -279,7 +312,7 @@ try{
   #[toggle
       "toggle"{
         $b=Tog $el $t; if(-not $b){ Fe "no_pattern" }
-        $res.before=$b; $af=$b
+        $res.before=$b; $af=$b; $want=$a.state
         if($b -ne $want){
           $p=Pat $el "Toggle"
           if($p){ for($i=0;$i -lt 2 -and $af -ne $want -and -not $NR.x;$i++){ $p.Toggle(); sleep -m 120; try{$af=Tog $el $t}catch{$NR.x=1;$af=$null} } }

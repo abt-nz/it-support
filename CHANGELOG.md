@@ -4,6 +4,16 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent can see the idle limit and why its place is gone.** `support_session_open` and `support_session_status` now
+  answer `idle_limit_s`, the seconds without a call after which a place leaves. `support_session_status` also has
+  `you_idle` (for each of your places the seconds since its last activity, and `held_by_job` when a running background
+  job keeps it) and `ended_at`. The errors `session_ended` and `not_a_participant` say when and why the session ended or
+  your place left, and name the limit when the reason was `idle`, also while the session goes on for others.
+- **`support_exec` refuses fewer commands as `nested_powershell`.** Only a nested `powershell -Command` (or `pwsh`)
+  whose own argument is a double-quoted string with a `$` in it is refused. A `$` in a later statement, a bare argument
+  such as `-Command Write-Output "$x"` and an expression in parentheses are allowed.
+- **`support_type` warns that a keyboard layout switcher on the PC can change typed text.** The tool description and the
+  `value_differs` message say so; use `check=true` when the text matters. Typing itself is not changed.
 - **Ending a program no longer hands the keyboard to the session indicator or the consent prompt, with one
   exception.** When the program in front closed, Windows could hand the keyboard to one of these two windows of the
   installed agent: what you typed was lost, and Esc on the prompt meant Deny. Now Windows passes over them. The

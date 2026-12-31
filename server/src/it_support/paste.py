@@ -19,7 +19,8 @@ WHY = {
     "no_focus": "no window on the PC has the keyboard focus; nothing was entered. Click the field, then repeat",
     "modifier_held": "a ctrl, shift, alt, win or V key is held down on the PC; nothing was entered. Repeat in a few seconds",
     "clipboard_busy": "another program holds the PC's clipboard open; nothing was entered. Repeat in a few seconds",
-    "clipboard_not_text": "the PC's clipboard holds more than plain text (a picture, files or formatted text), which paste would destroy; "
+    "clipboard_not_text": "the PC's clipboard holds more than plain text, or a very large text (a picture, files or formatted text count), "
+                          "which paste would not put back; "
                           "nothing was entered. support_clipboard_set replaces the user's clipboard, then repeat; or use method=keys",
     "clipboard_failed": "Windows refused a clipboard call; nothing was entered. Repeat, or use method=keys",
     "keys_failed": "ctrl+v could not be sent completely. Look at the screen before you repeat",
@@ -35,8 +36,10 @@ CLIPBOARD_WHY = {
 }
 NOTE_NOT_RESTORED = "the user's clipboard could not be put back; the entered text may still be on it: support_clipboard_set replaces it"
 
-LINE_BREAKS = re.compile(r"[\n\x0b\x0c\r\x85\u2028\u2029]")  # a pasted line break can send a form or run a command
-LINE_BREAK = "line_break: method=paste does not take a text with a line break; nothing was entered. Enter the lines one by one, or use method=keys"
+# line breaks and control characters (Cc, the tab too): a pasted one can send a form, run a command or act as a key
+REFUSED_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+LINE_BREAK = ("line_break: method=paste does not take a text with a line break or control character; nothing was entered. Enter the "
+              "lines one by one, or use method=keys")
 PC_TOO_OLD = "pc_too_old: the program on this PC cannot paste; nothing was entered. Update it, or use method=keys"
 UNKNOWN = ("paste_unknown: the PC gave no usable answer about the paste: the text may or may not have been entered, and it may still be "
            "on the PC's clipboard. Look at the screen before you repeat")

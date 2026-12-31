@@ -142,9 +142,11 @@ _LOOK = _s("object", "Also show the effect in this answer, after delay_ms", addi
 _LOOK_HELP = "look = see the effect in this answer (look.ok=false: the action was sent all the same, do not repeat it). "
 _METHOD = ("keys (default) = typed as key presses. paste = entered with ctrl+v through the PC's clipboard, so that a keyboard layout "
            "switcher does not rewrite it; password fields too. Paste works only where ctrl+v pastes, and success does not prove that the "
-           "text was entered: use check=true or look at the screen. No line breaks. An empty clipboard or plain text is put back "
+           "text was entered: use check=true or look at the screen. No line breaks or control characters (tab too). "
+           "An empty clipboard or plain text is put back "
            "afterwards (clipboard: restored, changed_by_other or not_restored). clipboard_not_text: the clipboard holds a picture, files "
-           "or formatted text, nothing was entered; support_clipboard_set first, which replaces the user's clipboard, then repeat. The "
+           "or formatted text, or a very large text, nothing was entered; support_clipboard_set first, which replaces the user's "
+           "clipboard, then repeat. The "
            "text is marked to stay out of the clipboard history and cloud sync; other clipboard programs may see it. Not on the logon, "
            "lock or UAC screen (secure_desktop). Never falls back to keys.")
 _STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double", "window"), "type": ("text", "check", "name", "automation_id", "method"),
@@ -2106,7 +2108,7 @@ async def _compare_field(c: Ctx, s: Session, text: str, ident: str, until: float
 
 def _method_arg(a: dict[str, Any], text: str) -> str:
     method = _enum(a, "method", ("keys", "paste"), "keys")
-    if method == "paste" and paste.LINE_BREAKS.search(text):
+    if method == "paste" and paste.REFUSED_CHARS.search(text):
         raise ToolError(paste.LINE_BREAK)
     return method
 

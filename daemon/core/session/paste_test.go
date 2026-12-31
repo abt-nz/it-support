@@ -196,7 +196,7 @@ func TestPasteTakesNoWordsItDoesNotKnow(t *testing.T) {
 
 func TestPasteRefusesABadRequestWithoutAskingTheHelper(t *testing.T) {
 	m, up, h, _ := pasteTest(t, 0)
-	bad := []any{nil, "", "a\x00b", "a\nb", "a\rb", "a\vb", "a\fb", "a\u0085b", "a\u2028b", "a\u2029b"}
+	bad := []any{nil, "", "a\x00b", "a\nb", "a\rb", "a\vb", "a\fb", "a\u0085b", "a\u2028b", "a\u2029b", "a\tb", "a\x1bb", "a\x7fb", "a\u009bb"}
 	for _, text := range bad {
 		res := up.waitRes(t, sendPaste(t, m, "s_1", text, nil))
 		if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, "bad_request: ") {

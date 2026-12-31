@@ -1,5 +1,5 @@
 {
- "doc": "Entering text by paste (PROTOCOL.md): the words the program on the PC and the relay share, and the line breaks both refuse.",
+ "doc": "Entering text by paste (PROTOCOL.md): the words the program on the PC and the relay share, and the characters both refuse: line breaks and control characters, as inclusive code point ranges.",
  "feature": "paste_text",
  "errors": [
   "secure_desktop",
@@ -20,13 +20,9 @@
   "not_restored"
  ],
  "max_chars": 4096,
- "line_breaks": [
-  10,
-  11,
-  12,
-  13,
-  133,
-  8232,
-  8233
+ "refused": [
+  [0, 31],
+  [127, 159],
+  [8232, 8233]
  ]
 }

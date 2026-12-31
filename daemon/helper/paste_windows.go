@@ -44,6 +44,7 @@ var (
 	procPasteChangeWindowMessageFilterEx = modUser32.NewProc("ChangeWindowMessageFilterEx")
 	procPasteGetGUIThreadInfo            = modUser32.NewProc("GetGUIThreadInfo")
 	procPasteGetAsyncKeyState            = modUser32.NewProc("GetAsyncKeyState")
+	procPasteCountClipboardFormats       = modUser32.NewProc("CountClipboardFormats")
 	procPasteGlobalSize                  = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalSize")
 )
 
@@ -62,6 +63,9 @@ const (
 
 	pasteFocusWait  = 300 * time.Millisecond // for a click or a key just sent to move the focus
 	pasteFocusEvery = 20 * time.Millisecond
+
+	// The longest old text that is copied to be put back, in bytes of its memory.
+	pasteMaxOld = 8 << 20
 
 	pasteAskedOther   = 1
 	pasteAskedUnknown = 2
@@ -107,6 +111,8 @@ type winPaste struct {
 	hadText bool
 	locale  []byte // CF_LOCALE of the old text, nil when there was none
 
+	emptied bool // PutBack has emptied the clipboard; its jobs' own
+
 	serving atomic.Bool  // ctrl+v is out: a target that asks is given the text
 	putting atomic.Bool  // our own restore is emptying the clipboard
 	asked   atomic.Int32 // who was last refused
@@ -123,8 +129,7 @@ func beginPasteWindows(text []uint16, until time.Time, send func(chord func() er
 		clear(text)
 		return nil, code
 	}
-	p := &winPaste{targets: targets, text: text,
-		read: make(chan struct{}), lost: make(chan struct{}), end: make(chan struct{}), done: make(chan struct{})}
+	p := newWinPaste(targets, text)
 	if !p.show() {
 		return nil, link.PasteClipboardFailed
 	}
@@ -149,6 +154,11 @@ func beginPasteWindows(text []uint16, until time.Time, send func(chord func() er
 		p.serving.Store(false)
 	}
 	return p, code
+}
+
+func newWinPaste(targets []uint32, text []uint16) *winPaste {
+	return &winPaste{targets: targets, text: text,
+		read: make(chan struct{}), lost: make(chan struct{}), end: make(chan struct{}), done: make(chan struct{})}
 }
 
 // pasteGUIThreadInfo is GUITHREADINFO.
@@ -277,6 +287,9 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			return 0
 		case pasteWMEnd:
 			win.DestroyWindow(win.HWND(hwnd))
+			return 0
+		case win.WM_DESTROY: // by End, or by another program (a WM_CLOSE): the thread must not stay with the texts
+			p.lostOnce.Do(func() { close(p.lost) })
 			win.PostQuitMessage(0)
 			return 0
 		}
@@ -286,7 +299,8 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 // render answers a read. The reader has the clipboard open; only one of the target's processes is given the text, so
 // that a program that watches the clipboard neither gets it nor uses up the one sign of a read. A reader that opened
-// the clipboard without a window cannot be told, and is refused.
+// the clipboard without a window cannot be told, and is refused. This is best effort, not a boundary: the reader is
+// told by the window it opened the clipboard with, and a program may pass one that is not its own.
 func (p *winPaste) render() {
 	opener, _, _ := procPasteGetOpenClipboardWindow.Call()
 	if opener == 0 {
@@ -358,7 +372,10 @@ func (p *winPaste) keep(contentFree []uintptr) (code string) {
 	if !hasText {
 		return ""
 	}
-	old, ok := pasteGetText()
+	old, ok, huge := pasteGetText()
+	if huge {
+		return link.PasteClipboardNotText
+	}
 	if !ok {
 		return link.PasteClipboardFailed
 	}
@@ -389,12 +406,18 @@ func (p *winPaste) PutBack() string {
 			items = append(items, pasteItem{pasteCFLocale, pasteBytes(p.locale)})
 		}
 	}
-	if !pasteOpen(p.hwnd) {
+	// After a switch to another desktop (lock, UAC) the worker may be refused our window: the clipboard is then opened
+	// without one. EmptyClipboard leaves it without an owner then; SetClipboardData takes data all the same, as in
+	// clipboardSetText, although the documentation of OpenClipboard says it fails.
+	if !pasteOpen(p.hwnd) && !pasteOpen(0) {
 		return link.PasteNotRestored
 	}
 	defer func() { _, _, _ = procPasteCloseClipboard.Call() }()
-	if owner, _, _ := procPasteGetClipboardOwner.Call(); win.HWND(owner) != p.hwnd {
-		now, ok := pasteGetText()
+	owner, _, _ := procPasteGetClipboardOwner.Call()
+	count, _, _ := procPasteCountClipboardFormats.Call()
+	// Empty after an earlier try of ours that could not set the old text: still ours to fill.
+	if win.HWND(owner) != p.hwnd && !(p.emptied && count == 0) {
+		now, ok, _ := pasteGetText()
 		ours := ok && slices.Equal(now, p.text)
 		clear(now)
 		if !ours {
@@ -407,6 +430,7 @@ func (p *winPaste) PutBack() string {
 	if emptied == 0 {
 		return link.PasteNotRestored
 	}
+	p.emptied = true
 	pasteGive(items) // a mark that fails does not cost the user their text
 	if p.hadText && !pasteAvailable(pasteCFUnicodeText) {
 		return link.PasteNotRestored
@@ -527,11 +551,14 @@ func pasteGet(format uintptr) (data []byte, ok bool) {
 }
 
 // pasteGetText is the text of the open clipboard up to its NUL, as it is: no pass through a Go string, which would
-// change a lone surrogate.
-func pasteGetText() (text []uint16, ok bool) {
+// change a lone surrogate. huge: its memory is over pasteMaxOld, and nothing was copied.
+func pasteGetText() (text []uint16, ok, huge bool) {
 	h, _, _ := procPasteGetClipboardData.Call(pasteCFUnicodeText)
 	if h == 0 {
-		return nil, false
+		return nil, false, false
+	}
+	if size, _, _ := procPasteGlobalSize.Call(h); size > pasteMaxOld {
+		return nil, false, true
 	}
 	ok = pasteLocked(win.HGLOBAL(h), func(b []byte) {
 		u := unsafe.Slice((*uint16)(unsafe.Pointer(&b[0])), len(b)/2)
@@ -541,7 +568,7 @@ func pasteGetText() (text []uint16, ok bool) {
 		}
 		text = append(make([]uint16, 0, n), u[:n]...)
 	})
-	return text, ok
+	return text, ok, false
 }
 
 // pasteBytes is data in global memory, as the clipboard takes it; 0 when there is none to be had.

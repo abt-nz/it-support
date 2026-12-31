@@ -4,8 +4,8 @@
 package link
 
 import (
-	"slices"
 	"strings"
+	"unicode"
 )
 
 // FeaturePasteText is the hello feature of "the PC enters a text by paste" (PROTOCOL.md "Entering text by paste").
@@ -43,11 +43,9 @@ var (
 // PasteMaxChars is the longest text of a paste in characters, the limit of typing.
 const PasteMaxChars = 4096
 
-// pasteLineBreaks: a pasted line break may send a form or run a command line, so none of them is taken.
-var pasteLineBreaks = []rune{'\n', '\v', '\f', '\r', 0x85, 0x2028, 0x2029}
-
-// PasteTextOK reports whether s can be entered by paste: not empty, no NUL (the clipboard would cut it there) and
-// no line break.
+// PasteTextOK reports whether s can be entered by paste: not empty, no line break and no control character (category
+// Cc, the tab too; a NUL would cut the text on the clipboard). A pasted one may send a form, run a command line or act
+// as a key in a console. U+2028 and U+2029 break lines without being of that category.
 func PasteTextOK(s string) bool {
-	return s != "" && strings.IndexFunc(s, func(r rune) bool { return r == 0 || slices.Contains(pasteLineBreaks, r) }) < 0
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == 0x2028 || r == 0x2029 }) < 0
 }

@@ -8,10 +8,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   default, as before) or `paste`, which enters the text with ctrl+v through the PC's clipboard, so that a program that
   switches the keyboard layout does not rewrite it. It works in password fields too. An empty clipboard or plain text is
   put back afterwards, and `clipboard` in the answer says whether that worked. A clipboard with a picture, files or
-  formatted text is left alone: nothing is entered (`clipboard_not_text`). The text is marked to stay out of the
-  clipboard history and cloud sync, but other clipboard programs may see it. Paste takes no line breaks, does not work on
-  the logon, lock and UAC screens, and works only where ctrl+v pastes. The journal holds the length and the method, never
-  the text. This needs an agent on the PC built from a version that includes this support; an older one answers
+  formatted text, or a very large text, is left alone: nothing is entered (`clipboard_not_text`). The text is marked to
+  stay out of the clipboard history and cloud sync, but other clipboard programs may see it. Paste takes no line breaks
+  or control characters (tab included), does not work on the logon, lock and UAC screens, and works only where ctrl+v
+  pastes. The journal holds the length and the method, never the text. This needs an agent on the PC built from a version that includes this support; an older one answers
   `pc_too_old` and nothing is entered.
 - **A call no longer loses its place to the idle limit at the last moment.** When several places of a session were idle
   at once, a call that started while the first one was leaving could not keep the next one: it left all the same, and if

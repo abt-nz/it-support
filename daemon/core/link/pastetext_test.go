@@ -33,8 +33,8 @@ func TestPasteWordsMatchTheVectors(t *testing.T) {
 	var v struct {
 		Feature           string
 		Errors, Clipboard []string
-		MaxChars          int    `json:"max_chars"`
-		LineBreaks        []rune `json:"line_breaks"`
+		MaxChars          int `json:"max_chars"`
+		Refused           [][2]rune
 	}
 	if err := json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
@@ -51,26 +51,26 @@ func TestPasteWordsMatchTheVectors(t *testing.T) {
 	if v.MaxChars != PasteMaxChars {
 		t.Errorf("max_chars = %d, the vectors have %d", PasteMaxChars, v.MaxChars)
 	}
-	if len(v.LineBreaks) != 7 {
-		t.Fatalf("line_breaks of the vectors: %v", v.LineBreaks)
+	refused := func(r rune) bool {
+		return slices.ContainsFunc(v.Refused, func(p [2]rune) bool { return p[0] <= r && r <= p[1] })
 	}
-	for _, r := range v.LineBreaks {
+	for r := rune(0); r < 0x3000; r++ {
 		for _, s := range []string{string(r), "a" + string(r) + "b", "ab" + string(r)} {
-			if PasteTextOK(s) {
-				t.Errorf("PasteTextOK(%+q) = true: a line break", s)
+			if PasteTextOK(s) == refused(r) {
+				t.Errorf("PasteTextOK(%+q) = %v, the vectors refuse it: %v", s, !refused(r), refused(r))
 			}
 		}
 	}
 }
 
 func TestPasteTextOK(t *testing.T) {
-	for _, s := range []string{"a", "typed-marker-42", " ", "a\tb", "\u043f\u0430\u0440\u043e\u043b\u044c \U0001D11E"} {
+	for _, s := range []string{"a", "typed-marker-42", " ", "a\u00a0b", "\u043f\u0430\u0440\u043e\u043b\u044c \U0001D11E"} {
 		if !PasteTextOK(s) {
 			t.Errorf("PasteTextOK(%+q) = false", s)
 		}
 	}
 	// a NUL would cut the text short on the clipboard
-	for _, s := range []string{"", "\x00", "ab\x00cd", "a\r\nb"} {
+	for _, s := range []string{"", "\x00", "ab\x00cd", "a\r\nb", "a\tb", "a\x1bb", "a\x0fb", "a\x7fb", "a\u009bb"} {
 		if PasteTextOK(s) {
 			t.Errorf("PasteTextOK(%+q) = true", s)
 		}

@@ -1117,3 +1117,93 @@ func TestPasteOnWindows(t *testing.T) {
 		s.wantBox(t, "never", "")
 	})
 }
+
+// The next three need no input: they drive the clipboard side of a paste directly.
+
+// ptClipboard replaces the clipboard with mem, or only empties it when mem is 0.
+func ptClipboard(t *testing.T, mem win.HGLOBAL) {
+	t.Helper()
+	if !ptOpen(0) {
+		t.Fatal("PRECONDITION: the clipboard does not open")
+	}
+	defer win.CloseClipboard()
+	if !win.EmptyClipboard() || (mem != 0 && !pasteSet(pasteCFUnicodeText, mem)) {
+		t.Fatal("PRECONDITION: the clipboard is not set")
+	}
+}
+
+// The restore of a paste whose window the worker is refused (another desktop; here a window that is gone).
+func TestWindowsPastePutBackWithoutItsWindow(t *testing.T) {
+	runtime.LockOSThread() // the clipboard is opened and closed by one thread
+	defer runtime.UnlockOSThread()
+	gone := win.CreateWindowEx(0, syscall.StringToUTF16Ptr("STATIC"), nil, 0, 0, 0, 0, 0, win.HWND_MESSAGE, 0,
+		win.GetModuleHandle(nil), nil)
+	if gone == 0 || !win.DestroyWindow(gone) {
+		t.Fatal("PRECONDITION: no window that is gone")
+	}
+	if r, _, _ := procPTOpenClipboard.Call(uintptr(gone)); r != 0 {
+		win.CloseClipboard()
+		t.Fatal("PRECONDITION: the clipboard opens for a window that is gone")
+	}
+	for _, c := range []struct {
+		name, there, verdict, after string
+		emptied                     bool
+	}{
+		{"our text", "typed-marker-42", "restored", "old text", false},
+		{"another text", "their text", "changed_by_other", "their text", false},
+		{"emptied by an earlier try", "", "restored", "old text", true},
+	} {
+		p := newWinPaste(nil, utf16.Encode([]rune("typed-marker-42")))
+		p.hwnd, p.old, p.hadText, p.emptied = gone, utf16.Encode([]rune("old text")), true, c.emptied
+		if c.there == "" {
+			ptClipboard(t, 0)
+		} else {
+			ptClipboard(t, pasteUnicode(utf16.Encode([]rune(c.there))))
+		}
+		if got := p.PutBack(); got != c.verdict {
+			t.Errorf("%s: PutBack = %q, want %q", c.name, got, c.verdict)
+		}
+		if got, err := clipboardGetText(); err != nil || got != c.after {
+			t.Errorf("%s: the clipboard holds %q (%v), want %q", c.name, got, err, c.after)
+		}
+		if c.verdict == "restored" && ptMarks() != len(ptMarkNames) {
+			t.Errorf("%s: the restored text has %d marks", c.name, ptMarks())
+		}
+	}
+}
+
+func TestWindowsPasteLeavesAVeryLargeText(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	ptClipboard(t, pasteUnicode(slices.Repeat([]uint16{'a'}, pasteMaxOld/2)))
+	defer ptClipboard(t, 0)
+	p := newWinPaste(nil, utf16.Encode([]rune("typed-marker-42")))
+	if !p.show() {
+		t.Fatal("no paste window")
+	}
+	defer p.End()
+	before, _, _ := procPTSequenceNumber.Call()
+	changed, code := p.put()
+	if after, _, _ := procPTSequenceNumber.Call(); changed || code != "clipboard_not_text" || after != before {
+		t.Errorf("put = %v, %q, sequence %d -> %d; want the clipboard left alone", changed, code, before, after)
+	}
+}
+
+func TestWindowsPasteWindowEndsWhenAnotherClosesIt(t *testing.T) {
+	p := newWinPaste(nil, nil)
+	if !p.show() {
+		t.Fatal("no paste window")
+	}
+	win.SendMessage(p.hwnd, win.WM_CLOSE, 0, 0)
+	select {
+	case <-p.lost:
+	case <-time.After(2 * time.Second):
+		t.Error("DEFECT: a destroyed window does not count as lost")
+	}
+	p.End()
+	select {
+	case <-p.done:
+	case <-time.After(2 * time.Second):
+		t.Error("DEFECT: the window thread stays after its window")
+	}
+}

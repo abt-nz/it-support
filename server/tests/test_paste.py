@@ -34,7 +34,9 @@ TEXT = "sample text one"
 SECRET = "Zq7 pineapple 42"
 PREFIX = "Tool Access Error: "
 VECTORS = json.loads((Path(__file__).resolve().parent / "vectors" / "paste_text_v1.json").read_text(encoding="utf-8"))
-BREAKS = [chr(n) for n in VECTORS["line_breaks"]]
+REFUSED = [n for lo, hi in VECTORS["refused"] for n in range(lo, hi + 1)]
+# the line breaks and a few control characters; NUL is refused earlier, as for typing
+BREAKS = [chr(n) for n in (10, 11, 12, 13, 0x85, 0x2028, 0x2029, 4, 9, 15, 27, 127, 0x9B)]
 
 # the texts of the relay, one per word of the PC
 WHY = {
@@ -44,7 +46,8 @@ WHY = {
     "no_focus": "no window on the PC has the keyboard focus; nothing was entered. Click the field, then repeat",
     "modifier_held": "a ctrl, shift, alt, win or V key is held down on the PC; nothing was entered. Repeat in a few seconds",
     "clipboard_busy": "another program holds the PC's clipboard open; nothing was entered. Repeat in a few seconds",
-    "clipboard_not_text": "the PC's clipboard holds more than plain text (a picture, files or formatted text), which paste would destroy; "
+    "clipboard_not_text": "the PC's clipboard holds more than plain text, or a very large text (a picture, files or formatted text count), "
+                          "which paste would not put back; "
                           "nothing was entered. support_clipboard_set replaces the user's clipboard, then repeat; or use method=keys",
     "clipboard_failed": "Windows refused a clipboard call; nothing was entered. Repeat, or use method=keys",
     "keys_failed": "ctrl+v could not be sent completely. Look at the screen before you repeat",
@@ -62,8 +65,8 @@ NOTE = "the user's clipboard could not be put back; the entered text may still b
 UNKNOWN = ("paste_unknown: the PC gave no usable answer about the paste: the text may or may not have been entered, and it may still be "
            "on the PC's clipboard. Look at the screen before you repeat")
 TOO_OLD = "pc_too_old: the program on this PC cannot paste; nothing was entered. Update it, or use method=keys"
-LINE_BREAK = ("line_break: method=paste does not take a text with a line break; nothing was entered. Enter the lines one by one, "
-              "or use method=keys")
+LINE_BREAK = ("line_break: method=paste does not take a text with a line break or control character; nothing was entered. "
+              "Enter the lines one by one, or use method=keys")
 
 
 class PastePC(FieldPC):
@@ -141,7 +144,7 @@ def test_the_words_are_the_vector_file_s():
     assert list(paste.CODES) == VECTORS["errors"] == list(WHY)
     assert list(paste.CLIPBOARD) == VECTORS["clipboard"] == [k for k in ENDINGS if k]
     assert VECTORS["max_chars"] == 4096
-    assert [n for n in range(0x3000) if paste.LINE_BREAKS.search(chr(n))] == VECTORS["line_breaks"]
+    assert [n for n in range(0x3000) if paste.REFUSED_CHARS.search(chr(n))] == REFUSED
 
 
 def test_the_arguments_and_the_texts():
@@ -151,7 +154,8 @@ def test_the_arguments_and_the_texts():
     step = tools["support_steps"]["inputSchema"]["properties"]["steps"]["items"]
     assert step["properties"]["method"]["enum"] == ["keys", "paste"] and step["required"] == ["do"]
     said = single["properties"]["method"]["description"]
-    for part in ("ctrl+v", "No line breaks", "clipboard_not_text", "support_clipboard_set", "marked to stay out",
+    for part in ("ctrl+v", "No line breaks or control characters", "clipboard_not_text", "support_clipboard_set",
+                 "marked to stay out",
                  "other clipboard programs may see it", "secure_desktop", "does not prove", "Never falls back to keys"):
         assert part in said, part
     assert "method=paste avoids it. " in tools["support_type"]["description"]
@@ -218,7 +222,7 @@ def test_a_paste_is_one_request_and_no_input(env, word):
     async def go():
         d, _, sid, _pc = await opened(env)
         d.paste_result = {"clipboard": word}
-        text = "Sample\ttext ü ☂ 𝄞"
+        text = "Sample text ü ☂ 𝄞"
         mark = len(d.received)
         r = await pasted(env, sid, text)
         note = {"clipboard_note": NOTE} if word == "not_restored" else {}

@@ -45,7 +45,7 @@ func (m *Manager) pasteText(req request) {
 		return
 	}
 	if req.Text == nil || !link.PasteTextOK(*req.Text) {
-		m.replyErr(req.ID, "bad_request: text required, without NUL and line breaks")
+		m.replyErr(req.ID, "bad_request: text required, without line breaks and control characters")
 		return
 	}
 	if utf8.RuneCountInString(*req.Text) > link.PasteMaxChars {

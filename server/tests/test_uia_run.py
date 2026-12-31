@@ -21,6 +21,24 @@ from it_support import uia
 SHELL = os.environ.get("IT_SUPPORT_TEST_POWERSHELL") or shutil.which("pwsh")
 pytestmark = pytest.mark.skipif(not SHELL, reason="no PowerShell")
 
+
+@pytest.fixture(scope="module", autouse=True)
+def own_pwsh_cache(tmp_path_factory):
+    """pwsh processes share ~/.cache/powershell, and starts at the same moment in two xdist workers can crash it
+    (PowerShell/PowerShell#26528): each worker gets a cache of its own. Windows PowerShell 5.1 ignores the variable."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("pwsh-cache")))
+        yield
+
+
+def not_crashed(p) -> None:
+    """Fails the test when pwsh itself crashed at start (it can still exit with code 0)."""
+    out = p.stdout.decode("utf-8", "replace")
+    if "The PowerShell process will exit" in out:
+        pytest.fail(f"pwsh itself crashed at start, the script did not run (exit code {p.returncode}); its output:\n"
+                    f"{out[-2000:]}\n{p.stderr.decode('utf-8', 'replace')[-2000:]}")
+
+
 # C# 5 (Windows PowerShell 5.1). FromHandle gives the next frame of the window, so an element taken earlier stays asleep.
 FAKE = r"""$ErrorActionPreference='Stop'
 Microsoft.PowerShell.Utility\Add-Type -TypeDefinition @'
@@ -220,6 +238,7 @@ class Run:
         env = {**os.environ, "TERM": "dumb", "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
         p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
                            capture_output=True, timeout=120, env=env)
+        not_crashed(p)
         text = p.stdout.decode("utf-8", "replace")
         assert text.count(uia.MARKER) == 1, (p.returncode, text[-2000:], p.stderr.decode("utf-8", "replace")[-2000:])
         self.again = len(re.findall(r"^AGAIN\s*$", text, re.M))
@@ -693,6 +712,7 @@ class CheckRun:
         env = {**os.environ, "TERM": "dumb", "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
         p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
                            capture_output=True, timeout=120, env=env)
+        not_crashed(p)
         self.text = p.stdout.decode("utf-8", "replace")
         errors = p.stderr.decode("utf-8", "replace")
         assert self.text.count(uia.MARKER) == 1, (p.returncode, self.text[-2000:], errors[-2000:])

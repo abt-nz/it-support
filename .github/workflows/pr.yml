@@ -233,7 +233,7 @@ jobs:
           python -m pytest --noconftest -q -rs -p no:cacheprovider server/tests/test_uia_run.py 2>&1 | tee "$log"
           if grep -Eq '[0-9]+ skipped' "$log"; then echo "::error::a test was skipped"; exit 1; fi
       # after the step above: it installs the test packages
-      - name: The field check in Windows PowerShell 5.1 against a real WinForms window
+      - name: The field check, find and act in Windows PowerShell 5.1 against real windows
         working-directory: .
         run: python tools/ci/check-uia-field.py
       - name: The shell=wsl source in Windows PowerShell 5.1 with a stand-in wsl.exe (a skipped test fails the job)

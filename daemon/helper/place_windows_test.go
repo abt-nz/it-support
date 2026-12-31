@@ -1383,7 +1383,7 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		p.release(t)
 	})
 
-	// Windows says WM_ENTERSIZEMOVE only once the mouse moves; the thread is in its loop from the press on.
+	// Windows says WM_ENTERSIZEMOVE when the mouse moves, or about 0.5 s after the press; the hold is there from the press on.
 	part("a relabel gets through a press on the title bar that moves only later", func(t *testing.T) {
 		mark := holdMark()
 		x, y := p.hitPoint(t, win.HTCAPTION)
@@ -1399,7 +1399,7 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		p.release(t)
 	})
 
-	part("WM_CANCELMODE ends a press on the title bar before WM_ENTERSIZEMOVE", func(t *testing.T) {
+	part("a WM_CANCELMODE posted during a press on the title bar ends it", func(t *testing.T) {
 		at, mark := p.rect(), holdMark()
 		x, y := p.hitPoint(t, win.HTCAPTION)
 		p.press(t, x, y, win.HTCAPTION)

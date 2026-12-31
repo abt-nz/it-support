@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
 """The field check of uia/uia.ps1 in Windows PowerShell 5.1 against a real WinForms window, as uia.py sends it and reads it (the CI job
-`windows`, see docs/ci.md). It needs an interactive desktop, where it clicks and types: only for a throwaway machine."""
+`windows`, see docs/ci.md). It needs an interactive desktop, where it clicks and types: only for a throwaway machine.
+
+Then find and act of the same script against a second, WPF window: each run prints one result line and its process ends with exit code 0,
+also an invoke that opens a modal dialog, which answers pending."""
 import base64
 import ctypes
 import json
@@ -53,6 +56,48 @@ $form.Add_Shown({
   [IO.File]::WriteAllText($Out+'.tmp',(ConvertTo-Json -InputObject $at -Compress)); [IO.File]::Move($Out+'.tmp',$Out)
 })
 [Windows.Forms.Application]::Run($form)
+"""
+# the window of find and act: a text box, a button Send and a button Open, which shows a modal dialog with an owner.
+# WPF: its controls have native UI Automation providers, and find and act register no client-side ones for WinForms controls. Open has its
+# own peer because WPF's Invoke only posts the click and returns, so it would never be pending
+ACT_FORM = r"""param([string]$Out)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Xaml,UIAutomationProvider,UIAutomationTypes
+$refs=[Windows.Window],[Windows.UIElement],[Windows.DependencyObject],[Windows.Markup.IQueryAmbient],
+  [Windows.Automation.Provider.IInvokeProvider],[Windows.Automation.AutomationIdentifier] | ForEach-Object { $_.Assembly.Location }
+Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+public class ModalButton : Button {
+  public System.Action Run;
+  protected override AutomationPeer OnCreateAutomationPeer() { return new ModalPeer(this); }
+}
+public class ModalPeer : ButtonAutomationPeer, IInvokeProvider {
+  public ModalPeer(ModalButton owner) : base(owner) {}
+  void IInvokeProvider.Invoke() { ((ModalButton)Owner).Run(); }
+}
+'@
+function New-Window($title,$left,$height){
+  $w=New-Object Windows.Window
+  $w.Title=$title; $w.WindowStartupLocation='Manual'; $w.Left=$left; $w.Top=$left; $w.Width=360; $w.Height=$height; $w.Topmost=$true
+  $w.Content=New-Object Windows.Controls.StackPanel
+  $w
+}
+function Add-Control($w,$c,$name){ $c.Name=$name; $c.Margin='10'; $null=$w.Content.Children.Add($c); $c }
+$window=New-Window 'act check' 40 260
+$null=Add-Control $window (New-Object Windows.Controls.TextBox) 'plain'
+$send=Add-Control $window (New-Object Windows.Controls.Button) 'send'; $send.Content='Send'
+$open=Add-Control $window (New-Object ModalButton) 'open'; $open.Content='Open'
+$dialog=New-Window 'act check dialog' 120 120
+$null=Add-Control $dialog (New-Object Windows.Controls.TextBox) 'inner'
+$dialog.Add_ContentRendered({ [IO.File]::WriteAllText($Out+'.dialog.tmp','true'); [IO.File]::Move($Out+'.dialog.tmp',$Out+'.dialog') })
+$open.Run=[Action]{ $dialog.Owner=$window; $null=$dialog.ShowDialog() }
+$window.Add_ContentRendered({
+  $null=$window.Activate()
+  [IO.File]::WriteAllText($Out+'.tmp','true'); [IO.File]::Move($Out+'.tmp',$Out)
+})
+$null=$window.ShowDialog()
 """
 
 
@@ -147,19 +192,60 @@ def run_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
     expect(after(folder, inner, TEXT), "yes", "the text box of the dialog holds the text")
 
 
-def main() -> None:
+def run_ui(folder: Path, op: str, holds, **args) -> None:
+    """One run of find or act as uia.py sends and reads it: the process ends by itself, with exit code 0 and one result line, and
+    ``holds`` accepts the result."""
+    path = folder / "ui.ps1"
+    path.write_text(uia.build_command(op, {"window": "act check", "limit": 100, "timeout_s": 20, **args}), encoding="ascii")
+    out = errors = b""
+    try:
+        try:  # generous: this is for a process that does not end, not a measure of its speed
+            p = subprocess.run([*SHELL, "-File", str(path)], capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+        except subprocess.TimeoutExpired as e:
+            out, errors = e.stdout or b"", e.stderr or b""
+            raise AssertionError(f"{op}: the process did not end") from None
+        out, errors = p.stdout, p.stderr
+        text = out.decode("utf-8", "replace")
+        assert p.returncode == 0, f"{op}: exit code {p.returncode}"
+        assert text.count(uia.MARKER) == 1, f"{op}: {text.count(uia.MARKER)} result lines, expected 1"
+        got = uia.parse_output(text)
+        assert got.get("ok") is True and holds(got), f"{op} {args}: not the expected result"
+    except (AssertionError, uia.UiaError):
+        print(out.decode("utf-8", "replace")[-2000:], errors.decode("utf-8", "replace")[-2000:], sep="\n", flush=True)
+        raise
+    print(f"{op} {args}: ok", flush=True)
+
+
+def run_act_checks(folder: Path, host: subprocess.Popen) -> None:
+    run_ui(folder, "find", lambda got: any(e["name"] == "Send" and e["type"] == "Button" for e in got["elements"]))
+    run_ui(folder, "act", lambda got: not got.get("pending"), action="invoke", name="Send", control_type="Button")
+    run_ui(folder, "act", lambda got: True, action="focus", automation_id="plain", control_type="Edit")
+    # last: the dialog stays until the host is killed. read_points waits for the file that the shown dialog writes
+    run_ui(folder, "act", lambda got: got.get("pending") is True and read_points(folder / "act.json.dialog", host),
+           action="invoke", name="Open", control_type="Button")
+
+
+def with_window(source: str, name: str, run) -> None:
+    """The form of ``source`` in a process and a folder of its own; ``run`` gets the folder, what the form wrote and the process."""
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        form, points = folder / "form.ps1", folder / "points.json"
-        form.write_text(FORM, encoding="ascii")
+        form, points = folder / "form.ps1", folder / f"{name}.json"
+        form.write_text(source, encoding="ascii")
         host = subprocess.Popen([*SHELL, "-STA", "-File", str(form), str(points)], stdin=subprocess.DEVNULL,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            run_checks(folder, read_points(points, host), host)
+            run(folder, read_points(points, host), host)
         finally:
             host.kill()
             host.wait()
+
+
+def main() -> None:
+    with_window(FORM, "points", run_checks)
     print("the field check holds against a real window")
+    with_window(ACT_FORM, "act", lambda folder, _, host: run_act_checks(folder, host))
+    print("find and act hold against a real window")
 
 
 if __name__ == "__main__":

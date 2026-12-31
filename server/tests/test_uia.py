@@ -157,6 +157,14 @@ def test_script_is_small_and_checks_language_mode_before_touching_any_type():
     assert emit.index('-ne "FullLanguage"') < emit.index("[Console]") and emit.index("exit 0") < emit.index("[Environment]")
 
 
+@pytest.mark.parametrize("op", ["find", "act"])
+def test_only_a_pending_invoke_ends_find_and_act_with_environment_exit(op):
+    src = uia.script(op)
+    assert src.count("[Environment]::Exit") == 1  # it costs about 2 s of every run
+    emit = src[src.index("function Emit"):src.index("function Rc(")]
+    assert "if($res.pending){[Environment]::Exit(0)};exit 0" in emit
+
+
 def test_script_matches_automation_id_case_sensitively_and_guards_every_element_call():
     src = uia.script()
     assert "AutomationId -cne $id" in src

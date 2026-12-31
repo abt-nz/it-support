@@ -65,7 +65,8 @@ CHECK_SPACES = r"[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u
 CHECK_ID_RE = re.compile(r"-?[0-9]{1,10}(\.-?[0-9]{1,10}){0,31}/[0-9]{1,10}")  # a UI Automation runtime id and the process id
 # what the script may answer before and after typing; the codes of _CHECK_WITH_ID carry the element's id before typing
 CHECK_CODES = {
-    "before": frozenset("field password password_unknown elsewhere wrong_field read_only no_info unavailable failed".split()),
+    "before": frozenset(("field password password_unknown elsewhere wrong_field read_only not_a_text_field no_info unavailable "
+                         "failed").split()),
     "after": frozenset("yes no changed password password_unknown no_value elsewhere no_info unavailable failed".split()),
 }
 _CHECK_WITH_ID = frozenset(("field", "password", "password_unknown"))

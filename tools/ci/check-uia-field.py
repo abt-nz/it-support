@@ -3,6 +3,9 @@
 """The field check of uia/uia.ps1 in Windows PowerShell 5.1 against a real WinForms window, as uia.py sends it and reads it (the CI job
 `windows`, see docs/ci.md). It needs an interactive desktop, where it clicks and types: only for a throwaway machine.
 
+The field check also runs against a WPF window whose controls are of the types of containers: only one with a sign that its text can be
+edited is taken for a field.
+
 Then find and act of the same script against a second, WPF window: each run prints one result line and its process ends with exit code 0,
 also an invoke that opens a modal dialog, which answers pending. A hidden control of that window is counted by find, and listed with
 hidden=true or by its name.
@@ -61,6 +64,34 @@ $form.Add_Shown({
   [IO.File]::WriteAllText($Out+'.tmp',(ConvertTo-Json -InputObject $at -Compress)); [IO.File]::Move($Out+'.tmp',$Out)
 })
 [Windows.Forms.Application]::Run($form)
+"""
+# a second window of the field check: a rich text box, a read-only one and a focusable control with a text block only. Their types
+# (Document, Custom) are those of containers too, so they are taken only with a sign that the text can be edited. WPF: the Text pattern and
+# its read-only flag come from providers of its own, and Windows PowerShell 5.1 reads them, which the fake UI Automation cannot show
+RICH_FORM = r"""param([string]$Out)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Xaml
+$window=New-Object Windows.Window
+$window.Title='rich check'; $window.WindowStartupLocation='Manual'; $window.Topmost=$true
+$window.Left=40; $window.Top=40; $window.Width=360; $window.Height=320
+$window.Content=New-Object Windows.Controls.StackPanel
+function Add-Control($c){ $c.Height=60; $c.Margin='10'; $null=$window.Content.Children.Add($c); $c }
+$rich=Add-Control (New-Object Windows.Controls.RichTextBox)
+$locked=Add-Control (New-Object Windows.Controls.RichTextBox); $locked.IsReadOnly=$true
+$card=Add-Control (New-Object Windows.Controls.UserControl); $card.Focusable=$true; $card.Background=[Windows.Media.Brushes]::LightGray
+$block=New-Object Windows.Controls.TextBlock; $block.Text='a plain block of text'; $card.Content=$block
+$card.Add_MouseLeftButtonDown({ $null=$this.Focus() })
+$window.Add_ContentRendered({
+  $null=$window.Activate()
+  $at=@{}
+  foreach($n in 'rich','locked','card'){
+    $c=Get-Variable -Name $n -ValueOnly
+    $p=$c.PointToScreen((New-Object Windows.Point(($c.ActualWidth/2),($c.ActualHeight/2))))
+    $at[$n]=@([int]$p.X,[int]$p.Y)
+  }
+  [IO.File]::WriteAllText($Out+'.tmp',(ConvertTo-Json -InputObject $at -Compress)); [IO.File]::Move($Out+'.tmp',$Out)
+})
+$null=$window.ShowDialog()
 """
 # the window of find and act: a text box, a button Send, a button Open, which shows a modal dialog with an owner, and a button Away, which
 # tells UI Automation that it is offscreen (as a scrolled away control does, without depending on a layout).
@@ -248,6 +279,19 @@ def run_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
     expect(after(folder, inner, TEXT), "yes", "the text box of the dialog holds the text")
 
 
+def run_rich_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
+    for _ in range(3):  # the first click may only bring the window to the front
+        code, rich = before(folder, at["rich"])
+        if code == "field":
+            break
+    expect(code, "field", "the rich text box")
+    type_text(TEXT)
+    expect(after(folder, rich, TEXT), "no_value", "the rich text box")
+    expect(before(folder, at["locked"])[0], "not_a_text_field", "the read-only rich text box")
+    expect(before(folder, at["card"])[0], "not_a_text_field", "a focusable control with text only")
+    expect(after(folder, rich, TEXT), "changed", "that control after typing into the rich text box")
+
+
 def run_ui(folder: Path, op: str, holds, **args) -> dict:
     """One run of find or act as uia.py sends and reads it: the process ends by itself, with exit code 0 and one result line, and
     ``holds`` accepts the result, which is returned."""
@@ -401,6 +445,8 @@ def with_window(source: str, name: str, run) -> None:
 def main() -> None:
     with_window(FORM, "points", run_checks)
     print("the field check holds against a real window")
+    with_window(RICH_FORM, "rich", run_rich_checks)
+    print("only a control with a sign that its text can be edited is taken for a field")
     with_window(ACT_FORM, "act", lambda folder, _, host: run_act_checks(folder, host))
     print("find and act hold against a real window")
     with_window(UI_FORM, "ui", run_window_checks)

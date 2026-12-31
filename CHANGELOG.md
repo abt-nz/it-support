@@ -12,6 +12,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `support_ui_act` and all errors keep their form. The new form comes with the relay, not with the agent.
 - **`support_ui_find` counts hidden controls and no longer lists them.** Controls that are scrolled away or otherwise not
   shown are counted in `hidden`. `hidden=true`, a `name` or an `automation_id` lists them, and so does a minimized window.
+- **Checked typing no longer types into a control that shows no sign that its text can be edited.** With `check`,
+  `support_type` and `support_steps` took any message, card, grid cell or document with the focus at the clicked point as a
+  field, and a program could pass the keys on to another box. Now the answer is `not_a_text_field` and nothing is typed;
+  click the text field itself. Refused by mistake: a web grid cell that opens its input only on the first key, and any editor
+  that reports neither a value nor editable text; type there with `check=false` and look at the screen. When the focus
+  leaves the field while the text is typed (`why=changed`), the answer now has a `note`: a part of the text may be elsewhere.
 - **An AI agent is told when another program's window lies over the control it wants to click.** `support_ui_find` and
   `support_ui_act` now say when another program's window covers the click point of a control: `covered` is true, there is no `click`, and
   `covered_by` and `cover_note` name the covering window and say what to do. `window.foreground` says whether the window is

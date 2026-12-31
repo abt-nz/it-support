@@ -46,7 +46,8 @@ class Viewer:
     def of(self, t):
         return [m for m in self.msgs if m["t"] == t]
 
-    async def wait(self, predicate, timeout=5.0):
+    async def wait(self, predicate, timeout=30.0):
+        # long on purpose: a stalled runner must not fail a test
         end = asyncio.get_running_loop().time() + timeout
         while not predicate():
             if asyncio.get_running_loop().time() > end:

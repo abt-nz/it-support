@@ -71,9 +71,11 @@ jobs:
           python -m pip install --no-deps --no-build-isolation ./server
       - name: pytest (preflight, and a skipped test fails the job unless allow-listed)
         run: |
-          args=()
+          # temporary files in memory: a stalled runner must not fail a test, and a slow disk is our guess for the
+          # stalls (not an established cause). pytest empties this directory at start.
+          args=(--basetemp=/dev/shm/it-support-pytest)
           # parallel when pytest-xdist is installed
-          if python -c 'import xdist' 2>/dev/null; then args=(-n auto); fi
+          if python -c 'import xdist' 2>/dev/null; then args+=(-n auto); fi
           tools/ci/python-tests.sh "${args[@]}"
       - name: The route filter of deploy/Caddyfile.example in a real Caddy (pinned image, docker)
         run: python3 tools/ci/check-caddy-example.py

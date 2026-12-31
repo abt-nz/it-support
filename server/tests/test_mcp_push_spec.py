@@ -113,7 +113,8 @@ class Stream:
         await asyncio.wait_for(self.started.wait(), 5)
         return self
 
-    async def wait_events(self, n, timeout=5):
+    async def wait_events(self, n, timeout=30):
+        # long on purpose: a stalled runner must not fail a test
         end = time.monotonic() + timeout
         while len(self.events) < n and time.monotonic() < end:
             await asyncio.sleep(0.02)

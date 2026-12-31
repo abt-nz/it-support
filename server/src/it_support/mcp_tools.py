@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from . import ai_actions
@@ -53,7 +53,7 @@ from .pcnames import clean_os, clean_version, shown_name, unwrap_user
 from .sessions import Participant, Session, SessionError, TransferLine
 from .storage import FILE_NOTE
 from .state import NEW_PC_WINDOW_S, PoolError, RemovalChanged, is_quick, pcid8, safe_name
-from .tunnel import TunnelClosed, kick_revoked
+from .tunnel import TooManyWaits, TunnelClosed, kick_revoked
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 
 CAPABILITY = "support"
@@ -66,6 +66,8 @@ WAIT_S_MAX = 50  # the longest long-poll: Claude Code gives up on an HTTP reques
 WAIT_S_ACCEPTED = 120  # a wait_s above WAIT_S_MAX, up to this, is still taken and waits WAIT_S_MAX
 # Read at call time (tests shorten them).
 CALL_MAX_S = 50.0  # support_read_text, and an action with a look, are answered within this (WAIT_S_MAX has the reason)
+FOLDER_LOOKUPS = 6  # listings that look for the missing folder of a failed upload
+FOLDER_LOOKUP_S = 10.0  # the longest wait for one of them
 STATUS_MAX_S = 55.0  # support_job_status reads the output tails only up to this far into the call (its wait_s may take 50 s)
 LOOK_TOTAL_S = 20.0  # one look: the delay, the screenshot, the wait for an OCR slot, the reading
 LOOK_MIN_S = 2.0  # a look is not started with less than its delay and this left
@@ -172,8 +174,14 @@ TOOLS: list[dict[str, Any]] = [
           "update_report: an update was rolled back, treat the PC as possibly compromised until examined. "
           "total: how many PCs match, truncated: the list was cut at limit, new_pcs_24h / new_pcs_7d: PCs enrolled lately; notice: the relay is nearly full or short of disk space, or an install key reached its daily limit: tell the operator. "
           "hostname, user, users and session_user are reported by the PC, also when shown plain: plain means only the shape of a name (A-Z a-z 0-9 . _ $ @ - and backslash, at most 64), the relay does not vouch for it; any other value is wrapped as untrusted data. "
-          "os (name, build) and daemon_version are the PC's too: a value outside a short fixed character set is empty. Address a PC by pc_id and a Windows user by SID.",
-          {"query": _s(desc="Substring of name/hostname/pc_id"), "online": _s("boolean"), "limit": _s("integer", minimum=1, maximum=200)},
+          "os (name, build) and daemon_version are the PC's too: a value outside a short fixed character set is empty. Address a PC by pc_id and a Windows user by SID. "
+          "An answer with one PC has seen, and locked_reported while it is online. "
+          f"wait_s (0..{WAIT_S_MAX}) with a query for one PC waits until it goes on- or offline or a Windows user, a user's state or locked changes; "
+          "works before a session is open. wait = {changed, timed_out}. Pass `seen` back to miss nothing between two calls.",
+          {"query": _s(desc="Substring of name/hostname/pc_id"), "online": _s("boolean"), "limit": _s("integer", minimum=1, maximum=200),
+           "wait_s": _WAIT_S,
+           "seen": _s(desc="`seen` of an earlier answer, unchanged: with it the call returns at once when the PC differs already",
+                      maxLength=40, pattern=targets.SEEN_PATTERN)},
           [], rw="read", tier="low"),
     _tool("support_session_open",
           "Open a remote-support session on a PC, or JOIN the one already running (up to 3 places at once; joined=true in the answer). You may hold one manual and one ai place in the same session: open again with the other kind to join with a second place (the PC user is asked again in ask mode): blocks up to 90 s for the user's consent in `ask` mode (the PC's helper start, the prompt, the on-screen indicator). Returns link_markdown: put it in your reply verbatim. "
@@ -239,7 +247,9 @@ TOOLS: list[dict[str, Any]] = [
           "Call it once when the user asks about the job; do not loop on it. "
           f"wait_s (0..{WAIT_S_MAX}, default 0) long-polls: it returns as soon as the job state changes or wait_s seconds pass. "
           "output_error: the final output is missing or incomplete; what the PC wrote in it is wrapped as untrusted.",
-          {"job_id": _JOB, "wait_s": _WAIT_S}, ["job_id"], rw="read", tier="low"),
+          {"job_id": _JOB, "wait_s": _WAIT_S,
+           "command": _s("boolean", "true = up to 500 characters of the command (default 80; command_length = its full length)")},
+          ["job_id"], rw="read", tier="low"),
     _tool("support_job_output", "A page of a background job's stdout or stderr by byte offset (the output of a running job so far, or the final one). "
           "Pass next_offset as offset for the next page; gap=true means bytes in the middle of a very long output were dropped; eof=true at the end of a finished job. "
           "A byte that is not UTF-8 is shown as U+FFFD.",
@@ -247,7 +257,7 @@ TOOLS: list[dict[str, Any]] = [
            "max_bytes": _s("integer", "default 65536, at most 262144", minimum=1, maximum=262144)}, ["job_id"], rw="read", tier="medium"),
     _tool("support_job_kill", "Kill a background job and everything it started. Only the operator that started it (kind=ai place); idempotent.",
           {"job_id": _JOB}, ["job_id"], rw="write", tier="medium"),
-    _tool("support_job_list", "The background jobs of a session (all participants may read them): id, state, command, times.",
+    _tool("support_job_list", "The background jobs of a session (all participants may read them): id, state, command (its first 80 characters; command_length), times.",
           {"session_id": _SID}, ["session_id"], rw="read", tier="low"),
     _tool("support_requests_list",
           "The shared queue of messages that PC users wrote to support from their tray icon (any operator may read and answer; no support session is needed). "
@@ -397,7 +407,8 @@ TOOLS: list[dict[str, Any]] = [
           "Without dest_path it goes into this session's protected folder under Program Files, "
           "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
           "path in the answer is the path asked for (without dest_path it is wrapped as untrusted when the PC's Program Files path is not the usual one); "
-          "pc_path (untrusted) is added when the PC answered another one. A folder reached through a link is refused with path_redirected. kind=ai sessions only.",
+          "pc_path (untrusted) is added when the PC answered another one. A folder reached through a link is refused with path_redirected. "
+          "not_found names the first missing folder; none is created. kind=ai sessions only.",
           {"session_id": _SID, "file_path": _s(desc="Path in the relay's storage (inbox/outbox/tmp of yours), not a path on your machine"), "dest_path": _s(desc="Full destination path on the PC; omit it for a program to run as SYSTEM"), "overwrite": _s("boolean")},
           ["session_id", "file_path"], rw="write", tier="medium"),
     _tool("support_file_pull", "Copy a PC file, given by a local path with a drive letter, into your tmp storage on the relay (<=100 MiB); returns executor_path. "
@@ -732,46 +743,96 @@ def _stored_os(raw: str | None) -> dict[str, str]:
         return {}
 
 
+def _pc_row(c: Ctx, p: dict[str, Any]) -> dict[str, Any]:
+    """One PC of support_list_pcs, as it is now."""
+    tun = c.relay.registry.get(p["pc_id"])
+    live = c.relay.sessions.live_for_pc(p["pc_id"])
+    sess = live[0] if live else None  # the only running session, or the oldest of several (`sessions` lists all)
+    cap = MAX_OPERATORS if tun is not None and "multi_operator" in tun.features else 1
+    os_info = tun.os if tun is not None else _stored_os(p.get("os_json"))
+    quick_row = c.relay.store.quick_for_pc(p["pc_id"]) if is_quick(p) else None
+    report = update_report.public(p)
+    return {
+        **({"update_report": report} if report else {}),
+        **({"quick": True, "issuer": quick_row["issuer_name"] if quick_row else None} if is_quick(p) else {}),
+        "pc_id": p["pc_id"], "name": p["name"], "hostname": shown_name(p["hostname"] or "", c.mid), "online": tun is not None,
+        "last_seen": _iso(p["last_seen"]), "os": os_info,
+        "daemon_version": clean_version(tun.daemon_version if tun else p["daemon_version"]),
+        "user": shown_name(tun.user_name if tun else p["user_name"], c.mid) or None,
+        "users": targets.public(tun.win_users, _login_mark(c.mid)) if tun is not None and tun.win_users is not None else None,
+        "session_user": _session_user(sess, c.mid),
+        "sessions": [{"session_id": x.id, "state": x.state, "session_user": _session_user(x, c.mid), "operators": [q.operator.name for q in x.live_participants()],
+                      "slots_free": x.slots_free(), "created_at": _iso(x.created_at)} for x in live],
+        "active_session": sess.id if sess else None,
+        "operators": [x.operator.name for x in sess.live_participants()] if sess else [],
+        "slots_free": sess.slots_free() if sess else cap,
+    }
+
+
+_NO_LOCKED = "the program on this PC does not report locked; call again with seen to wait for online, users or state"
+
+
+def _matches(c: Ctx, q: str) -> list[dict[str, Any]]:
+    """The PCs of the caller's pool that ``q`` (casefolded) matches."""
+    return [p for p in c.relay.store.pcs(pool_id=c.scope)
+            if not q or q in p["name"].casefold() or q in (p["hostname"] or "").casefold() or q in p["pc_id"]]
+
+
+async def _wait_for_pc(c: Ctx, pc_id: str, wait_s: int, seen: str | None) -> dict[str, Any]:
+    """The wait of support_list_pcs for one PC: the `wait` of the answer (and `wait_note`). The caller reads the PC again after it."""
+    registry = c.relay.registry
+    before = seen if seen is not None else registry.pc_state(pc_id)
+    tun = registry.get(pc_id)
+    note = _NO_LOCKED if wait_s and seen is None and tun is not None and not tun.logon_screen else ""
+    if wait_s and not note:
+        try:
+            await registry.wait_change(pc_id, before, wait_s, caller=(c.op.user_id, c.agent))
+        except TooManyWaits:
+            raise ToolError("too_many_waits: end a waiting call first") from None
+        c.check_not_ended()
+    return {"before": before, **({"wait_note": note} if note else {})}
+
+
 async def t_support_list_pcs(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     q = _str(a, "query", required=False, max_len=100).casefold()
     limit = _int(a, "limit", 200, 1, 200)
     want_online = a.get("online")
     if want_online is not None and not isinstance(want_online, bool):
         raise ToolError("online must be true or false")
-    out, total = [], 0
-    for p in c.relay.store.pcs(pool_id=c.scope):
-        tun = c.relay.registry.get(p["pc_id"])
-        if q and q not in p["name"].casefold() and q not in (p["hostname"] or "").casefold() and q not in p["pc_id"]:
-            continue
-        if want_online is not None and (tun is not None) != want_online:
-            continue
-        total += 1
-        if len(out) >= limit:
-            continue  # counted only
-        live = c.relay.sessions.live_for_pc(p["pc_id"])
-        sess = live[0] if live else None  # the only running session, or the oldest of several (`sessions` lists all)
-        cap = MAX_OPERATORS if tun is not None and "multi_operator" in tun.features else 1
-        os_info = tun.os if tun is not None else _stored_os(p.get("os_json"))
-        quick_row = c.relay.store.quick_for_pc(p["pc_id"]) if is_quick(p) else None
-        report = update_report.public(p)
-        out.append({
-            **({"update_report": report} if report else {}),
-            **({"quick": True, "issuer": quick_row["issuer_name"] if quick_row else None} if is_quick(p) else {}),
-            "pc_id": p["pc_id"], "name": p["name"], "hostname": shown_name(p["hostname"] or "", c.mid), "online": tun is not None,
-            "last_seen": _iso(p["last_seen"]), "os": os_info,
-            "daemon_version": clean_version(tun.daemon_version if tun else p["daemon_version"]),
-            "user": shown_name(tun.user_name if tun else p["user_name"], c.mid) or None,
-            "users": targets.public(tun.win_users, _login_mark(c.mid)) if tun is not None and tun.win_users is not None else None,
-            "session_user": _session_user(sess, c.mid),
-            "sessions": [{"session_id": x.id, "state": x.state, "session_user": _session_user(x, c.mid), "operators": [q.operator.name for q in x.live_participants()],
-                          "slots_free": x.slots_free(), "created_at": _iso(x.created_at)} for x in live],
-            "active_session": sess.id if sess else None,
-            "operators": [x.operator.name for x in sess.live_participants()] if sess else [],
-            "slots_free": sess.slots_free() if sess else cap,
-        })
+    wait_s = _wait_s(a)
+    seen = _str(a, "seen", required=False, max_len=40) if a.get("seen") is not None else None
+    if seen is not None and not re.fullmatch(targets.SEEN_PATTERN, seen):
+        raise ToolError("bad_request: seen is not a value of an earlier answer")
+    waiting = wait_s > 0 or seen is not None
+    waited: dict[str, Any] = {}
+    if waiting:
+        if want_online is not None:
+            raise ToolError("bad_request: online cannot be used with wait_s or seen (the filter would drop the PC when it changes)")
+        found = _matches(c, q)
+        found = [p for p in found if p["pc_id"].casefold() == q] or found
+        if len(found) != 1:
+            raise ToolError(f"one_pc_needed: wait_s and seen work for one PC, {len(found)} match: pass its pc_id as query")
+        pc_id = found[0]["pc_id"]
+        waited = await _wait_for_pc(c, pc_id, wait_s, seen)
+        rows = [p for p in c.relay.store.pcs(pool_id=c.scope) if p["pc_id"] == pc_id]  # again: removed or moved meanwhile
+    else:
+        rows = [p for p in _matches(c, q) if want_online is None or (c.relay.registry.get(p["pc_id"]) is not None) == want_online]
+    total = len(rows)
+    out = [_pc_row(c, p) for p in rows[:limit]]
+    one: dict[str, Any] = {}
+    if total == 1:
+        tun = c.relay.registry.get(rows[0]["pc_id"])
+        one["seen"] = c.relay.registry.pc_state(rows[0]["pc_id"])
+        if tun is not None:
+            one["locked_reported"] = tun.logon_screen
+    if waiting:
+        changed = targets.seen_changed(waited["before"], one["seen"]) if total else ["removed"]
+        one["wait"] = {"changed": changed, "timed_out": bool(wait_s) and not changed and "wait_note" not in waited}
+        if "wait_note" in waited and total:
+            one["wait_note"] = waited["wait_note"]
     now = time.time()
     notice = c.relay.capacity.list_notice(c.pool_id, c.agent)
-    return {"pcs": out, "total": total, "truncated": total > len(out),
+    return {"pcs": out, "total": total, "truncated": total > len(out), **one,
             "new_pcs_24h": c.relay.store.new_pcs(now - NEW_PC_WINDOW_S, pool_id=c.scope),
             "new_pcs_7d": c.relay.store.new_pcs(now - 7 * NEW_PC_WINDOW_S, pool_id=c.scope),
             **({"notice": notice} if notice else {})}
@@ -1071,6 +1132,7 @@ def _job(c: Ctx, a: dict[str, Any]) -> Any:
 async def t_support_job_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     job = _job(c, a)
     wait_s = _wait_s(a)
+    command_chars = jobsmod.COMMAND_LONG if _bool(a, "command") else jobsmod.COMMAND_SHORT
     s = c.session(job.session_id)  # the caller's place in it (touches its idle clock)
     if wait_s and job.running:
         await job.wait_change(wait_s)
@@ -1079,7 +1141,7 @@ async def t_support_job_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     def wrap(text: str) -> str:
         return _wrap(text, c.mid)
 
-    doc = await c.relay.jobs.status(s, job, op=c.op, wrap=wrap)
+    doc = await c.relay.jobs.status(s, job, op=c.op, wrap=wrap, command_chars=command_chars)
     doc["tail"] = await c.relay.jobs.tails(s, job, doc, wrap, min(jobsmod.TAIL_S, STATUS_MAX_S - (time.monotonic() - c.started)))
     c.check_not_ended()
     return doc
@@ -2176,6 +2238,41 @@ async def _protected_folder(c: Ctx, s: Session, act: dict[str, Any]) -> str:
                 s.protected_name = None
 
 
+async def _missing_folder(c: Ctx, s: Session, dest: str) -> str:
+    """The first folder of ``dest`` that the PC does not have, found by listing its parents, the deepest first; "" when that cannot
+    be told. Called after an upload failed with not_found: whatever goes wrong here leaves that failure as it was."""
+    path = PureWindowsPath(dest)
+    if not localpath.is_local(dest) or ".." in path.parts:
+        return ""
+    folders = [str(p) for p in path.parents][:FOLDER_LOOKUPS]
+    if not folders:
+        return ""
+    missing = ""
+    try:
+        if c.started + CALL_MAX_S - time.monotonic() < 1:
+            return ""
+        c.check_not_ended()
+        c.log(s, "FILE_LIST", f"path={quote_value(folders[0])} why=missing_folder lookups={len(folders)}")
+        for folder in folders:
+            left = min(c.started + CALL_MAX_S - time.monotonic(), FOLDER_LOOKUP_S)
+            if left < 1:
+                return ""
+            s.require_active(c.who)
+            try:
+                await asyncio.wait_for(ops.file_list(s, folder), left)
+            except ops.OpError as exc:
+                if str(exc).partition(":")[0] != "not_found":
+                    return ""
+                missing = folder
+            else:
+                c.check_not_ended()
+                return missing
+        c.check_not_ended()
+    except Exception:  # noqa: BLE001 — the journal, the session, the time, the PC's answer: cannot be told
+        return ""
+    return missing if missing == str(path.parents[-1]) else ""  # every one is missing: told only when the drive was reached
+
+
 async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_file_push")
@@ -2221,6 +2318,11 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             s.protected_dir = s.protected_name = None
         if prepared and str(exc).startswith("not_found"):
             raise ToolError(f"protected_folder_gone: {folder if plain else _wrap(folder, c.mid)} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
+        if not prepared and str(exc).partition(":")[0] == "not_found":
+            missing = await _missing_folder(c, s, dest)
+            if missing:
+                raise ToolError(f"not_found: the folder {quote_value(missing)} does not exist on the PC (first missing folder of dest_path); "
+                                "nothing was uploaded and no folder is created: create it with support_exec or pass another dest_path") from None
         if exc.real_path:  # the PC's user names folders: the agent gets the path only as untrusted text
             raise ToolError(f"{exc.agent_message}\nReal folder on the PC:\n{_wrap(exc.real_path, c.mid)}") from None
         raise

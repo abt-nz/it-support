@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A failed database write no longer ends a PC's heartbeat in silence.** The relay now writes "last seen" for all
+  connected PCs together, apart from the heartbeat, and logs a warning when that write fails.
 - **Input that Windows does not take is no longer lost in silence.** When Windows refuses a key, a click or a character
   of a remote session, the PC stops the rest of that text or click, still releases what it holds down, and says so:
   `support_session_status` has the new `input_failed` (what kind of input, from the viewer or an agent, how many presses

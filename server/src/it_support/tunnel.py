@@ -593,7 +593,6 @@ async def _retire_replaced(relay: Any, old: Tunnel) -> None:
 
 async def _heartbeat(relay: Any, t: Tunnel) -> None:
     s = relay.settings
-    n = 0
     try:
         while not t.closed:
             await asyncio.sleep(s.heartbeat_s)
@@ -602,9 +601,6 @@ async def _heartbeat(relay: Any, t: Tunnel) -> None:
                 await t.close(1011, "no pong")
                 return
             await t.send_json({"t": "ping", "ts": time.time()})
-            n += 1
-            if n % 5 == 0:
-                relay.store.touch_pc(t.pc_id)
     except (asyncio.CancelledError, TunnelClosed):
         return
 

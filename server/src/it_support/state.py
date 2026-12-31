@@ -659,8 +659,21 @@ class Store:
             sets.append("user_name=?"); args.append(user_name)
         if ip is not None:
             sets.append("ip=?"); args.append(ip)
+        where, where_args = "pc_id=?", [pc_id]
+        if len(sets) == 1:  # no field, only "seen" (a disconnect): an older time must not overwrite a newer one
+            where += " AND (last_seen IS NULL OR last_seen<?)"
+            where_args.append(args[0])
         with self._lock:
-            self._db.execute(f"UPDATE pcs SET {', '.join(sets)} WHERE pc_id=?", (*args, pc_id))
+            self._db.execute(f"UPDATE pcs SET {', '.join(sets)} WHERE {where}", (*args, *where_args))
+
+    def touch_pcs(self, pc_ids: list[str], now: float | None = None) -> None:
+        """Mark the active PCs among ``pc_ids`` as seen at ``now``: one statement, so one commit and one disk sync for all of them."""
+        if not pc_ids:
+            return
+        now = time.time() if now is None else now
+        with self._lock:
+            self._db.execute("UPDATE pcs SET last_seen=? WHERE pc_id IN (SELECT value FROM json_each(?)) AND state='active' "
+                             "AND (last_seen IS NULL OR last_seen<?)", (now, json.dumps(pc_ids), now))
 
     def pcs_for_update_report(self, hostname: str, since: float) -> list[dict[str, Any]]:
         """The active installed (not quick) PCs of this host name seen at or after ``since``, in every pool."""

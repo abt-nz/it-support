@@ -6,10 +6,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 - **The session indicator and the consent prompt no longer take the keyboard when a program ends.** When the program in
   front closed, Windows could hand the keyboard to one of these two windows of the installed agent: what you typed was
-  lost, and Esc on the prompt meant Deny. Now Windows passes over them. A click or a drag on the indicator leaves the
-  keyboard with your program, so Esc no longer cancels a drag; one click on Abort, Allow or Deny works as before. Both
-  windows stay on the taskbar and in Alt+Tab; Tab then moves to the buttons. This needs an agent built from a version
-  that includes this support. The quick-support window is not changed.
+  lost, and Esc on the prompt meant Deny. Now Windows passes over them, unless you were in that window right before you
+  went to the program: then Windows returns to it. A click or a drag on the indicator leaves the keyboard with your
+  program, so Esc no longer cancels a drag; one click on Abort, Allow or Deny works as before. Both windows stay on the
+  taskbar and in Alt+Tab; Tab then moves to the buttons. This needs an agent built from a version that includes this
+  support. The quick-support window is not changed.
 - **An agent can wait for the PC user.** `support_list_pcs` has two new optional arguments. With `wait_s` (0..50) and a
   query that matches one PC, the call returns when the PC goes on- or offline, or when a Windows user, a user's state or
   the lock screen changes, and `wait` in the answer says what changed or that the time ran out. No support session is

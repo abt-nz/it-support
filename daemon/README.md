@@ -79,7 +79,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   another corner of it, but not move it from where the user dragged it; both last until the session ends or the
   helper is restarted. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
   colours. Neither takes the keyboard focus when it is shown or when the program the person works in ends, and no
-  button has it: a key meant for another program presses nothing. A click on the indicator, or a drag, leaves the
+  button has it: a key meant for another program presses nothing. (Windows does return to one of them when the user
+  was in it right before the program that ends.) A click on the indicator, or a drag, leaves the
   keyboard with that program (so Esc does not cancel a drag); a click on the prompt switches to it. Both windows are
   on the taskbar and in Alt+Tab: after the user switches to one, a screen reader reads it and Tab moves to its
   buttons. (Windows can be set to activate windows by hovering; that works on these two as well.) Long names and
@@ -372,7 +373,7 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    appears do nothing (try this on the first prompt of a freshly started helper, with another program in front).
    Click the window: Esc refuses, Tab then Space presses a button. Close and kill (Task Manager) the program in
    front while the prompt is up, and again while the indicator is up, also with every other window minimized: keys
-   typed then do not reach our windows. Win+D, "Show desktop" and Win+M: it is back within about half a second.
+   typed then do not reach our windows (unless you were in one of them right before that program). Win+D, "Show desktop" and Win+M: it is back within about half a second.
    Deny, [X], Esc, Alt+F4 and waiting out the countdown each refuse. With three 80-character operator names
    (join prompt) and a 500-character purpose every word is visible and the buttons are on screen. Allow: the
    indicator (same corner, same width) has a dark background, bold white text, the badge inside the window, no

@@ -1,7 +1,10 @@
 # UIA helper of support_ui_find/act and of the field check of support_type/steps (check). In: $uiaArgs=base64(UTF-8 JSON). Out: one line
 # @@UIA@@<json>. find and act never read Value; check reads it only to compare it, and never prints it.
 $Dpi="unaware"; $LM=[string]$ExecutionContext.SessionState.LanguageMode
-function Emit($o){ $j="@@UIA@@"+(ConvertTo-Json -InputObject $o -Compress -Depth 7); if($LM -ne "FullLanguage"){Write-Output $j; exit 0}; try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; [Environment]::Exit(0) }
+# Emit ends with exit 0: [Environment]::Exit costs about 2 s more. It is kept only while the Invoke of act is still pending in its runspace
+# (a modal dialog), which keeps the process alive (seen with a WPF dialog). The test reads $res, not $o: an error reported after that Invoke
+# must end the same way
+function Emit($o){ $j="@@UIA@@"+(ConvertTo-Json -InputObject $o -Compress -Depth 7); if($LM -ne "FullLanguage"){$j; exit 0}; try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{$j}; if($res.pending){[Environment]::Exit(0)}; exit 0 }
 function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height} }
 function Fin($h){
   $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}

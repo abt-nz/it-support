@@ -8,10 +8,10 @@ import asyncio
 
 import pytest
 
-from conftest import OP_ALICE, run
+from conftest import OP_ALICE, OP_BOB, run
 from fake_daemon import DEFAULT_FEATURES
 from it_support import mcp_tools
-from it_support.journal import quote_value
+from it_support.journal import JournalError, quote_value
 from test_tools import session, tmp_slot
 
 NOT_FOUND = "not_found: The system cannot find the path specified."
@@ -86,7 +86,9 @@ def test_a_missing_drive_is_named(env):
     async def go():
         asked, text = await refused_push(env, "E:\\x\\f.txt", missing=["E:\\x", "E:\\"])
         assert asked == ["E:\\x", "E:\\"]
-        names(text, "E:\\")
+        assert ("not_found: the drive E: is not there for the program on the PC (a drive mapped by a user is not seen); "
+                "nothing was uploaded: pass another dest_path") in text, text
+        assert "create it with support_exec" not in text, text
     run(go())
 
 
@@ -202,4 +204,42 @@ def test_the_session_ends_during_the_lookup(env):
         assert r["isError"] and "first missing folder" not in r["text"], r["text"]
         assert listed(d) == ["C:\\a\\b"]
         await d.close()
+    run(go())
+
+
+def test_the_ai_place_leaves_during_the_lookup(env):
+    """The session stays (another operator is in it): the place that has left asks the PC no more and is told no folder."""
+    async def go():
+        d, pc_id, sid = await session(env)
+        other = await env.tool("support_session_open", {"pc": pc_id, "purpose": "bob joins"}, user=OP_BOB)
+        assert not other["isError"], other["text"]
+        d.put_error = {"error": NOT_FOUND}
+        d.missing_folders = {"C:\\a\\b", "C:\\a"}
+        d.list_gate = asyncio.Event()
+        task = asyncio.create_task(push(env, sid, "C:\\a\\b\\f.txt"))
+        await d.wait_for(lambda: listed(d))
+        closed = await env.tool("support_session_close", {"session_id": sid, "kind": "ai"})
+        assert not closed["isError"], closed["text"]
+        assert env.relay.sessions.get(sid).state == "active"
+        d.list_gate.set()
+        r = await asyncio.wait_for(task, 15)
+        assert r["isError"], r["text"]
+        plain(r["text"])
+        assert listed(d) == ["C:\\a\\b"]
+        await d.close()
+    run(go())
+
+
+def test_a_journal_that_cannot_take_the_lookup_line_is_told(env, monkeypatch):
+    async def go():
+        append = env.relay.journal.append
+
+        def full(*args, **kwargs):
+            if "FILE_LIST" in args:
+                raise JournalError("disk full")
+            return append(*args, **kwargs)
+        monkeypatch.setattr(env.relay.journal, "append", full)
+        asked, text = await refused_push(env, "C:\\a\\f.txt", missing=["C:\\a"])
+        assert asked == []
+        assert "journal_failed" in text, text
     run(go())

@@ -770,6 +770,7 @@ def _pc_row(c: Ctx, p: dict[str, Any]) -> dict[str, Any]:
 
 
 _NO_LOCKED = "the program on this PC does not report locked; call again with seen to wait for online, users or state"
+_NO_USERS = "the program on this PC does not report locked or any Windows users; call again with seen to wait for online only"
 
 
 def _matches(c: Ctx, q: str) -> list[dict[str, Any]]:
@@ -783,7 +784,9 @@ async def _wait_for_pc(c: Ctx, pc_id: str, wait_s: int, seen: str | None) -> dic
     registry = c.relay.registry
     before = seen if seen is not None else registry.pc_state(pc_id)
     tun = registry.get(pc_id)
-    note = _NO_LOCKED if wait_s and seen is None and tun is not None and not tun.logon_screen else ""
+    note = ""
+    if wait_s and seen is None and tun is not None and not tun.logon_screen:
+        note = _NO_USERS if tun.win_users is None else _NO_LOCKED
     if wait_s and not note:
         try:
             await registry.wait_change(pc_id, before, wait_s, caller=(c.op.user_id, c.agent))
@@ -2240,7 +2243,8 @@ async def _protected_folder(c: Ctx, s: Session, act: dict[str, Any]) -> str:
 
 async def _missing_folder(c: Ctx, s: Session, dest: str) -> str:
     """The first folder of ``dest`` that the PC does not have, found by listing its parents, the deepest first; "" when that cannot
-    be told. Called after an upload failed with not_found: whatever goes wrong here leaves that failure as it was."""
+    be told. Called after an upload failed with not_found: whatever goes wrong here leaves that failure as it was, but a journal that
+    cannot be written (JournalError: the session ends)."""
     path = PureWindowsPath(dest)
     if not localpath.is_local(dest) or ".." in path.parts:
         return ""
@@ -2251,13 +2255,13 @@ async def _missing_folder(c: Ctx, s: Session, dest: str) -> str:
     try:
         if c.started + CALL_MAX_S - time.monotonic() < 1:
             return ""
-        c.check_not_ended()
+        _recheck(c, s)
         c.log(s, "FILE_LIST", f"path={quote_value(folders[0])} why=missing_folder lookups={len(folders)}")
         for folder in folders:
             left = min(c.started + CALL_MAX_S - time.monotonic(), FOLDER_LOOKUP_S)
             if left < 1:
                 return ""
-            s.require_active(c.who)
+            _recheck(c, s)  # session, place and access, before every listing: a place that has left asks the PC no more
             try:
                 await asyncio.wait_for(ops.file_list(s, folder), left)
             except ops.OpError as exc:
@@ -2265,10 +2269,12 @@ async def _missing_folder(c: Ctx, s: Session, dest: str) -> str:
                     return ""
                 missing = folder
             else:
-                c.check_not_ended()
+                _recheck(c, s)  # the name says something about the PC
                 return missing
-        c.check_not_ended()
-    except Exception:  # noqa: BLE001 — the journal, the session, the time, the PC's answer: cannot be told
+        _recheck(c, s)
+    except JournalError:
+        raise
+    except Exception:  # noqa: BLE001 — the session, the place, the access, the time, the PC's answer: cannot be told
         return ""
     return missing if missing == str(path.parents[-1]) else ""  # every one is missing: told only when the drive was reached
 
@@ -2320,6 +2326,9 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             raise ToolError(f"protected_folder_gone: {folder if plain else _wrap(folder, c.mid)} is no longer on the PC. The file was not uploaded; call again: a new folder is prepared") from None
         if not prepared and str(exc).partition(":")[0] == "not_found":
             missing = await _missing_folder(c, s, dest)
+            if missing == PureWindowsPath(dest).anchor:  # the drive itself: nothing to create
+                raise ToolError(f"not_found: the drive {PureWindowsPath(dest).drive} is not there for the program on the PC (a drive mapped by a user "
+                                "is not seen); nothing was uploaded: pass another dest_path") from None
             if missing:
                 raise ToolError(f"not_found: the folder {quote_value(missing)} does not exist on the PC (first missing folder of dest_path); "
                                 "nothing was uploaded and no folder is created: create it with support_exec or pass another dest_path") from None

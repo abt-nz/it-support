@@ -318,6 +318,8 @@ def test_a_pc_that_cannot_report_locked_says_so_at_once_and_waits_with_seen(env,
         data = await asyncio.wait_for(pcs(env, query=pc_id, wait_s=50), 10)
         assert data["locked_reported"] is False and data["wait"] == {"changed": [], "timed_out": False}
         assert "does not report locked" in data["wait_note"] and "seen" in data["wait_note"]
+        assert ("any Windows users" in data["wait_note"]) == (features is None)
+        assert data["wait_note"].endswith("to wait for online only" if features is None else "to wait for online, users or state")
         assert nobody_waits(env.relay.registry)
         task = await start_wait(env, pc_id, seen=data["seen"])
         if features:

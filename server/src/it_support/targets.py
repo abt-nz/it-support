@@ -7,6 +7,7 @@ rules here are the same as the daemon's `winusers.Pick` (which has no login rule
 before it asks the PC). Pure: no imports from the package (tunnel.py, requests.py and sessions.py import this module)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ MAX_WIN_SESSION = 0xFFFFFFFE
 SID_RE = re.compile(r"S-1-[0-9-]{3,180}")  # used with fullmatch: `$` would accept a trailing newline
 MAX_LOGIN = 256
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
+SEEN_PATTERN = r"^(0|1\.(-|[0-9a-f]{8}\.[0-9a-f]{8}\.[0-9a-f]{8}))$"  # what seen_state() returns
+_SEEN_PARTS = ("users", "state", "locked")
 
 
 def norm_sid(sid: Any) -> str | None:
@@ -69,6 +72,32 @@ def parse_win_users(raw: Any) -> list[dict[str, Any]]:
         out.append(entry)
     out.sort(key=lambda u: u["win_session"])
     return out[:MAX_USERS]
+
+
+def seen_state(online: bool, users: list[dict[str, Any]] | None) -> str:
+    """What a waiting support_list_pcs compares, as one short value: "0" offline, "1.-" online with users not reported, else
+    "1.<users>.<disconnected>.<locked>", a hash of each. Login text, console and the order of the entries are not part of it."""
+    if not online:
+        return "0"
+    if users is None:
+        return "1.-"
+    parts = (sorted([u["win_session"], u["sid"].casefold()] for u in users),
+             sorted(u["win_session"] for u in users if u["state"] == "disconnected"),
+             sorted(u["win_session"] for u in users if u["locked"]))
+    return "1." + ".".join(hashlib.sha256(json.dumps(x).encode()).hexdigest()[:8] for x in parts)
+
+
+def seen_changed(a: str, b: str) -> list[str]:
+    """What differs between two seen_state() values: "online", else those of "users", "state", "locked" ("users" when one side did
+    not report them)."""
+    if a == b:
+        return []
+    if a[:1] != b[:1]:
+        return ["online"]
+    x, y = a.split(".")[1:], b.split(".")[1:]
+    if len(x) != len(_SEEN_PARTS) or len(y) != len(_SEEN_PARTS):
+        return ["users"]
+    return [name for name, i, j in zip(_SEEN_PARTS, x, y) if i != j]
 
 
 def _int_in(v: Any, lo: int, hi: int) -> bool:

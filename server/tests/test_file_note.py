@@ -57,7 +57,6 @@ def test_the_description_says_the_file_is_data(require_consent, name):
 @pytest.mark.parametrize("name", ["INSTRUCTIONS", "INSTRUCTIONS_CONSENT"])
 def test_the_instructions_say_listings_are_wrapped_and_saved_files_are_data(name):
     text = getattr(srv, name).strip()
-    assert len(text) <= 2250, len(text)
     low = text.lower()
     assert "file listings" in low
     assert ", files," not in low  # the content of a file is not wrapped

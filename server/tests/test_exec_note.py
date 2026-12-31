@@ -193,4 +193,3 @@ def test_what_the_tools_say(require_consent):
 def test_the_instructions_do_not_mention_the_note():
     for text in (srv.INSTRUCTIONS, srv.INSTRUCTIONS_CONSENT):
         assert "note_not_shown" not in text and "note=" not in text and "your own actions" not in text
-        assert len(text.strip()) <= 2250

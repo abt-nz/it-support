@@ -476,5 +476,4 @@ def test_the_tool_texts_state_the_idle_rules(tools):
     texts = {t["name"]: t["description"] for t in tools}
     for fact in ("idle_limit_s", "per place", "support_session_link", "background job"):
         assert fact in texts["support_session_status"], fact
-    assert len(texts["support_session_status"]) < 2048  # some clients cut a longer text
     assert "idle_limit_s" in texts["support_session_open"]

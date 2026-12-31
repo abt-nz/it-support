@@ -48,7 +48,7 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 ## What the agent can do
 
 - List your PCs, open and close support sessions, and give you a viewer link to watch along.
-- Run PowerShell or cmd commands, including long ones as background jobs.
+- Run PowerShell, cmd or bash (WSL) commands, including long ones as background jobs.
 - Look at the screen: take screenshots, read and find text by OCR, find and operate UI controls by name.
 - Click, type, press keys and scroll.
 - List, send and fetch files; read and set the clipboard.

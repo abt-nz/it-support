@@ -103,6 +103,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **A form in one call.** The new tool `support_steps` runs a list of clicks, typing, key chords and short waits, checks
   the field of every typing step, stops at the first step that fails and says which were sent. Every step is checked for
   access and journaled, the whole call stays within 50 seconds.
+- **Bash scripts in WSL without quoting.** `support_exec` has `shell=wsl`, with the optional `distribution` and
+  `linux_user`: the command is a bash script of at most 7000 bytes of UTF-8, passed to the WSL of the logged-on user as
+  it is, with UTF-8 output, also as a background job. It never runs as SYSTEM. A missing WSL or distribution is its own
+  error, apart from the script's exit code. The journal and the job status show the script as the agent wrote it.
+  Stopping a job, ending the session or Abort may not reach processes inside WSL; they end at the script's timeout at
+  the latest, unless they detached themselves. It works with the programs already installed on the PCs.
 
 ## [0.1.1]
 

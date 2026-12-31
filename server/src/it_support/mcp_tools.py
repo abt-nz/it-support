@@ -152,7 +152,9 @@ _STEP = _s("object", additionalProperties=False, required=["do"], properties={
     "ms": _s("integer", "wait: milliseconds", minimum=1, maximum=5000)})
 
 CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")  # of support_indicator_place
-_UNDER_WINDOW = "A point under the it-support window lands in that window and may press Abort: move it first with support_indicator_place. "
+_UNDER_WINDOW = ("A click or a key on the it-support window or its prompt does nothing; typing then goes to the program that had the focus. "
+                 "Move the window first with support_indicator_place. ")
+_ASKED = "prompt_open: the PC user is being asked, nothing was sent: repeat later. "  # of the input tools (_not_asked)
 # why the window was not moved: the code of the refusal -> the rest of its text
 PLACE_WHY = {
     "person_placed": "the PC user dragged the window to where it is and it stays there: work around it",
@@ -205,7 +207,7 @@ TOOLS: list[dict[str, Any]] = [
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue.",
+    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. input_refused [{window, by, count, at}] (null = none, or the program on the PC cannot tell) = mouse and keys the PC dropped on its own windows: prompt or indicator, from the viewer or an agent.",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
@@ -362,7 +364,7 @@ TOOLS: list[dict[str, Any]] = [
            "action": _s(enum=list(uia.ACTIONS)),
            "state": _s(enum=list(uia.STATES), desc="Required by toggle"), "look": _LOOK},
           ["session_id", "window", "action"], rw="write", tier="medium"),
-    _tool("support_click", "Click at x,y (monitor pixels) from support_read_text/support_find_text/support_ui_find, or at a grid `cell` (e.g. C7) of the last screenshot. Named control: use support_ui_act instead. " + _LOOK_HELP + _UNDER_WINDOW + "kind=ai sessions only.",
+    _tool("support_click", "Click at x,y (monitor pixels) from support_read_text/support_find_text/support_ui_find, or at a grid `cell` (e.g. C7) of the last screenshot. Named control: use support_ui_act instead. " + _LOOK_HELP + _UNDER_WINDOW + _ASKED + "kind=ai sessions only.",
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "cell": _s(desc="Grid cell, e.g. C7"),
            "button": _s(enum=["left", "right", "middle"]), "double": _s("boolean"), "monitor": _MON, "look": _LOOK},
           ["session_id"], rw="write", tier="medium"),
@@ -372,7 +374,8 @@ TOOLS: list[dict[str, Any]] = [
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
           "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
           "note with why=changed: the focus left the field while typing, part of the text may be elsewhere. "
-          "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. " + _LOOK_HELP + "kind=ai sessions only.",
+          "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. "
+          "A click on the it-support window does not take the focus: text goes to the program that had it. " + _ASKED + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "text": _s(desc="Up to 4096 chars"),
            "check": _s("boolean", "true = type only into the field clicked last, and compare afterwards (default false)"),
            "name": _s(desc="With check: part of the field's label", maxLength=uia.ARG_STRING_MAX),
@@ -386,21 +389,21 @@ TOOLS: list[dict[str, Any]] = [
           "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
           "note with why=changed: the focus left the field while typing, part of the text may be elsewhere. "
           "Rich editors are typed but not compared (no_value), a Chromium designMode editor is refused as focus_elsewhere, a Firefox field masked by CSS answers no. "
-          "Take points from support_read_text or support_ui_find first; a page that moves needs a new look. look = the effect after the last step that ran (look.ok=false: the steps were sent as the answer says, do not repeat it for a look). " + _UNDER_WINDOW + "kind=ai sessions only.",
+          "Take points from support_read_text or support_ui_find first; a page that moves needs a new look. look = the effect after the last step that ran (look.ok=false: the steps were sent as the answer says, do not repeat it for a look). " + _UNDER_WINDOW + _ASKED + "kind=ai sessions only.",
           {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
           ["session_id", "steps"], rw="write", tier="medium"),
     _tool("support_keys", "Press key chords: 'ctrl+c', 'win+r enter' (space-separated). "
           "Signs , . / ; ' [ ] - = \\ ` work alone and in chords ('ctrl+,') and mean US key positions; plus = shift+equal. Prefer keys to clicks: tab/shift+tab move focus, space toggles focused checkbox, enter = default button, alt+<letter> = menu. "
-          "ctrl+alt+del (the Windows secure attention sequence, for the lock screen) is sent as one event where the PC's program supports it, else unsupported. A failed Ctrl+Alt+Del (policy, not the console session) is reported in support_session_status last_error. Never type a password with keys: use support_type. " + _LOOK_HELP + "kind=ai sessions only.",
+          "ctrl+alt+del (the Windows secure attention sequence, for the lock screen) is sent as one event where the PC's program supports it, else unsupported. A failed Ctrl+Alt+Del (policy, not the console session) is reported in support_session_status last_error. Never type a password with keys: use support_type. " + _ASKED + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "keys": _s(["string", "array"], "Chords: one string, or a list of chord strings", items={"type": "string"}), "look": _LOOK}, ["session_id", "keys"], rw="write", tier="medium"),
-    _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). " + _LOOK_HELP + "kind=ai sessions only.",
+    _tool("support_scroll", "Scroll the wheel at x,y (dy>0 down). " + _ASKED + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "dy": _s("integer"), "look": _LOOK}, ["session_id", "x", "y", "dy"], rw="write", tier="medium"),
     _tool("support_indicator_place",
           "Move the it-support window on the PC (\"AI is connected\", with the Abort button) to another corner when it covers what you need: a corner of the work area of the monitor with the clock. "
           "It stays whole, visible and on top; it cannot be hidden. moved=false: it stands there already. The corner holds until the session ends or the PC's helper restarts (then it is back by the clock). "
           "Refused: person_placed (the PC user dragged it: it stays there, work around it), being_dragged, prompt_open (a join prompt is up), "
           "pointer_near (the mouse is over it, close to it or where it would go, also after your own click: click or scroll elsewhere first), too_soon (one move in 30 s for all AI places), screen_locked. "
-          "window_busy: nothing was moved and nothing will be, repeat the call in a few seconds. A click on a point under the window lands in the window and may press Abort, which ends the session. "
+          "window_busy: nothing was moved and nothing will be, repeat the call in a few seconds. A click on a point under the window does nothing: the PC drops it. "
           "The PC user sees the move. kind=ai sessions only.",
           {"session_id": _SID, "corner": _s(enum=list(CORNERS))}, ["session_id", "corner"], rw="write", tier="medium"),
     _tool("support_file_list", "List a folder on the PC, given by a local path with a drive letter. kind=ai sessions only.",
@@ -1254,6 +1257,13 @@ def _recheck(c: Ctx, s: Session) -> None:
         raise ToolError("access_ended: your access was ended while this call was waiting")
 
 
+def _not_asked(c: Ctx, s: Session) -> None:
+    """Before input of the agent: none is sent while the PC user is asked about one more operator, and the point of the last click goes."""
+    if s.prompt_open:
+        s.last_click.pop(c.who.pid, None)
+        raise ToolError("prompt_open: the PC user is being asked about another operator; nothing was sent. Repeat in a few seconds")
+
+
 def _region_arg(a: dict[str, Any]) -> dict[str, Any] | None:
     region = a.get("region")
     if region is not None:
@@ -1925,7 +1935,8 @@ async def t_support_ui_act(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
 
 
 # -- the field check (uia.py `check`): the focus before typing, the text after it
-_NO_CLICK = "no_click: click the field first (support_click), then type; nothing was typed"
+_NO_CLICK = ("no_click: click the field first (support_click), then type; nothing was typed; a click that the PC refused does not count "
+             "(support_session_status input_refused)")
 _FOCUS_ELSEWHERE = ("focus_elsewhere: the keyboard focus is not in a field at the point you clicked; nothing was typed. Look at the screen "
                     "(a popup may be open), click the field again. In Firefox, the first time after its start: click an empty spot of the page, "
                     "then the field again. An app that does not report its fields: type without check.")
@@ -1997,6 +2008,7 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
                      step: str = "") -> dict[str, Any]:
     """Type ``text``, for support_type and a type step; ``field`` (``_field_arg``) asks for the check: the answer is then
     {focus, value, why?, note?}, else {}. ``note`` ends the AI_TYPE line, ``step`` every line. Raises only while nothing has been typed."""
+    _not_asked(c, s)
     # Typed text may be a password, so only its length is journaled.
     line = f"length={len(text)}"
     if field is None:
@@ -2041,6 +2053,7 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
     elif not uia.has_text(text):
         value, why = "not_compared", "empty_text"
     _recheck(c, s)  # right before typing: the check may have taken long
+    _not_asked(c, s)
     c.log(s, "AI_TYPE", f"{line} focus={focus}" + (f" value={value}" if value else "") + note + step)
     await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
     if not value:
@@ -2075,6 +2088,7 @@ def _check_xy(s: Session, monitor: int, x: int, y: int) -> None:
 
 async def _send_click(c: Ctx, s: Session, monitor: int, x: int, y: int, cell: Any, button: str, double: bool, tail: str) -> None:
     """Journal and send a click, for support_click and a click step. A left click is the place's last one: the field check looks there."""
+    _not_asked(c, s)
     c.log(s, "AI_CLICK", f"monitor={monitor} x={x} y={y} cell={cell} button={button} double={double}{tail}")
     await _switch_monitor(s, monitor)
     _recheck(c, s)  # the switch waits for the PC's socket: access or the place may have ended meanwhile
@@ -2146,6 +2160,7 @@ def _chords(s: Session, raw: Any) -> list[dict[str, Any]]:
 
 async def _send_keys(c: Ctx, s: Session, raw: str | list[str], events: list[dict[str, Any]], tail: str) -> None:
     """Journal and send key chords, for support_keys and a keys step."""
+    _not_asked(c, s)
     c.log(s, "AI_KEYS", f"keys={quote_value(raw if isinstance(raw, str) else ' '.join(raw))}{tail}")
     await ops.send_input(s, events, **_act(c, s, "press_keys"))
 
@@ -2287,6 +2302,7 @@ async def t_support_scroll(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s.require_active(c.who)
     _check_xy(s, s.monitor, x, y)
     look = _look_arg(s, a, s.monitor)
+    _not_asked(c, s)
     c.log(s, "AI_SCROLL", f"x={x} y={y} dy={dy}{_look_note(look)}")
     await ops.send_input(s, [{"k": "move", "x": x, "y": y}, {"k": "wheel", "dy": dy}], **_act(c, s, "scroll"))
     res: dict[str, Any] = {"ok": True}

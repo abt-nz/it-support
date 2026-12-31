@@ -16,6 +16,7 @@ type ResolvedInputEvent struct {
 	VK         uint16 // valid for "key"
 	KeyDown    bool   // valid for "key"
 	Text       string // valid for "text"
+	Viewer     bool   // input of the web viewer: sent with its own mark (inputguard.go)
 }
 
 // Wheel unit contract. The viewer and the relay send `wheel.dy` in PIXELS,

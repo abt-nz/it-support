@@ -88,7 +88,11 @@ func (s *stubBackend) ShowConsentDialog(req ConsentRequestMsg, countdown *Consen
 	countdown.Grant()
 }
 
-func (s *stubBackend) CloseConsentDialog() {}
+func (s *stubBackend) CloseConsentDialog() <-chan struct{} {
+	gone := make(chan struct{}) // there is no window to wait for
+	close(gone)
+	return gone
+}
 
 // ShowIndicator: there is no screen to draw on off Windows; the stub reports
 // the indicator "shown" so the service's gate (runner sends indicator_state

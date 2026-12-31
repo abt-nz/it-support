@@ -477,14 +477,15 @@ def _input_tunnel(s: Session, events: list[dict[str, Any]]) -> Tunnel:
     return tun
 
 
-async def send_input(s: Session, events: list[dict[str, Any]], *, ai_action: dict[str, str] | None = None) -> None:
+async def send_input(s: Session, events: list[dict[str, Any]], *, ai_action: dict[str, str] | None = None, viewer: bool = False) -> None:
     """Forward input events. Journals nothing itself: the agent tools write their own lines, the web viewer's input goes through
-    ``send_viewer_input``."""
+    ``send_viewer_input``, which sets ``viewer``: a PC with input_guard lets only such input drag its indicator."""
     tun = _input_tunnel(s, events)
     if any(e.get("k") == "sas" for e in events):
         s.last_error = None  # a fresh attempt: an older sas_failed must not be read as the answer to this one
     try:
-        await tun.send_json({"t": "input", "session_id": s.id, "ev": events, **_ai(ai_action)})
+        mark = {"viewer": True} if viewer and tun.input_guard else {}
+        await tun.send_json({"t": "input", "session_id": s.id, "ev": events, **_ai(ai_action), **mark})
     except TunnelClosed:
         raise OpError("PC went offline") from None
 
@@ -493,10 +494,10 @@ async def send_viewer_input(s: Session, p: Participant, events: list[dict[str, A
     """Input of the web viewer: ``send_input`` inside the place's journaled control period (VIEWER_CONTROL start and end lines with
     counts, never keys or text). Pointer moves alone are forwarded without a journal line."""
     if all(e["k"] == "move" for e in events):
-        await send_input(s, events)
+        await send_input(s, events, viewer=True)
         return
     _input_tunnel(s, events)  # refused input writes no line
-    await s.control_period(p).forward(events, lambda: send_input(s, events))
+    await s.control_period(p).forward(events, lambda: send_input(s, events, viewer=True))
 
 
 _KEYS = {"move", "down", "up", "wheel", "key", "text", "sas"}

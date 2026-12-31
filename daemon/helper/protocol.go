@@ -205,6 +205,8 @@ type StreamStopMsg struct {
 type InputMsg struct {
 	T  string       `json:"t"` // "input"
 	Ev []InputEvent `json:"ev"`
+	// Viewer marks input of the web viewer; absent, it is an AI agent's or unknown.
+	Viewer bool `json:"viewer,omitempty"`
 }
 
 type ScreenshotMsg struct {
@@ -297,6 +299,15 @@ type ProbeWindowsResultMsg struct {
 	Desktops []winprobe.Desktop `json:"desktops"`
 	Monitors []int              `json:"monitors"`
 	Error    string             `json:"error,omitempty"`
+}
+
+// InputRefusedMsg is H→S `input_refused`: remote input on the helper's own windows that was dropped. Window and By
+// are link.InputRefusedWindows and link.InputRefusedBy. Additive: a service that does not know it ignores it.
+type InputRefusedMsg struct {
+	T      string `json:"t"` // "input_refused"
+	Window string `json:"window"`
+	By     string `json:"by"`
+	Count  int    `json:"count"`
 }
 
 type AbortMsg struct {

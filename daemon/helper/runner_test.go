@@ -11,6 +11,8 @@ import (
 	"errors"
 	"image"
 	"net"
+	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -473,4 +475,292 @@ func TestNoIndicatorAfterALostOne(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("pipe not closed")
 	}
+}
+
+// ---- remote input and the consent prompt ----
+
+// promptBackend records the input that got through, hands out the countdown of a prompt and keeps the prompt "on
+// screen" until the test closes the channel of its CloseConsentDialog.
+type promptBackend struct {
+	Backend
+	mu     sync.Mutex
+	got    []ResolvedInputEvent
+	shown  chan *ConsentCountdown
+	closed chan chan struct{}
+}
+
+func (b *promptBackend) SendInputEvents(evs []ResolvedInputEvent) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.got = append(b.got, evs...)
+	return nil
+}
+
+func (b *promptBackend) ShowConsentDialog(_ ConsentRequestMsg, countdown *ConsentCountdown) {
+	b.shown <- countdown
+}
+
+func (b *promptBackend) CloseConsentDialog() <-chan struct{} {
+	gone := make(chan struct{})
+	b.closed <- gone
+	return gone
+}
+
+func (b *promptBackend) events() []ResolvedInputEvent {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]ResolvedInputEvent(nil), b.got...)
+}
+
+// promptRun is a whole run of the helper over a pipe, with a confirmed indicator.
+type promptRun struct {
+	t    *testing.T
+	b    *promptBackend
+	peer net.Conn
+	in   chan map[string]any
+	kept []map[string]any // frames read while another type was waited for
+}
+
+func startPromptRun(t *testing.T) *promptRun {
+	t.Helper()
+	b := &promptBackend{Backend: newBackend(), shown: make(chan *ConsentCountdown, 4), closed: make(chan chan struct{}, 4)}
+	a, peer := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &runner{conn: &safeConn{c: a}, backend: b, sessionID: "t1"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.run(ctx)
+	}()
+	p := &promptRun{t: t, b: b, peer: peer, in: make(chan map[string]any, 1024)}
+	go func() {
+		for {
+			_, payload, err := ReadFrame(peer)
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil {
+				p.in <- m
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = peer.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("the run did not end")
+		}
+	})
+	p.next("hello", 3*time.Second)
+	p.send(IndicatorShowMsg{T: "indicator_show", Operator: "Ann", Kind: "manual"})
+	if st := p.next("indicator_state", 3*time.Second); st["shown"] != true {
+		t.Fatalf("not shown: %v", st)
+	}
+	return p
+}
+
+func (p *promptRun) send(v any) {
+	p.t.Helper()
+	_ = p.peer.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := WriteJSON(p.peer, v); err != nil {
+		p.t.Fatalf("send: %v", err)
+	}
+}
+
+// next returns the oldest frame of this type not yet returned.
+func (p *promptRun) next(typ string, within time.Duration) map[string]any {
+	p.t.Helper()
+	for i, m := range p.kept {
+		if m["t"] == typ {
+			p.kept = append(p.kept[:i], p.kept[i+1:]...)
+			return m
+		}
+	}
+	timeout := time.After(within)
+	for {
+		select {
+		case m := <-p.in:
+			if m["t"] == typ {
+				return m
+			}
+			p.kept = append(p.kept, m)
+		case <-timeout:
+			p.t.Fatalf("no %s within %v", typ, within)
+		}
+	}
+}
+
+// input sends one `input`; it returns once the helper is through with it: the clipboard is read on the same worker,
+// behind it.
+func (p *promptRun) input(viewer bool, ev ...map[string]any) {
+	p.t.Helper()
+	m := map[string]any{"t": "input", "ev": ev}
+	if viewer {
+		m["viewer"] = true
+	}
+	p.send(m)
+	p.send(map[string]any{"t": "clip_get"})
+	p.next("clip", 3*time.Second)
+}
+
+func (p *promptRun) waitEvents(n int) []ResolvedInputEvent {
+	p.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for len(p.b.events()) < n {
+		if time.Now().After(deadline) {
+			p.t.Fatalf("the backend got %+v, want %d events", p.b.events(), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return p.b.events()
+}
+
+// ask opens one more consent prompt and returns its countdown; the gate is paused by then.
+func (p *promptRun) ask() *ConsentCountdown {
+	p.t.Helper()
+	p.send(map[string]any{"t": "consent_request", "operator": "Bob", "mode": "ask", "kind": "manual", "timeout_s": 60, "join": true})
+	select {
+	case c := <-p.b.shown:
+		return c
+	case <-time.After(3 * time.Second):
+		p.t.Fatal("no prompt")
+	}
+	return nil
+}
+
+// answer allows the prompt and returns the channel that the test closes when the prompt is off the screen. The
+// result is sent before that.
+func (p *promptRun) answer(c *ConsentCountdown) chan struct{} {
+	p.t.Helper()
+	c.Grant()
+	var gone chan struct{}
+	select {
+	case gone = <-p.b.closed:
+	case <-time.After(3 * time.Second):
+		p.t.Fatal("the prompt was not closed")
+	}
+	if m := p.next("consent_result", 3*time.Second); m["result"] != "granted" {
+		p.t.Fatalf("consent_result %v", m)
+	}
+	return gone
+}
+
+func keyMsg(code string, down bool) map[string]any {
+	return map[string]any{"k": "key", "code": code, "down": down}
+}
+
+var (
+	moveMsg  = map[string]any{"k": "move", "x": 10, "y": 20}
+	downMsg  = map[string]any{"k": "down", "b": "left"}
+	upMsg    = map[string]any{"k": "up", "b": "left"}
+	wheelMsg = map[string]any{"k": "wheel", "dy": 40}
+	textMsg  = map[string]any{"k": "text", "s": "a\u20ac"}
+)
+
+// resumed waits until remote input reaches the backend again.
+func (p *promptRun) resumed() {
+	p.t.Helper()
+	before := len(p.b.events())
+	deadline := time.Now().Add(3 * time.Second)
+	for len(p.b.events()) == before {
+		if time.Now().After(deadline) {
+			p.t.Fatal("input stays paused after the prompt is gone")
+		}
+		p.input(false, moveMsg)
+	}
+}
+
+func TestViewerMarkReachesTheBackend(t *testing.T) {
+	p := startPromptRun(t)
+	all := []map[string]any{moveMsg, downMsg, upMsg, wheelMsg, keyMsg("KeyA", true), keyMsg("KeyA", false), textMsg}
+	kinds := []string{"move", "down", "up", "wheel", "key", "key", "text", "text"}
+	p.input(true, all...)
+	p.input(false, all...)
+	got := p.waitEvents(2 * len(kinds))
+	if len(got) != 2*len(kinds) {
+		t.Fatalf("got %+v", got)
+	}
+	for i, ev := range got {
+		if ev.Kind != kinds[i%len(kinds)] || ev.Viewer != (i < len(kinds)) {
+			t.Fatalf("event %d: %+v, want %s viewer %v", i, ev, kinds[i%len(kinds)], i < len(kinds))
+		}
+	}
+	if got[6].Text != "a" || got[7].Text != "\u20ac" {
+		t.Fatalf("text %q %q, want one character each", got[6].Text, got[7].Text)
+	}
+}
+
+func TestConsentPromptPausesRemoteInput(t *testing.T) {
+	p := startPromptRun(t)
+	shift, ok := CodeToVK("ShiftLeft")
+	if !ok {
+		t.Fatal("no VK for ShiftLeft")
+	}
+	p.input(true, downMsg)
+	p.input(false, keyMsg("ShiftLeft", true))
+	p.waitEvents(2)
+
+	countdown := p.ask()
+	// what remote input held is released, newest first, each with the mark of its press
+	got := p.waitEvents(4)
+	want := []ResolvedInputEvent{
+		{Kind: "key", VK: shift},
+		{Kind: "up", Button: "left", Viewer: true},
+	}
+	if !reflect.DeepEqual(got[2:], want) {
+		t.Fatalf("released %+v, want %+v", got[2:], want)
+	}
+
+	all := []map[string]any{moveMsg, downMsg, upMsg, wheelMsg, keyMsg("KeyA", true), keyMsg("KeyA", false), textMsg}
+	p.input(true, all...)
+	p.input(false, all...)
+	if got := p.b.events(); len(got) != 4 {
+		t.Fatalf("input during a prompt: %+v", got[4:])
+	}
+
+	gone := p.answer(countdown) // consent_result does not wait for the prompt to be off the screen
+	time.Sleep(100 * time.Millisecond)
+	p.input(false, downMsg)
+	if got := p.b.events(); len(got) != 4 {
+		t.Fatalf("input while the prompt is still on screen: %+v", got[4:])
+	}
+	close(gone)
+	p.resumed()
+}
+
+func TestASecondPromptKeepsInputPaused(t *testing.T) {
+	p := startPromptRun(t)
+	first, second := p.ask(), p.ask()
+	close(p.answer(first))
+	time.Sleep(100 * time.Millisecond)
+	p.input(false, downMsg)
+	if got := p.b.events(); len(got) != 0 {
+		t.Fatalf("input while the second prompt is up: %+v", got)
+	}
+	close(p.answer(second))
+	p.resumed()
+}
+
+// What the pause drops is reported: presses, wheel messages and key presses, each typed character one; not releases
+// and not moves.
+func TestInputDroppedDuringAPromptIsReported(t *testing.T) {
+	p := startPromptRun(t)
+	countdown := p.ask()
+	check := func(within time.Duration, by string, count int) {
+		t.Helper()
+		got := p.next("input_refused", within)
+		want := map[string]any{"t": "input_refused", "window": "prompt", "by": by, "count": float64(count)}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("report %v, want %v", got, want)
+		}
+	}
+	p.input(false, moveMsg, upMsg, downMsg, keyMsg("KeyA", false))
+	check(3*time.Second, "agent", 1)
+	p.input(false, moveMsg, upMsg)
+	p.input(true, moveMsg, downMsg, upMsg, wheelMsg, keyMsg("KeyA", true), keyMsg("KeyA", false), textMsg)
+	check(8*time.Second, "viewer", 5)
+	close(p.answer(countdown))
 }

@@ -874,14 +874,15 @@ func TestPasteOnWindows(t *testing.T) {
 		wantClipboard(t, "not read", ptOld, true)
 	})
 
-	// The clicked program comes to the front only when it handles the click: a paste sent at once looks too early, and
-	// the program that ctrl+v reaches must still be given the text.
+	// The clicked program comes to the front only when it handles the click. Until then Windows names no window, or
+	// still the one before: a paste sent at once must look again, and the program that ctrl+v reaches be given the text.
+	// The stall is shorter than pasteFocusWait: with no window in front for longer the answer is no_focus.
 	t.Run("a click into another program, then a paste at once", func(t *testing.T) {
 		s.reset(t)
 		s.tell(t, beside.boxes, "clear")
 		s.focus(t, "plain")
-		beside.clickStalled(t, "plain", 600*time.Millisecond)
-		if front := win.GetForegroundWindow(); front != s.boxes.h {
+		beside.clickStalled(t, "plain", 200*time.Millisecond)
+		if front := win.GetForegroundWindow(); front != 0 && front != s.boxes.h {
 			t.Fatalf("PRECONDITION: %#x is in front before the clicked program handled the click", front)
 		}
 		s.paste(t, ptTyped, "", "restored")

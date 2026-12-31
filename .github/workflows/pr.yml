@@ -211,18 +211,18 @@ jobs:
           grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
       # walk needs the common controls v6 manifest: the .syso must lie in the package of the test (see build.sh). The name
       # does not start with TestWindows: that step's tests run without the manifest.
-      - name: The indicator's check holds over its action rows, its place over real drags, and the helper windows leave the keyboard alone, in real windows (a skipped test fails the job)
+      - name: The indicator's check holds over its action rows, its place over real drags, the helper windows leave the keyboard alone, and remote input leaves them alone, in real windows (a skipped test fails the job)
         run: |
           sed 's/@[A-Z_]*@/it-support/g' winres/winres.json.tmpl > helper/zz-winres.json
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --in helper/zz-winres.json --out helper/rsrc
           test -f helper/rsrc_windows_amd64.syso
           log="$(cygpath -u "$RUNNER_TEMP")/action-rows.log"
           go test ./helper -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' \
-            -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows)$' -count=1 -v -timeout 8m 2>&1 | tee "$log"
+            -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows|TestRemoteInputLeavesOurWindows)$' -count=1 -v -timeout 10m 2>&1 | tee "$log"
           rm helper/zz-winres.json helper/rsrc_windows_amd64.syso
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
           if grep -q 'NOT CHECKED' "$log"; then echo "::warning::a part of the keyboard test was not checked: see the NOT CHECKED lines"; fi
-          for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows; do
+          for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows TestRemoteInputLeavesOurWindows; do
             grep -q -- "--- PASS: $t " "$log" || { echo "::error::$t did not run"; exit 1; }
           done
       - name: The UI Automation script in Windows PowerShell 5.1 against a fake UI Automation (a skipped test fails the job)

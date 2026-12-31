@@ -60,7 +60,7 @@ func (w *walkQuickWindow) restorePlain(mw *walk.MainWindow, btn *walk.PushButton
 
 // NewQuickWindow opens the quick-support window with its first status line.
 func NewQuickWindow(text string) (QuickWindow, error) {
-	u, err := getUIThread()
+	u, err := guardedUIThread()
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +282,7 @@ func (w *walkQuickWindow) ShowIndicator(operators []IndicatorOperator) error {
 			result <- err
 			return
 		}
+		watchQuick(mw, true)   // not before: until a session the window is as Windows makes it
 		w.guarded.Store(false) // until the new content is found complete
 		// Counted as this call's content before it is written: a failure from here on puts the plain window back.
 		before, w.want = label.Text(), text

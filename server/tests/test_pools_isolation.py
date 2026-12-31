@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import time
 
 import httpx
 
@@ -183,6 +184,7 @@ def test_a_bot_message_queued_when_its_pool_closes_goes_out_as_an_orphan_event(e
     LONG = 3600.0
     monkeypatch.setattr(support_bot, "BOT_RETRY_EXTRA_S", (LONG,))
     monkeypatch.setattr(support_bot, "BOT_RETRY_REPEAT_S", LONG)
+    monkeypatch.setattr(support_bot, "BOT_IDLE_MAX_S", LONG)  # no tick of the worker within this test: only the close can wake it
     env = make(env_factory, bot_token=BOT_TOKEN)
     env.hook_status = 503  # the webhook of make() answers this status (see test_pools_admin.make)
     calls = env.calls  # every delivery attempt: {"body", "status"}
@@ -198,12 +200,17 @@ def test_a_bot_message_queued_when_its_pool_closes_goes_out_as_an_orphan_event(e
         await until(lambda: any(c["body"]["event"] == "support_message" for c in calls))
         first = [c["body"] for c in calls if c["body"]["event"] == "support_message"]
         assert all(b["agent_id"] == "a" and b["responsible_user_ids"] == ["r1"] for b in first)  # while the pool lives: its bot's event
-        await until(lambda: len(env.relay.requests.store.bot_messages(("retrying",))) == 1)  # parked: the bot's endpoint keeps refusing it
+        def parked():  # on the hour's retry, past the short in-call ones (they show `retrying` too)
+            rows = env.relay.requests.store.bot_messages(("retrying",))
+            return len(rows) == 1 and rows[0]["bot_next_at"] > time.time() + LONG / 2
+
+        await until(parked)  # the bot's endpoint kept refusing it
         n_before = len(calls)
+        env.hook_status = 200  # the webhook is back; nothing is sent before the close: the only waiting event is an hour away
         assert (await aadm(env, "POST", "/admin/pools/a/close", {"reason": "agent gone"})).status_code == 200
-        env.hook_status = 200  # the webhook is back: what is sent from now on arrives
-        await until(lambda: any(c["body"]["event"] == "support_request" and c["status"] == 200 for c in calls[n_before:]), timeout=10)
-        after = [c["body"] for c in calls[n_before:] if c["status"] == 200]  # (an in-flight attempt of the old schedule may still have failed)
+        # both events of the close are sent in the background, in either order
+        await until(lambda: {"support_request", "pool_closed"} <= {c["body"]["event"] for c in calls[n_before:] if c["status"] == 200}, timeout=10)
+        after = [c["body"] for c in calls[n_before:]]
         notice = next(b for b in after if b["event"] == "support_request")
         assert notice["agent_id"] is None and notice["pc_id"] == pc  # the closed pool's message is announced to the agents as an orphan's
         assert not [b for b in after if b["event"] == "support_message" and b.get("agent_id")]  # and never again to the closed agent's bot

@@ -68,7 +68,10 @@ Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_fo
 
 Remote input and our own windows (feature ``input_guard``, NOT in the default features): ``await send_input_refused(window, by, count, session_id=None)``
 sends an ``input_refused`` report. ``join_gate`` (an asyncio.Event) holds the answer of a ``session_join`` back until it is set: each join waits for the
-gate that stood when it arrived; ``joins`` has it at once, and ``join_consent`` is read when the gate opens."""
+gate that stood when it arrived; ``joins`` has it at once, and ``join_consent`` is read when the gate opens.
+
+Input that Windows did not take (feature ``input_failed``, NOT in the default features): ``await send_input_failed(kind, by, count, errno,
+session_id=None)`` sends an ``input_failed`` report."""
 from __future__ import annotations
 
 import asyncio
@@ -769,6 +772,12 @@ class FakeDaemon:
     async def send_input_refused(self, window: str = "prompt", by: str = "agent", count: int = 1, session_id: str | None = None) -> None:
         """A D->R ``input_refused`` (feature ``input_guard``): the PC dropped remote input on its own windows."""
         await self.send({"t": "input_refused", "session_id": session_id or self.session_id, "window": window, "by": by, "count": count})
+
+    async def send_input_failed(self, kind: str = "text", by: str = "agent", count: int = 1, errno: int = 5,
+                                session_id: str | None = None) -> None:
+        """A D->R ``input_failed`` (feature ``input_failed``): Windows did not take remote input."""
+        await self.send({"t": "input_failed", "session_id": session_id or self.session_id, "kind": kind, "by": by, "count": count,
+                         "errno": errno})
 
     async def send_win_users(self, users: list) -> None:
         """A ``win_users`` snapshot (also remembered as the fake's own list)."""

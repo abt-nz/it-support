@@ -29,7 +29,7 @@ type Backend interface {
 	CaptureMonitor(monitor int) (*image.RGBA, error)
 
 	// SendInputEvents applies an already-resolved batch (see
-	// ResolveInputEvents) to the desktop.
+	// ResolveInputEvents) to the desktop. The error holds the syscall.Errno when Windows gave one (callErrno).
 	SendInputEvents(evs []ResolvedInputEvent) error
 
 	GetClipboardText() (string, error)

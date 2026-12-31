@@ -838,6 +838,8 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		m.onScreenError(s, hc, raw)
 	case "input_refused":
 		m.onInputRefused(s, hc, raw)
+	case "input_failed":
+		m.onInputFailed(s, hc, raw)
 	case "monitors":
 		if len(env.List) > 0 {
 			m.mu.Lock()

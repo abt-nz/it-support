@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import ai_actions, frames, input_guard, paste, pcjson, picture_late, screen_errors, targets, update_report, wsguard
+from . import ai_actions, frames, input_failed, input_guard, paste, pcjson, picture_late, screen_errors, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -172,6 +172,11 @@ class Tunnel:
     def input_guard(self) -> bool:
         """The daemon keeps remote input off its own windows: `input` may carry `viewer`, it sends `input_refused` (PROTOCOL.md section A)."""
         return input_guard.FEATURE in self.features
+
+    @property
+    def input_failed(self) -> bool:
+        """The daemon says what remote input Windows did not take (PROTOCOL.md section A `input_failed`)."""
+        return input_failed.FEATURE in self.features
 
     def alloc_stream(self) -> int:
         """A stream number for a new session of this multi_session tunnel (unique among its live sessions)."""
@@ -697,6 +702,9 @@ async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:
     elif typ == "input_refused":  # remote input the PC dropped on its own windows (PROTOCOL.md section A); ignored without its feature
         if t.input_guard:
             relay.sessions.on_input_refused(t, m)
+    elif typ == "input_failed":  # remote input that Windows did not take (PROTOCOL.md section A); ignored without its feature
+        if t.input_failed:
+            relay.sessions.on_input_failed(t, m)
     elif typ == "hello_update":
         pass
     elif typ in ("request_msg", "request_sync", "request_shown"):

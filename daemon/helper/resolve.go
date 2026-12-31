@@ -58,14 +58,21 @@ func WheelDeltaFromPixels(dy int) int16 {
 // An unmapped key code, or an unrecognized event kind, is skipped rather
 // than failing the whole batch — one bad event must not drop the rest of a
 // keystroke/mouse-move burst.
+//
+// A move on an unknown monitor is left out and the rest is resolved all the same; the first such error comes back
+// with the events. The caller sends none of them but releases of what remote input holds down.
 func ResolveInputEvents(monitors []Monitor, currentMonitor int, evs []InputEvent) ([]ResolvedInputEvent, error) {
 	out := make([]ResolvedInputEvent, 0, len(evs))
+	var firstErr error
 	for _, ev := range evs {
 		switch ev.K {
 		case "move":
 			nx, ny, err := NormalizeToVirtualDesktop(monitors, currentMonitor, ev.X, ev.Y)
 			if err != nil {
-				return nil, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			out = append(out, ResolvedInputEvent{Kind: "move", AbsX: nx, AbsY: ny})
 		case "down", "up":
@@ -88,5 +95,5 @@ func ResolveInputEvents(monitors []Monitor, currentMonitor int, evs []InputEvent
 			continue
 		}
 	}
-	return out, nil
+	return out, firstErr
 }

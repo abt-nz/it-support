@@ -248,8 +248,8 @@ id only):
   acks and restarts.
 
 Fields: `age` (of the oldest tile frame in the service's queue), `late_age`, `queue` (tiles/frames/bytes), `unacked`,
-`oldest_unacked` and `ack_max` are the state now. `in`, `out`, `out_rate`, `ack_wait` (waiting for a free slot of the
-flow-control window), `writing` (to the socket),
+`oldest_unacked`, `ack_max`, `limit` and `est_rate` are the state now. `in`, `out`, `out_rate`, `ack_wait` (waiting for
+a free slot of the flow-control window), `writing` (to the socket),
 `acks[...]` (frames by the time from the end of writing them to their `screen_ack`), `acked` and `cleared` (the
 window was freed after 15 s without an ack) are those of `period`, the time since the last line of the same kind.
 `restarts[...]` counts, since the session began, the full-picture restarts by cause. A full-picture restart, or a
@@ -259,9 +259,18 @@ reached the queue, also those dropped from it later, not those the service refus
 `pictures:` line have both).
 The window is one per stream: `ack_wait`, `writing` and `unacked` are those of the session's own tiles (a wait
 behind another session's tile being written is in neither time), and `ack_max` is the largest of the connection for the
-session's stream number, which an earlier session may have used. A new frame of a stream starts when nothing of it is
-unacked, or at most 64 KiB in fewer than 4 frames are (`core/link/window.go`). A field is `-` when the link keeps no such numbers. 1 kB and
-1 MB are 1000 and 1000000 bytes.
+session's stream number, which an earlier session may have used.
+`limit` is how many bytes of the stream may be unacked when a new frame starts, and `est_rate` the measured rate behind
+it (0: no ack in the last 2 s). `max_unacked` is the most that was unacked at once; like `ack_max` it is the largest of
+the connection for the stream number. The closing line has only `max_unacked`.
+A new frame of a stream starts when nothing of it is unacked, or at most `limit` bytes in fewer than 4 frames are
+(`core/link/window.go`): 0.5 s of `est_rate`, at least 64 KiB and at most 256 KiB, and 64 KiB while `oldest_unacked` is
+over 1 s. The estimate never reads above the line, so up to about 1 Mbit/s the limit stays 64 KiB. Large frames gain
+only while the round trip plus the transfer of one frame is under about 0.5 s. The price: on a line of about 1 to
+8 Mbit/s that is full, up to half a second of pictures waits on the line, so the picture is smoother and can be a little
+older. When a fast line suddenly drops to 1 Mbit/s with frames of 200 kB, the picture is late once by about 3.5 s, with
+two sessions about twice that, and a full picture of 1 MB asked for just then takes about 10 s.
+A field is `-` when the link keeps no such numbers. 1 kB and 1 MB are 1000 and 1000000 bytes.
 
 ## Service ↔ tray host pipe
 

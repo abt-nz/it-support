@@ -47,14 +47,19 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   recording could run a minute or more behind the PC, and nothing said so. Now the program on the PC takes the next
   picture only when the one before has left it, so on a slow line frames in between are skipped, in the recording too.
   A picture that still has to wait more than 3 seconds gives way to a current full one, and after skipped frames the
-  picture is whole again (it could stay a mix of old and new parts). With much motion on a connection with a long round
-  trip the frame rate is lower than before. Sessions on one PC no longer wait for each other; they still share the line.
+  picture is whole again (it could stay a mix of old and new parts). Sessions on one PC no longer wait for each other; they still share the line.
   When the picture is more than 5 seconds behind, the viewer page says so, `support_session_status` has `picture_late`
   and the journal gets `PICTURE_LATE` lines for the start and the end of the period, with the number of frames
   dropped. Input stays on and the quality is not lowered. Delay after the relay has confirmed a picture, as on the way to
   a slow viewer, is not detected, apart from what waits in the viewer page itself (next item). The fresh picture needs an
   agent built from a version that includes this support; the notice needs the relay too, and with an older agent nothing
   is shown.
+- **Much motion is smooth again on a fast connection with a long round trip.** With a round trip of about a quarter of a
+  second the screen picture ran at 3 to 4 frames a second while much of it changed. The program on the PC now measures
+  how fast the connection takes the pictures and has more of them on the way when it is fast; on a slow connection
+  nothing changes and the picture stays fresh. There is no gain when the round trip is above about half a second. The
+  picture lines in `daemon.log` show the limit in force (`limit`), the measured rate (`est_rate`) and the most that was
+  unconfirmed at once (`max_unacked`). This needs an agent built from a version that includes this support.
 - **The viewer page skips what is already out of date, and says when it is behind.** When the screen picture arrived
   faster than the browser could draw it, the page fell further and further behind, by tens of seconds, and did not say
   so. Now a waiting part of the picture that a newer one covers completely is not drawn. When something the page has

@@ -999,7 +999,7 @@ func (l *Link) ReplyError(id, code string) error {
 
 // SendBinary writes one §B frame. A SCREEN_TILE passes the flow-control window of its stream (byte 3): its seq header
 // field is REWRITTEN IN PLACE with the link's own counter, and the first tile of a frame blocks while a new frame may
-// not start (see PipelineBytes; until an ack, StallTimeout, or the connection drops). Mark the last tile of every frame
+// not start (see ScreenWindow; until an ack, StallTimeout, or the connection drops). Mark the last tile of every frame
 // with TileFlagEndOfFrame (MarkEndOfFrame). A CHUNK is written as is.
 func (l *Link) SendBinary(frame []byte) error {
 	wc := l.current()
@@ -1048,7 +1048,7 @@ func (l *Link) sendTile(wc *wsConn, frame []byte) error {
 	return nil
 }
 
-// WaitScreen blocks until a new frame of stream may be sent: see PipelineBytes. ErrNotConnected without a tunnel or
+// WaitScreen blocks until a new frame of stream may be sent: see ScreenWindow. ErrNotConnected without a tunnel or
 // when it drops.
 func (l *Link) WaitScreen(ctx context.Context, stream byte) error {
 	wc := l.current()

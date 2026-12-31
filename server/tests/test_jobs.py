@@ -589,6 +589,77 @@ def test_job_list_and_output_paging_after_finish(env):
     run(go())
 
 
+# ------------------------------------------------------------------ the command in the job documents
+
+LONG_COMMAND = "Write-Output " + "".join(f"{i:04d}" for i in range(150))  # 613 characters, no two parts alike
+
+
+def test_job_documents_carry_80_characters_of_the_command_and_its_length(env):
+    async def go():
+        d, pc_id, sid = await ai_session(env)
+        d.job_script = {"hold": True}
+        jid = (await start(env, sid, command=LONG_COMMAND))["job_id"]
+        assert [m for m in d.job_requests if m["t"] == "job_start"][0]["command"] == LONG_COMMAND  # only the documents are short
+        mcp = await initialize(env)
+        read = (await post(env, rpc("resources/read", {"uri": f"it-support://job/{jid}"}), sid=mcp)).json()
+        docs = {
+            "status": (await env.tool("support_job_status", {"job_id": jid}))["data"],
+            "command=false": (await env.tool("support_job_status", {"job_id": jid, "command": False}))["data"],
+            "list": (await env.tool("support_job_list", {"session_id": sid}))["data"]["jobs"][0],
+            "resource": json.loads(read["result"]["contents"][0]["text"]),
+            "kill": (await env.tool("support_job_kill", {"job_id": jid}))["data"],
+        }
+        for where, doc in docs.items():
+            assert doc["command"] == LONG_COMMAND[:80], where
+            assert doc["command_length"] == len(LONG_COMMAND), where
+        await d.close()
+    run(go())
+
+
+def test_job_status_with_command_true_gives_up_to_500_characters(env):
+    async def go():
+        d, pc_id, sid = await ai_session(env)
+        d.job_script = {"hold": True}
+        long = (await start(env, sid, command=LONG_COMMAND))["job_id"]
+        short = (await start(env, sid, command="Start-Sleep 1"))["job_id"]
+        doc = (await env.tool("support_job_status", {"job_id": long, "command": True}))["data"]
+        assert doc["command"] == LONG_COMMAND[:500] and doc["command_length"] == len(LONG_COMMAND)
+        for args in ({}, {"command": True}):
+            doc = (await env.tool("support_job_status", {"job_id": short, **args}))["data"]
+            assert doc["command"] == "Start-Sleep 1" and doc["command_length"] == len("Start-Sleep 1")
+        assert (await env.tool("support_job_status", {"job_id": long, "command": "yes"}))["isError"]
+        await d.close()
+    run(go())
+
+
+def test_line_breaks_of_a_command_are_blanks_and_count_in_its_length(env):
+    async def go():
+        d, pc_id, sid = await ai_session(env)
+        d.job_script = {"hold": True}
+        command = "one\ntwo\r\nthree\tfour " + "x" * 100
+        jid = (await start(env, sid, command=command))["job_id"]
+        doc = (await env.tool("support_job_status", {"job_id": jid}))["data"]
+        assert doc["command"] == ("one two  three four " + "x" * 100)[:80]
+        assert doc["command_length"] == len(command)
+        await d.close()
+    run(go())
+
+
+def test_another_operator_reads_the_long_command_only_with_a_place_in_the_session(env):
+    async def go():
+        d, pc_id, sid = await ai_session(env)
+        d.job_script = {"hold": True}
+        jid = (await start(env, sid, command=LONG_COMMAND))["job_id"]
+        r = await env.tool("support_job_status", {"job_id": jid, "command": True}, user=OP_BOB)
+        assert r["isError"] and LONG_COMMAND[:40] not in r["text"], r["text"]
+        await open_as(env, OP_BOB, pc_id, kind="manual")
+        r = await env.tool("support_job_status", {"job_id": jid, "command": True}, user=OP_BOB)
+        assert not r["isError"], r["text"]
+        assert r["data"]["command"] == LONG_COMMAND[:500]
+        await d.close()
+    run(go())
+
+
 # ------------------------------------------------------------------ units
 
 def test_captured_gap_and_utf8():

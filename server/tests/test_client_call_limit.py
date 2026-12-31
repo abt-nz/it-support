@@ -18,8 +18,9 @@ from test_jobs_spec import setup, start, tool
 from test_mcp_push_spec import post, rpc
 from test_multi_operator import more_members, until  # noqa: F401  (more_members: autouse fixture)
 from test_requests import msg, rdaemon
+from test_target_user_spec import U9, U18, tdaemon
 
-WAIT_TOOLS = ("support_job_status", "support_requests_list", "support_request_read")
+WAIT_TOOLS = ("support_job_status", "support_requests_list", "support_request_read", "support_list_pcs")
 
 
 async def waiting_call(env, name):
@@ -32,6 +33,13 @@ async def waiting_call(env, name):
         async def change():
             assert not (await tool(env, "support_job_kill", {"job_id": jid}))["isError"]
         return d, {"job_id": jid}, env.relay.jobs.get(jid), "wait_change", change
+    if name == "support_list_pcs":
+        d, pc_id = await tdaemon(env, [U9])  # no logon_screen: without `seen` the call would not wait at all
+        seen = (await tool(env, name, {"query": pc_id}))["data"]["seen"]
+
+        async def change():
+            await d.send_win_users([U9, U18])
+        return d, {"query": pc_id, "seen": seen}, env.relay.registry, "wait_change", change
     d, _ = await rdaemon(env)
     rid = (await msg(d, "first"))["request_id"]
 
@@ -103,6 +111,8 @@ def test_a_capped_wait_still_ends_early_on_a_change(env, monkeypatch, name):
             assert r["data"]["state"] == "killed"
         elif name == "support_requests_list":
             assert r["data"]["cursor"] > args["since"]
+        elif name == "support_list_pcs":
+            assert r["data"]["wait"] == {"changed": ["users"], "timed_out": False}
         else:
             assert [m["id"] for m in r["data"]["messages"]] == [2]
         await d.close()
@@ -125,7 +135,7 @@ def line_with(text: str, needle: str) -> str:
 
 
 @pytest.mark.parametrize("consent", [False, True])
-def test_the_three_tools_list_wait_s_as_0_to_50(env_factory, consent):
+def test_every_waiting_tool_lists_wait_s_as_0_to_50(env_factory, consent):
     env = env_factory(settings={"require_consent": consent})
 
     async def go():

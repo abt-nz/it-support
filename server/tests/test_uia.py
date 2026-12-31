@@ -22,7 +22,7 @@ from it_support import uia
 HOSTILE = ["it's", "$(Remove-Item C:\\ -Recurse)", 'say "hi"', "line1\nline2", "@@UIA@@{\"ok\":true}", "`$(x)", "a'; calc; '"]
 
 
-SENT = [("find",), *(("act", a) for a in uia.ACTIONS), ("check",)]  # every script the relay sends
+SENT = [("find",), *(("act", a) for a in uia.ACTIONS), ("check",), ("window",)]  # every script the relay sends
 
 
 def _args(op, name):
@@ -386,7 +386,8 @@ def test_activate_gets_no_walk_and_no_code_for_controls():
     for text in ("function Wins(", "function WI(", "function Pc(", *WINDOW_CALLS):
         assert text in src, text
     others = [run for run in SENT if run != ("act", "activate")]
-    assert all(call not in uia.script(*run) for run in others for call in WINDOW_CALLS)  # nothing else brings a window forward
+    # nothing else brings a window forward; the window check has GetWindow too, which only reads
+    assert all(call not in uia.script(*run) for run in others for call in WINDOW_CALLS if (run, call) != (("window",), "GetWindow("))
     find = uia.script("find")
     assert "function Can(" not in find and "switch($act)" not in find
     assert all("WindowFromPoint" in uia.script(*run) for run in SENT if run != ("check",)) and "WindowFromPoint" not in uia.script("check")
@@ -706,7 +707,7 @@ def test_the_scripts_register_the_client_side_providers_after_their_first_elemen
     # `$null=` : the first real access (a function above also names RootElement). Registered before it, the check was `unavailable`
     for run in SENT:
         src = uia.script(*run)
-        if run == ("act", "activate"):  # it looks at no control
+        if run in (("act", "activate"), ("window",)):  # they look at no control
             assert "RegisterClientSideProviders" not in src
             continue
         assert src.count("RegisterClientSideProviders") == 1 and src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders"), run

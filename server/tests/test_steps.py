@@ -80,10 +80,10 @@ def test_the_schema_and_the_limits():
     item = arr["items"]
     assert item["additionalProperties"] is False and item["required"] == ["do"]
     props = item["properties"]
-    assert set(props) == {"do", "x", "y", "monitor", "button", "double", "text", "check", "name", "automation_id", "keys", "ms"}
+    assert set(props) == {"do", "x", "y", "monitor", "button", "double", "text", "check", "name", "automation_id", "keys", "ms", "window"}
     assert props["do"]["enum"] == ["click", "type", "keys", "wait"]
     assert props["check"]["type"] == "boolean" and props["check"].get("default") is not False
-    assert (props["ms"]["minimum"], props["ms"]["maximum"]) == (1, 5000)
+    assert (props["ms"]["minimum"], props["ms"]["maximum"]) == (1, 20000)  # above 5000 only with `window`, which the relay checks
     assert props["text"]["maxLength"] == 4096 and props["name"]["maxLength"] == props["automation_id"]["maxLength"] == 100
     assert "stopped_at" in tool["description"] and "not_checked" in tool["description"]
     assert (mcp_tools.STEPS_MAX, mcp_tools.STEPS_WAIT_MS) == (20, 20000)

@@ -628,7 +628,7 @@ func (s *ptScene) pointAt(t *testing.T, name string) {
 	h := s.box[name]
 	x, y := middle(rectOfWindow(h))
 	win.SetCursorPos(int32(x), int32(y))
-	if under := win.WindowFromPoint(win.POINT{X: int32(x), Y: int32(y)}); under != h {
+	if under := focusWindowAt(x, y); under != h {
 		t.Fatalf("PRECONDITION: at the middle of the %s box is %#x, not the box %#x", name, under, h)
 	}
 }

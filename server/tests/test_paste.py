@@ -261,8 +261,11 @@ def test_a_quick_pc_keeps_the_feature(env_factory):
 
     async def go():
         d, pc_id, _ = await launch(env, dkw={"features": FEATS})
-        s = await live_session(env, pc_id)
-        r = await pasted(env, s.id)
+        await live_session(env, pc_id)
+        # the session the relay opened itself is a manual place: pasting is an AI place's
+        o = await env.tool("support_session_open", {"pc": pc_id, "purpose": "quick check", "kind": "ai"})
+        assert not o["isError"], o["text"]
+        r = await pasted(env, o["data"]["session_id"])
         assert not r["isError"] and r["data"]["clipboard"] == "restored", r["text"]
         assert len(d.pastes) == 1
         await d.close()

@@ -14,6 +14,8 @@
 //	CONFHELPER_STREAM      tiles (default) | fail: answer stream_start with screen_error and send no tile
 //	CONFHELPER_PLACE       moved (default) | silent | a reason: indicator_place is refused with it. A request
 //	                       with wait_s is refused as too_soon where it would be moved
+//	CONFHELPER_REFUSE      prompt | indicator: answer `input` with `input_refused` for that window, by the viewer when
+//	                       the message says `viewer`, else by the agent; a batch of moves and releases gets no report
 package main
 
 import (
@@ -30,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/abt-nz/it-support/daemon/core/ipc"
 	"github.com/abt-nz/it-support/daemon/core/link"
@@ -130,6 +133,14 @@ func main() {
 				res["result"], res["reason"] = "refused", "too_soon"
 			}
 			_ = conn.Send(res)
+		case "input":
+			if w, n := os.Getenv("CONFHELPER_REFUSE"), presses(m["ev"]); w != "" && n > 0 {
+				by := "agent"
+				if m["viewer"] == true {
+					by = "viewer"
+				}
+				_ = conn.Send(map[string]any{"t": "input_refused", "window": w, "by": by, "count": n})
+			}
 		case "stream_start":
 			if stop != nil {
 				close(stop)
@@ -161,6 +172,28 @@ func main() {
 			_ = conn.Send(map[string]any{"t": "clip", "text": t})
 		}
 	}
+}
+
+// presses is what `input_refused` counts in the events of one `input`: button presses, wheel messages, key presses and
+// typed characters.
+func presses(events any) int {
+	list, _ := events.([]any)
+	n := 0
+	for _, x := range list {
+		e, _ := x.(map[string]any)
+		switch e["k"] {
+		case "down", "wheel":
+			n++
+		case "key":
+			if e["down"] == true {
+				n++
+			}
+		case "text":
+			text, _ := e["s"].(string)
+			n += utf8.RuneCountInString(text)
+		}
+	}
+	return n
 }
 
 // sessionFromPipe: the pipe is <dir>/<product>-<session_id>[.sock] (§E: \\.\pipe\<product>-<session_id>).

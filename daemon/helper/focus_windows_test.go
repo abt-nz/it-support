@@ -84,6 +84,10 @@ var focusProgramProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr 
 		focusSay("key %d", wp)
 	case win.WM_LBUTTONDOWN:
 		focusSay("button")
+		win.SetCapture(hwnd) // as a button or a text field does: the release is its own wherever it comes
+	case win.WM_LBUTTONUP:
+		focusSay("up")
+		win.ReleaseCapture()
 	case win.WM_ACTIVATE:
 		focusSay("active %d", min(1, int(win.LOWORD(uint32(wp)))))
 	case focusMsgFront:
@@ -608,7 +612,7 @@ func (r *focusRig) pressAt(t *testing.T, x, y int, want win.HWND) {
 	}
 	r.clicked = win.POINT{X: int32(x), Y: int32(y)}
 	r.down = true
-	if err := sendMouseButton("left", true); err != nil {
+	if err := r.mouseButton("left", true); err != nil {
 		t.Fatalf("PRECONDITION: injected press: %v (error %d)", err, win.GetLastError())
 	}
 }
@@ -623,14 +627,20 @@ func (r *focusRig) click(t *testing.T, x, y int, want win.HWND) {
 // rightClick presses and releases the right button at x,y, where want has to be under the pointer.
 func (r *focusRig) rightClick(t *testing.T, x, y int, want win.HWND) {
 	t.Helper()
+	r.clickButton(t, "right", x, y, want)
+}
+
+// clickButton presses and releases a button at x,y, where want has to be under the pointer.
+func (r *focusRig) clickButton(t *testing.T, button string, x, y int, want win.HWND) {
+	t.Helper()
 	r.cursorTo(t, x, y)
 	time.Sleep(50 * time.Millisecond)
 	if got := focusRootAt(x, y); got != want {
 		t.Fatalf("PRECONDITION: under the pointer at %d,%d is %s, not %s", x, y, r.describe(got), r.describe(want))
 	}
 	for _, down := range []bool{true, false} {
-		if err := sendMouseButton("right", down); err != nil {
-			t.Fatalf("PRECONDITION: injected right button down=%v: %v", down, err)
+		if err := r.mouseButton(button, down); err != nil {
+			t.Fatalf("PRECONDITION: injected %s button down=%v: %v", button, down, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -661,7 +671,7 @@ func (r *focusRig) front(t *testing.T, p *focusProgram) {
 			t.Logf("%s cannot be clicked: at %d,%d is %s", r.describe(p.h), x, y, r.describe(under))
 		}
 		for _, down := range []bool{true, false} {
-			if err := sendKey(win.VK_MENU, down); err != nil {
+			if err := r.vkey(win.VK_MENU, down); err != nil {
 				t.Log(err)
 			}
 		}
@@ -708,7 +718,7 @@ func (r *focusRig) key(t *testing.T, want win.HWND, vk uint16) {
 		t.Fatalf("PRECONDITION: no key is sent: in front is %s, not %s", r.inFront(), r.describe(want))
 	}
 	for _, down := range []bool{true, false} {
-		if err := sendKey(vk, down); err != nil {
+		if err := r.vkey(vk, down); err != nil {
 			t.Fatalf("PRECONDITION: injected key %d: %v", vk, err)
 		}
 	}
@@ -1027,6 +1037,12 @@ func (r *focusRig) openPrompt(t *testing.T, req ConsentRequestMsg) (*ConsentCoun
 	t.Helper()
 	countdown := NewConsentCountdown()
 	go r.b.ShowConsentDialog(req, countdown)
+	return countdown, r.shownPrompt(t)
+}
+
+// shownPrompt waits until the prompt of the service that was asked for is on screen and no longer moves.
+func (r *focusRig) shownPrompt(t *testing.T) win.HWND {
+	t.Helper()
 	var last promptNow
 	var since time.Time
 	if !waitFor(10*time.Second, func() bool {
@@ -1050,7 +1066,7 @@ func (r *focusRig) openPrompt(t *testing.T, req ConsentRequestMsg) (*ConsentCoun
 	}
 	r.names[h] = "prompt"
 	t.Logf("prompt %#x at %v", h, last.r)
-	return countdown, h
+	return h
 }
 
 // promptButton is the button of the prompt with this text.

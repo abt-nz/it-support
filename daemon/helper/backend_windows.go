@@ -25,7 +25,7 @@ func newBackend() Backend {
 		indicator: newIndicatorWindow(),
 		consent:   newConsentDialog(),
 	}
-	b.ui, b.uiErr = getUIThread()
+	b.ui, b.uiErr = guardedUIThread()
 	return b
 }
 
@@ -35,7 +35,7 @@ func newQuickBackend() Backend {
 		indicator: newIndicatorWindow(),
 		consent:   newQuickConsentDialog(),
 	}
-	b.ui, b.uiErr = getUIThread()
+	b.ui, b.uiErr = guardedUIThread()
 	return b
 }
 
@@ -84,11 +84,11 @@ func (b *windowsBackend) ShowConsentDialog(req ConsentRequestMsg, countdown *Con
 	b.consent.show(b.ui, req, countdown)
 }
 
-func (b *windowsBackend) CloseConsentDialog() {
+func (b *windowsBackend) CloseConsentDialog() <-chan struct{} {
 	if b.uiErr != nil {
-		return
+		return noPrompt // none was made
 	}
-	b.consent.close(b.ui)
+	return b.consent.close(b.ui)
 }
 
 func (b *windowsBackend) ShowIndicator(operators []IndicatorOperator) error {

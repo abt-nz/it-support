@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine
 
 from . import frames
+from . import input_guard
 from . import picture_late
 from . import quick
 from . import screen_errors
@@ -471,6 +472,7 @@ class Participant:
         self.left_at: float | None = None  # wall clock, with left_reason: when and why the place left
         self.left_reason: str | None = None
         self.consent: str | None = None
+        self.asking = False  # the PC user is being asked whether this place may join
         self.joined_at = time.time()
         self.viewers: set["Viewer"] = set()
         self.resume_token = secrets.token_urlsafe(16)
@@ -779,7 +781,11 @@ class Session:
         # Why the PC sends no picture now (D->R `screen_error`): {code, step, errno, at}, of the relay's fixed lists. A field of its own, not
         # last_error: the first accepted picture clears it, a Ctrl+Alt+Del does not.
         self.screen_error: dict[str, Any] | None = None
-        self.reports_refused = 0  # screen_error and picture_late reports that were not valid
+        self.reports_refused = 0  # screen_error, picture_late and input_refused reports that were not valid
+        # Remote input the PC dropped on its own windows (D->R `input_refused`): [{window, by, count, at}], one row for each pair of
+        # window and by, newest first; None = none.
+        self.input_refused: list[dict[str, Any]] | None = None
+        self._prompt_told = False  # the viewers were told pc_prompt open:true
         # The screen picture waits on the PC (D->R `picture_late`): {since, at, age_s, dropped}, numbers and our own times; None = not late.
         # A tile does not clear it: late tiles keep arriving.
         self.picture_late: dict[str, Any] | None = None
@@ -953,7 +959,7 @@ class Session:
             self._write_line(event, _late_detail(w), name)
 
     def pc_event(self, event: str, detail: str) -> bool:
-        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR, PICTURE_LATE), at most PC_EVENT_BURST in a row and
+        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR, PICTURE_LATE, INPUT_REFUSED), at most PC_EVENT_BURST in a row and
         then one per PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
         True when the line was written now. JournalError as log()."""
         limit = self.event_limits.setdefault(event, PCEventLimit())
@@ -1018,6 +1024,27 @@ class Session:
         if written:
             self.broadcast({"t": "picture_late", "late": True})
         self._late_timer = asyncio.get_running_loop().call_later(picture_late.EXPIRY_S, self._late_due)
+
+    def add_refused(self, window: str, by: str, count: int) -> None:
+        """Add a report of dropped input. The dropped input of an agent may be its last click: no point of a click is kept."""
+        rows = self.input_refused or []
+        total = count + sum(r["count"] for r in rows if (r["window"], r["by"]) == (window, by))
+        self.input_refused = [{"window": window, "by": by, "count": total, "at": _iso(time.time())},
+                              *(r for r in rows if (r["window"], r["by"]) != (window, by))]
+        if by == "agent":
+            self.last_click.clear()
+
+    @property
+    def prompt_open(self) -> bool:
+        """The PC user is being asked about one more operator."""
+        return any(p.asking and p.live for p in self.participants.values())
+
+    def tell_prompt(self) -> None:
+        """R->V `pc_prompt` at each change, only for a PC that does no remote input meanwhile."""
+        now = self.tunnel.input_guard and self.prompt_open
+        if now != self._prompt_told:
+            self._prompt_told = now
+            self.broadcast({"t": "pc_prompt", "open": now})
 
     def tell_late(self, viewer: Viewer) -> None:
         """To a viewer that attaches while the picture is late."""
@@ -1261,6 +1288,7 @@ class Session:
             "screen": self.screen, "last_error": last_error, "recorder_code": self.recorder_code,
             "screen_error": self.screen_error and dict(self.screen_error), "end_cause": self.end_cause,  # our own words and a number
             "picture_late": self.picture_late and dict(self.picture_late),
+            "input_refused": self.input_refused and [dict(r) for r in self.input_refused],
         }
 
     def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
@@ -1508,8 +1536,14 @@ class SessionManager:
             try:
                 extra = {"target": {"sid": s.target["sid"] or "", "win_session": s.target["win_session"]}} \
                     if s.target and targets.FEATURE in tunnel.features else {}
-                res = await tunnel.request("session_join", st.open_wait_s, session_id=s.id, participant_id=p.pid, mode=mode, kind=kind,
-                                           operator={"name": op.name}, purpose=purpose, consent_timeout_s=int(st.consent_timeout_s), **extra)
+                p.asking = mode == "ask" or tunnel.consent_required  # such a PC asks its user for no_prompt too
+                s.tell_prompt()
+                try:
+                    res = await tunnel.request("session_join", st.open_wait_s, session_id=s.id, participant_id=p.pid, mode=mode, kind=kind,
+                                               operator={"name": op.name}, purpose=purpose, consent_timeout_s=int(st.consent_timeout_s), **extra)
+                finally:
+                    p.asking = False
+                    s.tell_prompt()
             except asyncio.TimeoutError:
                 await self._notify_leave(s, p, "timeout")
                 need_leave = False
@@ -1565,6 +1599,8 @@ class SessionManager:
             return
         p.state = "left"
         p.left_at, p.left_reason = time.time(), reason
+        p.asking = False
+        s.tell_prompt()
         try:
             self.relay.store.participant_update(s.id, p.pid, state="left", reason=reason)
         except Exception:  # noqa: BLE001
@@ -2058,6 +2094,23 @@ class SessionManager:
             self._refuse_report(s)
             return
         s.report_late(*report)
+
+    def on_input_refused(self, t: Tunnel, m: dict[str, Any]) -> None:
+        """D->R `input_refused {session_id, window, by, count}` (PROTOCOL.md section A): the PC dropped remote input on its own
+        windows. Journals INPUT_REFUSED (a PC event: limited) and keeps it (Session.add_refused). A report that is not valid is
+        counted; one for a session that is unknown, not active or of another connection is dropped."""
+        s = self._tunnel_session(t, m.get("session_id"))
+        if s is None or s.state != "active":
+            return
+        report = input_guard.parse(m)
+        if report is None:
+            self._refuse_report(s)
+            return
+        try:
+            s.pc_event("INPUT_REFUSED", f"window={report['window']} by={report['by']} count={report['count']}")
+        except JournalError:
+            return  # the journal write already ended the session (fail closed)
+        s.add_refused(**report)
 
     def _refuse_report(self, s: Session) -> None:
         """Count a report of the PC that is not valid; one warning per session."""

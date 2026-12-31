@@ -96,11 +96,33 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   indicator has no [X]: Abort is the only way to end the session from it, and Alt+F4 does nothing. It cannot
   be minimized or hidden for good, stays on top, and is shown again if something hides it. It reports "shown"
   only once it is visible, not minimized, entirely on screen and on top, with the
-  operator lines and the Abort button. The chat window is a different window of a different process (the user's), is NOT
+  operator lines and the Abort button. The clicks and keys meant here are those of the person at the PC (remote input:
+  next item). The chat window is a different window of a different process (the user's), is NOT
   topmost, and never covers or replaces the consent or the indicator. The helper runs as SYSTEM while the tray
   host and the user's programs run at the user's integrity level, so UIPI stops them from clicking Allow or
-  sending input to the helper's windows. The tray host has no consent, indicator or session role at all: it
+  sending input to the helper's windows. Remote input is sent by the helper itself, which UIPI does not stop (next
+  item). The tray host has no consent, indicator or session role at all: it
   never dials a session pipe, and killing or crashing it changes nothing about a running session.
+- **Remote input does not press anything in these windows.** Mouse and keys of a web viewer or an AI agent do nothing
+  on the consent prompt and the indicator, Abort, title bar, menus and Deny included; a remote click does not bring
+  them to the front, and remote keys and text have no effect while one of them is in front (a click on another window
+  or Alt+Tab leaves it). The one exception is a viewer's left-button drag of the indicator by its title bar; an agent
+  drags nothing. While a consent prompt is on screen the helper sends no remote input at all, pointer moves and wheel
+  included, and releases what remote input holds down; commands, `support_ui_act`, screenshots, the clipboard, files
+  and Ctrl+Alt+Del are not paused. What is dropped is reported (`input_refused`). The quick-support window and its
+  prompt follow the same rules. The tray chat window is not covered. This needs a relay and an agent of a version that
+  has it (hello feature `input_guard`; PROTOCOL.md "Remote input and the PC's own windows"); an older agent is not
+  protected. It is a rule for remote input, not a barrier against other programs. Known limits:
+  - In an allowed session a command can run as SYSTEM, and such a command can do anything, pressing Allow included.
+  - In quick support the program runs as the user: a command run as the user, or `support_ui_act`, can press its
+    buttons, Allow included.
+  - The on-screen keyboard and other programs of the PC that react to remote input send input of their own, which is
+    not dropped: with the indicator in front, remote clicks on the on-screen keyboard (Tab, Space) press Abort.
+  - Closing through the taskbar or Alt+Tab comes from another program and cannot be told apart: it ends a
+    quick-support session. The installed indicator cannot be closed that way.
+  - Win+arrows sent as remote keys can still snap or resize the indicator and the quick-support window (the system
+    does it); this is not undone, Win+Down restores.
+  - That input is a viewer's is the relay's word: a compromised relay can drag these windows by the title bar.
 - **The chat with support is a separate channel.** The tray icon is there for every logged-on user, always, and
   the PC user can write to support at any time, with no session. What goes to the support team is shown in
   the window: the messages, the name the user typed, the PC name and the Windows login. Messages are shown
@@ -150,7 +172,7 @@ another helper program for integration tests.
 | `core/winfs/` | Windows file handles for the state directory check, `--install-service` and uploads: open relative to an open folder, links and owners, rename by handle, and a check of owner and rights (it only reads; the caller names the trusted accounts) |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -209,10 +231,25 @@ writes the row texts straight into the controls, with no walk layout.
 The place of the indicator (hello feature `indicator_place`, PROTOCOL.md "Place of the session indicator") adds S→H
 `indicator_place` and H→S `indicator_place_result`: the helper judges the request, the service (`core/session/place.go`)
 adds the lock state and the clock of the limit. The place itself is state of the helper (usual, the agent's corner, the
-person's), written at the end of a drag and on an accepted request. While a window is held its thread runs only window
+person's), written at the end of a drag (a viewer's too) and on an accepted request. While a window is held its thread runs only window
 messages, so `helper/drag_windows.go` watches the move loop (from the press on the title bar or frame) and the menu
 loop: it keeps a dragged indicator inside a work area and ends a hold after 10 s, or 2 s after the indicator or a join
 prompt needs the thread.
+
+Remote input and the helper's own windows (hello feature `input_guard`, PROTOCOL.md "Remote input and the PC's own
+windows") adds `viewer` on S→H `input` and H→S `input_refused` (`core/session/inputrefused.go`). The helper does it in
+two layers that do not depend on each other:
+
+- Every event it sends has a `dwExtraInfo` mark, remote or viewer (`helper/inputguard.go`, which also has the rules).
+  `helper/ownwindows_windows.go` puts two hooks on the window thread: `WH_MOUSE` eats marked mouse messages and
+  `WH_GETMESSAGE` turns marked key messages into `WM_NULL`, before a window is activated, before walk's shortcuts and
+  any window procedure, also in the move and menu loops. A process that cannot install them shows no indicator and no
+  prompt: the session is refused, a prompt counts as Deny.
+- While a consent prompt is up the runner sends no remote input (`helper/inputgate.go`); a text is sent character by
+  character, so the pause takes effect in the middle of it.
+
+`helper/refusals.go` counts what both dropped and limits the reports. The quick-support window is watched, and gets the
+styles that keep Windows from handing it the keyboard, at its first `ShowIndicator`; its prompt after it is first shown.
 
 The picture is paced (`helper/pace.go`, `core/session/stream.go`). Every S→H `stream_start` carries `paced:true`, and
 after a frame with an end-of-frame tile the helper captures no next one until S→H `frame_left {seq}` names that tile's
@@ -345,7 +382,10 @@ window is excluded from screen capture, so the agent can find its own lines in a
 The quick-support window keeps its own look, size and indicator line, and its prompt and indicator follow the
 rules above. While a session runs it cannot stay minimized (it is shown again without taking the focus) and it
 reports the indicator as shown only when it is visible, not minimized, on top and on a monitor, with the operator
-lines and the Abort button. Before a session it can be minimized.
+lines and the Abort button. Before a session it can be minimized. From its first session on, a remote press does not
+bring it to the front, a press by the person does, Windows does not give it the keyboard on its own, and a move or
+resize of it by the person ends after 10 s (2 s when a join prompt has to be shown). Its prompt gets the same after its
+first show, and cannot be dragged by a viewer.
 
 Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvPrefix>LANG`) are in
 `helper/texts.go` and `helper/texts_chat.go`.
@@ -401,7 +441,12 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    contrast on and off while each window is up: system colours, then ours, within about half a second. Change
    the display scaling while they are up: the icons and marks are back. Open and close sessions many times: the
    helper's GDI object count (Task Manager) does not keep growing. Try to click Allow or send keys to the
-   helper's windows from a user program: nothing happens (UIPI). In quick mode: the window can be minimized
+   helper's windows from a user program: nothing happens (UIPI). Through the web viewer and through an agent, on the
+   prompt and the indicator: clicks on Allow, Deny, Abort and the title bar, and Tab, Space, Enter, Esc and Alt+F4 with
+   the window in front, do nothing, and a click does not bring the window to the front; only the viewer drags the
+   indicator. During a join prompt no remote input reaches any program. The person's clicks and keys work as before.
+   Known limits to look at: the on-screen keyboard clicked remotely, Win+arrows, and Close of the quick-support window
+   from the taskbar. In quick mode: the window can be minimized
    while it connects, is restored without taking the focus when the operator connects, and cannot stay
    minimized during the session; its consent prompt looks as before.
 5. Kill the tray host process mid-consent and mid-session: the session is NOT affected (consent still answerable,
@@ -535,9 +580,10 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
     tasks left by a command outlive the session.
   - On a PC with several users, one user's "Allow" gives SYSTEM rights over the whole PC.
   - The operator name and purpose in the prompt come from the relay. A compromised relay can show false ones and ask
-    again right after "Deny" or a timeout; there is no pause between prompts. Inside an allowed session it can click
-    "Allow" for a further operator through remote input, or add the second place of an allowed operator, which shows no
-    prompt.
+    again right after "Deny" or a timeout; there is no pause between prompts. Inside an allowed session it can still
+    press "Allow" for a further operator with a command run as SYSTEM (remote input presses nothing on the prompt of
+    an agent with `input_guard`; on an older one it can), or add the second place of an allowed operator, which shows
+    no prompt.
   - Without a session the relay can still send text to the tray chat, see the PC name and the logged-on users, end
     sessions, trigger a re-enrollment at the same address and trigger an update check. Updates must still be signed.
 - **The relay is identified by its TLS certificate alone** (TLS 1.2 or newer, the trusted roots of Windows, no

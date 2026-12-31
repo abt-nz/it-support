@@ -1,0 +1,31 @@
+{
+  "doc": "D->R input_refused: the feature, the words, the largest count and reports to take and to drop, PROTOCOL.md section A",
+  "feature": "input_guard",
+  "windows": ["prompt", "indicator"],
+  "by": ["viewer", "agent"],
+  "count_max": 1000000,
+  "valid": [
+    {"name": "prompt_agent", "report": {"window": "prompt", "by": "agent", "count": 3}},
+    {"name": "prompt_viewer", "report": {"window": "prompt", "by": "viewer", "count": 1}},
+    {"name": "indicator_agent", "report": {"window": "indicator", "by": "agent", "count": 9}},
+    {"name": "indicator_viewer_largest", "report": {"window": "indicator", "by": "viewer", "count": 1000000}}
+  ],
+  "invalid": [
+    {"name": "no_window", "report": {"by": "agent", "count": 3}},
+    {"name": "no_by", "report": {"window": "prompt", "count": 3}},
+    {"name": "no_count", "report": {"window": "prompt", "by": "agent"}},
+    {"name": "unknown_window", "report": {"window": "desktop", "by": "agent", "count": 3}},
+    {"name": "window_in_capitals", "report": {"window": "Prompt", "by": "agent", "count": 3}},
+    {"name": "window_not_a_string", "report": {"window": 1, "by": "agent", "count": 3}},
+    {"name": "unknown_by", "report": {"window": "prompt", "by": "person", "count": 3}},
+    {"name": "by_empty", "report": {"window": "prompt", "by": "", "count": 3}},
+    {"name": "by_not_a_string", "report": {"window": "prompt", "by": ["agent"], "count": 3}},
+    {"name": "count_zero", "report": {"window": "prompt", "by": "agent", "count": 0}},
+    {"name": "count_negative", "report": {"window": "prompt", "by": "agent", "count": -1}},
+    {"name": "count_too_large", "report": {"window": "prompt", "by": "agent", "count": 1000001}},
+    {"name": "count_fraction", "report": {"window": "prompt", "by": "agent", "count": 1.5}},
+    {"name": "count_string", "report": {"window": "prompt", "by": "agent", "count": "3"}},
+    {"name": "count_bool", "report": {"window": "prompt", "by": "agent", "count": true}},
+    {"name": "count_null", "report": {"window": "prompt", "by": "agent", "count": null}}
+  ]
+}

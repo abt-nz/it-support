@@ -512,6 +512,7 @@
         operator_revoked: "the operator's access was revoked",
         viewer_gone: 'the viewer page was closed or lost its connection',
       },
+      pcAsked: 'The PC user is being asked about another operator. Your mouse and keyboard do nothing until they answer.',
       screenErrorNow: (why) => 'No screen image from the PC: ' + why + '. The PC keeps trying.',
       noPicture: {
         reported: (why) => 'no screen image came from the PC: ' + why,
@@ -661,6 +662,7 @@
         operator_revoked: 'доступ оператора отозван',
         viewer_gone: 'страница просмотра закрыта или потеряла связь',
       },
+      pcAsked: 'Пользователя ПК спрашивают о подключении ещё одного оператора. До его ответа ваши мышь и клавиатура не действуют.',
       screenErrorNow: (why) => 'С ПК нет изображения экрана: ' + why + '. ПК продолжает попытки.',
       noPicture: {
         reported: (why) => 'с ПК не пришло изображение экрана: ' + why,
@@ -794,6 +796,7 @@
     let screenErr = null // why the PC sends no picture now: {code, step, errno} of the relay's `screen_error`
     let pictureLate = false // the picture waits on the PC, of the relay's `picture_late`
     let pageLate = false // it waits in this page: a reason of its own, neither ends the other
+    let pcPrompt = false // the PC asks its user about another operator, of the relay's `pc_prompt`
     let monitorList = []
 
     let ws = null
@@ -941,10 +944,12 @@
       el.kind.classList.add('hidden')
     }
 
-    // The banner of an active session: why there is no picture, else that the picture is late, else that all is well.
+    // The banner of an active session: the PC user is being asked, else why there is no picture, else that the picture is
+    // late, else that all is well.
     function liveBanner() {
       const why = screenErr
-      if (why) banner(() => T.screenErrorNow(screenWhy(why)), 'warn')
+      if (pcPrompt) banner(() => T.pcAsked, 'warn')
+      else if (why) banner(() => T.screenErrorNow(screenWhy(why)), 'warn')
       else if (pictureLate || pageLate) banner(() => T.pictureLate, 'warn')
       else banner(() => T.active, 'ok')
     }
@@ -1011,6 +1016,7 @@
       fillMonitors(m.monitors || [])
       screenErr = null // the relay says it again when a cause still stands
       pictureLate = false // and this too
+      pcPrompt = false // and this
       obsolete() // a whole picture follows: nothing older is drawn over it
       fullWanted = false
       pageLate = false
@@ -1227,6 +1233,7 @@
         case 'state': return applyState(m.state, m)
         case 'screen_error': return onScreenError(m)
         case 'picture_late': return onPictureLate(m)
+        case 'pc_prompt': return onPcPrompt(m)
         case 'participants': return setParticipants(m.list)
         case 'screen': return setScreen(m.screen, m.login)
         case 'cursor': return moveRemoteCursor(m.x, m.y)
@@ -1324,6 +1331,13 @@
     function onPictureLate(m) {
       if (ended) return
       pictureLate = m.late === true
+      if (state === 'active') liveBanner()
+    }
+
+    // The PC drops our input while its user is being asked. Input stays on here: the PC decides what it takes.
+    function onPcPrompt(m) {
+      if (ended) return
+      pcPrompt = m.open === true
       if (state === 'active') liveBanner()
     }
 

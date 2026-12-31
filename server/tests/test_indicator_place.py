@@ -295,7 +295,7 @@ def test_the_welcome_does_not_echo_the_feature(env):
 
 
 @pytest.mark.parametrize("require_consent", [False, True])
-def test_the_tool_texts_warn_about_the_abort_button(env_factory, require_consent):
+def test_the_tool_texts_say_that_a_click_on_the_window_does_nothing(env_factory, require_consent):
     env = env_factory(settings={"require_consent": require_consent})
 
     async def go():
@@ -305,7 +305,9 @@ def test_the_tool_texts_warn_about_the_abort_button(env_factory, require_consent
             lst = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).json()["result"]
         texts = {t["name"]: t["description"] for t in lst["tools"]}
         for name in ("support_click", "support_steps"):
-            assert "may press Abort" in texts[name] and TOOL in texts[name], name
+            assert "does nothing" in texts[name] and TOOL in texts[name], name
+        assert not [name for name, text in texts.items() if "may press Abort" in text] and "may press Abort" not in init["instructions"]
+        assert "A click on a point under the window does nothing: the PC drops it." in texts[TOOL]
         assert "Abort" not in texts["support_scroll"]  # a scroll presses nothing
         for word in ("Abort", "window_busy", *VECTORS["reasons"]):
             assert word in texts[TOOL], word

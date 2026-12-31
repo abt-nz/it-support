@@ -18,7 +18,7 @@ import (
 
 // While the person holds a helper window (a move or a resize, also the press on its title bar or frame before
 // Windows says so; its open menu), its thread runs a modal loop of Windows: nothing queued for that thread runs
-// (walk's Synchronize, the guard, a re-label, a prompt), only window messages. So these loops of the two helper
+// (walk's Synchronize, the guard, a re-label, a prompt), only window messages. So these loops of the helper's
 // windows are watched here, and no hold lasts for ever.
 
 var procMonitorFromRect = modUser32.NewProc("MonitorFromRect")
@@ -66,6 +66,8 @@ type watchedWindow struct {
 	// pressActivates: a press of a mouse button on any part of the window activates it, which notByItself keeps
 	// Windows from doing.
 	pressActivates bool
+	// viewerDrag: a viewer's left press on the title bar may move the window.
+	viewerDrag bool
 }
 
 // drag is the state of the one hold that can run on the window thread.
@@ -128,6 +130,7 @@ func (w *watchedWindow) arm(d time.Duration) {
 func (w *watchedWindow) release(h uintptr) {
 	w.stopTimer()
 	drag.held.CompareAndSwap(h, 0)
+	own.drag = false // whatever ends a hold ends a viewer's permission
 }
 
 func rectOfWindow(h win.HWND) pxRect {
@@ -146,6 +149,9 @@ var dragProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintp
 	}
 	switch uint32(msg) {
 	case win.WM_MOUSEACTIVATE:
+		if own.quiet {
+			return maNoActivate // a viewer's press on the title bar
+		}
 		// It comes for every part, the labels and buttons too: they pass it on. Only for a press: Windows also asks
 		// when it activates windows by hovering. The window is active before the press reaches it. If Windows
 		// refuses, the press goes on all the same.

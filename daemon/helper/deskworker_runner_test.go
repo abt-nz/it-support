@@ -8,6 +8,7 @@ package helper
 import (
 	"errors"
 	"image"
+	"slices"
 	"testing"
 	"time"
 )
@@ -45,13 +46,18 @@ func TestRunnerInputGoesThroughDesktopWorkerAndReportsDesktop(t *testing.T) {
 
 	r.dispatch(ctx, mustJSON(t, InputMsg{T: "input", Ev: []InputEvent{{K: "text", S: "pw"}, {K: "sas"}}}))
 
-	select {
-	case evs := <-d.inputs:
-		if len(evs) != 1 || evs[0].Kind != "text" || evs[0].Text != "pw" {
-			t.Fatalf("resolved %+v: text kept, sas ignored", evs)
+	// a text goes one character at a time
+	var got []ResolvedInputEvent
+	for len(got) < 2 {
+		select {
+		case evs := <-d.inputs:
+			got = append(got, evs...)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("input never reached the backend: %+v", got)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("input never reached the backend")
+	}
+	if len(got) != 2 || got[0].Kind != "text" || got[0].Text != "p" || got[1].Kind != "text" || got[1].Text != "w" {
+		t.Fatalf("resolved %+v: text kept, sas ignored", got)
 	}
 	m := nextFrame(t, frames)
 	if m["t"] != "desktop" || m["desktop"] != "winlogon" {
@@ -59,8 +65,7 @@ func TestRunnerInputGoesThroughDesktopWorkerAndReportsDesktop(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	last := f.events[len(f.events)-2:]
-	if last[0] != "attach" || last[1] != "input" {
+	if i := slices.Index(f.events, "input"); i < 1 || f.events[i-1] != "attach" {
 		t.Fatalf("input must be preceded by an attach on the worker thread: %v", f.events)
 	}
 }

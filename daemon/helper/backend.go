@@ -43,9 +43,10 @@ type Backend interface {
 	// ShowConsentDialog presents the "ask" consent UI. It must call
 	// countdown.Grant()/Deny() itself when the operator answers (clicks a
 	// button); it must NOT block — the runner calls countdown.Wait with the
-	// §A/§E timeout_s and then CloseConsentDialog regardless of outcome.
+	// §A/§E timeout_s and then CloseConsentDialog regardless of outcome. The channel of CloseConsentDialog is
+	// closed once no prompt is on the screen (at once when there was none); remote input waits for it.
 	ShowConsentDialog(req ConsentRequestMsg, countdown *ConsentCountdown)
-	CloseConsentDialog()
+	CloseConsentDialog() <-chan struct{}
 
 	// ShowIndicator/HideIndicator control the always-on-top "operator is
 	// watching" indicator with its Abort control. As an edge case,

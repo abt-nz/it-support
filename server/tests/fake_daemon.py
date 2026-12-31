@@ -61,7 +61,11 @@ Place of the indicator (feature ``indicator_place``, NOT in the default features
 ``place_result`` is the res fields of the answer (default ``{"result": "moved"}``); a callable gets the message and gives them (None: no answer; may be async).
 
 Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_found``; ``list_errors`` {path: error} answers that error instead (None: no answer);
-``list_gate`` (an asyncio.Event) holds every answer back until it is set."""
+``list_gate`` (an asyncio.Event) holds every answer back until it is set.
+
+Remote input and our own windows (feature ``input_guard``, NOT in the default features): ``await send_input_refused(window, by, count, session_id=None)``
+sends an ``input_refused`` report. ``join_gate`` (an asyncio.Event) holds the answer of a ``session_join`` back until it is set: each join waits for the
+gate that stood when it arrived; ``joins`` has it at once, and ``join_consent`` is read when the gate opens."""
 from __future__ import annotations
 
 import asyncio
@@ -205,6 +209,7 @@ class FakeDaemon:
         self.joins: list[dict] = []
         self.quick = quick  # a quick-mode daemon: every joiner is asked unless it is an operator already in the session
         self.join_delay = 0.0  # seconds before a join is answered
+        self.join_gate: asyncio.Event | None = None
         self.join_prompts = 0  # joins that asked the PC user
         self.leaves: list[dict] = []
         self.monitors = monitors or [{"i": 0, "x": 0, "y": 0, "w": self.SCREEN[0], "h": self.SCREEN[1], "primary": True}]
@@ -393,7 +398,8 @@ class FakeDaemon:
         elif t == "session_start":
             await self._session_start(m)
         elif t == "session_join":
-            await self._session_join(m)
+            self.joins.append(m)
+            await self._gated(self.join_gate, lambda: self._session_join(m))
         elif t == "session_leave":
             self.leaves.append(m)
             fs = self._fs(m.get("session_id")) if self.multi else None
@@ -741,6 +747,10 @@ class FakeDaemon:
             msg["target"] = target
         await self.send(msg)
 
+    async def send_input_refused(self, window: str = "prompt", by: str = "agent", count: int = 1, session_id: str | None = None) -> None:
+        """A D->R ``input_refused`` (feature ``input_guard``): the PC dropped remote input on its own windows."""
+        await self.send({"t": "input_refused", "session_id": session_id or self.session_id, "window": window, "by": by, "count": count})
+
     async def send_win_users(self, users: list) -> None:
         """A ``win_users`` snapshot (also remembered as the fake's own list)."""
         self.win_users = users
@@ -800,7 +810,6 @@ class FakeDaemon:
             await self._res(m, consent="granted" if m["mode"] == "ask" else "not_required", **extra)
 
     async def _session_join(self, m: dict) -> None:
-        self.joins.append(m)
         if self.join_delay:
             await asyncio.sleep(self.join_delay)
         if self.join_consent == "timeout":

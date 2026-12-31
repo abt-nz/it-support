@@ -343,17 +343,20 @@ func (m *Manager) pictureLine(cur, since meterSnap) string {
 		return float64(n) / period.Seconds()
 	}
 	wait, write, unacked, oldest, acks, acked, ackMax, cleared := "-", "-", "-", "-", "[-]", "-", "-", "-"
+	limit, rate, maxUnacked := "-", "-", "-"
 	if cur.measured {
 		d := cur.stats.Sub(since.stats)
 		wait, write = seconds(d.AckWait), seconds(d.Write)
 		unacked, oldest = strconv.Itoa(d.Unacked), seconds(d.OldestUnacked)
 		acks, acked = ackBuckets(d), fmt.Sprintf("%.0fkB/s", perSecond(d.AckedBytes)/1e3)
 		ackMax, cleared = seconds(d.AckMax), strconv.FormatUint(d.StallClears, 10)
+		limit, rate = kilobytes(int64(d.Limit)), kilobytes(d.Rate)+"/s"
+		maxUnacked = kilobytes(int64(d.MaxUnackedBytes))
 	}
-	return fmt.Sprintf("age=%s queue=%dt/%df/%s period=%s in=%.1ffps out=%.1ffps out_rate=%.0fkB/s ack_wait=%s writing=%s unacked=%s oldest_unacked=%s acks%s acked=%s ack_max=%s cleared=%s late_age=%s %s",
+	return fmt.Sprintf("age=%s queue=%dt/%df/%s period=%s in=%.1ffps out=%.1ffps out_rate=%.0fkB/s ack_wait=%s writing=%s unacked=%s oldest_unacked=%s acks%s acked=%s ack_max=%s cleared=%s limit=%s est_rate=%s max_unacked=%s late_age=%s %s",
 		seconds(cur.age), cur.tiles, cur.frames, megabytes(cur.bytes), seconds(period),
 		perSecond(cur.framesIn-since.framesIn), perSecond(cur.framesOut-since.framesOut), perSecond(cur.bytesOut-since.bytesOut)/1e3,
-		wait, write, unacked, oldest, acks, acked, ackMax, cleared, seconds(cur.lateAge), restartsField(cur.restarts))
+		wait, write, unacked, oldest, acks, acked, ackMax, cleared, limit, rate, maxUnacked, seconds(cur.lateAge), restartsField(cur.restarts))
 }
 
 // pictureTotals is the whole session's, for the closing line.
@@ -361,21 +364,24 @@ func (m *Manager) pictureTotals(s *sess) string {
 	st, _ := m.readScreenStats(s)
 	s.meter.keep(st)
 	cur := s.meter.snapshot(time.Now())
-	wait, write, acks, acked, ackMax, cleared := "-", "-", "[-]", "-", "-", "-"
+	wait, write, acks, acked, ackMax, cleared, maxUnacked := "-", "-", "[-]", "-", "-", "-", "-"
 	if cur.measured {
 		d := cur.stats.Sub(cur.base)
 		wait, write = seconds(d.AckWait), seconds(d.Write)
 		acks, acked = ackBuckets(d), megabytes(int(d.AckedBytes))
 		ackMax, cleared = seconds(d.AckMax), strconv.FormatUint(d.StallClears, 10)
+		maxUnacked = kilobytes(int64(d.MaxUnackedBytes))
 	}
-	return fmt.Sprintf("max_age=%s late=%.0fs max_late_age=%s max_queue=%dt/%s in=%df out=%df/%s ack_wait=%s writing=%s acks%s acked=%s ack_max=%s cleared=%s %s",
+	return fmt.Sprintf("max_age=%s late=%.0fs max_late_age=%s max_queue=%dt/%s in=%df out=%df/%s ack_wait=%s writing=%s acks%s acked=%s ack_max=%s cleared=%s max_unacked=%s %s",
 		seconds(cur.maxAge), cur.late.Seconds(), seconds(cur.maxLateAge), cur.maxTiles, megabytes(cur.maxBytes), cur.framesIn, cur.framesOut,
-		megabytes(int(cur.bytesOut)), wait, write, acks, acked, ackMax, cleared, restartsField(cur.restarts))
+		megabytes(int(cur.bytesOut)), wait, write, acks, acked, ackMax, cleared, maxUnacked, restartsField(cur.restarts))
 }
 
 func seconds(d time.Duration) string { return fmt.Sprintf("%.1fs", d.Seconds()) }
 
 func megabytes(n int) string { return fmt.Sprintf("%.1fMB", float64(n)/1e6) }
+
+func kilobytes(n int64) string { return fmt.Sprintf("%.0fkB", float64(n)/1e3) }
 
 func ackBuckets(st link.ScreenStats) string {
 	label := func(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'g', -1, 64) + "s" }

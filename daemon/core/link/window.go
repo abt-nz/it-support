@@ -11,14 +11,24 @@ import (
 
 // Screen flow control (§A screen_ack), one window per stream (byte 3 of the tile header; 0 without multi_session).
 // A frame is the run of SCREEN_TILEs up to and including the one flagged end-of-frame; the relay acks the seq of that
-// tile. A new frame of a stream may start when nothing of the stream is unacked, or at most PipelineBytes in fewer
-// than MaxUnackedFrames frames are: large frames go one at a time, small changes flow at the full rate. The window
-// gates only at a frame START, so a frame is never split by a wait. Seqs are assigned here, one counter per
-// connection, so a respawned helper restarting its own counter cannot confuse the acks, and one ack covers the
-// frames of every stream up to it.
+// tile. A new frame of a stream may start when nothing of the stream is unacked, or when fewer than MaxUnackedFrames
+// frames are and they hold at most the limit: what the line carries in PipelineTime by the measured rate of acked
+// bytes, never under PipelineBytes and never over MaxPipelineBytes. The rate is never read above that of the line, so a
+// slow line stays at PipelineBytes and large frames go one at a time there. The limit only shrinks with time, so a
+// waiter needs no timer for it. The window gates only at a frame START, so a frame is never split by a wait. Seqs are
+// assigned here, one counter per connection, so a respawned helper restarting its own counter cannot confuse the acks,
+// and one ack covers the frames of every stream up to it.
 const (
 	MaxUnackedFrames = 4
+	// The bytes of a stream that may be unacked when a new frame starts: PipelineTime of the measured rate, within
+	// these bounds.
 	PipelineBytes    = 64 << 10
+	MaxPipelineBytes = 256 << 10
+	PipelineTime     = 500 * time.Millisecond
+	// RateMemory is how long a measured rate counts.
+	RateMemory = 2 * time.Second
+	// LateAck: while the oldest unacked frame was written longer ago than this, the limit is PipelineBytes.
+	LateAck = time.Second
 	// StallTimeout frees a stream's window when its oldest unacked frame is this old (the relay acks only while
 	// a session is active, so a stray frame around a state change must not freeze the stream forever).
 	StallTimeout = 15 * time.Second
@@ -40,9 +50,13 @@ type ScreenStats struct {
 	Unacked                  int           // frames written and not acked now
 	OldestUnacked            time.Duration // since the oldest of them was written
 	StallClears              uint64        // times StallTimeout threw away frames of the stream (they are not acks)
+	Limit                    int           // bytes that may be unacked when a new frame starts, now
+	Rate                     int64         // the measured rate behind it, bytes per second; 0: none
+	MaxUnackedBytes          int           // the most that was unacked at once
 }
 
-// Sub returns what happened since o: the counters only; Unacked, OldestUnacked and AckMax stay those of s.
+// Sub returns what happened since o: the counters only; Unacked, OldestUnacked, AckMax, Limit, Rate and
+// MaxUnackedBytes stay those of s.
 func (s ScreenStats) Sub(o ScreenStats) ScreenStats {
 	s.AckWait -= o.AckWait
 	s.Write -= o.Write
@@ -57,9 +71,17 @@ func (s ScreenStats) Sub(o ScreenStats) ScreenStats {
 
 type flight struct {
 	seq    uint32
-	at     time.Time
+	at     time.Time // the end of writing it
 	stream byte
 	bytes  int
+	first  time.Time // its first tile
+	from   time.Time // the start of its rate sample; zero: it gives none
+	sample int       // bytes of the stream from there to its end
+}
+
+type rateSample struct {
+	at   time.Time // of the ack
+	rate float64   // bytes per second
 }
 
 type streamStats struct {
@@ -69,6 +91,30 @@ type streamStats struct {
 	frameBytes  int           // written tiles of the frame whose end-of-frame tile is not written yet
 	open        bool          // a tile of a frame has its seq, the end-of-frame tile is not written yet
 	ackPeak     time.Duration // the longest an ack took since AckPeak
+	first, from time.Time     // of the open frame: its first tile, the start of its rate sample (see flight)
+	before      int           // bytes that were unacked when it began
+	rates       []rateSample  // the samples that can still be the largest: falling rates, rising times
+}
+
+// addRate notes a sample; the older ones that are not larger can never count again.
+func (s *streamStats) addRate(now time.Time, rate float64) {
+	s.rate(now) // those too old go, also when nothing reads the rate
+	n := len(s.rates)
+	for n > 0 && s.rates[n-1].rate <= rate {
+		n--
+	}
+	s.rates = append(s.rates[:n], rateSample{at: now, rate: rate})
+}
+
+// rate is the largest sample of the last RateMemory, 0 without one.
+func (s *streamStats) rate(now time.Time) float64 {
+	for len(s.rates) > 0 && now.Sub(s.rates[0].at) > RateMemory {
+		s.rates = s.rates[1:]
+	}
+	if len(s.rates) == 0 {
+		return 0
+	}
+	return s.rates[0].rate
 }
 
 func (s *streamStats) endWait(now time.Time) {
@@ -128,13 +174,22 @@ func (w *ScreenWindow) unackedLocked(stream byte) (frames, bytes int, oldest tim
 	return frames, bytes, oldest
 }
 
+// limitLocked is how many bytes of stream may be unacked when a new frame of it starts.
+func (w *ScreenWindow) limitLocked(stream byte, now time.Time) int {
+	if frames, _, oldest := w.unackedLocked(stream); frames > 0 && now.Sub(oldest) > LateAck {
+		return PipelineBytes
+	}
+	rate := w.streamLocked(stream).rate(now)
+	return max(PipelineBytes, int(min(rate*PipelineTime.Seconds(), MaxPipelineBytes))) // min in float: no overflow
+}
+
 // readyLocked reports whether a new frame of stream may start.
 func (w *ScreenWindow) readyLocked(stream byte) bool {
 	if w.streamLocked(stream).open {
 		return false
 	}
 	frames, bytes, _ := w.unackedLocked(stream)
-	return frames == 0 || (frames < MaxUnackedFrames && bytes <= PipelineBytes)
+	return frames == 0 || (frames < MaxUnackedFrames && bytes <= w.limitLocked(stream, w.now()))
 }
 
 // expireLocked throws stream's unacked frames away once the oldest is StallTimeout old, and counts that once.
@@ -148,7 +203,7 @@ func (w *ScreenWindow) expireLocked(stream byte) {
 	w.broadcastLocked()
 }
 
-// dropLocked forgets stream's unacked frames.
+// dropLocked forgets stream's unacked frames and its measured rate; an open frame gives no sample.
 func (w *ScreenWindow) dropLocked(stream byte) {
 	keep := w.inflight[:0]
 	for _, f := range w.inflight {
@@ -157,6 +212,9 @@ func (w *ScreenWindow) dropLocked(stream byte) {
 		}
 	}
 	w.inflight = keep
+	if st := w.streams[stream]; st != nil {
+		st.rates, st.from = nil, time.Time{}
+	}
 }
 
 func (w *ScreenWindow) broadcastLocked() {
@@ -164,7 +222,7 @@ func (w *ScreenWindow) broadcastLocked() {
 	w.wake = make(chan struct{})
 }
 
-// WaitFrame blocks until a new frame of stream may start (see PipelineBytes); after StallTimeout without an ack the
+// WaitFrame blocks until a new frame of stream may start (see ScreenWindow); after StallTimeout without an ack the
 // stream's frames are thrown away. ErrNotConnected once the window is closed. The time counts as waiting for an ack.
 func (w *ScreenWindow) WaitFrame(ctx context.Context, stream byte) error {
 	for {
@@ -221,7 +279,21 @@ func (w *ScreenWindow) Assign(stream byte) uint32 {
 	now := w.now()
 	st.endWait(now)
 	st.writeFrom = now
-	st.open = true
+	if !st.open {
+		st.open, st.frameBytes = true, 0 // a tile whose Sent came after a Reset may have left bytes
+		st.first, st.from, st.before = now, now, 0
+		found := false
+		for _, f := range w.inflight {
+			// One with a zero from was open at a reset or a clearing: its first is from before that, so no sample counts it.
+			if f.stream != stream || f.from.IsZero() {
+				continue
+			}
+			if !found {
+				st.from, found = f.first, true // of the oldest one
+			}
+			st.before += f.bytes
+		}
+	}
 	w.seq++
 	return w.seq
 }
@@ -264,8 +336,11 @@ func (w *ScreenWindow) Sent(stream byte, seq uint32, n int, endOfFrame bool) {
 	st.frameBytes += n
 	if endOfFrame {
 		st.open = false
-		w.inflight = append(w.inflight, flight{seq: seq, at: now, stream: stream, bytes: st.frameBytes})
+		w.inflight = append(w.inflight, flight{seq: seq, at: now, stream: stream, bytes: st.frameBytes,
+			first: st.first, from: st.from, sample: st.before + st.frameBytes})
 		st.frameBytes = 0
+		_, unacked, _ := w.unackedLocked(stream)
+		st.MaxUnackedBytes = max(st.MaxUnackedBytes, unacked)
 		w.broadcastLocked()
 	}
 }
@@ -291,6 +366,10 @@ func (w *ScreenWindow) Ack(seq uint32) {
 		st.AckMax = max(st.AckMax, took)
 		st.ackPeak = max(st.ackPeak, took)
 		st.AckedBytes += uint64(f.bytes)
+		// Every byte of the sample was handed to the line after from and has arrived: the rate is at most the line's.
+		if span := now.Sub(f.from); !f.from.IsZero() && span > 0 {
+			st.addRate(now, float64(f.sample)/span.Seconds())
+		}
 	}
 	w.inflight = keep
 	w.broadcastLocked()
@@ -310,8 +389,8 @@ func (w *ScreenWindow) AckPeak(stream byte) time.Duration {
 	return peak
 }
 
-// Reset forgets the unacked frames of one stream (its session starts, moves or ends). They count neither as acked nor
-// as cleared; the stream's counters stay.
+// Reset forgets the unacked frames of one stream (its session starts, moves or ends) and its measured rate. The frames
+// count neither as acked nor as cleared; the stream's counters stay.
 func (w *ScreenWindow) Reset(stream byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -326,8 +405,8 @@ func (w *ScreenWindow) Reset(stream byte) {
 func (w *ScreenWindow) ResetAll() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.inflight = w.inflight[:0]
-	for _, st := range w.streams {
+	for stream, st := range w.streams {
+		w.dropLocked(stream)
 		st.open, st.frameBytes = false, 0
 	}
 	w.broadcastLocked()
@@ -359,6 +438,7 @@ func (w *ScreenWindow) Stats(stream byte) ScreenStats {
 		w.expireLocked(stream)
 	}
 	out, now := st.ScreenStats, w.now()
+	out.Limit, out.Rate = w.limitLocked(stream, now), int64(st.rate(now))
 	if !st.waitFrom.IsZero() {
 		out.AckWait += now.Sub(st.waitFrom)
 	}

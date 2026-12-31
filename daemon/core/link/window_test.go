@@ -16,8 +16,9 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// When a new screen frame may start: one window per stream, at most PipelineBytes in fewer than MaxUnackedFrames
-// unacked frames, and large frames one at a time (PROTOCOL.md §A "screen_ack").
+// When a new screen frame may start: one window per stream, at most the limit in fewer than MaxUnackedFrames unacked
+// frames. The limit follows the measured rate of acked bytes, from PipelineBytes to MaxPipelineBytes; without a rate, as
+// here, large frames go one at a time (PROTOCOL.md §A "screen_ack"; the rate is in window_rate_test.go).
 
 // windowReady says whether a new frame of stream may start now. Inside a bubble.
 func windowReady(t *testing.T, w *ScreenWindow, stream byte) bool {
@@ -339,7 +340,8 @@ func TestLinkWaitScreen(t *testing.T) {
 
 	send := func() uint32 {
 		t.Helper()
-		if err := l.SendBinary(streamTile(0, 100_000, true)); err != nil {
+		// over the largest limit: it holds the stream whatever rate the acks before it showed
+		if err := l.SendBinary(streamTile(0, MaxPipelineBytes+1, true)); err != nil {
 			t.Fatal(err)
 		}
 		return readTile(t, rc).Seq

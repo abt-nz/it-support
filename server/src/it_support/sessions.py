@@ -478,6 +478,7 @@ class Participant:
         self.resume_token = secrets.token_urlsafe(16)
         self.downloads: dict[str, dict[str, Any]] = {}
         self.last_activity = time.monotonic()
+        self.calls = 0  # tool calls under way that hold the idle clock (mcp_tools.Ctx)
         self.control: ControlPeriod | None = None  # the running period of control through the web viewer
         self.control_lost = False  # an end line of this place could not be written: no more control input from it
         self.via_ai_link = False  # a manual place made for the viewer of the operator's AI link: MCP calls without `kind` never act as it
@@ -2677,10 +2678,10 @@ class SessionManager:
                 try:
                     await self._drop_revoked(s)
                     if s.state == "active":
-                        # an owner of a running background job is not idle: a job over idle_s must not end the session (it is bounded
-                        # by the job timeout, 2 h, and max_session_s)
+                        # a place held by a tool call under way is not idle, nor is the owner of a running background job: a job over idle_s
+                        # must not end the session (it is bounded by the job timeout, 2 h, and max_session_s)
                         idle = [p for p in s.active_participants()
-                                if now - p.last_activity > self.settings.idle_s and not self.relay.jobs.has_running(p.pid)]
+                                if now - p.last_activity > self.settings.idle_s and not p.calls and not self.relay.jobs.has_running(p.pid)]
                         if s.recorder is not None and getattr(s.recorder, "failed", None):
                             self.spawn(self.end_recorder(s))  # not awaited: a slow finalisation must not hold the other sessions
                         elif idle:  # each participant idles out on its own; the last one leaving ends the session ("idle")

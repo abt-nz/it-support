@@ -99,7 +99,7 @@ def _tail_error(exc: Exception) -> str:
     """``<code>: <what>`` for the stream whose tail could not be read; text of the PC stays marked (agent_message)."""
     if isinstance(exc, TimeoutError) or (isinstance(exc, ops.OpError) and str(exc).startswith("timeout")):
         return "timeout: the PC did not answer in time; use support_job_output"
-    if isinstance(exc, TunnelClosed) or str(exc) == "PC went offline":
+    if ops.pc_lost(exc):
         return "pc_offline: the PC went offline"
     if isinstance(exc, SessionError):
         return f"{exc.code}: {exc.agent_message}"
@@ -603,6 +603,8 @@ class JobManager:
             job.fetch_error = (str(exc) or "timeout")[:200]  # never empty: that would read as a whole output
             agent = getattr(exc, "agent_message", "")  # where it differs it holds a wrapper, already bounded: not cut again
             job.output_error = agent if agent and agent != str(exc) else job.fetch_error
+            if ops.pc_lost(exc):
+                job.output_error = "pc_offline: the PC went offline"  # the journal keeps fetch_error
         except Exception as exc:  # noqa: BLE001
             self.relay.log.warning("job %s: final output fetch failed: %r", job.job_id, exc)
             job.fetch_error = job.output_error = "internal error"

@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 from . import frames, uia
 from .pcnames import agent_error
-from .sessions import Participant, Session, TransferLine
+from .sessions import LINE_PC_OFFLINE, Participant, Session, TransferLine
 from .tunnel import BAD_ANSWER, Tunnel, TunnelClosed
 
 OP_TIMEOUT_S = 30.0
@@ -33,6 +33,16 @@ class OpError(Exception):
     def __init__(self, message: str, agent_message: str | None = None) -> None:
         super().__init__(message)
         self.agent_message = agent_message or message
+
+
+def pc_lost(exc: BaseException) -> bool:
+    """The PC was lost under a request. A text the PC supplied is marked in ``agent_message``, so it cannot pass as the relay's own."""
+    return isinstance(exc, TunnelClosed) or (isinstance(exc, OpError) and exc.agent_message == LINE_PC_OFFLINE)
+
+
+def _broken(text: str, cause: BaseException) -> OpError:
+    """A failed transfer. One cut by the tunnel keeps its text for people and tells agents that the PC was lost."""
+    return OpError(text, LINE_PC_OFFLINE if isinstance(cause, TunnelClosed) else None)
 
 
 def _fail(res: dict[str, Any], default: str) -> OpError:
@@ -214,9 +224,9 @@ async def _fetch_png(s: Session, t_name: str, max_bytes: int, what: str, **field
             except asyncio.TimeoutError:
                 raise OpError(f"timeout: the {what} did not arrive") from None
             except (ValueError, TunnelClosed) as exc:
-                raise OpError(f"{what} transfer failed: {exc}") from None
+                raise _broken(f"{what} transfer failed: {exc}", exc) from None
         elif tr.done.done() and tr.done.exception():
-            raise OpError(f"{what} transfer failed: {tr.done.exception()}")
+            raise _broken(f"{what} transfer failed: {tr.done.exception()}", tr.done.exception())
         data = bytes(buf)
         if size and len(data) != size:
             raise OpError(f"{what} size mismatch")
@@ -284,7 +294,7 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
             except asyncio.TimeoutError:
                 raise OpError("timeout: the file did not arrive") from None
             except (ValueError, TunnelClosed) as exc:
-                raise OpError(f"transfer failed: {exc}") from None
+                raise _broken(f"transfer failed: {exc}", exc) from None
         if got != size:
             raise OpError("size mismatch")
         if res.get("sha256") and str(res["sha256"]).lower() != sha:

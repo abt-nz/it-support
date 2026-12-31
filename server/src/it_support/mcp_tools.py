@@ -1616,7 +1616,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         command = uia.build_command(op, {**args, "timeout_s": timeout_s})
     except uia.UiaError as exc:
         raise ToolError(str(exc)) from None
-    sha = uia.script_sha256(op)
+    sha = uia.script_sha256(op, str(args.get("action") or ""))
     c.log(s, "AI_UI", f"phase=start op={op} window={args.get('window', '')!r} name={args.get('name', '')!r} type={args.get('control_type', '')!r} "
                         f"automation_id={args.get('automation_id', '')!r} action={args.get('action', '')} state={args.get('state', '')} script_sha256={sha}{note}")
     try:

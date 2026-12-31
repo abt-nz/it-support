@@ -92,7 +92,7 @@ function Sel($e,$t,$h){
   $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null;$h["selection_note"]="not_reported"} }
 }
 #]
-#[act
+#[select invoke
 # item state for the act result of select/invoke: radio on|off, item selected|not selected
 function Ss($e,$t){
   $s=Tog $e $t; if($s){return $s}
@@ -218,17 +218,24 @@ try{
   $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=$a.action; $want=$a.state
   $res=@{ok=$true;op="act";action=$act;window=$wi;element=$ei}
   if(-not $ei.enabled){ Fe "not_enabled" }
-  $ch=($act -in "select","invoke")
+  #]
+  #[select invoke
   # a read of the item / container that throws sets $NR: changed_note not_read (the action ran, its effect was not read)
-  if($ch){ try{$sb=Ss $el $t}catch{$NR.x=1}; try{ if($ei.patterns -contains "SelectionItem"){$cb=Cs $el} }catch{$NR.x=1} }
+  try{$sb=Ss $el $t}catch{$NR.x=1}; try{ if($ei.patterns -contains "SelectionItem"){$cb=Cs $el} }catch{$NR.x=1}
+  #]
+  #[act
   try{
     switch($act){
+  #]
+  #[invoke
       "invoke"{
         $p=Pat $el "Invoke"; if(-not $p){ Fe "no_pattern" }
         # run aside: Invoke blocks on a modal
         $ps=[powershell]::Create(); $null=$ps.AddScript('param($p) $p.Invoke()').AddArgument($p); $hd=$ps.BeginInvoke()
         if($hd.AsyncWaitHandle.WaitOne(1500)){ $null=$ps.EndInvoke($hd) }else{ $res.pending=$true }
       }
+  #]
+  #[toggle
       "toggle"{
         $b=Tog $el $t; if(-not $b){ Fe "no_pattern" }
         $res.before=$b; $af=$b
@@ -241,27 +248,39 @@ try{
         $res.after=$af
         if($af -ne $want -and -not $NR.x){ Fail "toggle_failed" @{window=$wi;element=$ei;before=$b;after=$af} }
       }
+  #]
+  #[select
       "select"{
         $p=Pat $el "SelectionItem"; if(-not $p){ Fe "no_pattern" }
         $p.Select(); sleep -m 100; try{$res.after=$(if($p.Current.IsSelected){"on"}else{"off"})}catch{$NR.x=1}
       }
+  #]
+  #[expand
       {$_ -in "expand","collapse"}{
         $p=Pat $el "ExpandCollapse"; if(-not $p){ Fe "no_pattern" }
         $res.before=St $p.Current.ExpandCollapseState
         if($act -eq "expand"){$p.Expand()}else{$p.Collapse()}
         sleep -m 100; try{$res.after=St $p.Current.ExpandCollapseState}catch{$NR.x=1}
       }
+  #]
+  #[focus
       "focus"{ try{$el.SetFocus()}catch{ Fe "no_pattern" "not focusable" } }
+  #]
+  #[act
     }
   }catch{
     if($_.Exception.GetType().Name -eq "ElementNotEnabledException"){ Fe "not_enabled" }
     Fe "act_failed" $_.Exception.Message
   }
-  if($ch -and -not $res["pending"]){
+  #]
+  #[select invoke
+  if(-not $res["pending"]){
     sleep -m 100
     try{$res["state"]=@{b=$sb;a=(Ss $el $t)}}catch{$NR.x=1}
     if($cb){ try{ $ca=Cs $el; if($ca){$res["container"]=@{name=$cb.name;b=$cb.sel;a=$ca.sel}} }catch{$NR.x=1} }
   }
+  #]
+  #[act
   if($NR.x){$res["changed_note"]="not_read"}
   Fin $res
   #]

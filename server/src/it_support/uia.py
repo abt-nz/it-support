@@ -7,7 +7,7 @@
 (``uia/uia.ps1``, package data); nothing the model supplied is spliced into code. ``parse_output`` reads the single
 ``@@UIA@@<json>`` line the script prints. ``to_monitor`` turns a UI Automation rectangle into monitor pixels ready for
 support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe when the script could not switch it off).
-``script(op)`` is the part of the script that op needs.
+``script(op, action)`` is the part of the script that this op, and for act this action, needs.
 
 The same script's ``check`` part is the field check of support_type (check=true) and support_steps: ``check_command``, ``parse_check`` and
 ``slow_hash``, by which the PC compares a field with a text it does not get."""
@@ -105,14 +105,22 @@ def minify(src: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def _part(src: str, op: str) -> str:
-    """The source without the parts of other ops: a whole-line ``#[`` with one or more op names (``#[find act``) opens a part for those ops,
-    ``#]`` ends it."""
+def _names(op: str, action: str = "") -> tuple[str, ...]:
+    """The part names of one run. ``act`` marks what every action needs, an action's name what only that one needs (``expand`` serves
+    collapse too). ``act`` without an action names all of them: for a reader of the text, never sent."""
+    if op != "act":
+        return (op,)
+    return ("act", *([a for a in ACTIONS if a != "collapse"] if not action else ["expand" if action == "collapse" else action]))
+
+
+def _part(src: str, *names: str) -> str:
+    """The source without the parts of others: a whole-line ``#[`` with one or more names (``#[find act``) opens a part for those, ``#]``
+    ends it. Parts do not nest."""
     out, skip = [], False
     for ln in src.splitlines():
         t = ln.strip()
         if t.startswith("#["):
-            skip = op not in t[2:].split()
+            skip = not set(names) & set(t[2:].split())
         elif t == "#]":
             skip = False
         elif not skip:
@@ -121,16 +129,16 @@ def _part(src: str, op: str) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def script(op: str = "") -> str:
-    """What the PC gets for one op (``minify`` of its part of uia/uia.ps1, so that it fits the command line); without ``op`` the whole
-    script. The source with its comments and layout stays in the repo."""
+def script(op: str = "", action: str = "") -> str:
+    """What the PC gets for one op, for act also of one action (``minify`` of its parts of uia/uia.ps1, so that it fits the command line);
+    without ``op`` the whole script. The source with its comments and layout stays in the repo."""
     src = (Path(__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
-    return minify(_part(src, op) if op else src)
+    return minify(_part(src, *_names(op, action)) if op else src)
 
 
-def script_sha256(op: str) -> str:
-    """The digest the journal records instead of the script body: of the script as sent for ``op``."""
-    return hashlib.sha256(script(op).encode("utf-8")).hexdigest()
+def script_sha256(op: str, action: str = "") -> str:
+    """The digest the journal records instead of the script body: of the script as sent for ``op`` (and ``action``)."""
+    return hashlib.sha256(script(op, action).encode("utf-8")).hexdigest()
 
 
 def ps_quote(s: str) -> str:
@@ -146,13 +154,13 @@ def encoded_length(command: str) -> int:
     return -(-units * 2 // 3) * 4
 
 
-def _encode(op: str, payload: dict[str, Any]) -> str:
+def _encode(op: str, payload: dict[str, Any], action: str = "") -> str:
     """The exec command of ``op`` with ``payload`` as its one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     b64 = base64.b64encode(raw).decode("ascii")
     if not _B64_RE.match(b64):  # cannot happen; the literal is the only thing placed in code, so it is checked anyway
         raise UiaError("bad_args", "encoding failed")
-    command = f"$uiaArgs='{b64}'\n{script(op)}"
+    command = f"$uiaArgs='{b64}'\n{script(op, action)}"
     if encoded_length(command) > MAX_ENCODED:
         raise UiaError("args_too_long", "the arguments are too long for one command line; shorten window/name/automation_id")
     return command
@@ -163,13 +171,16 @@ def build_command(op: str, args: dict[str, Any]) -> str:
     travels as one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
     if op not in ("find", "act"):
         raise UiaError("bad_args", f"unknown op {op!r}")
+    action = args.get("action") if op == "act" else ""
+    if op == "act" and action not in ACTIONS:
+        raise UiaError("bad_args", f"unknown action {action!r}")
     payload: dict[str, Any] = {"op": op}
     for k, v in args.items():
         if k not in ARG_KEYS:
             raise UiaError("bad_args", f"unknown argument {k!r}")
         if v is not None and v != "":
             payload[k] = v[:ARG_STRING_MAX] if isinstance(v, str) else v
-    return _encode(op, payload)
+    return _encode(op, payload, action)
 
 
 def check_command(when: str, args: dict[str, Any]) -> str:

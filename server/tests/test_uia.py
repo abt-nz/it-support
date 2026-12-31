@@ -21,6 +21,9 @@ from it_support import uia
 HOSTILE = ["it's", "$(Remove-Item C:\\ -Recurse)", 'say "hi"', "line1\nline2", "@@UIA@@{\"ok\":true}", "`$(x)", "a'; calc; '"]
 
 
+SENT = [("find",), *(("act", a) for a in uia.ACTIONS), ("check",)]  # every script the relay sends
+
+
 def _args(op, name):
     if op == "find":
         return {"window": name, "name": name, "control_type": "Button", "automation_id": name, "limit": 30, "timeout_s": 15}
@@ -144,8 +147,8 @@ def test_the_word_lists_hold_every_documented_word(name, words):
 
 
 def test_script_is_small_and_checks_language_mode_before_touching_any_type():
-    for op in uia.OPS:
-        assert len(uia.script(op).encode("utf-8")) <= 9250, op
+    for run in SENT:
+        assert len(uia.script(*run).encode("utf-8")) <= 9250, run
     src = uia.script()
     # constrained language mode blocks static calls on non-core types: the check comes before Stopwatch / Add-Type / [Windows.Automation...]
     first_try = src.index("try{\nif($LM -ne \"FullLanguage\")")
@@ -228,13 +231,13 @@ def test_script_marks_selection_null_when_the_pattern_reports_nothing():
 
 def test_script_act_reads_state_before_and_after_the_action():
     src = uia.script()
-    act = src[src.index("$ch=("):]
+    act = src[src.index("if(-not $ei.enabled)"):]
     before, rest = act.split("switch($act){", 1)
     after = rest[:rest.rindex("Fin $res")]
     # before the switch: item state and the container's selection (nearest ancestor with SelectionPattern, <= 4 up)
     assert "$sb=Ss $el $t" in before and "$cb=Cs $el" in before
     # after it (not while an invoke is still pending): the same reads again
-    tail = after[after.index('if($ch -and -not $res["pending"])'):]
+    tail = after[after.index('if(-not $res["pending"])'):]
     assert '$res["state"]=@{b=$sb;a=(Ss $el $t)}' in tail and "$ca=Cs $el" in tail and '$res["container"]=@{name=$cb.name;b=$cb.sel;a=$ca.sel}' in tail
     ss = src[src.index("function Ss("):src.index("function Cs(")]
     assert '"selected"' in ss and '"not selected"' in ss and "Tog $e $t" in ss
@@ -298,14 +301,14 @@ def test_each_op_gets_only_its_parts():
     opened = None
     for ln in (x.strip() for x in raw.splitlines()):
         if ln.startswith("#["):
-            assert opened is None and ln[2:].split() and set(ln[2:].split()) <= set(uia.OPS), ln
+            assert opened is None and ln[2:].split() and set(ln[2:].split()) <= {*uia.OPS, *uia.ACTIONS} - {"collapse"}, ln
             opened = ln
         elif ln == "#]":
             assert opened is not None, "#] without an opening marker"
             opened = None
     assert opened is None, "a part is not closed"
     whole, find, act = uia.script(), uia.script("find"), uia.script("act")
-    for part in (find, act, uia.script("check")):
+    for part in (act, *(uia.script(*run) for run in SENT)):
         assert "#[" not in part and "#]" not in part
         rest = iter(whole.splitlines())
         assert all(ln in rest for ln in part.splitlines())  # the lines of the whole script, in its order
@@ -316,8 +319,8 @@ def test_each_op_gets_only_its_parts():
 
 
 def test_build_command_sends_the_part_of_its_op():
-    for op in ("find", "act"):
-        assert uia.build_command(op, _args(op, "Setup")).endswith(uia.script(op))
+    assert uia.build_command("find", _args("find", "Setup")).endswith(uia.script("find"))
+    assert uia.build_command("act", _args("act", "Setup")).endswith(uia.script("act", "toggle"))
     assert uia.script_sha256("find") != uia.script_sha256("act")
 
 
@@ -394,17 +397,17 @@ def test_minify_squeezes_but_never_touches_a_literal():
 
 def test_script_act_tolerates_a_failing_read_and_says_not_read():
     src = uia.script()
-    act = src[src.index("$ch=("):]
+    act = src[src.index("if(-not $ei.enabled)"):]
     # before-read of the item and of the container: two own try blocks
     before = act[:act.index("switch($act)")]
     assert "try{$sb=Ss $el $t}catch{$NR.x=1}" in before and "try{if($ei.patterns -contains \"SelectionItem\"){$cb=Cs $el}}catch{$NR.x=1}" in before
     # after-read of the item and of the container: two own try blocks, neither swallows the other
-    tail = act[act.index('if($ch -and -not $res["pending"])'):]
+    tail = act[act.index('if(-not $res["pending"])'):]
     assert 'try{$res["state"]=@{b=$sb;a=(Ss $el $t)}}catch{$NR.x=1}' in tail
     assert "if($cb){try{$ca=Cs $el;if($ca){$res[\"container\"]=" in tail and tail.count("catch{$NR.x=1}") == 2
     assert 'if($NR.x){$res["changed_note"]="not_read"}' in tail and tail.index("changed_note") < tail.index("Fin $res")
     # toggle / select / expand / collapse read back inside the action: a failing read does not turn into act_failed, and never re-toggles
-    body = act[act.index("switch($act)"):act.index('if($ch -and -not $res["pending"])')]
+    body = act[act.index("switch($act)"):act.index('if(-not $res["pending"])')]
     assert body.count("catch{$NR.x=1") >= 4
     assert "-and -not $NR.x;$i++" in body and 'if($af -ne $want -and -not $NR.x){Fail "toggle_failed"' in body
 

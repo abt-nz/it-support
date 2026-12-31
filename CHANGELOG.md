@@ -12,9 +12,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   It needs no new agent on the PC.
 - **An agent can see the idle limit and why its place is gone.** `support_session_open` and `support_session_status` now
   answer `idle_limit_s`, the seconds without a call after which a place leaves. `support_session_status` also has
-  `you_idle` (for each of your places the seconds since its last activity, and `held_by_job` when a running background
-  job keeps it) and `ended_at`. The errors `session_ended` and `not_a_participant` say when and why the session ended or
-  your place left, and name the limit when the reason was `idle`, also while the session goes on for others.
+  `you_idle` (for each of your places the seconds since its last activity, `held_by_job` when a running background
+  job keeps it, and `held_by_call` when a tool call under way keeps it) and `ended_at`. The errors `session_ended` and
+  `not_a_participant` say when and why the session ended or your place left, and name the limit when the reason was
+  `idle`, also while the session goes on for others. `manual_session` says it too when your AI place has left.
+- **A long call no longer runs out the idle limit.** While a tool call runs, its place does not count as idle, and the
+  clock starts again when the call ends. `support_session_status` and `support_session_link` change nothing, as before.
+- **A PC that goes offline during a call is always reported as `pc_offline`.** The error reads
+  `pc_offline: the PC went offline`; before, many tools answered `PC went offline` without a code.
 - **`support_exec` refuses fewer commands as `nested_powershell`.** Only a nested `powershell -Command` (or `pwsh`)
   whose own argument is a double-quoted string with a `$` in it is refused. A `$` in a later statement, a bare argument
   such as `-Command Write-Output "$x"` and an expression in parentheses are allowed.

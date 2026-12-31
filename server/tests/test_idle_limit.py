@@ -102,8 +102,8 @@ def test_status_of_a_running_session(env_factory):
         assert st["idle_limit_s"] == 1200 and type(st["idle_limit_s"]) is int
         assert st["ended_at"] is None
         assert st["you"] == {"ai": place(env, sid).pid}
-        assert set(st["you_idle"]) == {"ai"} and set(st["you_idle"]["ai"]) == {"idle_s", "held_by_job"}
-        assert type(st["you_idle"]["ai"]["idle_s"]) is int and st["you_idle"]["ai"]["held_by_job"] is False
+        assert set(st["you_idle"]) == {"ai"} and set(st["you_idle"]["ai"]) == {"idle_s", "held_by_job", "held_by_call"}
+        assert type(st["you_idle"]["ai"]["idle_s"]) is int and st["you_idle"]["ai"]["held_by_job"] is False and st["you_idle"]["ai"]["held_by_call"] is False
         await d.close()
     run(go())
 

@@ -710,6 +710,24 @@ def test_a_stopped_export_leaves_no_file(env, monkeypatch, at_piece):
     run(go())
 
 
+def test_an_export_stopped_during_the_fsync_leaves_no_file(env, monkeypatch):
+    stop = threading.Event()
+    real = storage.TmpWriter.sync
+
+    def sync(writer):
+        real(writer)
+        stop.set()
+    monkeypatch.setattr(storage.TmpWriter, "sync", sync)
+
+    async def go():
+        pc, _ = await pc_with(env)
+        c = SimpleNamespace(relay=env.relay, op=SimpleNamespace(user_id=OP_ALICE), agent="")
+        with pytest.raises(JournalError, match="journal read stopped"):
+            await asyncio.to_thread(mcp_tools._journal_file, c, pc, None, None, stop)
+        assert exported(env) == []
+    run(go())
+
+
 # ------------------------------------------------------------------ two reads at once
 
 def stand_in(slots, check=lambda: None):
@@ -809,6 +827,105 @@ def held_reads(env, monkeypatch) -> tuple[list, threading.Event]:
             yield page
     monkeypatch.setattr(env.relay.journal, "open_page", open_page)
     return started, release
+
+
+def after_read(monkeypatch, env, action) -> list:
+    """``action`` runs in the thread of each journal read, after its lines were read (and, for an export, written) and before the call has
+    the result; the returned list grows once per read."""
+    done: list = []
+    real = env.relay.journal.open_page
+
+    @contextlib.contextmanager
+    def open_page(*args, **kwargs):
+        with real(*args, **kwargs) as page:
+            yield page
+        action()
+        done.append(True)
+    monkeypatch.setattr(env.relay.journal, "open_page", open_page)
+    return done
+
+
+def tmp_files(env) -> dict[str, bytes]:
+    """Every file of the tmp slots of all callers, `.part` files included, with its bytes."""
+    root = env.root / "storage" / "tmp"
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def open_under_tmp(env) -> list[str]:
+    """What this process (the relay is one of its threads) still has open in the tmp slots."""
+    root = os.path.realpath(env.root / "storage" / "tmp")
+    found = []
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):  # the descriptor of the listing itself is gone already
+            target = os.readlink(f"/proc/self/fd/{fd}")
+            if target.startswith(root):
+                found.append(target)
+    return found
+
+
+@pytest.mark.parametrize("when", ["during_the_thread", "after_the_thread"])
+def test_a_cancelled_export_leaves_no_part_file_and_frees_the_slot(env, monkeypatch, when):
+    async def go():
+        pc, pc_id = await pc_with(env)
+        await ok(env, "support_journal_export", {"pc": pc_id})  # an earlier export of the same name
+        env.relay.journal.abs_path(pc["name"], pc_id).write_bytes(CONTENT + b"newer\n")
+        before = tmp_files(env)
+        started, release = threading.Event(), threading.Event()
+
+        def hold() -> None:
+            started.set()
+            release.wait(30)
+        after_read(monkeypatch, env, hold)
+        slots = asyncio.Semaphore(1)
+        # the tool as a task of this test, so that it can be cancelled
+        c = SimpleNamespace(relay=SimpleNamespace(journal_slots=slots, journal=env.relay.journal, settings=env.relay.settings),
+                            op=SimpleNamespace(user_id=OP_ALICE), agent="", pc=lambda *a, **kw: pc, check_not_ended=lambda: None)
+        loop = asyncio.get_running_loop()
+        task = asyncio.ensure_future(mcp_tools.t_support_journal_export(c, {"pc": pc_id}))
+
+        def cancel_when_the_thread_has_ended() -> None:
+            # once per turn of the loop: the slot is free as soon as the thread's result is in, a turn before the call goes on with it
+            if slots.locked():
+                loop.call_soon(cancel_when_the_thread_has_ended)
+            else:
+                task.cancel()
+        try:
+            await until(started.is_set)
+            assert any(name.endswith(".part") for name in exported(env))  # written, not yet under its name
+            if when == "during_the_thread":
+                task.cancel()
+            else:
+                release.set()
+                loop.call_soon(cancel_when_the_thread_has_ended)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+        await until(lambda: not slots.locked() and tmp_files(env) == before)
+        assert open_under_tmp(env) == []
+        data = await mcp_tools.t_support_journal_export(c, {"pc": pc_id})  # the slot is free again
+        assert data["lines"] == 31
+    run(go())
+
+
+def test_an_export_whose_rename_fails_is_an_error_and_keeps_the_earlier_file(env, monkeypatch):
+    async def go():
+        pc, pc_id = await pc_with(env)
+        await ok(env, "support_journal_export", {"pc": pc_id})
+        env.relay.journal.abs_path(pc["name"], pc_id).write_bytes(CONTENT + b"newer\n")
+        before = tmp_files(env)
+        real = os.replace
+
+        def replace(src, dst, **kwargs):
+            if str(dst).endswith(".log"):
+                raise OSError("no rename")
+            real(src, dst, **kwargs)
+        with monkeypatch.context() as broken:
+            broken.setattr(storage.os, "replace", replace)
+            r = await env.tool("support_journal_export", {"pc": pc_id})
+        assert r["isError"] and "cannot write the tmp slot" in r["text"], r["text"]
+        assert tmp_files(env) == before and open_under_tmp(env) == []
+    run(go())
 
 
 def test_two_reads_hang_while_other_tools_answer_and_a_third_read_is_busy(env, monkeypatch):

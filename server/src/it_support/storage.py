@@ -138,11 +138,25 @@ class TmpWriter:
         self.size += len(data)
 
     def commit(self) -> str:
+        self.sync()
+        return self.rename()
+
+    def sync(self) -> None:
+        """The slow half of ``commit``: the data reaches the disk and the file is closed, still under its .part name."""
         try:
             if self._fd < 0:
                 raise OSError(errno.EBADF, "already closed")
             os.fsync(self._fd)
             self._close("_fd")
+        except OSError as exc:
+            self.abort()
+            raise StorageError(f"cannot write the tmp slot ({exc.__class__.__name__})") from None
+
+    def rename(self) -> str:
+        """The other half, after ``sync``: the file gets its final name, over an earlier one of that name."""
+        try:
+            if self._done:
+                raise OSError(errno.EBADF, "already closed")
             os.replace(self._tmp, self.parts[-1], src_dir_fd=self._dfd, dst_dir_fd=self._dfd)
         except OSError as exc:
             self.abort()

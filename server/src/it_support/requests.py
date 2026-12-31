@@ -1234,11 +1234,32 @@ class RequestManager:
         return n
 
     async def mark_seen(self, req: dict[str, Any], upto: int) -> None:
+        if self._store_seen(req, upto):
+            await self._send_seen(req, upto)
+
+    def mark_seen_soon(self, req: dict[str, Any], upto: int) -> None:
+        """`mark_seen` for a caller that must not wait between its access check and its answer: stored now, the PC is told by a task of its own."""
+        if self._store_seen(req, upto):
+            self.relay.sessions.spawn(self._send_seen_quietly(req, upto))
+
+    def _store_seen(self, req: dict[str, Any], upto: int) -> bool:
         if upto > req["seen_upto"] and self.store.mark_seen(req["request_id"], upto):
             self._changed()
-            cur = self.store.get(req["request_id"]) or req
-            extra = {"reason": cur["close_reason"]} if cur["state"] == "closed" else {}
-            await self._send_state(req, state=cur["state"], seen_upto=upto, **extra)
+            return True
+        return False
+
+    async def _send_seen(self, req: dict[str, Any], upto: int) -> None:
+        """"Read by support" to the PC, with the request as it is NOW. No await between this read and the tunnel's send queue, so a later
+        close or reopen reaches the PC after this frame."""
+        cur = self.store.get(req["request_id"]) or req
+        extra = {"reason": cur["close_reason"]} if cur["state"] == "closed" else {}
+        await self._send_state(req, state=cur["state"], seen_upto=max(upto, cur["seen_upto"]), **extra)
+
+    async def _send_seen_quietly(self, req: dict[str, Any], upto: int) -> None:
+        try:
+            await self._send_seen(req, upto)
+        except Exception:  # noqa: BLE001 — informational, and nobody awaits this task
+            pass
 
     # ------------------------------------------------------------------ housekeeping
     async def tick(self, now: float | None = None) -> None:

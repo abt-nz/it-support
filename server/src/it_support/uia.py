@@ -7,7 +7,10 @@
 (``uia/uia.ps1``, package data); nothing the model supplied is spliced into code. ``parse_output`` reads the single
 ``@@UIA@@<json>`` line the script prints. ``to_monitor`` turns a UI Automation rectangle into monitor pixels ready for
 support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe when the script could not switch it off).
-``script(op)`` is the part of the script that op needs."""
+``script(op)`` is the part of the script that op needs.
+
+The same script's ``check`` part is the field check of support_type (check=true) and support_steps: ``check_command``, ``parse_check`` and
+``slow_hash``, by which the PC compares a field with a text it does not get."""
 from __future__ import annotations
 
 import base64
@@ -22,7 +25,7 @@ from . import pcjson
 from .surrogates import replace_surrogates
 
 MARKER = "@@UIA@@"
-OPS = ("find", "act")  # find: the windows (no `window`) or the controls of one
+OPS = ("find", "act", "check")  # find: the windows (no `window`) or the controls of one; check: the field check, with its own command
 ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus")
 STATES = ("on", "off")
 ARG_STRING_MAX = 100  # window / name / automation_id / control_type (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
@@ -49,6 +52,20 @@ PATTERN_NAMES = frozenset((
     "Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem SynchronizedInput "
     "Table TableItem Text Toggle Transform Value VirtualizedItem Window").split())
 PAGE_STATES = frozenset(("woken", "not_visible"))  # uia.ps1 `page`: the web page of a Chromium window appeared during the call / did not appear
+
+# -- the field check
+CHECK_ARG_KEYS = ("x", "y", "vw", "name", "automation_id", "wait", "id", "salt", "rounds", "hash", "spaces")
+CHECK_ROUNDS = 100000  # of PBKDF2: the largest count measured within 0.5 s (p95) in Windows PowerShell 5.1
+# White space, removed on both sides before the comparison. The script gets this very pattern, so both sides use one text; not \s, which
+# Python and .NET read differently
+CHECK_SPACES = r"[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+"
+CHECK_ID_RE = re.compile(r"-?[0-9]{1,10}(\.-?[0-9]{1,10}){0,31}/[0-9]{1,10}")  # a UI Automation runtime id and the process id
+# what the script may answer before and after typing; the codes of _CHECK_WITH_ID carry the element's id before typing
+CHECK_CODES = {
+    "before": frozenset("field password password_unknown elsewhere wrong_field read_only no_info unavailable failed".split()),
+    "after": frozenset("yes no changed password password_unknown no_value elsewhere no_info unavailable failed".split()),
+}
+_CHECK_WITH_ID = frozenset(("field", "password", "password_unknown"))
 
 _B64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
@@ -89,12 +106,13 @@ def minify(src: str) -> str:
 
 
 def _part(src: str, op: str) -> str:
-    """The source without the parts of the other op: a whole-line ``#[find`` or ``#[act`` opens such a part, ``#]`` ends it."""
+    """The source without the parts of other ops: a whole-line ``#[`` with one or more op names (``#[find act``) opens a part for those ops,
+    ``#]`` ends it."""
     out, skip = [], False
     for ln in src.splitlines():
         t = ln.strip()
         if t.startswith("#["):
-            skip = t[2:] != op
+            skip = op not in t[2:].split()
         elif t == "#]":
             skip = False
         elif not skip:
@@ -128,17 +146,8 @@ def encoded_length(command: str) -> int:
     return -(-units * 2 // 3) * 4
 
 
-def build_command(op: str, args: dict[str, Any]) -> str:
-    """The exec command (PowerShell source) for one UI Automation op. ``args`` keys are limited to ARG_KEYS; the whole dict
-    travels as one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
-    if op not in OPS:
-        raise UiaError("bad_args", f"unknown op {op!r}")
-    payload: dict[str, Any] = {"op": op}
-    for k, v in args.items():
-        if k not in ARG_KEYS:
-            raise UiaError("bad_args", f"unknown argument {k!r}")
-        if v is not None and v != "":
-            payload[k] = v[:ARG_STRING_MAX] if isinstance(v, str) else v
+def _encode(op: str, payload: dict[str, Any]) -> str:
+    """The exec command of ``op`` with ``payload`` as its one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     b64 = base64.b64encode(raw).decode("ascii")
     if not _B64_RE.match(b64):  # cannot happen; the literal is the only thing placed in code, so it is checked anyway
@@ -147,6 +156,46 @@ def build_command(op: str, args: dict[str, Any]) -> str:
     if encoded_length(command) > MAX_ENCODED:
         raise UiaError("args_too_long", "the arguments are too long for one command line; shorten window/name/automation_id")
     return command
+
+
+def build_command(op: str, args: dict[str, Any]) -> str:
+    """The exec command (PowerShell source) for one UI Automation op. ``args`` keys are limited to ARG_KEYS; the whole dict
+    travels as one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
+    if op not in ("find", "act"):
+        raise UiaError("bad_args", f"unknown op {op!r}")
+    payload: dict[str, Any] = {"op": op}
+    for k, v in args.items():
+        if k not in ARG_KEYS:
+            raise UiaError("bad_args", f"unknown argument {k!r}")
+        if v is not None and v != "":
+            payload[k] = v[:ARG_STRING_MAX] if isinstance(v, str) else v
+    return _encode(op, payload)
+
+
+def check_command(when: str, args: dict[str, Any]) -> str:
+    """The exec command of one run of the field check, ``when`` = before | after typing. As build_command, with keys of its own and no
+    cut: the runtime id must arrive whole."""
+    if when not in CHECK_CODES:
+        raise UiaError("bad_args", f"unknown phase {when!r}")
+    payload: dict[str, Any] = {"op": "check", "when": when}
+    for k, v in args.items():
+        if k not in CHECK_ARG_KEYS:
+            raise UiaError("bad_args", f"unknown argument {k!r}")
+        if v is not None and v != "":
+            payload[k] = v
+    return _encode("check", payload)
+
+
+def has_text(text: str) -> bool:
+    """Something is left of ``text`` without white space: else there is nothing to compare."""
+    return bool(re.sub(CHECK_SPACES, "", text))
+
+
+def slow_hash(text: str, salt: bytes, rounds: int) -> str:
+    """base64 of PBKDF2-HMAC-SHA1 (20 bytes) of ``text`` without white space: what Rfc2898DeriveBytes computes in the script (SHA-1,
+    because .NET Framework before 4.7.2 has no other there; what protects the text is the rounds and the salt)."""
+    data = re.sub(CHECK_SPACES, "", text).encode("utf-8")
+    return base64.b64encode(hashlib.pbkdf2_hmac("sha1", data, salt, rounds, 20)).decode("ascii")
 
 
 # -- output
@@ -167,15 +216,21 @@ def _clean(v: Any, key: str | None = None, depth: int = 0) -> Any:
     return None
 
 
+def _marker_line(stdout: str) -> str | None:
+    """What follows the marker in the LAST ``@@UIA@@`` line."""
+    line = None
+    for ln in str(stdout or "").splitlines():
+        t = ln.strip().lstrip("\ufeff")
+        if t.startswith(MARKER):
+            line = t[len(MARKER):]
+    return line
+
+
 def parse_output(stdout: str) -> dict[str, Any]:
     """The JSON object of the LAST ``@@UIA@@`` line of the script's stdout, capped. No marker line, or JSON that is not an
     object -> UiaError(uia_failed). An error object of the script (``ok`` false / ``error``) raises UiaError(<its code>) with the
     whole object in ``.data``."""
-    line = None
-    for ln in str(stdout or "").splitlines():
-        t = ln.strip().lstrip("﻿")
-        if t.startswith(MARKER):
-            line = t[len(MARKER):]
+    line = _marker_line(stdout)
     if line is None:
         raise UiaError("uia_failed", "the PC script printed no result")
     try:
@@ -206,6 +261,28 @@ def clm_blocked(stdout: str, stderr: str) -> bool:
     if MARKER in str(stdout or ""):
         return False
     return _CLM_ID.search(_CLM_NOISE.sub("", str(stderr or "")[:CLM_SCAN_MAX])) is not None
+
+
+def parse_check(stdout: str, stderr: str, when: str) -> tuple[str, str]:
+    """(code, runtime id) of one run of the field check: the last marker line, only a code of ``when``, and before typing a code of a
+    field only with an id of the right form. Anything else is ("failed", ""); Constrained Language Mode, where the script never starts,
+    is "unavailable". Nothing else of the output is used."""
+    line = _marker_line(stdout)
+    if line is None:
+        return ("unavailable" if clm_blocked(stdout, stderr) else "failed"), ""
+    try:
+        obj = pcjson.read(line)
+    except pcjson.Refused:
+        return "failed", ""
+    code = obj.get("code") if isinstance(obj, dict) else None
+    if not isinstance(code, str) or code not in CHECK_CODES[when]:
+        return "failed", ""
+    if when != "before" or code not in _CHECK_WITH_ID:
+        return code, ""
+    ident = obj.get("id")
+    if not isinstance(ident, str) or not CHECK_ID_RE.fullmatch(ident):
+        return "failed", ""
+    return code, ident
 
 
 # -- geometry
@@ -246,6 +323,16 @@ def estimate_scale(desktop: Any, monitors: list[dict[str, Any]]) -> float:
     if not 0.5 <= scale <= 4.0 or abs(scale - 1.0) < 0.02:
         return 1.0
     return round(scale, 3)
+
+
+def desktop_point(monitors: list[dict[str, Any]], monitor: int, x: int, y: int) -> tuple[int, int, int] | None:
+    """A point of one monitor in the pixels of the virtual desktop: (x, y, width of all monitors, by which the script finds its own
+    scale). None when the monitors do not say."""
+    mons = [m for m in (_mon(q) for q in monitors or []) if m]
+    for i, mx, my, _w, _h in mons:
+        if i == monitor:
+            return mx + x, my + y, max(m[1] + m[3] for m in mons) - min(m[1] for m in mons)
+    return None
 
 
 def to_monitor(rect: Any, monitors: list[dict[str, Any]], scale: float = 1.0) -> dict[str, Any] | None:

@@ -615,6 +615,7 @@ SESSION_TOOLS = [
     ("support_type", {"text": "x"}), ("support_keys", {"keys": "ctrl+c"}), ("support_scroll", {"x": 1, "y": 1, "dy": 1}),
     ("support_file_list", {"path": "C:\\"}), ("support_file_pull", {"path": "C:\\data\\report.txt"}),
     ("support_clipboard_get", {}), ("support_clipboard_set", {"text": "x"}),
+    ("support_steps", {"steps": [{"do": "keys", "keys": "ctrl+c"}]}),
 ]
 
 

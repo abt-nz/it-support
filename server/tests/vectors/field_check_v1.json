@@ -1,0 +1,23 @@
+{
+  "rounds": 1000,
+  "salt": "AAECAwQFBgcICQoLDA0ODw==",
+  "same": [
+    {"name": "the vector of the plan", "text": "sample text one", "field": "sampletextone", "hash": "gfcsYEQSV5v25XvtAHX+9nMyEHw="},
+    {"name": "no-break and narrow spaces", "text": "1\u00a0234\u202f567", "field": "1 234 567", "hash": "P4+/oPLDPCCbMuzyvZJehLJ3RXg="},
+    {"name": "digits the field groups", "text": "12345678", "field": "1234 5678", "hash": "gWolEjAdW+sJJaZwdrHWoSzCgQ0="},
+    {"name": "cyrillic", "text": "\u043f\u0440\u0438\u043c\u0435\u0440 \u0442\u0435\u043a\u0441\u0442\u0430", "field": "\u043f\u0440\u0438\u043c\u0435\u0440\u3000\u0442\u0435\u043a\u0441\u0442\u0430", "hash": "JziEjSvMld9Sc9NzYJKE5ODrpPI="},
+    {"name": "surrogate pair", "text": "a \ud83d\ude00 b", "field": "a\ud83d\ude00b", "hash": "huY82rVHYSmyFz7duFJ0tg5fLp0="},
+    {"name": "combining marks", "text": "e\u0301 a\u0308", "field": "e\u0301a\u0308", "hash": "G+Y8Q89g2puUAJ1lxTV6G/4Uv5Q="},
+    {"name": "tabs and line breaks", "text": "one\ttwo\r\nthree", "field": "one two three ", "hash": "TKiPzBibmD3j6L4M02EUZyAxzV0="},
+    {"name": "the other spaces", "text": "a\u0085b\u1680c\u2000d\u200ae\u2028f\u2029g\u205fh\u000bi\fj", "field": "abcdefghij", "hash": "POLAZn8uTA+qrq6RBbWoT7XksoI="},
+    {"name": "quotes and dollars", "text": "it's \"$(x)\" `y`", "field": "it's\"$(x)\"`y`", "hash": "OcyF59qlXmdmg+sDofizjCLOGQQ="}
+  ],
+  "different": [
+    {"name": "case", "text": "sample text one", "field": "Sample text one", "hash": "gfcsYEQSV5v25XvtAHX+9nMyEHw="},
+    {"name": "one character", "text": "sample text one", "field": "sample text on", "hash": "gfcsYEQSV5v25XvtAHX+9nMyEHw="},
+    {"name": "one more character", "text": "sample text one", "field": "sample text ones", "hash": "gfcsYEQSV5v25XvtAHX+9nMyEHw="},
+    {"name": "composed against combining", "text": "\u00e9", "field": "e\u0301", "hash": "rUpxmzHCeNQ36h1GuJNzsvuLGsE="},
+    {"name": "zero width space is not white space", "text": "ab", "field": "a\u200bb", "hash": "J8CnWWIYFL4zIq/hVfkdhz6CzBk="},
+    {"name": "cyrillic look-alike", "text": "coast", "field": "c\u043east", "hash": "DRleXCaQUjmTLMXvzzpT8//yE20="}
+  ]
+}

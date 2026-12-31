@@ -98,6 +98,16 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **The tool texts say what an agent can reach.** An agent's own machine has no way into the relay's storage and cannot
   fetch an `executor_path`; the texts name what works, advise `run_as=user` for what does not need SYSTEM, and advise to
   take a region of the screen.
+- **Typed text goes into the field that was meant.** `support_type` has the new optional arguments `check`, `name` and
+  `automation_id`. With `check` it types only when the keyboard focus is in the field clicked last (else
+  `focus_elsewhere`, nothing is typed; a read-only field is refused too), and says whether the field then holds exactly this text, spaces ignored: yes,
+  no, not readable or not compared. The field's text is never returned, a password field is never read, and the PC gets
+  only a salted slow hash of the text to compare with. An app that does not report its fields is typed into unchecked,
+  and the answer says so. Rich text editors are not compared, and in Firefox the first checked typing after the browser
+  starts may be refused.
+- **A form in one call.** The new tool `support_steps` runs a list of clicks, typing, key chords and short waits, checks
+  the field of every typing step, stops at the first step that fails and says which were sent. Every step is checked for
+  access and journaled, the whole call stays within 50 seconds.
 - **Bash scripts in WSL without quoting.** `support_exec` has `shell=wsl`, with the optional `distribution` and
   `linux_user`: the command is a bash script of at most 7000 bytes of UTF-8, passed to the WSL of the logged-on user as
   it is, with UTF-8 output, also as a background job. It never runs as SYSTEM. A missing WSL or distribution is its own

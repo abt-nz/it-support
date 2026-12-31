@@ -825,6 +825,9 @@ class Session:
         self.tiles = 0
         self.grids: dict[int, dict[str, Any]] = {}
         self.desktop_dir: str | None = None
+        # The last left click each AI place sent (participant id -> monitor, x, y): the field check looks for the field there. A right or
+        # middle click removes it; clicks in the viewer do not count.
+        self.last_click: dict[str, tuple[int, int, int]] = {}
         # The protected folder of support_file_push without dest_path: its path once the relay prepared and checked it in this session, and its name
         # from the moment its preparation starts (another session's cleaning on the same PC leaves it alone).
         self.protected_dir: str | None = None

@@ -4,6 +4,20 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An AI agent is told when another program's window lies over the control it wants to click.** `support_ui_find` and
+  `support_ui_act` now say when another program's window covers the click point of a control: `covered` is true, there is no `click`, and
+  `covered_by` and `cover_note` name the covering window and say what to do. `window.foreground` says whether the window is
+  in front. When it cannot be told, `covered` is left out; a dialog or menu of the same program is not seen.
+- **`support_ui_act` can bring a window to the front.** The new `action=activate` takes only `window`: it restores a
+  minimized window and brings it forward, or answers `activate_failed`. No other tool does this by itself. The call is in
+  the journal, and the PC user sees "Uses a control in a window" as for the other actions.
+- **`support_ui_act` asks back less often.** When several controls match, one inside the other (a button and the text in it),
+  and only one of them can do the action, that one is taken, and `element.picked` says so. Otherwise it is
+  `element_ambiguous`, as before.
+- **`support_ui_find` and `support_ui_act` recognise the controls of WinForms and plain Windows programs.** They came as
+  `Pane` without actions; now a button is a `Button` that can be invoked. The `automation_id` of a WinForms control is now
+  the control's name, no longer a number that changed with every start. When a `control_type` filter leaves nothing, the
+  answer counts the types it took away (`filtered`).
 - **An agent can wait for the PC user.** `support_list_pcs` has two new optional arguments. With `wait_s` (0..50) and a
   query that matches one PC, the call returns when the PC goes on- or offline, or when a Windows user, a user's state or
   the lock screen changes, and `wait` in the answer says what changed or that the time ran out. No support session is

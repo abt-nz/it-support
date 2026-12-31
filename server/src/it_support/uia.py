@@ -7,7 +7,7 @@
 (``uia/uia.ps1``, package data); nothing the model supplied is spliced into code. ``parse_output`` reads the single
 ``@@UIA@@<json>`` line the script prints. ``to_monitor`` turns a UI Automation rectangle into monitor pixels ready for
 support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe when the script could not switch it off).
-``script(op)`` is the part of the script that op needs.
+``script(op, action)`` is the part of the script that this op, and for act this action, needs.
 
 The same script's ``check`` part is the field check of support_type (check=true) and support_steps: ``check_command``, ``parse_check`` and
 ``slow_hash``, by which the PC compares a field with a text it does not get."""
@@ -26,9 +26,10 @@ from .surrogates import replace_surrogates
 
 MARKER = "@@UIA@@"
 OPS = ("find", "act", "check")  # find: the windows (no `window`) or the controls of one; check: the field check, with its own command
-ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus")
+ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus", "activate")  # activate: the window itself, not a control
 STATES = ("on", "off")
-ARG_STRING_MAX = 100  # window / name / automation_id / control_type (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
+CONTROL_TYPE_MAX = 32  # an ASCII word (mcp_tools); cut here too, so that the longest command is a known one
+ARG_STRING_MAX = 100  # window / name / automation_id (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
 ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index")
 
 # powershell.exe gets the whole wrapper (the daemon's psWrap: prelude + try/catch around the command as one single-quoted literal)
@@ -41,6 +42,7 @@ CAP_WINDOWS = 50
 CAP_ELEMENTS = 100
 CAP_LIST = 50  # any other list (titles, candidates, near, patterns)
 CAP_STRING = 256
+WALK_NODES = 3000  # of one walk in uia.ps1: no count of controls can be larger
 
 # The words of System.Windows.Automation that uia.ps1 can print: an agent gets these as they are, any other word as "?".
 CONTROL_TYPES = frozenset((
@@ -51,6 +53,7 @@ WINDOW_STATES = frozenset(("normal", "maximized", "minimized"))
 PATTERN_NAMES = frozenset((
     "Dock ExpandCollapse Grid GridItem Invoke ItemContainer MultipleView RangeValue Scroll ScrollItem Selection SelectionItem SynchronizedInput "
     "Table TableItem Text Toggle Transform Value VirtualizedItem Window").split())
+ACTIVATE_HOW = frozenset(("already", "raised", "restored", "minimized_and_restored"))  # uia.ps1 `how`: the way the window came to the front
 PAGE_STATES = frozenset(("woken", "not_visible"))  # uia.ps1 `page`: the web page of a Chromium window appeared during the call / did not appear
 
 # -- the field check
@@ -105,14 +108,25 @@ def minify(src: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def _part(src: str, op: str) -> str:
-    """The source without the parts of other ops: a whole-line ``#[`` with one or more op names (``#[find act``) opens a part for those ops,
-    ``#]`` ends it."""
+def _names(op: str, action: str = "") -> tuple[str, ...]:
+    """The part names of one run. ``act`` marks what every action needs, an action's name what only that one needs (``expand`` serves
+    collapse too). activate brings the window forward and needs no code for controls. ``act`` without an action names all of them: for a
+    reader of the text, never sent."""
+    if op != "act":
+        return (op,)
+    if action == "activate":
+        return ("activate",)
+    return ("act", *([a for a in ACTIONS if a != "collapse"] if not action else ["expand" if action == "collapse" else action]))
+
+
+def _part(src: str, *names: str) -> str:
+    """The source without the parts of others: a whole-line ``#[`` with one or more names (``#[find act``) opens a part for those, ``#]``
+    ends it. Parts do not nest."""
     out, skip = [], False
     for ln in src.splitlines():
         t = ln.strip()
         if t.startswith("#["):
-            skip = op not in t[2:].split()
+            skip = not set(names) & set(t[2:].split())
         elif t == "#]":
             skip = False
         elif not skip:
@@ -121,16 +135,16 @@ def _part(src: str, op: str) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def script(op: str = "") -> str:
-    """What the PC gets for one op (``minify`` of its part of uia/uia.ps1, so that it fits the command line); without ``op`` the whole
-    script. The source with its comments and layout stays in the repo."""
+def script(op: str = "", action: str = "") -> str:
+    """What the PC gets for one op, for act also of one action (``minify`` of its parts of uia/uia.ps1, so that it fits the command line);
+    without ``op`` the whole script. The source with its comments and layout stays in the repo."""
     src = (Path(__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
-    return minify(_part(src, op) if op else src)
+    return minify(_part(src, *_names(op, action)) if op else src)
 
 
-def script_sha256(op: str) -> str:
-    """The digest the journal records instead of the script body: of the script as sent for ``op``."""
-    return hashlib.sha256(script(op).encode("utf-8")).hexdigest()
+def script_sha256(op: str, action: str = "") -> str:
+    """The digest the journal records instead of the script body: of the script as sent for ``op`` (and ``action``)."""
+    return hashlib.sha256(script(op, action).encode("utf-8")).hexdigest()
 
 
 def ps_quote(s: str) -> str:
@@ -146,13 +160,13 @@ def encoded_length(command: str) -> int:
     return -(-units * 2 // 3) * 4
 
 
-def _encode(op: str, payload: dict[str, Any]) -> str:
+def _encode(op: str, payload: dict[str, Any], action: str = "") -> str:
     """The exec command of ``op`` with ``payload`` as its one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     b64 = base64.b64encode(raw).decode("ascii")
     if not _B64_RE.match(b64):  # cannot happen; the literal is the only thing placed in code, so it is checked anyway
         raise UiaError("bad_args", "encoding failed")
-    command = f"$uiaArgs='{b64}'\n{script(op)}"
+    command = f"$uiaArgs='{b64}'\n{script(op, action)}"
     if encoded_length(command) > MAX_ENCODED:
         raise UiaError("args_too_long", "the arguments are too long for one command line; shorten window/name/automation_id")
     return command
@@ -163,13 +177,16 @@ def build_command(op: str, args: dict[str, Any]) -> str:
     travels as one base64 JSON literal. Raises UiaError(bad_args | args_too_long)."""
     if op not in ("find", "act"):
         raise UiaError("bad_args", f"unknown op {op!r}")
+    action = args.get("action") if op == "act" else ""
+    if op == "act" and action not in ACTIONS:
+        raise UiaError("bad_args", f"unknown action {action!r}")
     payload: dict[str, Any] = {"op": op}
     for k, v in args.items():
         if k not in ARG_KEYS:
             raise UiaError("bad_args", f"unknown argument {k!r}")
         if v is not None and v != "":
-            payload[k] = v[:ARG_STRING_MAX] if isinstance(v, str) else v
-    return _encode(op, payload)
+            payload[k] = v[:CONTROL_TYPE_MAX if k == "control_type" else ARG_STRING_MAX] if isinstance(v, str) else v
+    return _encode(op, payload, action)
 
 
 def check_command(when: str, args: dict[str, Any]) -> str:
@@ -226,6 +243,17 @@ def _marker_line(stdout: str) -> str | None:
     return line
 
 
+def _own_popup(obj: dict[str, Any]) -> None:
+    """Drop the window's ``cv`` when what lies over its middle is a popup of its own program: of a process that also has a control in this
+    answer (``cv`` false under the same ``by``: under another process's window the script says that only of that process's controls)."""
+    window = obj.get("window")
+    if not isinstance(window, dict) or window.get("cv") is not True or not isinstance(window.get("by"), str):
+        return
+    parts = [obj.get("element"), *(x for k in ("elements", "candidates") if isinstance(obj.get(k), list) for x in obj[k])]
+    if any(isinstance(e, dict) and e.get("cv") is False and e.get("by") == window["by"] for e in parts):
+        del window["cv"]
+
+
 def parse_output(stdout: str) -> dict[str, Any]:
     """The JSON object of the LAST ``@@UIA@@`` line of the script's stdout, capped. No marker line, or JSON that is not an
     object -> UiaError(uia_failed). An error object of the script (``ok`` false / ``error``) raises UiaError(<its code>) with the
@@ -240,6 +268,7 @@ def parse_output(stdout: str) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise UiaError("uia_failed", "the PC script printed an unreadable result")
     obj = _clean(obj)
+    _own_popup(obj)
     if obj.get("ok") is False or (obj.get("error") and not obj.get("ok")):
         code = obj.get("error")
         code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,32}", code) else "uia_failed"
@@ -336,10 +365,11 @@ def desktop_point(monitors: list[dict[str, Any]], monitor: int, x: int, y: int) 
 
 
 def to_monitor(rect: Any, monitors: list[dict[str, Any]], scale: float = 1.0) -> dict[str, Any] | None:
-    """{x,y,w,h, monitor, click {x,y}} in monitor pixels for a UI Automation rectangle {x,y,w,h} (``scale`` undoes DPI
+    """{x,y,w,h, monitor, click {x,y}, middle} in monitor pixels for a UI Automation rectangle {x,y,w,h} (``scale`` undoes DPI
     virtualisation). The monitor is the one the rectangle overlaps most; x,y,w,h is the visible part there, relative to the
-    monitor's origin (so it is also a valid support_find_text region), and ``click`` its centre. None when the rectangle is
-    empty or on no monitor (minimised)."""
+    monitor's origin (so it is also a valid support_find_text region), and ``click`` its centre. ``middle``: that is the very point
+    whose window uia.ps1 looks up (Pc: the middle of the whole rectangle); false over the edge of a monitor and on a scaled one. None when
+    the rectangle is empty or on no monitor (minimised)."""
     r = _rect(rect)
     if r is None:
         return None
@@ -362,4 +392,5 @@ def to_monitor(rect: Any, monitors: list[dict[str, Any]], scale: float = 1.0) ->
     bx, by = round(ix0) - mx, round(iy0) - my
     bw, bh = max(1, round(ix1) - round(ix0)), max(1, round(iy1) - round(iy0))
     cx, cy = min(max(bx + bw // 2, 0), mw - 1), min(max(by + bh // 2, 0), mh - 1)
-    return {"x": bx, "y": by, "w": bw, "h": bh, "monitor": i, "click": {"x": cx, "y": cy}}
+    middle = scale == 1.0 and (mx + cx, my + cy) == (r[0] + r[2] // 2, r[1] + r[3] // 2)
+    return {"x": bx, "y": by, "w": bw, "h": bh, "monitor": i, "click": {"x": cx, "y": cy}, "middle": middle}

@@ -81,3 +81,18 @@ def test_the_place_of_the_indicator_is_described():
     for words in ("feature `indicator_place`", "indicator_place_result", "`move_indicator`", "`wait_s`", "`expires`"):
         assert words in text, words
     assert "support_indicator_place" in _text("CHANGELOG.md")
+
+
+def test_a_covered_window_activate_and_the_picked_control_are_described():
+    find, act = _row("support_ui_find"), _row("support_ui_act")
+    for words in ("foreground?", "covered?", "covered_by", "cover_note", "it_support", "filtered", "filter_note", "action=activate"):
+        assert words in find, words
+    for words in ('"activate"', "activate_failed", "bad_request", "already", "raised", "restored", "minimized_and_restored",
+                  "covered", "covered_by", "picked"):
+        assert words in act, words
+    assert "script sent for the op and action" in _line("- Journal events written by the relay:")
+    assert "No tool restores a window" not in _text("PROTOCOL.md")
+    changes = _text("CHANGELOG.md")  # the whole file: the entry moves under a version at the release
+    for words in ("`covered_by`", "`action=activate`", "`activate_failed`", "`element.picked`", "WinForms", "`automation_id` of a WinForms",
+                  "`filtered`"):
+        assert words in changes, words

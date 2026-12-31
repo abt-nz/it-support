@@ -9,6 +9,10 @@ function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]
 function Fin($h){
   $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}
   try{$h["desktop"]=Rc ($AE::RootElement.Current.BoundingRectangle)}catch{}
+  #[find act activate
+  # by window handle, the windows found at the click points (Pc): null for this program's own. The relay names those its covered parts point at
+  if($OV.Count){$h["over"]=$OV}
+  #]
   Emit $h
 }
 function Fail($code,$h){ if(-not $h){$h=@{}}; $h["ok"]=$false; $h["error"]=$code; Fin $h }
@@ -29,9 +33,18 @@ try{
 # client-side providers: native controls (WinForms, Notepad) are only Panes without them. Registered after the first AutomationElement access
 try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)}catch{}
 #]
+#[find act
+# the same for find and act, without the provider of the window frame (#nonclient): it adds a title bar with a second Close to every window
+try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.ClientSettings]::RegisterClientSideProviders(([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable|?{$_.ClassName -ne "#nonclient"}))}catch{}
+#]
 try{
   #[find act
-  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p);'
+  $W32=[Sup.Dpi]
+  #]
+  #[activate
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h); [DllImport("user32")] public static extern IntPtr GetWindow(IntPtr h,uint c);'
+  $W32=[Sup.Dpi]
   #]
   #[check
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
@@ -80,19 +93,24 @@ function Foc($e){
   "field"
 }
 #]
-#[find act
+#[find act activate
 function St($v){ ([string]$v).ToLowerInvariant() }
+# the owner at the top of a window (GA_ROOTOWNER): a dialog counts as the window it belongs to
+function Ro($h){ $W32::GetAncestor([IntPtr]$h,3) }
+function Fg{ $RW -ne [IntPtr]::Zero -and (Ro ($W32::GetForegroundWindow())) -eq $RW }
+#]
+#[find act
 function Tog($e,$t){
   if($t -eq "RadioButton"){ $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){return "on"}else{return "off"} } }
   $p=Pat $e "Toggle"; if($p){ return St $p.Current.ToggleState }
 }
-# selected: item IsSelected; selection: Name of the container's selected items (null + note = the PC did not report). No Value
+# selected: item IsSelected; selection: Name of the container's selected items (null = the PC did not report). No Value
 function Sel($e,$t,$h){
   $p=Pat $e "SelectionItem"; if($p -and $t -ne "RadioButton" -and $p.Current.IsSelected){$h["selected"]=$true}
-  $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null;$h["selection_note"]="not_reported"} }
+  $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null} }
 }
 #]
-#[act
+#[select invoke
 # item state for the act result of select/invoke: radio on|off, item selected|not selected
 function Ss($e,$t){
   $s=Tog $e $t; if($s){return $s}
@@ -111,8 +129,21 @@ function EI($e){
   $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=$pt}
   try{$s=Tog $e $t; if($s){$h.toggle=$s}}catch{}
   if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
-  $h
+  Pc $h $c.ProcessId; $h
 }
+#]
+#[find act activate
+# cv: whether the window at the point the relay offers as click (the middle of the rectangle) is another program's. None when that cannot be
+# told, and for a hidden element: its rectangle is not on the screen. $OV: by top window (GA_ROOT), what WI says of another program's, or null
+# for this window (found by its handle: the frame of a Store app is a process they all share) and for the other windows of its program.
+# by: the key of that window in $OV. $p: the process of the control (none for the window itself). A control of another process than its window
+# under a window of that same process is in a popup of its own (a WebView2 menu, a Store app, a file picker), not covered
+# POINT is 8 bytes by value: one long, x in the low half. The relay drops cv without per-monitor awareness and for a minimized window
+function Pc($h,$p){ try{ $r=$h.rect; if($r -and -not $h.offscreen){
+  $w=$W32::GetAncestor($W32::WindowFromPoint(([long]($r.y+($r.h -shr 1)) -shl 32) -bor ([long]($r.x+($r.w -shr 1)) -band 0xffffffffL)),2); $k="$w"
+  if(-not $OV.ContainsKey($k)){ $o=WI ($AE::FromHandle($w)); if($o.pid -eq $wi.pid -and $o.process -ne "ApplicationFrameHost"){$o=$null}; $OV[$k]=$o }
+  $h.cv=$OV[$k] -and ($p -eq $wi.pid -or $OV[$k].pid -ne $p); $h.by=$k
+} }catch{} }
 function WI($e){
   $c=$e.Current; $p=""; try{$p=[Diagnostics.Process]::GetProcessById($c.ProcessId).ProcessName}catch{}
   $s="normal"; $w=Pat $e "Window"; if($w){ try{$s=St $w.Current.WindowVisualState}catch{} }
@@ -124,21 +155,27 @@ function Wins(){
   foreach($e in $all){ try{ if((Tn $e) -in "Window","Pane" -and $e.Current.Name){$o.Add($e)} }catch{} }
   ,$o
 }
-function Elev($e){
-  try{ if($TW.GetFirstChild($e)){return $false} }catch{}
-  try{$null=[Diagnostics.Process]::GetProcessById($e.Current.ProcessId).Handle; $false}catch{$true}
-}
+#]
+#[find act
 # DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
 # sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
 # this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools).
 # A document without a name, or named like either browser, does not count: the title ends with that name (.? = a U+200B as Edge writes it)
 function Walk($root,$max){
   $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
-  $st=New-Object Collections.Stack; $st.Push(@($root,0,0))
+  $st=New-Object Collections.Stack; $st.Push(@($root,0,0,0))
+  #]
+  #[find
+  $rm=@{}; $rh=0
+  #]
+  #[act
+  $ol=1
+  #]
+  #[find act
   $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
   while($st.Count -gt 0){
     if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
-    $e,$d,$u=$st.Pop(); $n++
+    $e,$d,$u,$an=$st.Pop(); $n++
     if($d -gt 0){
       try{
         $nn=[string]$e.Current.Name; $tn=Tn $e
@@ -147,16 +184,35 @@ function Walk($root,$max){
           $d=0; if($wi.process -notin "msedge","chrome" -or (-not $u -and $nn -notmatch "^(|Microsoft.? Edge|Google Chrome)$" -and (" - "+(N $root.Current.Name)).Contains(" - "+(N $nn)))){$pg=$true}
         }
         if($nn -and $seen.Count -lt 40){$seen.Add($nn)}
-        if(-not (($nm -and -not (N $nn).Contains($nm)) -or ($ty -and $tn -ne $ty) -or ($id -and $e.Current.AutomationId -cne $id))){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
-      }catch{continue}
+        $y=-not (($nm -and -not (N $nn).Contains($nm)) -or ($id -and $e.Current.AutomationId -cne $id)); $x=$y -and (-not $ty -or $tn -eq $ty)
+  #]
+  #[find
+        # for an empty answer: the controls that only control_type took away, by type, and how many of them are hidden
+        if($y -and -not $x -and -not $hit.Count){ $rm[$tn]++; if($e.Current.IsOffscreen){$rh++} }
+  #]
+  #[act
+        # $an: how many hits are parents of this one; $ol: every hit so far lies below all the hits before it, on one line of parents, and
+        # no part of the tree was left out by an error
+        if($x){ if($an -ne $hit.Count){$ol=0}; $an++ }
+  #]
+  #[find act
+        if($x){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
+      }catch{$ol=0; continue}
     }
     if($d -lt 25){
       $kids=NL
-      try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{}
-      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u)) }
+      try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{$ol=0}
+      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u,$an)) }
     }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
   }
-  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg}
+  #]
+  #[find
+  @{hit=$hit;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh}
+  #]
+  #[act
+  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg;line=$ol -and -not $tr}
+  #]
+  #[find act
 }
 # Chromium / Electron: the first query switches the page's tree on, it comes a little later. While no page has content: wait 0.3 s and walk again
 # (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. An error ends the wait, the last
@@ -172,7 +228,7 @@ function Page($max){
         if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
         $r=$y
       } }catch{}
-      if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"}
+      if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"; $r.line=0}
     }
   }catch{}
   $r
@@ -187,21 +243,40 @@ try{
     Fin @{ok=$true;op=$op;windows=@($out);truncated=$tr}
   }
   #]
-  #[find act
+  #[find act activate
   # title substring; exact wins
   $nw=N $a.window; $m=@()
   foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
   if($m.Count -gt 1){ $x=@($m|?{(N $_.Current.Name) -eq $nw}); if($x.Count -eq 1){$m=$x} }
-  if($m.Count -eq 0){ $t=@(); foreach($e in (Wins)){ if($t.Count -lt 30){$t+=[string]$e.Current.Name} }; Fail "window_not_found" @{titles=$t} }
-  if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=$c} }
-  $win=$m[0]; $wi=WI $win
-  if(Elev $win){ Fail "elevated_window" @{window=$wi} }
+  if($m.Count -eq 0){ Fail "window_not_found" @{titles=@(foreach($e in (Wins)){[string]$e.Current.Name})} }
+  if($m.Count -gt 1){ Fail "window_ambiguous" @{candidates=@($m|select -First 10|%{WI $_})} }
+  $win=$m[0]; $wi=WI $win; $OV=@{}; $x=$win.Current.NativeWindowHandle; $OV["$x"]=$null
+  try{ $RW=Ro $x; $wi.foreground=Fg }catch{}; Pc $wi
+  # without a child: elevated when its process cannot be opened
+  try{$kid=$TW.GetFirstChild($win)}catch{}
+  if(-not $kid){ try{$null=[Diagnostics.Process]::GetProcessById($wi.pid).Handle}catch{ Fail "elevated_window" @{window=$wi} } }
   #]
   #[find
   if($op -eq "find"){
     $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
-    Fin @{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}
+    $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
   }
+  #]
+  # Can: whether a control supports the action (focus: can take the keyboard focus)
+  #[invoke
+  function Can($e){ Pat $e "Invoke" }
+  #]
+  #[toggle
+  function Can($e){ Tog $e (Tn $e) }
+  #]
+  #[select
+  function Can($e){ Pat $e "SelectionItem" }
+  #]
+  #[expand
+  function Can($e){ Pat $e "ExpandCollapse" }
+  #]
+  #[focus
+  function Can($e){ $e.Current.IsKeyboardFocusable }
   #]
   #[act
   function Fe($c,$d){ $h=@{window=$wi;element=$ei}; if($d){$h.detail=$d}; Fail $c $h }
@@ -209,29 +284,38 @@ try{
   if($r.hit.Count -eq 0){
     Fail "element_not_found" @{window=$wi;near=@($r.seen);truncated=$r.truncated}
   }
-  $ix=$a.index
+  $ix=$a.index; $pk=$null
+  # all matches one inside the other, seen to the end of the walk, and only one of them can do the action: that one
+  if($null -eq $ix -and $r.line){ $y=@(0..($r.hit.Count-1)|?{try{Can $r.hit[$_]}catch{}}); if($y.Count -eq 1){ $ix=$y[0]; $pk=@{index=$ix;of=$r.hit.Count} } }
   if($null -eq $ix){
-    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=$c;count=$r.hit.Count} }
+    if($r.hit.Count -gt 1){ Fail "element_ambiguous" @{window=$wi;candidates=@(for($i=0;$i -lt 10 -and $i -lt $r.hit.Count;$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $h }catch{} })} }
     $ix=0
   }
-  if([int]$ix -lt 0 -or [int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range";count=$r.hit.Count} }
-  $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=$a.action; $want=$a.state
-  $res=@{ok=$true;op="act";action=$act;window=$wi;element=$ei}
+  if([int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range"} }
+  $el=$r.hit[[int]$ix]; $ei=EI $el; $ei.picked=$pk; $t=$ei.type; $act=$a.action
+  $res=@{ok=$true;window=$wi;element=$ei}
   if(-not $ei.enabled){ Fe "not_enabled" }
-  $ch=($act -in "select","invoke")
+  #]
+  #[select invoke
   # a read of the item / container that throws sets $NR: changed_note not_read (the action ran, its effect was not read)
-  if($ch){ try{$sb=Ss $el $t}catch{$NR.x=1}; try{ if($ei.patterns -contains "SelectionItem"){$cb=Cs $el} }catch{$NR.x=1} }
+  try{$sb=Ss $el $t}catch{$NR.x=1}; try{ if($ei.patterns -contains "SelectionItem"){$cb=Cs $el} }catch{$NR.x=1}
+  #]
+  #[act
   try{
     switch($act){
+  #]
+  #[invoke
       "invoke"{
         $p=Pat $el "Invoke"; if(-not $p){ Fe "no_pattern" }
         # run aside: Invoke blocks on a modal
         $ps=[powershell]::Create(); $null=$ps.AddScript('param($p) $p.Invoke()').AddArgument($p); $hd=$ps.BeginInvoke()
         if($hd.AsyncWaitHandle.WaitOne(1500)){ $null=$ps.EndInvoke($hd) }else{ $res.pending=$true }
       }
+  #]
+  #[toggle
       "toggle"{
         $b=Tog $el $t; if(-not $b){ Fe "no_pattern" }
-        $res.before=$b; $af=$b
+        $res.before=$b; $af=$b; $want=$a.state
         if($b -ne $want){
           $p=Pat $el "Toggle"
           if($p){ for($i=0;$i -lt 2 -and $af -ne $want -and -not $NR.x;$i++){ $p.Toggle(); sleep -m 120; try{$af=Tog $el $t}catch{$NR.x=1;$af=$null} } }
@@ -241,29 +325,62 @@ try{
         $res.after=$af
         if($af -ne $want -and -not $NR.x){ Fail "toggle_failed" @{window=$wi;element=$ei;before=$b;after=$af} }
       }
+  #]
+  #[select
       "select"{
         $p=Pat $el "SelectionItem"; if(-not $p){ Fe "no_pattern" }
         $p.Select(); sleep -m 100; try{$res.after=$(if($p.Current.IsSelected){"on"}else{"off"})}catch{$NR.x=1}
       }
+  #]
+  #[expand
       {$_ -in "expand","collapse"}{
         $p=Pat $el "ExpandCollapse"; if(-not $p){ Fe "no_pattern" }
         $res.before=St $p.Current.ExpandCollapseState
         if($act -eq "expand"){$p.Expand()}else{$p.Collapse()}
         sleep -m 100; try{$res.after=St $p.Current.ExpandCollapseState}catch{$NR.x=1}
       }
+  #]
+  #[focus
       "focus"{ try{$el.SetFocus()}catch{ Fe "no_pattern" "not focusable" } }
+  #]
+  #[act
     }
   }catch{
     if($_.Exception.GetType().Name -eq "ElementNotEnabledException"){ Fe "not_enabled" }
     Fe "act_failed" $_.Exception.Message
   }
-  if($ch -and -not $res["pending"]){
+  #]
+  #[select invoke
+  if(-not $res["pending"]){
     sleep -m 100
     try{$res["state"]=@{b=$sb;a=(Ss $el $t)}}catch{$NR.x=1}
     if($cb){ try{ $ca=Cs $el; if($ca){$res["container"]=@{name=$cb.name;b=$cb.sel;a=$ca.sel}} }catch{$NR.x=1} }
   }
+  #]
+  #[act
   if($NR.x){$res["changed_note"]="not_read"}
   Fin $res
+  #]
+  #[activate
+  # the window to the front: restored only when it is minimized, then asked for the foreground; only when that did not help it is minimized and
+  # restored. Each time the foreground window is read back. ShowWindowAsync: a window that hangs does not block it.
+  # $hw is the window itself, not its owner: some programs have a hidden one that all their windows share, so another window of the same
+  # root owner (Fg) may be in front. Own: the window itself, its active popup or a dialog it owns is. A disabled window has a modal dialog open,
+  # which need not be its own (a hidden owner, a dialog of a dialog): there the root owner is enough
+  function Wt($c){ for($i=0;$i -lt 20;$i++){ if(& $c){return $true}; sleep -m 50 }; $false }
+  function Own{ $f=$W32::GetForegroundWindow(); $f -eq $hw -or $f -eq $W32::GetLastActivePopup($hw) -or $W32::GetWindow($f,4) -eq $hw -or (-not $win.Current.IsEnabled -and (Fg)) }
+  # the root owner is enough only when nothing of it was in front before the call
+  function Up{ $was=Fg; $null=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); Wt {(Own) -or (-not $was -and (Fg))} }
+  function Back{ $null=$W32::ShowWindowAsync($hw,9); $null=Wt {-not $W32::IsIconic($hw)} }
+  $hw=[IntPtr]$win.Current.NativeWindowHandle; $how="already"; $had=Fg
+  if($W32::IsIconic($hw)){ $how="restored"; Back }
+  $up=Own; if(-not $up){ if($how -eq "already"){$how="raised"}; $up=Up }
+  if(-not $up){ $how="minimized_and_restored"; $null=$W32::ShowWindowAsync($hw,6); $null=Wt {$W32::IsIconic($hw)}; Back; $up=Up }
+  # read once more after a moment: the foreground, the state and the place as they stay. When something of its root owner was in front before the
+  # call, only Own will do: another window of that owner may have taken the foreground back
+  sleep -m 200; $up=((Own) -or ($up -and -not $had)) -and (Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
+  if(-not $up){ Fail "activate_failed" @{window=$wi} }
+  Fin @{ok=$true;window=$wi;how=$how}
   #]
   #[check
   $RV=[Windows.Automation.TreeWalker]::RawViewWalker; $TC=[Diagnostics.Stopwatch]::StartNew()

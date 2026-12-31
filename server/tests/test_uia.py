@@ -9,6 +9,7 @@ UiaError(code, message).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import time
@@ -19,6 +20,9 @@ import pytest
 from it_support import uia
 
 HOSTILE = ["it's", "$(Remove-Item C:\\ -Recurse)", 'say "hi"', "line1\nline2", "@@UIA@@{\"ok\":true}", "`$(x)", "a'; calc; '"]
+
+
+SENT = [("find",), *(("act", a) for a in uia.ACTIONS), ("check",)]  # every script the relay sends
 
 
 def _args(op, name):
@@ -118,6 +122,22 @@ def test_to_monitor_estimated_rescale():
     assert _box(out) == (150, 75, 60, 30)
 
 
+@pytest.mark.parametrize("rect, monitor, middle", [
+    ({"x": 100, "y": 50, "w": 40, "h": 20}, 0, True),
+    ({"x": 100, "y": 50, "w": 41, "h": 21}, 0, True),
+    ({"x": -1000, "y": 200, "w": 100, "h": 40}, 1, True),
+    ({"x": -999, "y": 200, "w": 41, "h": 21}, 1, True),
+    ({"x": 1900, "y": 50, "w": 40, "h": 20}, 0, False),
+    ({"x": 100, "y": 1070, "w": 40, "h": 20}, 0, False),
+    ({"x": -30, "y": 200, "w": 100, "h": 40}, 0, False),
+], ids=["even", "odd", "negative_x", "negative_x_odd", "over_the_right_edge", "over_the_bottom_edge", "across_two_monitors"])
+def test_to_monitor_says_whether_its_click_is_the_middle_of_the_rectangle(rect, monitor, middle):
+    """The script looks up the window at the middle of the whole rectangle; only there may its word about that point be passed on."""
+    out = uia.to_monitor(rect, MON2, 1.0)
+    assert (out["monitor"], out["middle"]) == (monitor, middle)
+    assert uia.to_monitor(rect, MON2, 1.5) is None or uia.to_monitor(rect, MON2, 1.5)["middle"] is False  # a scaled one: never
+
+
 @pytest.mark.parametrize("code", ["not_enabled", "elevated_window", "no_pattern", "uia_unavailable", "window_not_found",
                                   "window_ambiguous", "element_not_found", "element_ambiguous"])
 def test_error_codes_are_mapped_through(code):
@@ -144,8 +164,8 @@ def test_the_word_lists_hold_every_documented_word(name, words):
 
 
 def test_script_is_small_and_checks_language_mode_before_touching_any_type():
-    for op in uia.OPS:
-        assert len(uia.script(op).encode("utf-8")) <= 9250, op
+    for run in SENT:
+        assert len(uia.script(*run).encode("utf-8")) <= 9400, run
     src = uia.script()
     # constrained language mode blocks static calls on non-core types: the check comes before Stopwatch / Add-Type / [Windows.Automation...]
     first_try = src.index("try{\nif($LM -ne \"FullLanguage\")")
@@ -221,20 +241,20 @@ def test_script_ships_without_whole_line_comments():
 def test_script_marks_selection_null_when_the_pattern_reports_nothing():
     src = uia.script()
     sel = src[src.index("function Sel("):src.index("function Ss(")]
-    # SelectionPattern present but GetSelection() empty or throwing (own try) -> selection null + note, never omitted
+    # SelectionPattern present but GetSelection() empty or throwing (own try) -> selection null, never omitted; the relay adds the note
     assert 'try{foreach($x in $p.Current.GetSelection())' in sel and "}catch{}" in sel
-    assert '$h["selection"]=$null;$h["selection_note"]="not_reported"' in sel
+    assert '$h["selection"]=$null' in sel
 
 
 def test_script_act_reads_state_before_and_after_the_action():
     src = uia.script()
-    act = src[src.index("$ch=("):]
+    act = src[src.index("if(-not $ei.enabled)"):]
     before, rest = act.split("switch($act){", 1)
     after = rest[:rest.rindex("Fin $res")]
     # before the switch: item state and the container's selection (nearest ancestor with SelectionPattern, <= 4 up)
     assert "$sb=Ss $el $t" in before and "$cb=Cs $el" in before
     # after it (not while an invoke is still pending): the same reads again
-    tail = after[after.index('if($ch -and -not $res["pending"])'):]
+    tail = after[after.index('if(-not $res["pending"])'):]
     assert '$res["state"]=@{b=$sb;a=(Ss $el $t)}' in tail and "$ca=Cs $el" in tail and '$res["container"]=@{name=$cb.name;b=$cb.sel;a=$ca.sel}' in tail
     ss = src[src.index("function Ss("):src.index("function Cs(")]
     assert '"selected"' in ss and '"not selected"' in ss and "Tog $e $t" in ss
@@ -263,9 +283,9 @@ def _schema_max_args(op):
     return out
 
 
-@pytest.mark.parametrize("op", ["find", "act"])
-def test_schema_valid_call_at_every_maximum_fits_the_command_line(op):
-    args = _schema_max_args(op)
+@pytest.mark.parametrize("op, action", [("find", ""), *(("act", a) for a in uia.ACTIONS)])
+def test_schema_valid_call_at_every_maximum_fits_the_command_line(op, action):
+    args = {**_schema_max_args(op), **({"action": action} if action else {})}
     assert len(args["window"]) == uia.ARG_STRING_MAX == len(args["name"]) == len(args["automation_id"])
     cmd = uia.build_command(op, args)  # raises args_too_long when it does not fit
     assert uia.encoded_length(cmd) <= uia.MAX_ENCODED
@@ -274,10 +294,11 @@ def test_schema_valid_call_at_every_maximum_fits_the_command_line(op):
 def test_command_line_margin_and_ceiling_case():
     # Windows CreateProcess takes 32767 characters: -EncodedCommand's base64 plus `powershell.exe -NoProfile ... -EncodedCommand ` (~250)
     assert uia.MAX_ENCODED <= 32767 - 2000
-    # the unreachable ceiling: all four strings at ARG_STRING_MAX (control_type is 32 in the schema and an ASCII token in the tool)
+    # the unreachable ceiling: all four strings longer than their limit (control_type is an ASCII token in the tool): build_command cuts them
     args = {"window": "ж" * uia.ARG_STRING_MAX, "name": "ж" * uia.ARG_STRING_MAX, "automation_id": "ж" * uia.ARG_STRING_MAX,
-            "control_type": "ж" * uia.ARG_STRING_MAX, "action": "collapse", "state": "off", "index": 49, "limit": 100, "timeout_s": 60}
-    assert uia.encoded_length(uia.build_command("act", args)) <= uia.MAX_ENCODED
+            "control_type": "ж" * uia.ARG_STRING_MAX, "state": "off", "index": 49, "limit": 100, "timeout_s": 60}
+    for action in uia.ACTIONS:
+        assert uia.encoded_length(uia.build_command("act", {**args, "action": action})) <= uia.MAX_ENCODED, action
 
 
 def test_a_command_over_the_limit_is_still_refused(monkeypatch):
@@ -298,14 +319,14 @@ def test_each_op_gets_only_its_parts():
     opened = None
     for ln in (x.strip() for x in raw.splitlines()):
         if ln.startswith("#["):
-            assert opened is None and ln[2:].split() and set(ln[2:].split()) <= set(uia.OPS), ln
+            assert opened is None and ln[2:].split() and set(ln[2:].split()) <= {*uia.OPS, *uia.ACTIONS} - {"collapse"}, ln
             opened = ln
         elif ln == "#]":
             assert opened is not None, "#] without an opening marker"
             opened = None
     assert opened is None, "a part is not closed"
     whole, find, act = uia.script(), uia.script("find"), uia.script("act")
-    for part in (find, act, uia.script("check")):
+    for part in (act, *(uia.script(*run) for run in SENT)):
         assert "#[" not in part and "#]" not in part
         rest = iter(whole.splitlines())
         assert all(ln in rest for ln in part.splitlines())  # the lines of the whole script, in its order
@@ -316,8 +337,8 @@ def test_each_op_gets_only_its_parts():
 
 
 def test_build_command_sends_the_part_of_its_op():
-    for op in ("find", "act"):
-        assert uia.build_command(op, _args(op, "Setup")).endswith(uia.script(op))
+    assert uia.build_command("find", _args("find", "Setup")).endswith(uia.script("find"))
+    assert uia.build_command("act", _args("act", "Setup")).endswith(uia.script("act", "toggle"))
     assert uia.script_sha256("find") != uia.script_sha256("act")
 
 
@@ -331,6 +352,67 @@ def _function(src, name):
         if not depth:
             return src[start:i + 1]
     raise AssertionError(f"function {name} is not closed")
+
+
+# what only one action has: its `Can` (whether a control supports it) and its arm of the switch
+CAN = {"invoke": 'Pat $e "Invoke"', "toggle": "Tog $e (Tn $e)", "select": 'Pat $e "SelectionItem"', "expand": 'Pat $e "ExpandCollapse"',
+       "collapse": 'Pat $e "ExpandCollapse"', "focus": "$e.Current.IsKeyboardFocusable"}
+ARM = {"invoke": '"invoke"{', "toggle": '"toggle"{', "select": '"select"{', "expand": '{$_ -in "expand","collapse"}{',
+       "collapse": '{$_ -in "expand","collapse"}{', "focus": '"focus"{'}
+WINDOW_CALLS = ("SetForegroundWindow", "ShowWindowAsync", "IsIconic", "GetLastActivePopup", "GetWindow(")
+
+
+def test_every_action_on_a_control_is_listed_here():
+    assert set(CAN) == set(ARM) == set(uia.ACTIONS) - {"activate"}
+
+
+@pytest.mark.parametrize("action", CAN)
+def test_an_action_gets_only_its_can_and_its_arm(action):
+    src = uia.script("act", action)
+    assert src.count("function Can(") == 1 and _function(src, "Can") == f"function Can($e){{{CAN[action]}}}"
+    assert src.count("switch($act)") == 1
+    assert sorted(arm for arm in set(ARM.values()) if arm in src) == [ARM[action]] and src.count(ARM[action]) == 1
+
+
+def test_activate_gets_no_walk_and_no_code_for_controls():
+    src = uia.script("act", "activate")
+    assert not re.search(r"\bWalk\b", src)
+    for text in ("function Page(", "function EI(", "function Tog(", "function Can(", "switch($act)", "GetNextSibling",
+                 "RegisterClientSideProviders"):
+        assert text not in src, text
+    for text in ("function Wins(", "function WI(", "function Pc(", *WINDOW_CALLS):
+        assert text in src, text
+    others = [run for run in SENT if run != ("act", "activate")]
+    assert all(call not in uia.script(*run) for run in others for call in WINDOW_CALLS)  # nothing else brings a window forward
+    find = uia.script("find")
+    assert "function Can(" not in find and "switch($act)" not in find
+    assert all("WindowFromPoint" in uia.script(*run) for run in SENT if run != ("check",)) and "WindowFromPoint" not in uia.script("check")
+
+
+@pytest.mark.parametrize("args", [{}, {"action": ""}, {"action": None}, {"action": "restore"}, {"action": "Invoke"}, {"action": "act"}],
+                         ids=["missing", "empty", "none", "unknown", "other_case", "the_op"])
+def test_build_command_refuses_an_unknown_or_missing_action(args):
+    with pytest.raises(uia.UiaError) as e:
+        uia.build_command("act", {"window": "w", "name": "n", **args})
+    assert e.value.code == "bad_args"
+
+
+def test_each_action_has_the_digest_of_the_script_it_sends():
+    sha = {a: uia.script_sha256("act", a) for a in uia.ACTIONS}
+    for action in uia.ACTIONS:
+        assert uia.build_command("act", {"window": "w", "action": action}).endswith(uia.script("act", action)), action
+        assert sha[action] == hashlib.sha256(uia.script("act", action).encode("utf-8")).hexdigest(), action
+    assert sha["collapse"] == sha["expand"]  # one part serves both; every other action has a script of its own
+    assert len({*sha.values(), uia.script_sha256("find"), uia.script_sha256("check")}) == len(uia.ACTIONS) - 1 + 2
+
+
+@pytest.mark.parametrize("op", ["find", "act"])
+def test_the_control_type_is_cut_at_its_own_maximum(op):
+    args = {"window": "w" * 150, "control_type": "B" * 150, **({"action": "invoke"} if op == "act" else {})}
+    literal = re.match(r"\$uiaArgs='([A-Za-z0-9+/=]+)'\n", uia.build_command(op, args)).group(1)
+    sent = json.loads(base64.b64decode(literal))
+    assert uia.CONTROL_TYPE_MAX == 32
+    assert sent["control_type"] == "B" * 32 and sent["window"] == "w" * uia.ARG_STRING_MAX
 
 
 def test_script_waits_for_a_chromium_page_before_it_acts():
@@ -394,17 +476,17 @@ def test_minify_squeezes_but_never_touches_a_literal():
 
 def test_script_act_tolerates_a_failing_read_and_says_not_read():
     src = uia.script()
-    act = src[src.index("$ch=("):]
+    act = src[src.index("if(-not $ei.enabled)"):]
     # before-read of the item and of the container: two own try blocks
     before = act[:act.index("switch($act)")]
     assert "try{$sb=Ss $el $t}catch{$NR.x=1}" in before and "try{if($ei.patterns -contains \"SelectionItem\"){$cb=Cs $el}}catch{$NR.x=1}" in before
     # after-read of the item and of the container: two own try blocks, neither swallows the other
-    tail = act[act.index('if($ch -and -not $res["pending"])'):]
+    tail = act[act.index('if(-not $res["pending"])'):]
     assert 'try{$res["state"]=@{b=$sb;a=(Ss $el $t)}}catch{$NR.x=1}' in tail
     assert "if($cb){try{$ca=Cs $el;if($ca){$res[\"container\"]=" in tail and tail.count("catch{$NR.x=1}") == 2
     assert 'if($NR.x){$res["changed_note"]="not_read"}' in tail and tail.index("changed_note") < tail.index("Fin $res")
     # toggle / select / expand / collapse read back inside the action: a failing read does not turn into act_failed, and never re-toggles
-    body = act[act.index("switch($act)"):act.index('if($ch -and -not $res["pending"])')]
+    body = act[act.index("switch($act)"):act.index('if(-not $res["pending"])')]
     assert body.count("catch{$NR.x=1") >= 4
     assert "-and -not $NR.x;$i++" in body and 'if($af -ne $want -and -not $NR.x){Fail "toggle_failed"' in body
 
@@ -603,12 +685,16 @@ def test_the_check_script_says_codes_and_nothing_of_the_element():
     assert "Say " in fail and not re.search(r"Fin |\$h\[|Exception|\$_", fail), fail
 
 
-def test_the_check_script_registers_the_client_side_providers_after_its_first_element():
-    src = uia.script("check")
+def test_the_scripts_register_the_client_side_providers_after_their_first_element():
     # `$null=` : the first real access (a function above also names RootElement). Registered before it, the check was `unavailable`
-    assert src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders")
-    for op in ("find", "act"):
-        assert "RegisterClientSideProviders" not in uia.script(op) and "GetForegroundWindow" not in uia.script(op)
+    for run in SENT:
+        src = uia.script(*run)
+        if run == ("act", "activate"):  # it looks at no control
+            assert "RegisterClientSideProviders" not in src
+            continue
+        assert src.count("RegisterClientSideProviders") == 1 and src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders"), run
+        # find and act leave out the provider of the window frame (it adds a title bar with a second Close), the check takes them all
+        assert ('?{$_.ClassName -ne "#nonclient"}' in src) is (run != ("check",)), run
 
 
 def test_the_check_command_at_every_maximum_fits_and_keeps_the_id_whole():

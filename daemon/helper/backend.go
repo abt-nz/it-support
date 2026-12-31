@@ -3,7 +3,10 @@
 
 package helper
 
-import "image"
+import (
+	"image"
+	"time"
+)
 
 // Backend is everything that differs between a real Windows desktop and the
 // non-Windows stub. runner.go drives it through this interface and does
@@ -74,4 +77,10 @@ type ActionShower interface {
 	ReserveActions(on bool)
 	// ShowActions draws the latest state in the rows. It does not wait for the drawing.
 	ShowActions(msg IndicatorActionsMsg)
+}
+
+// IndicatorMover is a Backend whose indicator can be asked into another corner. It answers by until at the latest and
+// moves nothing after it.
+type IndicatorMover interface {
+	PlaceIndicator(corner string, waitS int, until time.Time) (result, reason string)
 }

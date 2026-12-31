@@ -133,8 +133,9 @@ func NewAgent(opt Options) (*Agent, error) {
 		cfg.Store = opt.Store
 		cfg.QuickTicket = opt.QuickTicket
 	} else {
-		// Installed service only: the support-request channel and the AI actions. The quick hello never lists them.
-		cfg.ExtraFeatures = []string{link.FeatureSupportRequests, link.FeatureAIActions}
+		// Installed service only: the support-request channel, the AI actions and the indicator's place. The quick hello
+		// never lists them.
+		cfg.ExtraFeatures = []string{link.FeatureSupportRequests, link.FeatureAIActions, link.FeatureIndicatorPlace}
 	}
 	// The launcher is resolved before the link: the hello lists "target_user" (and the PC's Windows users) only
 	// when it can start the helper in a chosen Windows session. The quick EXE and the headless build never can.

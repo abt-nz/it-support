@@ -68,3 +68,16 @@ def test_the_ai_actions_of_the_indicator_are_described():
     for words in ("`ai_actions`", "`ai_action`", "`note`", "`note_not_shown`", "`indicator_actions`"):
         assert words in text, words
     assert "`note`" in _row("support_exec")
+
+
+def test_the_place_of_the_indicator_is_described():
+    row = _row("support_indicator_place")
+    for words in ("corner", "moved", "manual_session", "person_placed", "being_dragged", "prompt_open", "pointer_near", "too_soon",
+                  "screen_locked", "window_busy", "pc_too_old", "quick_pc"):
+        assert words in row, words
+    assert "`support_indicator_place`" in _line("- Every tool that acts on or looks at the PC is for an AI place only")
+    assert "INDICATOR_PLACE" in _line("- Journal events written by the relay:")
+    text = _text("PROTOCOL.md")
+    for words in ("feature `indicator_place`", "indicator_place_result", "`move_indicator`", "`wait_s`", "`expires`"):
+        assert words in text, words
+    assert "support_indicator_place" in _text("CHANGELOG.md")

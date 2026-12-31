@@ -139,6 +139,8 @@ type script struct {
 	// follows the input desktop itself (session.DesktopReporter).
 	helloDesktop   string
 	reportsDesktop bool
+	// indicator_place (place_test.go): answered with these fields (result, reason); nil = never
+	place map[string]any
 }
 
 type fakeHelper struct {
@@ -209,6 +211,14 @@ func (h *fakeHelper) Send(v any) error {
 		if h.sc.probeWindows != nil {
 			ans := map[string]any{"t": "probe_windows_result", "req": m["req"]}
 			for k, v := range h.sc.probeWindows {
+				ans[k] = v
+			}
+			go h.push(ans)
+		}
+	case "indicator_place":
+		if h.sc.place != nil {
+			ans := map[string]any{"t": "indicator_place_result", "req": m["req"]}
+			for k, v := range h.sc.place {
 				ans[k] = v
 			}
 			go h.push(ans)

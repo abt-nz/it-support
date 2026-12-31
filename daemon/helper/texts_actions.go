@@ -54,6 +54,7 @@ var actionsEN = ActionTexts{
 		"get_file":        "Copies a file from this computer",
 		"read_clipboard":  "Reads the clipboard",
 		"write_clipboard": "Puts text on the clipboard",
+		"move_indicator":  "Moves this window",
 	},
 	withFile: map[string]string{
 		"send_file": "Sends the file “%s” to this computer",
@@ -88,6 +89,7 @@ var actionsRU = ActionTexts{
 		"get_file":        "Копирует файл с компьютера",
 		"read_clipboard":  "Читает буфер обмена",
 		"write_clipboard": "Помещает текст в буфер обмена",
+		"move_indicator":  "Перемещает это окно",
 	},
 	withFile: map[string]string{
 		"send_file": "Отправляет файл «%s» на компьютер",

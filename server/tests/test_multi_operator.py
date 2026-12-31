@@ -616,6 +616,7 @@ SESSION_TOOLS = [
     ("support_file_list", {"path": "C:\\"}), ("support_file_pull", {"path": "C:\\data\\report.txt"}),
     ("support_clipboard_get", {}), ("support_clipboard_set", {"text": "x"}),
     ("support_steps", {"steps": [{"do": "keys", "keys": "ctrl+c"}]}),
+    ("support_indicator_place", {"corner": "top_left"}),
 ]
 
 
@@ -627,7 +628,7 @@ def test_tools_refuse_a_non_participant(env):
             for tool, args in SESSION_TOOLS:
                 r = await env.tool(tool, {"session_id": sid, **args}, user=user)
                 assert r["isError"] and "not_a_participant" in r["text"], (tool, r["text"])
-        assert not any(m["t"] in ("exec", "clip_get", "clip_set", "file_list", "screenshot") for m in d.received)
+        assert not any(m["t"] in ("exec", "clip_get", "clip_set", "file_list", "screenshot", "indicator_place") for m in d.received)
         assert not d.leaves and len(sess(env, sid).live_participants()) == 2 and sess(env, sid).state == "active"
         # a refused stranger cannot close the session by calling close
         assert sess(env, sid).state == "active"

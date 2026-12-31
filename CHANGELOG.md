@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A failed database write no longer ends a PC's heartbeat in silence.** The relay now writes "last seen" for all
+  connected PCs together, apart from the heartbeat, and logs a warning when that write fails.
 - **An agent can enter text by paste.** `support_type` and the `type` step of `support_steps` take `method`: `keys` (the
   default, as before) or `paste`, which enters the text with ctrl+v through the PC's clipboard, so that a program that
   switches the keyboard layout does not rewrite it. It works in password fields too. An empty clipboard or plain text is

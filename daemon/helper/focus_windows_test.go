@@ -336,6 +336,14 @@ func focusClientMiddle(h win.HWND) (int, int) {
 	return int(origin.X) + int(r.Right)/2, int(origin.Y) + int(r.Bottom)/2
 }
 
+// marginOf is a point of the client area of a window at the top left, beside everything that is in it.
+func marginOf(h win.HWND) (int, int) {
+	var origin win.POINT
+	win.ClientToScreen(h, &origin)
+	dpi := int(win.GetDpiForWindow(h))
+	return int(origin.X) + 3*dpi/96, int(origin.Y) + 2*dpi/96
+}
+
 // holdsFront reports whether h is in front for 300 ms in a row, within d.
 func holdsFront(h win.HWND, d time.Duration) bool {
 	var since time.Time
@@ -385,6 +393,7 @@ type focusCell struct {
 	minimized bool // the program before is minimized: no ordinary window is left to pick
 	topmost   bool // the program that ends has a topmost window, as ours are: ours is the next one below it
 	history   bool // ours was in front right before the program that ends
+	clicked   bool // ours was clicked right before the program that ends began
 }
 
 var focusCells = [...]focusCell{
@@ -396,6 +405,7 @@ var focusCells = [...]focusCell{
 	{name: "topmost, closed, the program before is open", topmost: true},
 	{name: "topmost, killed, ours was in front before it", killed: true, topmost: true, history: true},
 	{name: "topmost, closed, ours was in front before it", topmost: true, history: true},
+	{name: "topmost, killed, ours was clicked before it", killed: true, topmost: true, clicked: true},
 }
 
 var focusSubjects = []string{"control", "new styles", "indicator", "prompt"}
@@ -782,6 +792,12 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool
 	if c.history && !r.handOver(t, subject) {
 		t.Fatalf("PRECONDITION: %s cannot be made active; in front: %s", r.describe(subject), r.inFront())
 	}
+	if c.clicked {
+		x, y := marginOf(subject)
+		r.click(t, x, y, subject)
+		time.Sleep(300 * time.Millisecond)
+		t.Logf("after a click on %s in front is %s", r.describe(subject), r.inFront())
+	}
 	active := r.start(t, "active", r.activeAt, c.topmost)
 	defer active.stop(t)
 	s, a, b := rectOfWindow(subject), rectOfWindow(active.h), rectOfWindow(r.before.h)
@@ -974,7 +990,13 @@ func (r *focusRig) part(t *testing.T, name string, f func(t *testing.T)) {
 func (r *focusRig) cells(t *testing.T, f func(t *testing.T, i int, c focusCell)) {
 	t.Helper()
 	for i, c := range focusCells {
-		r.part(t, c.name, func(t *testing.T) { f(t, i, c) })
+		r.part(t, c.name, func(t *testing.T) {
+			if c.clicked && !r.injected {
+				t.Log("NOT CHECKED: no injected input")
+				return
+			}
+			f(t, i, c)
+		})
 	}
 }
 
@@ -1398,11 +1420,7 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 			click func(t *testing.T, x, y int, want win.HWND)
 			at    func(t *testing.T) (int, int)
 		}{
-			{"the margin", r.click, func(*testing.T) (int, int) {
-				var origin win.POINT
-				win.ClientToScreen(ind, &origin)
-				return int(origin.X) + 3*r.dpi/96, int(origin.Y) + 2*r.dpi/96
-			}},
+			{"the margin", r.click, func(*testing.T) (int, int) { return marginOf(ind) }},
 			{"the operator's name", r.click, func(*testing.T) (int, int) { return middle(rectOfWindow(label)) }},
 			{"the badge", r.click, func(t *testing.T) (int, int) {
 				if badge == 0 {
@@ -1459,15 +1477,7 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 				}
 				return middle(rectOfWindow(top))
 			}},
-			{"the margin", func(t *testing.T, h win.HWND) (int, int) {
-				now, ok := r.prompt(time.Second)
-				if !ok || !now.open {
-					t.Fatal("PRECONDITION: the prompt is gone")
-				}
-				var origin win.POINT
-				win.ClientToScreen(h, &origin)
-				return int(origin.X) + 3*now.dpi/96, int(origin.Y) + 2*now.dpi/96
-			}},
+			{"the margin", func(_ *testing.T, h win.HWND) (int, int) { return marginOf(h) }},
 			{"the title bar", func(t *testing.T, h win.HWND) (int, int) { return hitPointOf(t, h, win.HTCAPTION) }},
 		} {
 			r.part(t, spot.name, func(t *testing.T) {

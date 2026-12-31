@@ -1607,6 +1607,43 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 		}
 	})
 
+	r.part(t, "asked for again after a visit to another program", func(t *testing.T) {
+		twice := func(t *testing.T, h win.HWND) {
+			t.Helper()
+			for i := 1; i <= 2; i++ {
+				r.front(t, r.before)
+				time.Sleep(300 * time.Millisecond)
+				r.stillBefore(t, "the program before was brought to the front")
+				if !r.handOver(t, h) {
+					t.Fatalf("DEFECT: request %d for %s: it did not get the keyboard; in front: %s", i, r.describe(h), r.inFront())
+				}
+				if focus := focusOf(t, h).focus; focus != h {
+					t.Errorf("DEFECT: request %d: the focus is on %#x, not on the window %#x itself", i, focus, h)
+				}
+			}
+		}
+		r.part(t, "the indicator", func(t *testing.T) { twice(t, r.indicator(t)) })
+		r.part(t, "the prompt", func(t *testing.T) {
+			_, h := r.openPrompt(t, focusRequest())
+			twice(t, h)
+		})
+		r.part(t, "from the prompt to the indicator", func(t *testing.T) {
+			ind := r.indicator(t)
+			_, h := r.openPrompt(t, joinPrompt())
+			if !r.handOver(t, h) {
+				t.Fatalf("PRECONDITION: the prompt cannot be made active; in front: %s", r.inFront())
+			}
+			// Both are of one thread: the window that is left must not take the keyboard from the other one.
+			r.onUI(t, func() { win.SetForegroundWindow(ind) })
+			if !holdsFront(ind, 2*time.Second) {
+				t.Errorf("DEFECT: the indicator does not keep the keyboard after the prompt; in front: %s", r.inFront())
+			}
+			if focus := focusOf(t, ind).focus; focus != ind {
+				t.Errorf("DEFECT: the focus is on %#x, not on the indicator %#x itself", focus, ind)
+			}
+		})
+	})
+
 	r.part(t, "Esc during a drag goes to the program in front", func(t *testing.T) {
 		if !needsInput(t) {
 			return

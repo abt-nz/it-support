@@ -96,3 +96,14 @@ def test_a_covered_window_activate_and_the_picked_control_are_described():
     for words in ("`covered_by`", "`action=activate`", "`activate_failed`", "`element.picked`", "WinForms", "`automation_id` of a WinForms",
                   "`filtered`"):
         assert words in changes, words
+
+
+def test_the_rows_of_ui_find_and_the_hidden_controls_are_described():
+    find = _row("support_ui_find")
+    for words in ("hidden?=false", "count", "monitor?", "rows", "hidden_note", "at_least", "cover=?", "selection=null",
+                  "is not `index` of `support_ui_act`"):
+        assert words in find, words
+    assert "elements" not in find
+    changes = _text("CHANGELOG.md")
+    for words in ("`rows`", "`elements`", "`hidden=true`", "`index`"):
+        assert words in changes, words

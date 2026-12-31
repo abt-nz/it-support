@@ -182,7 +182,7 @@ function Walk($root,$max){
   $st=New-Object Collections.Stack; $st.Push(@($root,0,0,0))
   #]
   #[find
-  $rm=@{}; $rh=0
+  $rm=@{}; $rh=$hn=0
   #]
   #[act
   $ol=1
@@ -205,6 +205,8 @@ function Walk($root,$max){
   #[find
         # for an empty answer: the controls that only control_type took away, by type, and how many of them are hidden
         if($y -and -not $x -and -not $hit.Count){ $rm[$tn]++; if($e.Current.IsOffscreen){$rh++} }
+        # a hidden control is counted, not listed; the walk goes on below it
+        if($x -and $HF -and $e.Current.IsOffscreen){ $hn++; $x=$false }
   #]
   #[act
         # $an: how many hits are parents of this one; $ol: every hit so far lies below all the hits before it, on one line of parents, and
@@ -223,7 +225,7 @@ function Walk($root,$max){
   }
   #]
   #[find
-  @{hit=$hit;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh}
+  @{hit=$hit;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh;hn=$hn}
   #]
   #[act
   @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg;line=$ol -and -not $tr}
@@ -241,7 +243,15 @@ function Page($max){
       try{ while(-not $r.truncated -and $wi.state -ne "minimized" -and (-not $r.page -or ($l -and $r.n -gt $l)) -and $T0.Elapsed.TotalSeconds -lt $q){
         $l=$r.n; sleep -m 300
         $y=Walk ($AE::FromHandle([IntPtr]$win.Current.NativeWindowHandle)) $max
+  #]
+  #[find
+        # hidden controls count too: the page may only have hidden some. A list cut because it is full is not one with fewer hits
+        if($y.truncated -and (-not $y.page -or ($y.hit.Count -lt $max -and $y.hit.Count+$y.hn -lt $r.hit.Count+$r.hn))){break}
+  #]
+  #[act
         if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
+  #]
+  #[find act
         $r=$y
       } }catch{}
       if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"; $r.line=0}
@@ -274,8 +284,10 @@ try{
   #]
   #[find
   if($op -eq "find"){
+    # $HF: hidden controls are only counted. Not with a name or an id, and not in a minimized window, where nothing is on the screen
+    $HF=-not ($a.hidden -or $a.name -or $a.automation_id) -and $wi.state -ne "minimized"
     $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
-    $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
+    $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated;hidden=$r.hn}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
   }
   #]
   # Can: whether a control supports the action (focus: can take the keyboard focus)

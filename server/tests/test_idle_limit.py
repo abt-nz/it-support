@@ -131,7 +131,7 @@ def test_each_place_has_its_own_clock(env_factory):
 
     async def go():
         d, _, sid = await started(env, (OP_ALICE, "manual"), (OP_ALICE, "ai"))
-        await env.rewind_activity(100, place(env, sid, kind="manual"), place(env, sid))
+        await env.rewind_activity(100, place(env, sid, kind="manual"), place(env, sid), sess(env, sid))
         r = await call(env, "support_clipboard_get", sid)  # acts as the AI place
         assert not r["isError"], r["text"]
         for args in ({}, {"kind": "manual"}):  # `kind` filters neither `you` nor `you_idle`
@@ -235,12 +235,48 @@ def test_two_places_that_idle_out_together_are_told_once(env_factory):
     env = env_factory(settings=IDLE_CLOCK)
 
     async def go():
-        d, _, sid = await started(env, (OP_ALICE, "manual"), (OP_ALICE, "ai"))
+        d, _, sid = await started(env, (OP_ALICE, "ai"), (OP_ALICE, "manual"))  # ai leaves first: it is the caller without kind
         s = sess(env, sid)
         await env.rewind_activity(700, place(env, sid, kind="manual"), place(env, sid))
         await until(lambda: s.ended.is_set(), 30)
         assert (await status(env, sid))["you_idle"] == {}
         await assert_ended(env, sid, idle_why(600))
+        await d.close()
+    run(go())
+
+
+def test_a_call_that_the_end_of_the_session_cuts_is_told_the_end(env):
+    async def go():
+        d, _, sid = await started(env)
+        gate, running = asyncio.Event(), []
+
+        async def cut(m):
+            running.append(m)
+            await gate.wait()
+            return {"ok": False, "error": "session_ended: the support session ended; the process tree was terminated"}
+        d.exec_result = cut
+        task = asyncio.create_task(call(env, "support_exec", sid))
+        await d.wait_for(lambda: running)
+        r = await call(env, "support_session_close", sid)
+        assert not r["isError"] and r["data"]["ended"] is True, r["text"]
+        gate.set()
+        text = (await task)["text"]
+        assert re.fullmatch(rf"{ERR}session_ended: session {re.escape(sid)} ended at {T} \(operator_close\); "
+                            r"the call was cut short; open a new one", text), text
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("limit", [float("inf"), float("nan")], ids=["inf", "nan"])
+def test_a_limit_that_is_not_finite_is_told_as_null(env_factory, limit):
+    env = env_factory(settings={"idle_s": limit})
+
+    async def go():
+        d, pc_id = await new_daemon(env)
+        await d.connect()
+        data = await opened(env, pc_id)
+        assert data["idle_limit_s"] is None
+        assert (await status(env, data["session_id"]))["idle_limit_s"] is None
         await d.close()
     run(go())
 
@@ -403,6 +439,31 @@ def test_a_place_that_leaves_during_a_wait_step_is_told_why(env_factory):
         last = data["steps"][-1]
         assert last["error"] == "not_a_participant", last
         assert re.search(left("ai", idle_why(600)), last["message"]), last
+        await d.close()
+    run(go())
+
+
+def test_a_place_joined_again_during_a_wait_is_told_why_the_old_one_left(env_factory):
+    env = env_factory(settings=IDLE_CLOCK)
+
+    async def go():
+        d, pc_id, sid = await started(env, (OP_ALICE, "ai"), (OP_BOB, "ai"))
+        alice = place(env, sid)
+
+        async def begin():  # on the relay's loop: the start of a call that then waits
+            c = mcp_tools.Ctx(env.relay, alice.operator, None)
+            c.session(sid, kind="ai")
+            return c
+        c = await env.on_relay_loop(begin)
+        await idle_out(env, alice)
+        assert (await opened(env, pc_id))["session_id"] == sid  # joined again meanwhile
+
+        async def after_the_wait():
+            with pytest.raises(mcp_tools.ToolError) as refusal:
+                mcp_tools._recheck(c, sess(env, sid))
+            return str(refusal.value)
+        text = await env.on_relay_loop(after_the_wait)
+        assert re.fullmatch(rf"not_a_participant: your ai place in this session has ended; {left('ai', idle_why(600))}", text), text
         await d.close()
     run(go())
 

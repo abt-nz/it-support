@@ -649,6 +649,7 @@ def test_a_left_place_made_through_the_ai_link_is_closed_only_with_kind_manual(e
         await until(lambda: live(env, sid) == [(OP_BOB, "manual")])
         r = await close(env, sid)
         assert r["isError"] and "not_a_participant" in r["text"] and "kind=manual" in r["text"], r["text"]
+        assert "; your ai place left at " in r["text"] and "manual place left" not in r["text"], r["text"]
         assert len(env.relay.sessions.links) == 1
         assert await closed_ok(env, sid, kind="manual") == {"ended": False, "end_reason": "", "links_closed": 1}
         assert not env.relay.sessions.links

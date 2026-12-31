@@ -768,7 +768,7 @@ def test_exec_accepts_non_nested_forms(env, command, shell):
     run(go())
 
 
-@pytest.mark.parametrize("unit", [";", '"', "`", "<#", "powershell -a "], ids=["semicolons", "quotes", "backticks", "comments", "calls"])
+@pytest.mark.parametrize("unit", [";", '"', "`", "<#", "powershell -a ", ";pwsh -a {", "-a `{pwsh "], ids=["semicolons", "quotes", "backticks", "comments", "calls", "open_brackets", "chained_calls"])
 def test_the_nested_powershell_check_is_fast_on_a_long_command(unit):
     command = unit * (8000 // len(unit))
     start = time.monotonic()

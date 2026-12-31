@@ -333,8 +333,10 @@ def _iso(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def seconds(v: float) -> int | float:
-    """A setting in seconds as it is told: 1800, not 1800.0."""
+def seconds(v: float) -> int | float | None:
+    """A setting in seconds as it is told: 1800, not 1800.0; None for inf or nan, which set no limit."""
+    if not math.isfinite(v):
+        return None
     return int(v) if v == int(v) else v
 
 

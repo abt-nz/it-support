@@ -712,7 +712,8 @@ def test_the_ai_place_leaves_during_the_preparation(env):
         assert not left["isError"], left["text"]
         d.folder_gate.set()
         r = await task
-        assert r["isError"] and any(c in r["text"] for c in ("not_a_participant", "manual_session", "session_ended")), r["text"]
+        assert r["isError"] and re.search(r"not_a_participant: your place in this session has ended; the file was not uploaded; "
+                                          r"your ai place left at \S+ \(operator_close\)$", r["text"]), r["text"]
         assert "file_put" not in frames_of(d) and "FILE_PUT" not in journal_events(env)
         await d.close()
     run(go())

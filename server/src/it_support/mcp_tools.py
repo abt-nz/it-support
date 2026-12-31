@@ -205,7 +205,7 @@ TOOLS: list[dict[str, Any]] = [
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. idle_limit_s: a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; a running background job holds it (held_by_job). ended_at = when the session ended.",
+    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; a running background job holds it (held_by_job). The clock starts at the beginning of a call; a longer foreground call does not hold it. ended_at = when the session ended.",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
@@ -630,6 +630,7 @@ class Ctx:
         self.mcp = mcp  # the caller's McpSession (mcp_push.py) when the request carried a known Mcp-Session-Id, else None (stateless)
         self.mid = new_marker_id()
         self.who: Participant | None = None  # the caller's participant, set by session()
+        self.held: Session | None = None  # the session of that participant, set with it
         self.began = time.time()  # wall clock: compared with the principals/end marks after a wait
         self.started = time.monotonic()  # the deadlines of this call count from it
         self.pictures: list[shots.Picture] = []  # image content of the answer
@@ -698,7 +699,7 @@ class Ctx:
                             + self._left_note(s, kind))
         if p.state == "joining" and not allow_joining:
             raise ToolError("not_active: your join is still waiting for the PC user's consent; wait for support_session_open to return")
-        self.who = p
+        self.who, self.held = p, s
         if touch and p.live:
             s.touch(p)
         return s
@@ -1010,31 +1011,40 @@ _PS_COMMENT = re.compile(r"<#.*?(?:#>|\Z)|(?<![^\s;({|&])#[^\n]*", re.S)
 _PS_SWITCHES = ("noprofile", "nologo", "noninteractive", "noexit", "mta", "sta", "interactive", "login", "help")  # flags without a value
 
 
-def _ps_word(text: str, i: int) -> int:
-    """The end of the argument at ``i``: an expression in brackets and the strings in it belong to it."""
-    depth = 0
+def _ps_word(text: str, i: int, ends: dict[int, int]) -> int:
+    """The end of the argument at ``i``: an expression in brackets and the strings in it belong to it. ``ends`` keeps the end of every
+    bracket walked over, so that the next nested call of the command does not walk it again (brackets that are never closed)."""
+    opened: list[int] = []
     while i < len(text):
+        if i in ends:
+            i = ends[i]
+            continue
         literal = _PS_STRING.match(text, i)
         if literal:
             i = literal.end()
             continue
         ch = text[i]
         if ch in "({[":
-            depth += 1
+            opened.append(i)
         elif ch in ")}]":
-            if not depth:
+            if not opened:
                 break
-            depth -= 1
-        elif not depth and (ch.isspace() or ch in ";|&"):
+            ends[opened.pop()] = i + 1
+        elif not opened and (ch.isspace() or ch in ";|&"):
             break
         i += 2 if ch == "`" else 1
+    ends.update(dict.fromkeys(opened, len(text)))
     return min(i, len(text))
 
 
-def _nested_expands(text: str, i: int) -> bool:
+def _nested_expands(text: str, i: int, read: set[int], ends: dict[int, int]) -> bool:
     """Whether the nested call whose arguments start at ``i`` has -Command among its own flags, and the argument of it is a double-quoted
-    string or here-string with a `$`, which the outer shell expands. An expression in parentheses and later statements do not count."""
+    string or here-string with a `$`, which the outer shell expands. An expression in parentheses and later statements do not count.
+    ``read``: where the flags of an earlier nested call were read without such a find; ``ends``: see _ps_word."""
     while True:
+        if i in read:
+            return False
+        read.add(i)
         flag = _PS_FLAG.match(text, _PS_GAP.match(text, i).end())
         if not flag:
             return False
@@ -1048,7 +1058,7 @@ def _nested_expands(text: str, i: int) -> bool:
         if start > i and (text[start:start + 1] == "-" or any(s.startswith(name) for s in _PS_SWITCHES)):
             i = start
         else:
-            i = _ps_word(text, start)  # its value, also one attached to it (-ExecutionPolicy:Bypass)
+            i = _ps_word(text, start, ends)  # its value, also one attached to it (-ExecutionPolicy:Bypass)
 
 
 def _nested_powershell_refusal(command: str) -> str | None:
@@ -1056,9 +1066,9 @@ def _nested_powershell_refusal(command: str) -> str | None:
     double quotes before the inner one starts. Best effort, advisory: a nested call is looked for at the start of the command and
     after `;` `&` `|` `(` `{` or `cmd /c`, outside the strings and comments of the command."""
     starts = {0, *(m.end() for m in _PS_START.finditer(command))}
-    i = 0
+    i, read, ends = 0, set(), {}
     while i < len(command):
-        if i in starts and (exe := _PS_EXE.match(command, i)) and _nested_expands(command, exe.end()):
+        if i in starts and (exe := _PS_EXE.match(command, i)) and _nested_expands(command, exe.end(), read, ends):
             return ("nested_powershell: support_exec already runs `command` as PowerShell source (powershell.exe). Pass the script itself, "
                     "not `powershell -Command \"...\"`: inside double quotes the outer shell expands $variables before the inner one starts "
                     "(`$u='x'` becomes `='x'`). Example: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`.")
@@ -3125,5 +3135,11 @@ async def call(relay: Any, request: Any, name: str, args: dict[str, Any], op: Op
     """Run one tool as the authenticated operator. Raises ToolError / SessionError / ops.OpError (mapped to a tool error by app.py).
     ``mcp`` is the caller's McpSession, when there is one (a tool may subscribe it to the resource it creates)."""
     c = Ctx(relay, op, request, mcp)
-    payload = await HANDLERS[name](c, args)
+    try:
+        payload = await HANDLERS[name](c, args)
+    except ops.OpError as exc:
+        # the PC's own session_ended of a call that the end cut has no time, reason or idle limit
+        if c.held is not None and c.held.state == "ended" and exc.agent_message.partition(":")[0] == "session_ended":
+            exc.agent_message = f"session_ended: {c.held.ended_text(c.who)}; the call was cut short; open a new one"
+        raise
     return Answer(payload, tuple(c.pictures)) if c.pictures else payload

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026 Andrei Shvechkov
 """Operations on a live session shared by the MCP tools and the viewer: exec, screenshot, file transfer, clipboard,
-desktop folder. Every function takes the Session (state/tunnel guarded by ``require_active``) and raises OpError."""
+desktop folder, place of the indicator. Every function takes the Session (state/tunnel guarded by ``require_active``) and raises OpError."""
 from __future__ import annotations
 
 import asyncio
@@ -438,6 +438,28 @@ async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = 
     res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
     if not res.get("ok"):
         raise _fail(res, "clip_set failed")
+
+
+PLACE_TIMEOUT_S = 10.0  # the PC answers within about 3 s
+PLACE_RESULTS = ("moved", "unchanged", "refused", "busy")
+PLACE_REASONS = ("screen_locked", "being_dragged", "person_placed", "prompt_open", "pointer_near", "too_soon")
+PLACE_WAIT_MAX_S = 30
+
+
+async def indicator_place(s: Session, corner: str, *, ai_action: dict[str, str] | None = None) -> tuple[str, str, int]:
+    """(result, reason, seconds to wait). Only words of the relay's own lists come out of an
+    answer; the error text of a failed request is marked for the agent (``_fail``)."""
+    res = await _req(s, "indicator_place", PLACE_TIMEOUT_S, corner=corner, **_ai(ai_action))
+    if not res.get("ok"):
+        raise _fail(res, "indicator_place failed")
+    result, reason, wait = res.get("result"), res.get("reason"), res.get("wait_s")
+    if result not in PLACE_RESULTS or (result == "refused" and reason not in PLACE_REASONS):
+        raise _unanswered("pc_error: the PC gave an answer to indicator_place that the relay does not know")
+    reason = reason if result == "refused" else ""
+    if reason != "too_soon":
+        return result, reason, 0
+    wait = min(max(wait, 1), PLACE_WAIT_MAX_S) if isinstance(wait, int) and not isinstance(wait, bool) else PLACE_WAIT_MAX_S
+    return result, reason, wait
 
 
 async def file_list(s: Session, path: str, *, ai_action: dict[str, str] | None = None) -> list[dict[str, Any]]:

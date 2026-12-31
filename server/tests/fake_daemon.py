@@ -55,7 +55,10 @@ last started live session" for older tests. ``starts[i].get("stream")`` is the s
 (session_id None: omitted); ``acks_seen`` records the ``screen_ack`` frames; ``await end_session(by, session_id=None)`` ends one session.
 
 Uploads: a ``file_put`` without ``path`` (feature ``upload_desktop``, NOT in the default features) is written to ``desktop`` + ``name``; ``put_error={"error": ...,
-"real_path": ...}`` is the answer to every complete ``file_put``."""
+"real_path": ...}`` is the answer to every complete ``file_put``.
+
+Place of the indicator (feature ``indicator_place``, NOT in the default features: the fake is an old PC there): every ``indicator_place`` is recorded in ``places``;
+``place_result`` is the res fields of the answer (default ``{"result": "moved"}``); a callable gets the message and gives them (None: no answer; may be async)."""
 from __future__ import annotations
 
 import asyncio
@@ -227,6 +230,8 @@ class FakeDaemon:
         self.mute_kill = False
         self._later_tasks: set[asyncio.Task] = set()
         self.exec_result: Any = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
+        self.places: list[dict] = []  # indicator_place requests
+        self.place_result: Any = {"result": "moved"}
         self.folder_execs: list[dict] = []  # the preparations of a protected upload folder
         self.folder_gate: asyncio.Event | None = None
         self.folder_result: Any = None
@@ -489,6 +494,20 @@ class FakeDaemon:
         elif t == "clip_set":
             self.clipboard = m["text"]
             await self._res(m)
+        elif t == "indicator_place":
+            self.places.append(m)
+            if callable(self.place_result):
+                self._later(self._place_called(m))
+            else:
+                await self._res(m, **self.place_result)
+
+    async def _place_called(self, m: dict) -> None:
+        """``place_result`` as a callable: like ``exec_result``."""
+        out = self.place_result(m)
+        if inspect.isawaitable(out):
+            out = await out
+        if out is not None:
+            await self._res(m, **out)
 
     async def _exec_called(self, m: dict) -> None:
         """``exec_result`` as a callable: it takes the message and gives the res fields, or None (the PC does not answer); may be async."""

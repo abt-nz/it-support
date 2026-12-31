@@ -4,6 +4,13 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The session indicator can be moved.** The PC user can drag it anywhere inside the work area, and it stays there until
+  the session ends or its helper on the PC restarts; before, the program put it back by the clock. The new tool
+  `support_indicator_place` lets an AI agent ask for another corner when the window covers what it works on. The agent
+  cannot hide it or move it from where the PC user dragged it, and is also refused while a join prompt is up, on a locked
+  screen, while the pointer is near the window or near where it would go, and within 30 seconds of its last move. The
+  move is in the journal (`INDICATOR_PLACE`), and the PC user sees it listed. This needs a relay and an agent built from a
+  version that includes this support. The quick-support window is not changed.
 - **The PC user sees what the AI agent is doing.** The session indicator only named who was connected. Now, in an AI
   session, it also lists the agent's actions: looking at the screen, clicking, typing, running a command, sending or
   copying a file (by name). A running command has its own row, with the last actions and their time below. The PC words

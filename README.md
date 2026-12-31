@@ -149,7 +149,9 @@ prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_
   every session, whatever mode the relay sends (the `RequireConsent` policy).
 - **A visible indicator.** Every session, in every mode, shows an always-on-top indicator naming who is connected (an AI
   session says so), with an Abort button. For an AI session the installed agent also lists there what the agent is doing:
-  the running command with the agent's short note about it, and the last actions. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
+  the running command with the agent's short note about it, and the last actions. With the installed agent the PC user can
+  drag the indicator elsewhere on the screen, and the agent can ask for another corner when it is in the way; it stays whole
+  and on top. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
   command is served. One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
   screens; it stays on the user's desktop.
 - **Abort.** The PC user ends the session at any moment with one click; nothing leaves the PC afterwards. Logging off ends it too.

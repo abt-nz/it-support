@@ -106,7 +106,7 @@ _ANN_WRITE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": 
 # The read tools whose answers carry no text of a PC or its user. Every other tool is announced open-world, a new one too.
 _CLOSED_WORLD = {"support_responsibles_list"}
 # The write tools that are NOT destructive. Every other write tool is announced destructive, a new one too until it is listed here.
-_NOT_DESTRUCTIVE = {"support_session_link", "support_scroll", "support_request_read", "support_request_reply", "support_request_close",
+_NOT_DESTRUCTIVE = {"support_session_link", "support_scroll", "support_indicator_place", "support_request_read", "support_request_reply", "support_request_close",
                     "support_responsible_add", "support_delivery_resend", "support_quick_link", "support_file_link"}
 
 _AUDIT = logging.getLogger("support.audit")

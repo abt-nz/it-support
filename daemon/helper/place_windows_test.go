@@ -32,9 +32,11 @@ var (
 )
 
 const (
-	spiSetWorkArea = 0x002F
-	spiGetWorkArea = 0x0030
-	spifSendChange = 0x0002
+	spiSetWorkArea        = 0x002F
+	spiGetWorkArea        = 0x0030
+	spiSetDragFullWindows = 0x0025
+	spiGetDragFullWindows = 0x0026
+	spifSendChange        = 0x0002
 	// holdReleaseMsg makes the spy call ReleaseCapture on the window thread; only to say in a failing log what would
 	// have ended a move loop that WM_CANCELMODE did not end.
 	holdReleaseMsg = win.WM_APP + 77
@@ -188,10 +190,55 @@ func lparam(x, y int) uintptr {
 	return uintptr(uint32(uint16(int16(x))) | uint32(uint16(int16(y)))<<16)
 }
 
-func setWorkArea(r pxRect) error {
+func setWorkArea(r pxRect, flags uint32) error {
 	rc := win.RECT{Left: int32(r.L), Top: int32(r.T), Right: int32(r.R), Bottom: int32(r.B)}
-	if !win.SystemParametersInfo(spiSetWorkArea, 0, unsafe.Pointer(&rc), spifSendChange) {
-		return fmt.Errorf("SPI_SETWORKAREA %v: error %d", r, win.GetLastError())
+	if !win.SystemParametersInfo(spiSetWorkArea, 0, unsafe.Pointer(&rc), flags) {
+		return fmt.Errorf("SPI_SETWORKAREA %v flags %d: error %d", r, flags, win.GetLastError())
+	}
+	return nil
+}
+
+// changeWorkArea sets the work area and reads it for 3 s, as the shell may take a change back, and not at once; true:
+// the product reads r at the end. The log has every reading, so that a failure explains itself.
+func changeWorkArea(t *testing.T, r pxRect, flags uint32) bool {
+	t.Helper()
+	if err := setWorkArea(r, flags); err != nil {
+		t.Log(err)
+		return false
+	}
+	t.Logf("SPI_SETWORKAREA %v flags %d", r, flags)
+	var work, mon pxRect
+	for i := 1; i <= 6; i++ {
+		time.Sleep(500 * time.Millisecond)
+		var spi win.RECT
+		ok := win.SystemParametersInfo(spiGetWorkArea, 0, unsafe.Pointer(&spi), 0)
+		work, mon = trayWorkArea()
+		t.Logf("  after %d ms: SPI_GETWORKAREA %v %+v; GetMonitorInfo of the taskbar's monitor: work %v of %v; work at 0,0: %v",
+			i*500, ok, spi, work, mon, workAreaNear(pxRect{0, 0, 1, 1}))
+	}
+	return work == r
+}
+
+// fullDrag reports whether a drag moves the window itself; otherwise only its outline, and the window at the drop.
+func fullDrag() (bool, error) {
+	var on int32
+	if !win.SystemParametersInfo(spiGetDragFullWindows, 0, unsafe.Pointer(&on), 0) {
+		return false, fmt.Errorf("SPI_GETDRAGFULLWINDOWS: error %d", win.GetLastError())
+	}
+	return on != 0, nil
+}
+
+// setFullDrag sets that, without SPIF_SENDCHANGE: nothing is stored, and the shell is not told.
+func setFullDrag(on bool) error {
+	var v uint32
+	if on {
+		v = 1
+	}
+	if !win.SystemParametersInfo(spiSetDragFullWindows, v, nil, 0) {
+		return fmt.Errorf("SPI_SETDRAGFULLWINDOWS %v: error %d", on, win.GetLastError())
+	}
+	if got, err := fullDrag(); err != nil || got != on {
+		return fmt.Errorf("SPI_SETDRAGFULLWINDOWS %v: reads %v, %v", on, got, err)
 	}
 	return nil
 }
@@ -670,13 +717,28 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		screenW, screenH, win.GetSystemMetrics(win.SM_CXVIRTUALSCREEN), win.GetSystemMetrics(win.SM_CYVIRTUALSCREEN),
 		w0, work, mon, currentDesktopName(), win.GetSystemMetrics(win.SM_CXDRAG), dbl, cursor)
 
+	// The parts read the window during a hold, so it has to move then; the runner drags only an outline.
+	wasFull, err := fullDrag()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("SPI_GETDRAGFULLWINDOWS %v; true for this test", wasFull)
+	t.Cleanup(func() {
+		if err := setFullDrag(wasFull); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := setFullDrag(true); err != nil {
+		t.Fatal(err)
+	}
+
 	p := &placeRig{b: b,
 		one:   []IndicatorOperator{{Name: "Alice Admin", Kind: "ai"}},
 		three: []IndicatorOperator{{Name: "Alice Admin", Kind: "ai"}, {Name: "Борис", Kind: "manual"}, {Name: "Carol", Kind: "ai"}},
 	}
 	// restored in the reverse order: the windows go, then the cursor and the work area come back
 	t.Cleanup(func() {
-		if err := setWorkArea(w0); err != nil {
+		if err := setWorkArea(w0, 0); err != nil {
 			t.Error(err)
 		}
 	})
@@ -711,21 +773,25 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 			f(t)
 		})
 	}
+	restore := func(t *testing.T) {
+		t.Helper()
+		if !changeWorkArea(t, w0, 0) {
+			t.Fatalf("the work area did not come back to %v", w0)
+		}
+	}
 	// shrink gives the desktop a smaller work area until the part ends.
 	shrink := func(t *testing.T, r pxRect) {
 		t.Helper()
-		t.Cleanup(func() {
-			if err := setWorkArea(w0); err != nil {
-				t.Error(err)
+		t.Cleanup(func() { restore(t) })
+		// The order seen to work on the runner: there the shell takes a work area set with SPIF_SENDCHANGE back, one
+		// set without it stays.
+		for _, flags := range []uint32{spifSendChange, 0} {
+			if changeWorkArea(t, r, flags) {
+				return
 			}
-		})
-		if err := setWorkArea(r); err != nil {
-			t.Fatal(err)
 		}
-		if !waitFor(3*time.Second, func() bool { got, _ := trayWorkArea(); return got == r }) {
-			got, _ := trayWorkArea()
-			t.Fatalf("the work area is %v, set %v", got, r)
-		}
+		got, _ := trayWorkArea()
+		t.Fatalf("the work area is %v, set %v", got, r)
 	}
 
 	part("a request puts the window in each corner of the work area and takes no focus", func(t *testing.T) {
@@ -858,16 +924,14 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		shrink(t, pxRect{w0.L + 40, w0.T + 30, w0.R - 200, w0.B - 150})
 		p.reachRect(t, "on the smaller work area", func() pxRect { return p.corner("top_right") })
 		t.Logf("%v -> %v", old, p.rect())
-		if err := setWorkArea(w0); err != nil {
-			t.Fatal(err)
-		}
+		restore(t)
 		p.reachRect(t, "with the old work area", func() pxRect { return old })
 		if got := p.place(t); got.kind != placeAgent || got.corner != "top_right" {
 			t.Errorf("the place is %+v", got)
 		}
 	})
 
-	part("the pointer on the window or close to it refuses a move", func(t *testing.T) {
+	part("the pointer on or close to the window or its target refuses a move", func(t *testing.T) {
 		p.wantAsk(t, "top_left", 0, "moved")
 		p.reachRect(t, "moved", func() pxRect { return p.corner("top_left") })
 		px := func(v int) int { return v * p.dpi / 96 }
@@ -883,6 +947,11 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 			{"20 px below it", func(cur, _ pxRect) (int, int) { x, _ := middle(cur); return x, cur.B + px(20) }, true},
 			{"30 px right of it", func(cur, _ pxRect) (int, int) { _, y := middle(cur); return cur.R + px(30), y }, false},
 			{"30 px below it", func(cur, _ pxRect) (int, int) { x, _ := middle(cur); return x, cur.B + px(30) }, false},
+			{"on the target", func(_, to pxRect) (int, int) { return middle(to) }, true},
+			{"20 px left of the target", func(_, to pxRect) (int, int) { _, y := middle(to); return to.L - px(20), y }, true},
+			{"20 px above the target", func(_, to pxRect) (int, int) { x, _ := middle(to); return x, to.T - px(20) }, true},
+			{"30 px left of the target", func(_, to pxRect) (int, int) { _, y := middle(to); return to.L - px(30), y }, false},
+			{"30 px above the target", func(_, to pxRect) (int, int) { x, _ := middle(to); return x, to.T - px(30) }, false},
 		} {
 			p.cursorHome()
 			if got := p.ask(t, "top_left", 0); got != "moved" && got != "unchanged" {
@@ -1115,6 +1184,37 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		}
 		if got := p.place(t); got.kind != placePerson || got.right || got.bottom || got.dx != 0 || got.dy != 0 {
 			t.Errorf("the place is %+v", got)
+		}
+	})
+
+	// A PC can have full-window drag off.
+	part("with only an outline dragged the drop lands at the last rectangle written into WM_MOVING", func(t *testing.T) {
+		t.Cleanup(func() {
+			if err := setFullDrag(true); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := setFullDrag(false); err != nil {
+			t.Fatal(err)
+		}
+		work, _ := trayWorkArea()
+		mark := holdMark()
+		g := p.mustGrab(t)
+		p.travel(t, screenW-1, screenH-1)
+		p.drop(t)
+		p.cursorHome()
+		moves := holdFind(mark, win.WM_MOVING)
+		if len(moves) == 0 {
+			t.Fatal("no WM_MOVING")
+		}
+		last := moves[len(moves)-1].out
+		if !last.within(work) || last.R != work.R || last.B != work.B {
+			t.Fatalf("pushed to the bottom right from %v: last written %v, work %v", g.start, last, work)
+		}
+		p.reachRect(t, "where the outline was", func() pxRect { return last })
+		p.stays(t, last)
+		if got := p.place(t); got.kind != placePerson || got.at != last {
+			t.Errorf("the place is %+v, dropped at %v", got, last)
 		}
 	})
 

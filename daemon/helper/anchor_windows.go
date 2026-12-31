@@ -103,7 +103,8 @@ func (s *helperWindows) astray() bool {
 	return at.L != ind.L || at.T != ind.T
 }
 
-// pointerMargin is how close, in logical px, the pointer may be to a window that an agent asks to move.
+// pointerMargin is how close, in logical px, the pointer may be to a window that an agent asks to move, or to where
+// that window would go.
 const pointerMargin = 24
 
 // pointerNear reports whether the pointer is in one of the rectangles or within pointerMargin of it. A pointer that
@@ -133,13 +134,14 @@ func (s *helperWindows) move(corner string, waitS int) (result, reason string) {
 	b := l.mw.BoundsPixels()
 	size, dpi := pxSize{b.Width, b.Height}, l.mw.DPI()
 	to := placement{kind: placeAgent, corner: corner}
+	at, next := s.place.rect(sc, size, dpi), to.rect(sc, size, dpi)
 	result, reason = moveFacts{
 		locked:  currentDesktopName() != "default",
 		held:    drag.held.Load() != 0,
-		same:    s.place.rect(sc, size, dpi) == to.rect(sc, size, dpi),
+		same:    at == next,
 		person:  s.place.kind == placePerson,
 		prompt:  s.consent != nil && retiredWindows.live(s.consent),
-		pointer: pointerNear(dpi, rectOfWindow(l.mw.Handle())),
+		pointer: pointerNear(dpi, rectOfWindow(l.mw.Handle()), next),
 		waitS:   waitS,
 	}.decide()
 	if result == "moved" {

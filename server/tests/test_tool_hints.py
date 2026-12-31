@@ -41,6 +41,7 @@ HINTS = {
     "support_recordings": READ_ONLY,
     "support_session_link": ADDITIVE,
     "support_scroll": ADDITIVE,
+    "support_indicator_place": ADDITIVE,
     "support_request_read": ADDITIVE,
     "support_request_reply": ADDITIVE,
     "support_request_close": ADDITIVE,

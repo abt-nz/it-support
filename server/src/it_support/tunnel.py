@@ -138,6 +138,11 @@ class Tunnel:
         return targets.UPLOAD_DESKTOP in self.features
 
     @property
+    def indicator_place(self) -> bool:
+        """The daemon takes ``indicator_place``: its window can be asked into another corner (a quick PC has it stripped)."""
+        return targets.INDICATOR_PLACE in self.features
+
+    @property
     def multi_session(self) -> bool:
         """Parallel support sessions, one per Windows user (PROTOCOL.md "Parallel sessions"): both features in the hello (a quick PC has it stripped)."""
         return targets.MULTI_SESSION in self.features and targets.FEATURE in self.features
@@ -380,6 +385,7 @@ async def serve_tunnel(relay: Any, ws: WebSocket) -> None:
             made.features.discard(targets.LOGON_SCREEN)  # and has no service to show the logon screen
             made.features.discard(targets.CONSENT_REQUIRED)  # and never reads the PC's policy: launching the EXE is the consent
             made.features.discard(ai_actions.FEATURE)  # its window does not list the AI's actions
+            made.features.discard(targets.INDICATOR_PLACE)  # and stays where it is
         full = relay.registry.count() >= s.max_tunnels and not relay.registry.holds(pc_id)
         out = relay.capacity.choose(row) if full else None  # the tunnel that gives up its place
         if full and out is None:

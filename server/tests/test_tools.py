@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from conftest import OP_ALICE, OP_BOB, new_daemon, run
+from fake_daemon import DEFAULT_FEATURES
 from it_support import app as srv
 from it_support import mcp_tools
 from it_support.journal import quote_value
@@ -22,7 +23,7 @@ from test_uia import CONTROL_TYPES, PATTERN_NAMES, WINDOW_STATES
 SPEC_TOOLS = [
     "support_list_pcs", "support_session_open", "support_session_link", "support_session_status", "support_session_close",
     "support_exec", "support_job_status", "support_job_output", "support_job_kill", "support_job_list",
-    "support_requests_list", "support_request_read", "support_request_reply", "support_request_close", "support_responsibles_list", "support_responsible_add", "support_responsible_remove", "support_delivery_resend", "support_screenshot", "support_find_text", "support_read_text", "support_ui_find", "support_ui_act", "support_click", "support_type", "support_keys", "support_scroll", "support_steps",
+    "support_requests_list", "support_request_read", "support_request_reply", "support_request_close", "support_responsibles_list", "support_responsible_add", "support_responsible_remove", "support_delivery_resend", "support_screenshot", "support_find_text", "support_read_text", "support_ui_find", "support_ui_act", "support_click", "support_type", "support_keys", "support_scroll", "support_steps", "support_indicator_place",
     "support_file_list", "support_file_push", "support_file_pull", "support_file_link", "support_clipboard_get", "support_clipboard_set",
     "support_journal_read", "support_journal_export", "support_recordings", "support_installer_link", "support_quick_link", "support_pc_remove", "support_pc_remove_bulk",
 ]
@@ -565,14 +566,16 @@ def test_static_viewer_served_and_confined(env):
     ("support_exec", {"command": "whoami"}), ("support_click", {"x": 1, "y": 1}), ("support_type", {"text": "hi"}),
     ("support_keys", {"keys": "enter"}), ("support_scroll", {"x": 1, "y": 1, "dy": 3}),
     ("support_steps", {"steps": [{"do": "keys", "keys": "enter"}]}),
+    ("support_indicator_place", {"corner": "top_left"}),
 ])
 def test_ai_tools_are_refused_in_a_manual_session(env, tool, args):
     async def go():
-        d, pc_id, sid = await session(env, kind="manual")
+        d, pc_id, sid = await session(env, kind="manual", features=[*DEFAULT_FEATURES, "indicator_place"])
         r = await env.tool(tool, {"session_id": sid, **args})
         assert r["isError"] and "manual_session" in r["text"] and "kind=ai" in r["text"]
-        assert "AI_" not in env.journal()  # nothing was journaled as an AI action, nothing reached the PC
-        assert not any(m["t"] in ("exec", "input") for m in d.received)
+        journal = env.journal()
+        assert "AI_" not in journal and "INDICATOR_PLACE" not in journal  # nothing was journaled as an AI action, nothing reached the PC
+        assert not any(m["t"] in ("exec", "input", "indicator_place") for m in d.received)
         # the tools that neither act on nor look at the PC still work for the operator's session
         assert not (await env.tool("support_job_list", {"session_id": sid}))["isError"]
         await d.close()
@@ -590,6 +593,7 @@ LOOK_AND_TOUCH = [
     ("support_file_list", {"path": "C:\\data"}, "file_list", "FILE_LIST"),
     ("support_file_push", {"file_path": f"storage/tmp/{OP_ALICE}/in.bin", "dest_path": "C:\\in.bin"}, "file_put", "FILE_PUT"),
     ("support_file_pull", {"path": "C:\\data\\blob.bin"}, "file_get", "FILE_GET"),
+    ("support_indicator_place", {"corner": "top_left"}, "indicator_place", "INDICATOR_PLACE"),
 ]
 
 
@@ -598,11 +602,11 @@ def test_a_tool_that_looks_at_or_acts_on_the_pc_needs_an_ai_place(env, monkeypat
     ocr = _mock_ocr(monkeypatch, _tsv(_w("Save", 200, 100)))
 
     async def go():
-        d, pc_id, sid = await session(env, kind="manual")
+        d, pc_id, sid = await session(env, kind="manual", features=[*DEFAULT_FEATURES, "indicator_place"])
         d.exec_result = _uia_out({"ok": True, "windows": []})
         d.files["C:\\data\\blob.bin"] = b"blob"
         sent = lambda: [m for m in d.received if m["t"] == frame]  # noqa: E731
-        journaled = lambda: re.findall(r"\| (SCREENSHOT|FIND_TEXT|READ_TEXT|CLIP_\w+|FILE_\w+|AI_UI|UI_FIND) \|", env.journal())  # noqa: E731
+        journaled = lambda: re.findall(r"\| (SCREENSHOT|FIND_TEXT|READ_TEXT|CLIP_\w+|FILE_\w+|AI_UI|UI_FIND|INDICATOR_PLACE) \|", env.journal())  # noqa: E731
         # the file to push does not exist yet: the refusal comes before the relay looks for it
         r = await env.tool(tool, {"session_id": sid, **args})
         assert r["isError"] and "manual_session" in r["text"] and "support_session_open" in r["text"] and "kind=ai" in r["text"], r["text"]

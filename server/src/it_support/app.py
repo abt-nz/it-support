@@ -348,6 +348,7 @@ class Relay:
         self.requests.bot.recover()  # sending -> retrying (resent, same delivery id), retrying keeps its schedule, queued -> queued again; also starts the worker
         self.requests.bot.start()
         self._requests_tick = asyncio.get_running_loop().create_task(self._requests_loop())
+        self._seen_tick = asyncio.get_running_loop().create_task(self._seen_loop())
 
     def _warn_moved_dirs(self) -> None:
         """journal_dir / recordings_dir set to somewhere else while the old default location (under storage_dir) still holds data: nothing is moved
@@ -376,10 +377,27 @@ class Relay:
             except Exception as exc:  # noqa: BLE001 — the tick must survive
                 self.log.warning("support requests tick error: %r", exc)
 
+    async def _seen_loop(self) -> None:
+        """last_seen of the connected PCs, every 5 heartbeats: one write for all of them, not one per PC."""
+        failing = False  # a lasting fault is logged once, not at every pass
+        while True:
+            await asyncio.sleep(5 * self.settings.heartbeat_s)
+            try:
+                self.store.touch_pcs([t.pc_id for t in self.registry.all() if not t.closed])
+            except Exception as exc:  # noqa: BLE001 — the tick must survive
+                if not failing:
+                    self.log.warning("last_seen of the connected PCs is not written: %r", exc)
+                failing = True
+            else:
+                if failing:
+                    self.log.info("last_seen of the connected PCs is written again")
+                failing = False
+
     async def shutdown(self) -> None:
-        task = getattr(self, "_requests_tick", None)
-        if task is not None:
-            task.cancel()
+        for name in ("_requests_tick", "_seen_tick"):
+            task = getattr(self, name, None)
+            if task is not None:
+                task.cancel()
         self.file_links.stop()
         await self.requests.bot.stop()
         self.mcp_push.close_all()  # open SSE streams end now (cli.RelayServer ends them at the first SIGTERM already)

@@ -17,7 +17,9 @@ from test_viewer import Viewer, open_session, ticket_of
 from test_viewer_after_end import ai_open, idle_out, live, reopened_page, watch
 from test_viewer_link_reuse import refused, until
 
-SLOW_USER = {"open_wait_s": 30.0}  # a request the PC does not answer stays on screen until the test is done with it
+# a request the PC does not answer stays on screen until the test is done with it: keep this well above the default wait of
+# Viewer.wait, or a request that a close failed to withdraw runs out in time to look withdrawn
+SLOW_USER = {"open_wait_s": 120.0}
 
 
 # ------------------------------------------------------------------ helpers
@@ -251,7 +253,7 @@ def test_a_close_after_allow_ends_the_new_session_as_an_operator_close(env, monk
             # the last thing a new session waits for once the PC user has allowed it: the close arrives here
             if self.id != old and keyframe and not held:
                 held.append(self.id)
-                await asyncio.sleep(20)
+                await asyncio.sleep(600)  # far past any wait below: only the close can end it
             return await real(self, keyframe)
         monkeypatch.setattr(sessions.Session, "push_screen_config", after_allow)
         await w.send({"t": "reopen"})

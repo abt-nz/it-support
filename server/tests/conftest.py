@@ -139,10 +139,12 @@ class Env:
         self.sock = sock
         self.base = f"http://127.0.0.1:{self.port}"
         self.ws_base = f"ws://127.0.0.1:{self.port}"
+        # dead_after_s and stream_start_s are long: a stalled runner must not end the tunnel or the session under a test.
+        # A test that expects either end sets its own value.
         cfg = dict(
             instance_id=PROJECT_NUM, storage_dir=self.root / "storage", data_dir=tmp / "data", dist_dir=self.dist,
             viewer_dir=viewer, wxs_path=tmp / "nowxs.wxs", public_url=f"{self.base}", web_base="",
-            heartbeat_s=0.5, dead_after_s=5.0, consent_timeout_s=2.0, open_wait_s=3.0, idle_s=60.0, stream_start_s=5.0,
+            heartbeat_s=0.5, dead_after_s=30.0, consent_timeout_s=2.0, open_wait_s=3.0, idle_s=60.0, stream_start_s=30.0,
             watchdog_s=0.1, min_free_mb=1, hello_timeout_s=2.0, proof_timeout_s=2.0,
         )
         cfg.update(overrides.pop("settings", {}))

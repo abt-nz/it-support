@@ -50,7 +50,7 @@ from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id,
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
 from .surrogates import has_surrogate
 from .pcnames import clean_os, clean_version, shown_name, unwrap_user
-from .sessions import Participant, Session, SessionError, TransferLine
+from .sessions import Participant, Session, SessionError, TransferLine, seconds
 from .storage import FILE_NOTE
 from .state import NEW_PC_WINDOW_S, PoolError, RemovalChanged, is_quick, pcid8, safe_name
 from .tunnel import TooManyWaits, TunnelClosed, kick_revoked
@@ -184,7 +184,7 @@ TOOLS: list[dict[str, Any]] = [
                       maxLength=40, pattern=targets.SEEN_PATTERN)},
           [], rw="read", tier="low"),
     _tool("support_session_open",
-          "Open a remote-support session on a PC, or JOIN the one already running (up to 3 places at once; joined=true in the answer). You may hold one manual and one ai place in the same session: open again with the other kind to join with a second place (the PC user is asked again in ask mode): blocks up to 90 s for the user's consent in `ask` mode (the PC's helper start, the prompt, the on-screen indicator). Returns link_markdown: put it in your reply verbatim. "
+          "Open a remote-support session on a PC, or JOIN the one already running (up to 3 places at once; joined=true in the answer). You may hold one manual and one ai place in the same session: open again with the other kind to join with a second place (the PC user is asked again in ask mode): blocks up to 90 s for the user's consent in `ask` mode (the PC's helper start, the prompt, the on-screen indicator). Returns link_markdown: put it in your reply verbatim. idle_limit_s: without a call for this long your place leaves, see support_session_status. "
           "Your MCP client's own timeout (\"The operation timed out\", no answer from the relay; Claude Code gives up after 60 s by default) is not the relay's `timeout`: "
           "look at support_list_pcs: when a session there lists you in `operators`, call support_session_open again with the same pc and kind (and the same user/request_id, if you passed one): "
           "it returns your own place with no new prompt; `busy` then means the PC user has not answered yet. Not listed: refused or not answered, report it. "
@@ -205,7 +205,7 @@ TOOLS: list[dict[str, Any]] = [
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue.",
+    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; a running background job holds it (held_by_job). The clock starts at the beginning of a call; a longer foreground call does not hold it. ended_at = when the session ended.",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
@@ -631,6 +631,7 @@ class Ctx:
         self.mcp = mcp  # the caller's McpSession (mcp_push.py) when the request carried a known Mcp-Session-Id, else None (stateless)
         self.mid = new_marker_id()
         self.who: Participant | None = None  # the caller's participant, set by session()
+        self.held: Session | None = None  # the session of that participant, set with it
         self.began = time.time()  # wall clock: compared with the principals/end marks after a wait
         self.started = time.monotonic()  # the deadlines of this call count from it
         self.pictures: list[shots.Picture] = []  # image content of the answer
@@ -661,6 +662,18 @@ class Ctx:
             raise ToolError("unknown_session: no such session (it may have ended long ago); open a new one")
         return s
 
+    def _left_note(self, s: Session, kind: str | None) -> str:
+        """The end of a not_a_participant refusal: when and why the caller's own admitted places left, "" when none did. Without
+        ``kind``, not the manual place made for the viewer of an AI link."""
+        notes = ""
+        for k in ("ai", "manual"):
+            left = [q for q in s.participants.values()
+                    if q.kind == k and q.operator.same_principal(self.op) and q.consent is not None and q.left_at is not None
+                    and (kind == k or (kind is None and not q.via_ai_link))]
+            if left:
+                notes += "; " + s.left_text(max(left, key=lambda q: q.left_at))
+        return notes
+
     def session(self, session_id: str, *, touch: bool = True, allow_joining: bool = False, kind: str | None = None,
                 need_kind: bool = False) -> Session:
         """The session, for a caller that is one of its participants (a left one only while the session is ended).
@@ -680,12 +693,14 @@ class Ctx:
         if p is None:
             if kind is None and need_kind and any(q.via_ai_link for q in s.places_for(self.op)):
                 raise ToolError("not_a_participant: you are not connected to this session; your only place here is the manual one made by "
-                                "the viewer link of your ai place: pass kind=manual (to end it, call support_session_close with kind=manual)")
+                                "the viewer link of your ai place: pass kind=manual (to end it, call support_session_close with kind=manual)"
+                                + self._left_note(s, kind))
             raise ToolError("not_a_participant: you are not connected to this session"
-                            + (f" with a place of kind={kind}" if kind else "") + " (open it with support_session_open to join)")
+                            + (f" with a place of kind={kind}" if kind else "") + " (open it with support_session_open to join)"
+                            + self._left_note(s, kind))
         if p.state == "joining" and not allow_joining:
             raise ToolError("not_active: your join is still waiting for the PC user's consent; wait for support_session_open to return")
-        self.who = p
+        self.who, self.held = p, s
         if touch and p.live:
             s.touch(p)
         return s
@@ -894,20 +909,25 @@ async def t_support_session_open(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s, p, joined = await c.relay.sessions.open_participant(c.op, pc, purpose, mode, kind, target)
     return {"session_id": s.id, "state": s.state, "consent": p.consent, "joined": joined, "participant_kind": p.kind,
             "participants": s.participant_list(), "slots_free": s.slots_free(), "target": s.target_public(_login_mark(c.mid)),
-            "screen": s.screen, **_viewer_links(c.relay, s, p), "expires_at": _iso(s.expires_at)}
+            "screen": s.screen, **_viewer_links(c.relay, s, p), "expires_at": _iso(s.expires_at),
+            "idle_limit_s": seconds(c.relay.settings.idle_s)}
 
 
 async def t_support_session_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64), touch=False, kind=_kind_arg(a), need_kind=True)
     if s.state == "ended":
-        raise ToolError(f"session_ended: the session ended ({s.end_reason})")
+        raise ToolError(f"session_ended: {s.ended_text(c.who)}; open a new one")
     return _viewer_links(c.relay, s, c.who)
 
 
 async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64), touch=False, allow_joining=True, kind=_kind_arg(a))
     you = {k: q.pid for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None}
+    # the idle clock of each admitted place, as the watchdog reads it: a joining place is not counted, nor any of an ended session
+    you_idle = {k: {"idle_s": int(time.monotonic() - q.last_activity), "held_by_job": c.relay.jobs.has_running(q.pid)}
+                for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None and q.state == "active"}
     return {**s.info(c.mid), "target": s.target_public(_login_mark(c.mid)), "you": you,
+            "you_idle": you_idle, "idle_limit_s": seconds(c.relay.settings.idle_s),
             **({"file_note": FILE_NOTE} if s.recording_rel else {})}
 
 
@@ -926,7 +946,7 @@ def _close_left_links(c: Ctx, s: Session, kind: str | None) -> dict[str, Any] | 
         own = [(q, n) for q, n in linked if not q.via_ai_link]
         if linked and not own:
             raise ToolError("not_a_participant: you are not connected to this session; the viewer link left here is of the manual place made "
-                            "by the viewer link of your ai place: pass kind=manual to close it")
+                            "by the viewer link of your ai place: pass kind=manual to close it" + c._left_note(s, kind))
         if len({q.kind for q, _ in own}) > 1:
             raise ToolError("ambiguous_place: you have viewer links of kind=manual and kind=ai places here; pass kind")
         linked = own
@@ -980,50 +1000,85 @@ async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-_NESTED_PS = re.compile(
-    r"""(?:^|[;&|({]|\bcmd(?:\.exe)?\s+/[ck])\s*(?:&\s*)?(?:"[^"]*[\\/]|'[^']*[\\/]|[^\s"']*[\\/])?(?:powershell|pwsh)(?:\.exe)?["']?(?=\s)(?P<rest>.*)$""",
-    re.I | re.S)
-_NESTED_PS_CMD = re.compile(r'\s-c(?:o|om|omm|omma|omman|ommand)?(?=\s)', re.I)
+# -- nested_powershell: the flags of a nested powershell / pwsh call, read as PowerShell reads them as far as this question needs
+_PS_START = re.compile(r"[;&|({]|\bcmd(?:\.exe)?\s+/[ck]", re.I)  # after it (and at the start) a nested call is looked for
+_PS_EXE = re.compile(r"""\s*(?:&\s*)?(?:"[^"]*[\\/]|'[^']*[\\/]|[^\s"';&|(){}]*[\\/])?(?:powershell|pwsh)(?:\.exe)?["']?(?=\s)""", re.I)
+_PS_GAP = re.compile(r"(?:[ \t]|`\r?\n)*")  # between two arguments; a backtick at the end of a line goes on with the next one
+_PS_FLAG = re.compile(r"-([a-z]+)", re.I)
+# a string literal: here-strings first; "" and '' and, in double quotes, a backtick do not end it. An unterminated one runs to the end
+_PS_STRING = re.compile(r'''@"[ \t]*(?=\r?\n)(?P<here>.*?)(?:\n"@|\Z)|@'[ \t]*(?=\r?\n).*?(?:\n'@|\Z)'''
+                        r'''|"(?P<plain>(?:[^"`]|`(?:.|\Z)|"")*)(?:"|\Z)|'(?:[^']|'')*(?:'|\Z)''', re.S)
+_PS_COMMENT = re.compile(r"<#.*?(?:#>|\Z)|(?<![^\s;({|&])#[^\n]*", re.S)
+_PS_SWITCHES = ("noprofile", "nologo", "noninteractive", "noexit", "mta", "sta", "interactive", "login", "help")  # flags without a value
 
 
-def _has_double_quoted_dollar(text: str) -> bool:
-    """An unescaped `$` inside a double-quoted PowerShell string (single-quoted text and `` `$ `` do not count)."""
-    quote = ""
-    i = 0
+def _ps_word(text: str, i: int, ends: dict[int, int]) -> int:
+    """The end of the argument at ``i``: an expression in brackets and the strings in it belong to it. ``ends`` keeps the end of every
+    bracket walked over, so that the next nested call of the command does not walk it again (brackets that are never closed)."""
+    opened: list[int] = []
     while i < len(text):
+        if i in ends:
+            i = ends[i]
+            continue
+        literal = _PS_STRING.match(text, i)
+        if literal:
+            i = literal.end()
+            continue
         ch = text[i]
-        if quote == '"':
-            if ch == "`":
-                i += 1  # the escaped character
-            elif ch == '"':
-                quote = ""
-            elif ch == "$":
-                return True
-        elif quote == "'":
-            if ch == "'":
-                quote = ""
-        elif ch in "\"'":
-            quote = ch
-        i += 1
-    return False
+        if ch in "({[":
+            opened.append(i)
+        elif ch in ")}]":
+            if not opened:
+                break
+            ends[opened.pop()] = i + 1
+        elif not opened and (ch.isspace() or ch in ";|&"):
+            break
+        i += 2 if ch == "`" else 1
+    ends.update(dict.fromkeys(opened, len(text)))
+    return min(i, len(text))
+
+
+def _nested_expands(text: str, i: int, read: set[int], ends: dict[int, int]) -> bool:
+    """Whether the nested call whose arguments start at ``i`` has -Command among its own flags, and the argument of it is a double-quoted
+    string or here-string with a `$`, which the outer shell expands. An expression in parentheses and later statements do not count.
+    ``read``: where the flags of an earlier nested call were read without such a find; ``ends``: see _ps_word."""
+    while True:
+        if i in read:
+            return False
+        read.add(i)
+        flag = _PS_FLAG.match(text, _PS_GAP.match(text, i).end())
+        if not flag:
+            return False
+        name, i = flag.group(1).lower(), flag.end()
+        if "file".startswith(name):
+            return False  # what follows is the script's
+        start = _PS_GAP.match(text, i).end()
+        if "command".startswith(name) and start > i:
+            literal = _PS_STRING.match(text, start)
+            return literal is not None and "$" in re.sub(r"`.", "", literal["here"] or literal["plain"] or "", flags=re.S)
+        if start > i and (text[start:start + 1] == "-" or any(s.startswith(name) for s in _PS_SWITCHES)):
+            i = start
+        else:
+            i = _ps_word(text, start, ends)  # its value, also one attached to it (-ExecutionPolicy:Bypass)
 
 
 def _nested_powershell_refusal(command: str) -> str | None:
-    """`powershell -Command ...\"...$x...\"` passed to a shell that is already PowerShell: the OUTER shell expands `$x` inside
-    the double quotes before the inner one starts. Best effort, advisory: it finds the nested call at the start of the command, after
-    `;` `&` `|` `(` `{` or `cmd /c`, with -Command anywhere among its flags. -File, -EncodedCommand and single-quoted bodies are not touched."""
-    for m in _NESTED_PS.finditer(command):
-        rest = m.group("rest")
-        c = _NESTED_PS_CMD.search(rest)
-        if not c or '"' in rest[:c.start()] or "'" in rest[:c.start()]:
-            continue
-        if _has_double_quoted_dollar(rest[c.end():]):
-            break
-    else:
-        return None
-    return ("nested_powershell: support_exec already runs `command` as PowerShell source (powershell.exe). Pass the script itself, "
-            "not `powershell -Command \"...\"`: inside double quotes the outer shell expands $variables before the inner one starts "
-            "(`$u='x'` becomes `='x'`). Example: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`.")
+    """`powershell -Command "...$x..."` passed to a shell that is already PowerShell: the OUTER shell expands `$x` inside the
+    double quotes before the inner one starts. Best effort, advisory: a nested call is looked for at the start of the command and
+    after `;` `&` `|` `(` `{` or `cmd /c`, outside the strings and comments of the command."""
+    starts = {0, *(m.end() for m in _PS_START.finditer(command))}
+    i, read, ends = 0, set(), {}
+    while i < len(command):
+        if i in starts and (exe := _PS_EXE.match(command, i)) and _nested_expands(command, exe.end(), read, ends):
+            return ("nested_powershell: support_exec already runs `command` as PowerShell source (powershell.exe). Pass the script itself, "
+                    "not `powershell -Command \"...\"`: inside double quotes the outer shell expands $variables before the inner one starts "
+                    "(`$u='x'` becomes `='x'`). Example: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`.")
+        skipped = _PS_STRING.match(command, i) or _PS_COMMENT.match(command, i)
+        if skipped:
+            i = skipped.end()
+        else:
+            i += 2 if command[i] == "`" else 1
+    return None
 
 
 def _command_fields(command: str) -> str:
@@ -1249,7 +1304,8 @@ def _recheck(c: Ctx, s: Session) -> None:
     c.session(s.id, kind="ai")  # unknown_session / not_a_participant; sets c.who
     s.require_active(c.who)  # session_ended / not_active / pc_offline
     if c.who is not who or who is None or who.state != "active":
-        raise ToolError("not_a_participant: your ai place in this session has ended")
+        note = f"; {s.left_text(who)}" if who is not None and who.left_at is not None else ""
+        raise ToolError(f"not_a_participant: your ai place in this session has ended{note}")
     mgr = c.relay.sessions
     if not mgr.participant_allowed(who) or not mgr.access_live(c.op, c.began):
         raise ToolError("access_ended: your access was ended while this call was waiting")
@@ -2451,7 +2507,7 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         folder = await _protected_folder(c, s, act)
         s.require_active(c.who)  # the preparation takes seconds: the session or this place may have ended
         if not c.who.live:
-            raise ToolError("not_a_participant: your place in this session has ended; the file was not uploaded")
+            raise ToolError(f"not_a_participant: your place in this session has ended; the file was not uploaded; {s.left_text(c.who)}")
         dest = ops.join_win(folder, protected_folder.file_name(src.name))
     plain = not prepared or protected_folder.usual_folder(folder)  # else the prepared path is marked in what the agent gets
     c.log(s, "FILE_PUT", f"path={quote_value(dest)} size={size} sha256={digest} via=agent source={quote_value(src.name)}")
@@ -3080,5 +3136,11 @@ async def call(relay: Any, request: Any, name: str, args: dict[str, Any], op: Op
     """Run one tool as the authenticated operator. Raises ToolError / SessionError / ops.OpError (mapped to a tool error by app.py).
     ``mcp`` is the caller's McpSession, when there is one (a tool may subscribe it to the resource it creates)."""
     c = Ctx(relay, op, request, mcp)
-    payload = await HANDLERS[name](c, args)
+    try:
+        payload = await HANDLERS[name](c, args)
+    except ops.OpError as exc:
+        # the PC's own session_ended of a call that the end cut has no time, reason or idle limit
+        if c.held is not None and c.held.state == "ended" and exc.agent_message.partition(":")[0] == "session_ended":
+            exc.agent_message = f"session_ended: {c.held.ended_text(c.who)}; the call was cut short; open a new one"
+        raise
     return Answer(payload, tuple(c.pictures)) if c.pictures else payload

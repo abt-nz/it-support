@@ -333,6 +333,13 @@ def _iso(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def seconds(v: float) -> int | float | None:
+    """A setting in seconds as it is told: 1800, not 1800.0; None for inf or nan, which set no limit."""
+    if not math.isfinite(v):
+        return None
+    return int(v) if v == int(v) else v
+
+
 class ControlPeriod:
     """One period of a place's control through the web viewer, open between its VIEWER_CONTROL start and end lines (PROTOCOL.md §I).
 
@@ -461,6 +468,8 @@ class Participant:
         self.operator, self.kind, self.mode = op, kind, mode
         self.credential = op.credential  # the static token / OAuth grant that opened this place; its revocation drops the participant
         self.state = "joining"  # joining | active | left
+        self.left_at: float | None = None  # wall clock, with left_reason: when and why the place left
+        self.left_reason: str | None = None
         self.consent: str | None = None
         self.joined_at = time.time()
         self.viewers: set["Viewer"] = set()
@@ -1086,9 +1095,32 @@ class Session:
         for line in list(p.lines):
             line.cut(error)
 
+    def _why(self, reason: str | None) -> str:
+        """An end or leave reason as it is told; idle also names the limit."""
+        if reason == "idle":
+            return f"idle: no activity for {seconds(self.mgr.settings.idle_s)} s, the idle limit"
+        return reason or "unknown"
+
+    def left_text(self, p: Participant) -> str:
+        """When and why the place ``p`` left, "" when it did not."""
+        if p.left_at is None:
+            return ""
+        return f"your {p.kind} place left at {_iso(p.left_at)} ({self._why(p.left_reason)})"
+
+    def ended_text(self, who: Participant | None = None) -> str:
+        """When and why the session ended; also when ``who`` left, if it did so before the end, at a time or for a reason of its own."""
+        why = self._why(self.end_reason)
+        if self.ended_at is None:
+            return f"session {self.id} has ended ({why})"
+        text = f"session {self.id} ended at {_iso(self.ended_at)} ({why})"
+        if (who is not None and who.left_at is not None and who.left_at < self.ended_at
+                and (who.left_reason != self.end_reason or self.ended_at - who.left_at >= 1)):
+            text += "; " + self.left_text(who)
+        return text
+
     def require_active(self, who: Participant | None = None) -> Tunnel:
         if self.state == "ended":
-            raise SessionError("session_ended", f"session {self.id} has ended ({self.end_reason}); open a new one")
+            raise SessionError("session_ended", f"{self.ended_text(who)}; open a new one")
         if self.state != "active":
             raise SessionError("not_active", f"session {self.id} is {self.state}")
         if self.tunnel.closed:
@@ -1223,7 +1255,8 @@ class Session:
             "created_at": _iso(self.created_at), "started_at": _iso(self.started_at) if self.started_at else None,
             "expires_at": _iso(self.expires_at), "idle_s": int(time.monotonic() - self.last_activity),
             "viewers": len(self.viewers), "monitor": self.monitor,
-            "end_reason": self.end_reason, "recording_path": self.recording_rel, "target": self.target_public(),
+            "end_reason": self.end_reason, "ended_at": _iso(self.ended_at) if self.ended_at else None,
+            "recording_path": self.recording_rel, "target": self.target_public(),
             "screen": self.screen, "last_error": last_error, "recorder_code": self.recorder_code,
             "screen_error": self.screen_error and dict(self.screen_error), "end_cause": self.end_cause,  # our own words and a number
             "picture_late": self.picture_late and dict(self.picture_late),
@@ -1530,6 +1563,7 @@ class SessionManager:
         if p.state == "left":
             return
         p.state = "left"
+        p.left_at, p.left_reason = time.time(), reason
         try:
             self.relay.store.participant_update(s.id, p.pid, state="left", reason=reason)
         except Exception:  # noqa: BLE001
@@ -1843,11 +1877,14 @@ class SessionManager:
                 name = (who or s.lead()).operator.name
             # Every place leaves BEFORE the session reads as ended: a reader outside the relay's loop (a status poll, a test thread) that
             # sees state "ended" must never find a live place (the loop below finishes the rest of the places' cleanup).
+            now = time.time()
             for q in list(s.participants.values()):
+                if q.live:  # a place that left earlier keeps its own time and reason
+                    q.left_at, q.left_reason = now, reason
                 q.state = "left"
+            s.end_reason = reason  # both before the state: a reader that sees "ended" must find them
+            s.ended_at = now
             s.state = "ended"
-            s.end_reason = reason
-            s.ended_at = time.time()
             if reason == "no_screen_stream":
                 s.end_cause = (screen_errors.REPORTED if s.screen_error
                                else screen_errors.NONE_REPORTED if s.tunnel.screen_errors else screen_errors.AGENT_TOO_OLD)

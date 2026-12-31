@@ -28,6 +28,7 @@ from typing import Any, TYPE_CHECKING
 from . import mcp_push
 from . import ops
 from . import storage
+from . import wsl
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 from .auth import Operator
 from .journal import JournalError, quote_value
@@ -177,7 +178,9 @@ class Job:
         self.session_id, self.pc_id, self.pc_name = s.id, s.pc_id, s.pc_name
         self.owner_pid, self.owner_user_id, self.owner_name = owner.pid, owner.operator.user_id, owner.operator.name
         self.owner_agent_id = owner.operator.agent_id  # "" = a bearer operator; with the user it is the owner principal
-        self.command, self.shell, self.run_as, self.timeout_s = command, shell, run_as, timeout_s
+        self.command, self.shell, self.run_as, self.timeout_s = command, shell, run_as, timeout_s  # what the agent asked for
+        self.sent: ops.Sent | None = None  # what goes to the PC where that differs (shell=wsl)
+        self.wsl_mark = ""  # shell=wsl: the nonce of the call's failure lines (wsl.failure)
         self.created = time.time()
         self.started_at: float | None = None
         self.pid: int | None = None
@@ -217,6 +220,11 @@ class Job:
     @property
     def uri(self) -> str:
         return URI_PREFIX + self.job_id
+
+    @property
+    def wsl_error(self) -> str:
+        """A code of wsl.CODES when WSL did not run the script of this ended job, else ""."""
+        return "" if self.running else wsl.failure(self.stdout.head(200), self.wsl_mark)
 
     @property
     def running(self) -> bool:
@@ -478,7 +486,8 @@ class JobManager:
         return rest
 
     # -- start
-    def reserve(self, s: Session, owner: Participant, command: str, shell: str, run_as: str, timeout_s: int) -> Job:
+    def reserve(self, s: Session, owner: Participant, command: str, shell: str, run_as: str, timeout_s: int,
+                sent: ops.Sent | None = None, wsl_mark: str = "") -> Job:
         """Register a job BEFORE job_start is sent: the PC's job_event may arrive before its res is handled, and concurrent starts
         must not exceed the per-session limit."""
         s.require_active(owner)
@@ -488,6 +497,7 @@ class JobManager:
         if len(self.running_in(s.id)) >= limit:
             raise JobError(f"busy: {limit} background jobs are already running in this session; wait for one or kill it (support_job_kill)")
         job = Job(self.new_id(), s, owner, command, shell, run_as, timeout_s)
+        job.sent, job.wsl_mark = sent, wsl_mark
         self.by_id[job.job_id] = job
         return job
 
@@ -523,11 +533,12 @@ class JobManager:
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
             pass
 
-    async def launch(self, s: Session, job: Job) -> Job:
-        """Send job_start. The caller journaled `AI_EXEC phase=start` already."""
+    async def launch(self, s: Session, job: Job, act: dict[str, Any] | None = None) -> Job:
+        """Send job_start. The caller journaled `AI_EXEC phase=start` already. ``act`` = the `ai_action` keyword of the request, if any."""
+        what = job.sent or ops.Sent(job.command, job.shell, job.run_as, job.timeout_s)
         sent = time.time()
         try:
-            res = await ops.job_start(s, job.job_id, job.owner_pid, job.command, job.shell, job.run_as, job.timeout_s)
+            res = await ops.job_start(s, job.job_id, job.owner_pid, *what, **(act or {}))
         except BaseException as exc:
             # The request may have reached the PC (no answer in time, tunnel lost, the tool call cancelled): the process may be running there.
             # The job then stays in the registry as `lost` and the PC is told to kill it; only a refusal (or a failure before the send) drops it.
@@ -608,12 +619,14 @@ class JobManager:
         job.ended_at = time.time()
         job.output_available = job.fetch_error is None
         owner = s.participants.get(job.owner_pid)
+        wsl_error = job.wsl_error
         try:
             out, err = job.stdout.text(), job.stderr.text()
             s.log("AI_EXEC", f"phase=end job_id={job.job_id} state={job.state} exit_code={job.exit_code} duration_ms={job.duration_ms} "
                              f"truncated={job.truncated} stdout_total={job.stdout.total} stderr_total={job.stderr.total} "
                              f"stdout_sha256={hashlib.sha256(out.encode()).hexdigest()} stderr_sha256={hashlib.sha256(err.encode()).hexdigest()} "
-                             + (f"output_incomplete={job.fetch_error!r} " if job.fetch_error else "") + f"stdout_head={out[:2048]!r}", who=owner)
+                             + (f"output_incomplete={job.fetch_error!r} " if job.fetch_error else "")
+                             + (f"wsl_error={wsl_error} " if wsl_error else "") + f"stdout_head={out[:2048]!r}", who=owner)
         except JournalError:
             pass  # s.log already ends the session (fail closed)
         if owner is not None and owner.live:
@@ -877,7 +890,8 @@ class JobManager:
         for job in [j for j in self.running_in(s.id) if j.owner_pid == p.pid]:
             await self.request_kill(s, job, by="relay", reason=reason, who=p, wait_s=0)
 
-    async def request_kill(self, s: Session, job: Job, *, by: str, reason: str, who: Participant | None, wait_s: float = 10.0) -> None:
+    async def request_kill(self, s: Session, job: Job, *, by: str, reason: str, who: Participant | None, wait_s: float = 10.0,
+                           act: dict[str, Any] | None = None) -> None:
         """Journal JOB_KILL, ask the PC to kill, and wait up to ``wait_s`` for the end (the PC reports it as a job_event and the output is
         fetched). A PC that never reports it gets the job marked killed after KILL_GRACE_S."""
         if not job.running:
@@ -887,17 +901,17 @@ class JobManager:
             s.log("JOB_KILL", f"job_id={job.job_id} by={by} reason={reason}", who=who)
         except JournalError:
             return
-        if not job.starting:
-            await self._send_kill(s, job, reason)
+        if not job.starting:  # a kill that waits for the start is sent by `launch`, without ``act``
+            await self._send_kill(s, job, reason, act)
         if wait_s > 0 and job.running:
             try:
                 await asyncio.wait_for(asyncio.shield(job.done.wait()), wait_s)
             except asyncio.TimeoutError:
                 pass
 
-    async def _send_kill(self, s: Session, job: Job, reason: str) -> None:
+    async def _send_kill(self, s: Session, job: Job, reason: str, act: dict[str, Any] | None = None) -> None:
         try:
-            await asyncio.wait_for(ops.job_kill(s, job.job_id, reason), KILL_SEND_S)
+            await asyncio.wait_for(ops.job_kill(s, job.job_id, reason, **(act or {})), KILL_SEND_S)
         except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError):
             pass
         self._spawn(self._kill_watch(s, job))
@@ -947,6 +961,8 @@ class JobManager:
             doc["session_end_reason"] = job.session_end_reason
         if job.output_error:
             doc["output_error"] = job.output_error
+        if job.wsl_error:
+            doc["wsl_error"] = job.wsl_error
         doc["stall_detection"] = job.stall_detection
         if job.stall_detection:
             doc["stalled"] = job.stalled and job.running

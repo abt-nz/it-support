@@ -66,3 +66,12 @@ type Backend interface {
 	// dialog). Called once, when Run is returning.
 	Close()
 }
+
+// ActionShower is a Backend whose indicator has rows for the actions of an AI agent. The rows are optional: neither
+// call can fail, and nothing about them is part of what ShowIndicator confirms.
+type ActionShower interface {
+	// ReserveActions says whether the indicator that the next ShowIndicator shows or re-labels keeps the rows.
+	ReserveActions(on bool)
+	// ShowActions draws the latest state in the rows. It does not wait for the drawing.
+	ShowActions(msg IndicatorActionsMsg)
+}

@@ -198,6 +198,7 @@ func (m *Manager) start(req startReq) {
 	s.awaitPin = canTarget // until start() pins, SessionEvent ignores OS events: they are other users' as far as we know
 	s.operators = []opRec{{pid: cleanText(req.ParticipantID, 64), name: op, kind: kind}}
 	s.gate.m, s.gate.s, s.gate.kick = m, s, make(chan struct{}, 1)
+	s.actions.kick = make(chan struct{}, 1)
 
 	m.mu.Lock()
 	// busy: an update swap holds new sessions off, the quick EXE already had its one session, this id is live,
@@ -350,6 +351,7 @@ func (m *Manager) start(req startReq) {
 		if !clash {
 			s.win, s.winSet, s.targetSID, s.targetLogin = u.WinSession, true, u.SID, u.Login
 			s.onConsole = onConsole
+			s.actions.target(u.SID)
 		}
 		m.mu.Unlock()
 		if clash {
@@ -454,7 +456,12 @@ func (m *Manager) start(req startReq) {
 	s.state = stActive
 	s.indicatorOK = true
 	cfg := s.cfg
+	aiActions := m.aiActions
 	m.mu.Unlock()
+	if aiActions {
+		s.actions.changed() // the first state of the rows
+		go m.actionPump(s)
+	}
 	m.resetScreen(s)
 	s.meter.activate(m.readScreenStats(s))
 	m.takeAckPeak(s) // the acks of a session that had the stream before are not this one's
@@ -546,6 +553,9 @@ func (m *Manager) indicatorShow(s *sess) map[string]any {
 	msg := map[string]any{"t": "indicator_show", "operator": s.operator, "kind": s.kind, "operators": list}
 	if len(s.operators) > 0 {
 		msg["operator"], msg["kind"] = s.operators[0].name, s.operators[0].kind
+	}
+	if m.aiActions && s.hasAILocked() {
+		msg["ai_actions"] = true // the window reserves the action rows in this same relabel
 	}
 	return msg
 }
@@ -732,6 +742,7 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 		s.state = stActive
 		s.indicatorOK = true
 		m.mu.Unlock()
+		s.actions.changed() // the new helper has no rows' text yet
 		if cfg != nil {
 			m.startStream(s, hc, *cfg, true, restartRespawn)
 		}

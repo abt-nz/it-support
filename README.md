@@ -15,9 +15,9 @@ It all runs through a relay on your own server.
 
 *Before a session starts, the PC user is asked to Allow or Deny it (the default `ask` mode).*
 
-![Session indicator on the Windows PC: it names who is connected and has an Abort button](docs/images/session-indicator.png)
+![Session indicator on the Windows PC: it names who is connected, lists what the AI agent is doing and has an Abort button](docs/images/session-indicator.png)
 
-*During the session an always-on-top indicator shows who is connected; Abort ends the session.*
+*During the session an always-on-top indicator shows who is connected and what the AI agent is doing; Abort ends the session.*
 
 ## How it works
 
@@ -48,7 +48,7 @@ key. The default build carries a neutral brand (`it-support`); https://abt.nz/it
 ## What the agent can do
 
 - List your PCs, open and close support sessions, and give you a viewer link to watch along.
-- Run PowerShell or cmd commands, including long ones as background jobs.
+- Run PowerShell, cmd or bash (WSL) commands, including long ones as background jobs.
 - Look at the screen: take screenshots, read and find text by OCR, find and operate UI controls by name.
 - Click, type, press keys and scroll.
 - List, send and fetch files; read and set the clipboard.
@@ -148,7 +148,8 @@ prompt. Quick-support PCs are exempt. To switch it off, set `IT_SUPPORT_REQUIRE_
   In `ask` mode a second or third operator joining a running session is asked again. A PC can also require consent for
   every session, whatever mode the relay sends (the `RequireConsent` policy).
 - **A visible indicator.** Every session, in every mode, shows an always-on-top indicator naming who is connected (an AI
-  session says so), with an Abort button. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
+  session says so), with an Abort button. For an AI session the installed agent also lists there what the agent is doing:
+  the running command with the agent's short note about it, and the last actions. Until the helper confirms the indicator is on screen, nothing leaves the PC and no
   command is served. One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
   screens; it stays on the user's desktop.
 - **Abort.** The PC user ends the session at any moment with one click; nothing leaves the PC afterwards. Logging off ends it too.

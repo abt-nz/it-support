@@ -32,6 +32,8 @@ type jobRec struct {
 	owner   string // participant_id of the starting operator place
 	started time.Time
 	seq     int
+	// actionDone ends the job's row on the indicator (actions.go); set before watchJob starts, read only there.
+	actionDone func()
 
 	// stall detection (stall.go); det is nil when the platform has none
 	det       *ops.Detector
@@ -133,6 +135,10 @@ func (m *Manager) jobStart(req request) {
 	}
 	m.logf("session %s: job %s started (pid %d, owner %s)", s.id, req.JobID, job.Pid(), owner)
 	m.startStallWatch(s, req.JobID, rec, er)
+	n := er
+	_ = n.Normalize() // StartJob accepted it: this only fills in the default shell and run_as
+	m.noteAction(s, req.AIAction)
+	rec.actionDone = m.beginCommand(s, req.AIAction, n.Shell, n.RunAs)
 	go m.watchJob(s, req.JobID, rec)
 	m.reply(req.ID, map[string]any{"pid": job.Pid(), "started_at": job.StartedAt().Unix()})
 }
@@ -171,6 +177,7 @@ func (t *jobTable) evictFinishedLocked() bool {
 // over: the relay ends its side of the jobs itself and the tunnel may be gone.
 func (m *Manager) watchJob(s *sess, id string, rec *jobRec) {
 	<-rec.job.Done()
+	rec.actionDone() // the row ends with the command, also when the session is over
 	if rec.stallDone != nil {
 		<-rec.stallDone // a stalled/resumed event still being sent goes out before the final one
 	}
@@ -296,6 +303,7 @@ func (m *Manager) jobKill(req request) {
 	s := m.lookupLocked(req.SessionID)
 	m.mu.Unlock()
 	if s != nil {
+		m.noteAction(s, req.AIAction)
 		if rec := s.jobs.get(req.JobID); rec != nil {
 			rec.job.Kill(cleanText(req.Reason, 40))
 		}

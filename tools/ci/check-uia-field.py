@@ -4,7 +4,11 @@
 `windows`, see docs/ci.md). It needs an interactive desktop, where it clicks and types: only for a throwaway machine.
 
 Then find and act of the same script against a second, WPF window: each run prints one result line and its process ends with exit code 0,
-also an invoke that opens a modal dialog, which answers pending."""
+also an invoke that opens a modal dialog, which answers pending.
+
+Last, against a third, WinForms window and windows of a second process over it: its buttons come as buttons and its own Close stays the only
+one; a control under another program's window is said to be covered and is still invoked by name; activate brings the window from behind
+another one and out of the taskbar."""
 import base64
 import ctypes
 import json
@@ -58,7 +62,7 @@ $form.Add_Shown({
 [Windows.Forms.Application]::Run($form)
 """
 # the window of find and act: a text box, a button Send and a button Open, which shows a modal dialog with an owner.
-# WPF: its controls have native UI Automation providers, and find and act register no client-side ones for WinForms controls. Open has its
+# WPF: its controls have UI Automation providers of their own, so what is checked here does not depend on the client-side ones. Open has its
 # own peer because WPF's Invoke only posts the click and returns, so it would never be pending
 ACT_FORM = r"""param([string]$Out)
 $ErrorActionPreference='Stop'
@@ -99,6 +103,54 @@ $window.Add_ContentRendered({
 })
 $null=$window.ShowDialog()
 """
+
+
+# the window of the covered and activate checks: not topmost, so that another window can lie over it. A click on a button writes
+# $Out.<name of the button>; once shown, the form writes the screen point of Send to $Out
+UI_FORM = r"""param([string]$Out)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$form=New-Object Windows.Forms.Form
+$form.Text='ui check'; $form.StartPosition='Manual'
+$form.Location=New-Object Drawing.Point(40,40); $form.ClientSize=New-Object Drawing.Size(360,200)
+function New-Button($name,$text,$y){
+  $b=New-Object Windows.Forms.Button; $b.Name=$name; $b.Text=$text
+  $b.Location=New-Object Drawing.Point(20,$y); $b.Width=100; $form.Controls.Add($b)
+  $b.Add_Click({ [IO.File]::WriteAllText($Out+'.'+$this.Name,'true') })
+  $b
+}
+$send=New-Button 'send' 'Send' 20
+$null=New-Button 'close' 'Close' 150
+$form.Add_Shown({
+  # above the windows the machine already has; not topmost in the end
+  $form.TopMost=$true; $form.TopMost=$false
+  $form.Activate()
+  $p=$send.PointToScreen((New-Object Drawing.Point([int]($send.Width/2),[int]($send.Height/2))))
+  [IO.File]::WriteAllText($Out+'.tmp',(ConvertTo-Json -InputObject @{send=@($p.X,$p.Y)} -Compress)); [IO.File]::Move($Out+'.tmp',$Out)
+})
+[Windows.Forms.Application]::Run($form)
+"""
+# a window of another process without a frame. Shown, it is raised above the other windows (also without the foreground), and stays
+# topmost or not
+OVER_FORM = r"""param([string]$Out)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$form=New-Object Windows.Forms.Form
+$form.Text='TITLE'; $form.StartPosition='Manual'; $form.FormBorderStyle='None'
+$form.Location=New-Object Drawing.Point(LEFT,TOP); $form.Size=New-Object Drawing.Size(WIDTH,HEIGHT)
+$form.Add_Shown({
+  $form.TopMost=$true; $form.TopMost=$TOPMOST
+  [IO.File]::WriteAllText($Out+'.tmp','true'); [IO.File]::Move($Out+'.tmp',$Out)
+})
+[Windows.Forms.Application]::Run($form)
+"""
+
+
+def over_form(title: str, left: int, top: int, width: int, height: int, topmost: bool) -> str:
+    source = OVER_FORM.replace("$TOPMOST", "$true" if topmost else "$false")  # before TOP, which it holds
+    for word, value in (("TITLE", title), ("LEFT", left), ("TOP", top), ("WIDTH", width), ("HEIGHT", height)):
+        source = source.replace(word, str(value))
+    return source
 
 
 def click(point) -> None:
@@ -192,9 +244,9 @@ def run_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
     expect(after(folder, inner, TEXT), "yes", "the text box of the dialog holds the text")
 
 
-def run_ui(folder: Path, op: str, holds, **args) -> None:
+def run_ui(folder: Path, op: str, holds, **args) -> dict:
     """One run of find or act as uia.py sends and reads it: the process ends by itself, with exit code 0 and one result line, and
-    ``holds`` accepts the result."""
+    ``holds`` accepts the result, which is returned."""
     path = folder / "ui.ps1"
     path.write_text(uia.build_command(op, {"window": "act check", "limit": 100, "timeout_s": 20, **args}), encoding="ascii")
     out = errors = b""
@@ -215,6 +267,7 @@ def run_ui(folder: Path, op: str, holds, **args) -> None:
         print(out.decode("utf-8", "replace")[-2000:], errors.decode("utf-8", "replace")[-2000:], sep="\n", flush=True)
         raise
     print(f"{op} {args}: ok", flush=True)
+    return got
 
 
 def run_act_checks(folder: Path, host: subprocess.Popen) -> None:
@@ -224,6 +277,92 @@ def run_act_checks(folder: Path, host: subprocess.Popen) -> None:
     # last: the dialog stays until the host is killed. read_points waits for the file that the shown dialog writes
     run_ui(folder, "act", lambda got: got.get("pending") is True and read_points(folder / "act.json.dialog", host),
            action="invoke", name="Open", control_type="Button")
+
+
+def wait_for(holds, what: str) -> None:
+    end = time.monotonic() + 30
+    while not holds():
+        assert time.monotonic() < end, what
+        time.sleep(0.2)
+
+
+def handle(title: str) -> int:
+    find = ctypes.windll.user32.FindWindowW
+    find.restype = ctypes.c_void_p
+    got = find(None, title)
+    assert got, f"no window {title}"
+    return got
+
+
+def in_front(title: str) -> bool:
+    front = ctypes.windll.user32.GetForegroundWindow
+    front.restype = ctypes.c_void_p
+    return front() == handle(title)
+
+
+def control(got: dict, name: str) -> dict:
+    (found,) = [e for e in got["elements"] if e["name"] == name]
+    return found
+
+
+def covered(got: dict, part: dict) -> bool:
+    """What the relay would say as `covered` (mcp_tools): the script's word, taken from a per-monitor aware script and only about the
+    very point that would be the click."""
+    at = uia.to_monitor(part["rect"], [{"i": 0, **got["desktop"]}])
+    assert got["dpi"] == "per_monitor_v2" and at and at["middle"], f"{part.get('name')}: no word about the click point can be taken"
+    assert isinstance(part.get("cv"), bool), f"{part.get('name')}: not said whether it is covered"
+    return part["cv"]
+
+
+def run_window_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
+    def find(**args) -> dict:
+        return run_ui(folder, "find", lambda got: True, window="ui check", **args)
+
+    def act(holds, **args) -> dict:
+        return run_ui(folder, "act", holds, window="ui check", **args)
+
+    def invoke(name: str, mark: str) -> None:
+        act(lambda got: not got.get("pending"), action="invoke", name=name)  # by name alone: one control has it
+        wait_for((folder / f"ui.json.{mark}").exists, f"{name}: the button was not pressed")
+
+    # WinForms controls are buttons, named by the control's name; the only Close is the program's own, not one of a title bar
+    buttons = find(control_type="Button")
+    for name, ident in (("Send", "send"), ("Close", "close")):
+        assert control(buttons, name)["automation_id"] == ident, f"{name}: not the button of the program"
+
+    # a topmost window of another process over Send, and over nothing else of the window
+    x, y = at["send"]
+
+    def under_a_cover(_folder, _points, cover: subprocess.Popen) -> None:
+        got = find(control_type="Button")
+        assert covered(got, control(got, "Send")), "the covered button is not said to be covered"
+        assert not covered(got, control(got, "Close")) and not covered(got, got["window"]), "covered where nothing lies over it"
+        over = [(w["pid"], w["process"], w["title"]) for w in got["over"].values() if w]
+        assert over == [(cover.pid, "powershell", "cover check")], f"the covering window: {over}"
+        assert got["over"][control(got, "Send")["by"]]["pid"] == cover.pid, "the covered button does not point at the covering window"
+        invoke("Send", "send")
+
+    with_window(over_form("cover check", x - 80, y - 25, 160, 50, True), "cover", under_a_cover)
+    invoke("Close", "close")
+
+    def behind(_folder, _points, _host) -> None:
+        click((270, 195))  # the middle of the window in front
+        wait_for(lambda: in_front("front check"), "the other window did not come to the front")
+        got = find(control_type="Button")
+        assert got["window"]["foreground"] is False and covered(got, control(got, "Send")), "a window behind another one"
+        got = act(lambda got: got.get("how") in ("raised", "minimized_and_restored"), action="activate")
+        assert got["window"]["foreground"] is True and in_front("ui check"), "activate did not bring the window to the front"
+        got = find(control_type="Button")
+        assert got["window"]["foreground"] is True and not covered(got, control(got, "Send")), "in front, and still said to be behind"
+
+    with_window(over_form("front check", 20, 20, 500, 350, False), "front", behind)
+
+    user32, main_window = ctypes.windll.user32, ctypes.c_void_p(handle("ui check"))
+    user32.ShowWindow(main_window, 6)  # SW_MINIMIZE
+    wait_for(lambda: user32.IsIconic(main_window), "the window was not minimized")
+    got = act(lambda got: got.get("how") in ("restored", "minimized_and_restored"), action="activate")
+    assert got["window"]["foreground"] is True and got["window"]["state"] != "minimized", "activate of a minimized window"
+    assert not user32.IsIconic(main_window) and in_front("ui check"), "the window is not back"
 
 
 def with_window(source: str, name: str, run) -> None:
@@ -246,6 +385,8 @@ def main() -> None:
     print("the field check holds against a real window")
     with_window(ACT_FORM, "act", lambda folder, _, host: run_act_checks(folder, host))
     print("find and act hold against a real window")
+    with_window(UI_FORM, "ui", run_window_checks)
+    print("covered and activate hold against real windows")
 
 
 if __name__ == "__main__":

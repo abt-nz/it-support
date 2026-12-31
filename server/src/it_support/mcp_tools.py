@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from . import ai_actions
 from . import file_links
@@ -340,23 +340,23 @@ TOOLS: list[dict[str, Any]] = [
            "limit": _s("integer", f"Lines returned, 1..{READ_LIMIT_MAX} (default {READ_LIMIT})", minimum=1, maximum=READ_LIMIT_MAX)},
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_find",
-          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page may not have been read: maybe only the window frame or a popup, dialog or side pane (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. Minimized window (no click points): restore it by its taskbar button, then call support_ui_find again. kind=ai sessions only.",
+          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page may not have been read: maybe only the window frame or a popup, dialog or side pane (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. covered=true: another program's window lies over the click point, so there is no `click` (covered_by names it; a dialog or menu of the same program is not seen; covered absent = not known). window.foreground=false: support_ui_act action=activate brings it to the front. foreground=true may still have another window of the same program in front: activate if a click misses. Minimized window (no click points): activate it, then call support_ui_find again. No control of that control_type: `filtered` counts the types it left out. kind=ai sessions only.",
           {"session_id": _SID, "window": _s(desc="Part of the window title; omit to list windows", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
-           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=32),
+           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=uia.CONTROL_TYPE_MAX),
            "automation_id": _s(desc="Exact AutomationId", maxLength=uia.ARG_STRING_MAX),
            "limit": _s("integer", "Controls or windows returned, 1..100 (default 30)", minimum=1, maximum=100),
            "timeout_s": _s("integer", "Seconds the PC script may run, 5..60 (default 20)", minimum=5, maximum=60)},
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_act",
-          "Act on one control via UI Automation, no click: invoke (button, menu item, link); toggle to `state` on|off (checkbox, switch; `after` = state read back); select (radio, list item, tab); expand/collapse; focus. "
-          "Target: `window` (part of title) + `name` or `automation_id` (+ `control_type`; `index` if several). no_pattern/elevated_window: support_click the returned `click`. uia_unavailable: use support_find_text. page=not_visible = the web page of this browser/Electron window may not have been read: the control may come from its frame or a popup, dialog or side pane. Restore a minimized window by its taskbar button before any support_click. " + _LOOK_HELP + "kind=ai sessions only. "
+          "Act on one control via UI Automation, no click: invoke (button, menu item, link); toggle to `state` on|off (checkbox, switch; `after` = state read back); select (radio, list item, tab); expand/collapse; focus; activate (only `window`): restore it if minimized and bring it to the front. "
+          "Target: `window` (part of title) + (not for activate) `name` or `automation_id` (+ `control_type`; `index` if several). picked = several matched, one inside the other: the only one that can do the action was taken. covered=true: another program's window lies over the control: this action works all the same, a click would not. no_pattern/elevated_window: support_click the returned `click`. uia_unavailable: use support_find_text. page=not_visible = the web page of this browser/Electron window may not have been read: the control may come from its frame or a popup, dialog or side pane. Bring a minimized window up with activate before any support_click. " + _LOOK_HELP + "kind=ai sessions only. "
           "Result `changed` {control, from, to} (+ container {control, from, to} for a ComboBox/list item) says what the action changed (null = unknown); absent = nothing readable changed; absent with changed_note=not_read = the action ran but its effect was not read. "
           "invoke/toggle/select change the PC (selecting a list item changes the setting): never use them to read a value, read selection from support_ui_find.",
           {"session_id": _SID, "window": _s(desc="Part of the window title", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
            "automation_id": _s(desc="Exact AutomationId", maxLength=uia.ARG_STRING_MAX),
-           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=32),
+           "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=uia.CONTROL_TYPE_MAX),
            "index": _s("integer", "0-based position among several matches (see candidates)", minimum=0, maximum=49),
            "action": _s(enum=list(uia.ACTIONS)),
            "state": _s(enum=list(uia.STATES), desc="Required by toggle"), "look": _LOOK},
@@ -1514,6 +1514,7 @@ _UIA_HINTS = {
     "not_enabled": "the control is disabled (greyed out); a support_click on it does nothing either",
     "toggle_failed": "the state did not change (see before/after); support_click the returned `click`",
     "act_failed": "the action raised an error on the PC",
+    "activate_failed": "Windows did not let this window come to the front; support_screenshot, then support_click its taskbar button or a visible part of it",
     "uia_unavailable": "UI Automation cannot run on this PC (restricted PowerShell or missing assemblies); use support_find_text",
     "uia_failed": "the PC script failed",
 }
@@ -1523,9 +1524,39 @@ _UIA_TIMEOUT_HINT = {
 }
 _UIA_PAGE_NOTE = ("the web page in this window may not have been read: the controls may be only those of the window frame or of a popup, dialog or "
                   "side pane of the browser. Call support_ui_find once more; if the page stays not_visible, close an open popup or dialog, bring the "
-                  "window to the front (a minimized or covered window may not show its page), or use support_read_text and support_click")
-_UIA_MINIMIZED_NOTE = ("the window is minimized: its controls are not on the screen, so there are no click points. Restore it by its taskbar "
+                  "window to the front with support_ui_act action=activate (a minimized or covered window may not show its page), or use "
+                  "support_read_text and support_click")
+_UIA_MINIMIZED_NOTE = ("the window is minimized: its controls are not on the screen, so there are no click points. Restore it %sby its taskbar "
                        "button (support_screenshot, then support_click), then call support_ui_find again")
+_UIA_COVER_FIND = "call support_ui_act action=activate, then support_ui_find again"
+_UIA_COVER_FRONT = ("this window is in front, but the window named in covered_by lies over it: move or close that one, or scroll, then call "
+                    "support_ui_find again")
+_UIA_COVER_ELEVATED = ("another program's window lies over this window: bring it to the front by its taskbar button (support_screenshot, then "
+                       "support_click)")
+_UIA_COVER_OWN = "program=it_support is a window of this support program, not to be closed: support_indicator_place moves the session indicator"
+_UIA_COVER_NAME = "support_ui_act by name works on a covered control"
+COVERED_BY_MAX = 3
+_UIA_FILTER_NOTE = ("control_type removed these controls; leave it out or use one of these types. The PC may report another type than you see.")
+
+
+def _uia_count(v: Any) -> bool:
+    """A number of controls: not a bool, not negative, and no more than one walk can see."""
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= uia.WALK_NODES
+
+
+def _uia_filtered(out: dict[str, Any]) -> dict[str, Any]:
+    """For an empty answer: which types of controls only the ``control_type`` filter took away, and how many of them were hidden. Nothing
+    when it took none away."""
+    raw = out.get("removed")
+    removed: dict[str, int] = {}
+    for word, n in raw.items() if isinstance(raw, dict) else ():
+        if _uia_count(n) and n:
+            kind = _tok(word, uia.CONTROL_TYPES)
+            removed[kind] = removed.get(kind, 0) + n
+    if not removed:
+        return {}
+    hidden = out.get("removed_hidden")
+    return {"filtered": {"removed": removed, **({"hidden": hidden} if _uia_count(hidden) else {})}, "filter_note": _UIA_FILTER_NOTE}
 
 
 def _uia_page(out: dict[str, Any]) -> str:
@@ -1543,8 +1574,12 @@ def _uia_minimized(w: Any) -> bool:
     return isinstance(w, dict) and w.get("state") == "minimized"
 
 
-def _uia_window_note(out: dict[str, Any]) -> dict[str, Any]:
-    return {"window_note": _UIA_MINIMIZED_NOTE} if _uia_minimized(out.get("window")) else {}
+def _uia_window_note(out: dict[str, Any], code: str = "") -> dict[str, Any]:
+    """For a minimized window how to restore it; ``code``: of the error. activate does not reach an elevated window, and when it failed its
+    own hint says what to do."""
+    if code == "activate_failed" or not _uia_minimized(out.get("window")):
+        return {}
+    return {"window_note": _UIA_MINIMIZED_NOTE % ("" if code == "elevated_window" else "with support_ui_act action=activate, or ")}
 
 
 def _page_text(out: dict[str, Any]) -> str:
@@ -1558,31 +1593,82 @@ def _tok(v: Any, words: frozenset[str]) -> str:
     return v if isinstance(v, str) and v in words else "?"
 
 
-def _uia_geo(s: Session, out: dict[str, Any]) -> tuple[list[dict[str, Any]], float]:
-    """The session's monitors and the factor from the script's coordinates to monitor pixels: 1.0 when the script made itself
-    per-monitor-v2 DPI aware, else an estimate from the virtual desktop size it saw (hello monitors)."""
-    mons = list(s.monitors)
-    scale = 1.0 if out.get("dpi") == "per_monitor_v2" else uia.estimate_scale(out.get("desktop"), mons)
-    return mons, scale
+class _UiaGeo(NamedTuple):
+    """How the script's coordinates become monitor pixels: ``scale`` is 1.0 when the script made itself per-monitor-v2 DPI aware
+    (``aware``), else an estimate from the virtual desktop size it saw (hello monitors)."""
+    mons: list[dict[str, Any]]
+    scale: float
+    aware: bool
 
 
-def _uia_geo_of(rect: Any, mons: list[dict[str, Any]], scale: float) -> dict[str, Any]:
-    g = uia.to_monitor(rect, mons, scale)
-    return {"monitor": g["monitor"], "box": {k: g[k] for k in ("x", "y", "w", "h")}, "click": g["click"]} if g else {}
+def _uia_geo(s: Session, out: dict[str, Any]) -> _UiaGeo:
+    mons, aware = list(s.monitors), out.get("dpi") == "per_monitor_v2"
+    return _UiaGeo(mons, 1.0 if aware else uia.estimate_scale(out.get("desktop"), mons), aware)
 
 
-def _uia_win(c: Ctx, w: Any, mons: list[dict[str, Any]], scale: float) -> dict[str, Any]:
+def _uia_geo_of(rect: Any, geo: _UiaGeo, cv: Any = None) -> dict[str, Any]:
+    """monitor, box and click of a rectangle. ``cv``: the script's word whether another program's window lies over the middle of it. It is
+    passed on (``covered``) only when that middle is the click point; a covered one keeps its box and gets no click."""
+    g = uia.to_monitor(rect, geo.mons, geo.scale)
+    if not g:
+        return {}
+    v = {"monitor": g["monitor"], "box": {k: g[k] for k in ("x", "y", "w", "h")}, "click": g["click"]}
+    if geo.aware and g["middle"] and isinstance(cv, bool):
+        v["covered"] = cv
+        if cv:
+            del v["click"]
+    return v
+
+
+def _uia_win(c: Ctx, w: Any, geo: _UiaGeo, listed: bool = False) -> dict[str, Any]:
+    """One window; ``listed``: of a list of several, for which the script does not look whether it is in front or covered."""
     minimized = _uia_minimized(w)
     w = w if isinstance(w, dict) else {}
     pid = w.get("pid")
     v: dict[str, Any] = {"title": _wrap(str(w.get("title") or ""), c.mid), "process": _wrap(str(w.get("process") or ""), c.mid),
                          "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None, "state": _tok(w.get("state"), uia.WINDOW_STATES),
                          "offscreen": minimized or bool(w.get("offscreen"))}
-    v.update({} if minimized else _uia_geo_of(w.get("rect"), mons, scale))
+    if not listed and isinstance(w.get("foreground"), bool):
+        v["foreground"] = w["foreground"]
+    v.update({} if minimized else _uia_geo_of(w.get("rect"), geo, None if listed else w.get("cv")))
     return v
 
 
-def _uia_el(c: Ctx, e: Any, mons: list[dict[str, Any]], scale: float, minimized: bool = False) -> dict[str, Any]:
+def _uia_covered(c: Ctx, out: dict[str, Any], window: Any, parts: Iterable[tuple[dict[str, Any], Any]], code: str = "") -> dict[str, Any]:
+    """What an answer adds when one of its ``parts`` is covered: the programs whose windows lie over the covered click points, and what to
+    do. ``parts``: each window or control as answered and as the script sent it, whose ``by`` is the key in ``over`` of the window above it
+    (the script also lists windows that cover nothing the answer shows). ``window``: the window as answered, ``code``: of the error. The
+    texts are the relay's own, title and process are the PC's."""
+    covering = [sent.get("by") for shown, sent in parts if shown.get("covered") is True]
+    if not covering:
+        return {}
+    stem = c.relay.settings.brand.exe_stem.casefold()
+    over, own = [], False
+    seen = out.get("over") if isinstance(out.get("over"), dict) else {}
+    windows = [seen.get(k) for k in dict.fromkeys(k for k in covering if isinstance(k, str))]
+    for w in [x for x in windows if isinstance(x, dict)][:COVERED_BY_MAX]:
+        process = str(w.get("process") or "")
+        ours = process.casefold() == stem or process.casefold().startswith(f"{stem}-quick")
+        own = own or ours
+        over.append({"process": _wrap(process, c.mid), "title": _wrap(str(w.get("title") or ""), c.mid), **({"program": "it_support"} if ours else {})})
+    res: dict[str, Any] = {"covered_by": over} if over else {}
+    if code == "activate_failed":  # its own hint says what to do
+        return res
+    front = window.get("foreground") if isinstance(window, dict) else None
+    if code == "elevated_window":  # activate does not reach it
+        note = _UIA_COVER_ELEVATED
+    elif front is True:
+        note = _UIA_COVER_FRONT
+    else:
+        note = ("another program's window lies over these click points" + (" and this window is not in front: " if front is False else ": ")
+                + _UIA_COVER_FIND)
+        if front is None:
+            note += "; if the points are still covered, move or close the window named in covered_by"
+    notes = [note, *([_UIA_COVER_OWN] if own else []), *([_UIA_COVER_NAME] if code in ("", "element_ambiguous") else [])]
+    return {**res, "cover_note": ". ".join(notes)}
+
+
+def _uia_el(c: Ctx, e: Any, geo: _UiaGeo, minimized: bool = False) -> dict[str, Any]:
     """One control; ``minimized``: its window is, so it gets no monitor, box or click and is offscreen whatever the PC said."""
     e = e if isinstance(e, dict) else {}
     pats = e.get("patterns")
@@ -1600,36 +1686,42 @@ def _uia_el(c: Ctx, e: Any, mons: list[dict[str, Any]], scale: float, minimized:
         v["selection"], v["selection_note"] = None, "not_reported"  # SelectionPattern is there but the PC returned no selection: not read, not "nothing selected"
     if isinstance(e.get("index"), int) and not isinstance(e.get("index"), bool):
         v["index"] = e["index"]
-    geo = {} if minimized else _uia_geo_of(e.get("rect"), mons, scale)
+    picked = e.get("picked")
+    if isinstance(picked, dict) and _uia_count(picked.get("index")) and _uia_count(picked.get("of")) and picked["index"] < picked["of"] > 1:
+        v["picked"] = {"index": picked["index"], "of": picked["of"]}
+    at = {} if minimized else _uia_geo_of(e.get("rect"), geo, e.get("cv"))
     if not v["enabled"]:
-        geo.pop("click", None)  # a disabled control ignores a click too: keep the box, offer no click point
-    v.update(geo)
+        at.pop("click", None)  # a disabled control ignores a click too: keep the box, offer no click point
+    v.update(at)
     return v
 
 
-def _uia_error(c: Ctx, out: dict[str, Any], mons: list[dict[str, Any]], scale: float, wanted: str) -> ToolError:
+def _uia_error(c: Ctx, out: dict[str, Any], geo: _UiaGeo, wanted: str) -> ToolError:
     code = out.get("error")
     code = code if isinstance(code, str) and code in _UIA_HINTS else "uia_failed"  # any other word is the PC's: the journal keeps it
     extra: dict[str, Any] = {}
     minimized = _uia_minimized(out.get("window"))
     if isinstance(out.get("window"), dict):
-        extra["window"] = _uia_win(c, out["window"], mons, scale)
+        extra["window"] = _uia_win(c, out["window"], geo)
     if isinstance(out.get("element"), dict):
-        extra["element"] = _uia_el(c, out["element"], mons, scale, minimized)
-    for point in (extra.get("element"), extra.get("window")):  # the point for support_click: the control's, else its window's
+        extra["element"] = _uia_el(c, out["element"], geo, minimized)
+    for part in ("element", "window"):  # the point for support_click: the control's, else its window's
+        point = extra.get(part)
         if point and point.get("click"):
             extra["click"] = {**point["click"], "monitor": point["monitor"]}
+        if point and (point.get("click") or point.get("covered")):  # of a covered control not even the window's: it is not the control
             break
-    if code == "not_enabled":  # a click on a disabled control does nothing: offer no click point anywhere, the box stays
+    if code in ("not_enabled", "activate_failed"):  # no click point anywhere, the box stays: a click on a disabled control does nothing, and
+        # one in the middle of a window that stayed behind probably lands in another window
         extra.pop("click", None)
         for part in (extra.get("element"), extra.get("window")):
             if part:
                 part.pop("click", None)
     if isinstance(out.get("titles"), list):
-        extra["titles"] = [_wrap(str(t), c.mid) for t in out["titles"] if isinstance(t, str)]
-    if isinstance(out.get("candidates"), list):
-        cand = out["candidates"]
-        extra["candidates"] = [_uia_el(c, x, mons, scale, minimized) if code == "element_ambiguous" else _uia_win(c, x, mons, scale) for x in cand]
+        extra["titles"] = [_wrap(str(t), c.mid) for t in out["titles"][:30] if isinstance(t, str)]
+    cand = out["candidates"] if isinstance(out.get("candidates"), list) else None
+    if cand is not None:
+        extra["candidates"] = [_uia_el(c, x, geo, minimized) if code == "element_ambiguous" else _uia_win(c, x, geo, listed=True) for x in cand]
     if isinstance(out.get("near"), list):
         names = [n for n in out["near"] if isinstance(n, str)]
         q = wanted.casefold()
@@ -1642,7 +1734,10 @@ def _uia_error(c: Ctx, out: dict[str, Any], mons: list[dict[str, Any]], scale: f
         extra["detail"] = _wrap(out["detail"], c.mid)
     if out.get("truncated"):
         extra["truncated"] = True
-    extra.update(_uia_window_note(out))
+    extra.update(_uia_covered(c, out, extra.get("window"),
+                              [*((extra[k], out[k]) for k in ("window", "element") if k in extra),
+                               *zip(extra.get("candidates", []), cand or [], strict=True)], code))
+    extra.update(_uia_window_note(out, code))
     extra.update(_uia_page_note(out))
     msg = f"{code}: {_UIA_HINTS[code]}"
     return ToolError(msg + ("; " + json.dumps(extra, ensure_ascii=False) if extra else ""))
@@ -1681,7 +1776,7 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
         command = uia.build_command(op, {**args, "timeout_s": timeout_s})
     except uia.UiaError as exc:
         raise ToolError(str(exc)) from None
-    sha = uia.script_sha256(op)
+    sha = uia.script_sha256(op, str(args.get("action") or ""))
     c.log(s, "AI_UI", f"phase=start op={op} window={args.get('window', '')!r} name={args.get('name', '')!r} type={args.get('control_type', '')!r} "
                         f"automation_id={args.get('automation_id', '')!r} action={args.get('action', '')} state={args.get('state', '')} script_sha256={sha}{note}")
     try:
@@ -1698,8 +1793,8 @@ async def _uia_run(c: Ctx, s: Session, op: str, args: dict[str, Any], timeout_s:
             exc = uia.UiaError("uia_unavailable", data={"ok": False, "error": "uia_unavailable", "detail": "language mode ConstrainedLanguage"})
         _quiet_log(c, s, "AI_UI", f"phase=end op={op} error={quote_value('timeout' if timed_out and not exc.data else exc.code)} exit_code={res.get('exit_code')}{_page_text(exc.data)}")
         if exc.data:  # an error the script itself reported, or the CLM answer above
-            mons, scale = _uia_geo(s, exc.data)
-            raise _uia_error(c, exc.data, mons, scale, str(args.get("name") or "")) from None
+            geo = _uia_geo(s, exc.data)
+            raise _uia_error(c, exc.data, geo, str(args.get("name") or "")) from None
         if timed_out:
             raise ToolError(f"timeout: {_UIA_TIMEOUT_HINT[op]} (exec timeout {timeout_s + UIA_EXEC_GRACE_S} s)") from None
         why = f"exit_code={res.get('exit_code')}" + (f", stderr: {_wrap(stderr[:300], c.mid)}" if stderr.strip() else "")
@@ -1714,7 +1809,7 @@ def _uia_str_arg(a: dict[str, Any], key: str) -> str:
 
 
 def _uia_type_arg(a: dict[str, Any]) -> str:
-    v = _str(a, "control_type", required=False, max_len=32).strip()
+    v = _str(a, "control_type", required=False, max_len=uia.CONTROL_TYPE_MAX).strip()
     if v and not _TOKEN.match(v):
         raise ToolError("control_type must be a UI Automation control type such as Button, CheckBox, RadioButton")
     return v
@@ -1734,15 +1829,19 @@ async def t_support_ui_find(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     if window:
         args.update(window=window, name=name, control_type=ctype, automation_id=auto_id)
     out = await _uia_run(c, s, "find", args, timeout_s, act=_act(c, s, "find_control" if window else "list_windows"))
-    mons, scale = _uia_geo(s, out)
+    geo = _uia_geo(s, out)
     res: dict[str, Any] = {"dpi": out.get("dpi") if out.get("dpi") in ("per_monitor_v2", "unaware") else "unaware",
-                           "coords": "exact" if scale == 1.0 else "estimated", "truncated": bool(out.get("truncated"))}
+                           "coords": "exact" if geo.scale == 1.0 else "estimated", "truncated": bool(out.get("truncated"))}
     if not window:
-        res["windows"] = [_uia_win(c, w, mons, scale) for w in (out.get("windows") or [])]
+        res["windows"] = [_uia_win(c, w, geo, listed=True) for w in (out.get("windows") or [])]
     else:
-        res["window"] = _uia_win(c, out.get("window"), mons, scale)
+        res["window"] = _uia_win(c, out.get("window"), geo)
         minimized = _uia_minimized(out.get("window"))
-        res["elements"] = [_uia_el(c, e, mons, scale, minimized) for e in (out.get("elements") or [])]
+        res["elements"] = [_uia_el(c, e, geo, minimized) for e in (out.get("elements") or [])]
+        if ctype and not res["elements"]:
+            res.update(_uia_filtered(out))
+        res.update(_uia_covered(c, out, res["window"],
+                                [(res["window"], out.get("window")), *zip(res["elements"], out.get("elements") or [], strict=True)]))
         res.update(_uia_window_note(out))
         res.update(_uia_page_note(out))
     return res
@@ -1755,7 +1854,10 @@ async def t_support_ui_act(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     action = _enum(a, "action", uia.ACTIONS, "")
     if not window:
         raise ToolError("window is required (a part of the window title)")
-    if not name and not auto_id:
+    if action == "activate":
+        if any(a.get(k) not in (None, "") for k in ("name", "automation_id", "control_type", "state", "index")):
+            raise ToolError("bad_request: activate takes only window and look: it brings the window itself to the front")
+    elif not name and not auto_id:
         raise ToolError("name or automation_id is required")
     state = ""
     if action == "toggle":
@@ -1769,10 +1871,16 @@ async def t_support_ui_act(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     if index is not None:
         args["index"] = index
     out = await _uia_run(c, s, "act", args, UIA_TIMEOUT_S, _look_note(look), _act(c, s, "use_control"))
-    mons, scale = _uia_geo(s, out)
-    res: dict[str, Any] = {"done": True, "action": action, "window": _uia_win(c, out.get("window"), mons, scale),
-                           "element": _uia_el(c, out.get("element"), mons, scale, _uia_minimized(out.get("window"))),
-                           "coords": "exact" if scale == 1.0 else "estimated"}
+    geo = _uia_geo(s, out)
+    if action == "activate":
+        win = _uia_win(c, out.get("window"), geo)
+        done: dict[str, Any] = {"done": True, "action": action, "window": win, "how": _tok(out.get("how"), uia.ACTIVATE_HOW),
+                                "coords": "exact" if geo.scale == 1.0 else "estimated", **_uia_covered(c, out, win, [(win, out.get("window"))])}
+        return await _with_look(c, s, look, done)
+    res: dict[str, Any] = {"done": True, "action": action, "window": _uia_win(c, out.get("window"), geo),
+                           "element": _uia_el(c, out.get("element"), geo, _uia_minimized(out.get("window"))),
+                           "coords": "exact" if geo.scale == 1.0 else "estimated"}
+    res.update(_uia_covered(c, out, res["window"], [(res["window"], out.get("window")), (res["element"], out.get("element"))]))
     res.update(_uia_window_note(out))
     res.update(_uia_page_note(out))
     for k in ("before", "after"):

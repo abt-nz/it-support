@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -704,6 +705,19 @@ NESTED_REFUSED = [
     'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command "$x=1"',
     '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c "$x=1"',
     'POWERSHELL -NoProfile -COMMAND "$x=1"',
+    'powershell -ExecutionPolicy Bypass -Command "$x=1"',
+    'powershell -NoProfile -ExecutionPolicy "Bypass" -c "$x"',
+    'powershell -Command "a ""b"" $x"',
+    'powershell -Command "a `" $x"',
+    'powershell -Command @"\n$x\n"@',
+    'cmd /c powershell -Command "$x"',
+    '(powershell -Command "$x")',
+    '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -c "$x"',
+    'Get-Date; powershell -Command "$x"',
+    'if(1){powershell -c "$x"}',
+    'powershell -File a.ps1; powershell -Command "$x"',
+    'powershell `\n -Command "$x"',
+    'powershell -Command "$x',  # unterminated
 ]
 NESTED_ACCEPTED = [
     ("$u='https://x'; $u", "powershell"),
@@ -711,6 +725,23 @@ NESTED_ACCEPTED = [
     ("powershell -Command '$x=1; $x'", "powershell"),
     ("powershell -Command \"Get-Date\"", "powershell"),
     ('powershell -Command "$x=1"', "cmd"),
+    # `$` that the outer shell does not expand inside the argument of -Command of the nested call
+    ('powershell -Command Write-Output "$x"', "powershell"),
+    ('powershell -Command ("$x=1")', "powershell"),
+    ('powershell -Command "Get-Date"; $y="a $x"; $y', "powershell"),
+    ('powershell -Command "`$x=1"', "powershell"),
+    ("powershell -Command @'\n$x\n'@", "powershell"),
+    ('powershell -File a.ps1 -Command "$x"', "powershell"),
+    ('powershell -NoProfile -EncodedCommand AAAA; "$x"', "powershell"),
+    ('powershell -Command { "$x" }', "powershell"),
+    ("powershell -Command 'Get-Date'; Write-Output \"$x\"", "powershell"),
+    ('powershell -Command "dir C:\\x\\"; $y="$x"', "powershell"),
+    ("$s = 'a; powershell -Command \"$x\"'", "powershell"),
+    ("@'\n; powershell -Command \"$x\"\n'@ | Set-Content a.ps1", "powershell"),
+    ('# no; powershell -Command "$x"', "powershell"),
+    ('powershell -Command (Get-Content "$p") -NoProfile', "powershell"),
+    ("powershell", "powershell"),
+    ("powershell -Command", "powershell"),
 ]
 
 
@@ -735,6 +766,14 @@ def test_exec_accepts_non_nested_forms(env, command, shell):
         assert d.last_exec["command"] == command and d.last_exec["shell"] == shell
         await d.close()
     run(go())
+
+
+@pytest.mark.parametrize("unit", [";", '"', "`", "<#", "powershell -a "], ids=["semicolons", "quotes", "backticks", "comments", "calls"])
+def test_the_nested_powershell_check_is_fast_on_a_long_command(unit):
+    command = unit * (8000 // len(unit))
+    start = time.monotonic()
+    assert mcp_tools._nested_powershell_refusal(command) is None
+    assert time.monotonic() - start < 2
 
 
 def test_exec_description_says_powershell_source_not_wrapped(env):

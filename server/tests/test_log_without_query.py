@@ -251,6 +251,33 @@ def test_an_installer_ticket_is_in_no_log_line(capture, env_factory, monkeypatch
         assert_absent(out.getvalue(), ticket)
 
 
+def test_a_file_link_ticket_is_in_no_log_line(capture, env_factory):
+    with capture() as out:
+        env = env_factory()
+        info_lines_on()
+
+        async def go():
+            r = await env.tool("support_file_link", {"direction": "upload", "name": "a.txt"})
+            assert not r["isError"], r["text"]
+            up = r["data"]["url"]
+            async with httpx.AsyncClient() as c:
+                first = await c.put(up, content=b"abc")
+                codes = [first.status_code, (await c.put(up, content=b"abc")).status_code]
+                r = await env.tool("support_file_link", {"direction": "download", "executor_path": first.json()["executor_path"]})
+                assert not r["isError"], r["text"]
+                down = r["data"]["url"]
+                codes.append((await c.get(down)).status_code)
+            return [url.partition("?k=")[2] for url in (up, down)], codes
+
+        tickets, codes = run(go())
+        assert codes == [200, 410, 200]
+        wait_for(out, request_line("PUT", "/dist/upload", 200))
+        wait_for(out, request_line("PUT", "/dist/upload", 410))
+        wait_for(out, request_line("GET", "/dist/download", 200))
+        assert all(tickets)
+        assert_absent(out.getvalue(), *tickets)
+
+
 def test_every_path_is_treated_the_same_and_the_relay_still_reads_the_query(capture, env_factory):
     with capture() as out:
         env = env_factory()

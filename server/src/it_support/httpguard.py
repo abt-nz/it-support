@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Andrei Shvechkov
 """The limits of an HTTP connection (PROTOCOL.md "Request headers" and "Answers and requests sent ahead"): time and size limits of
 a request's headers, and of what is left of a request that is answered already; a time credit for an answer the client does not
-take; no reading while a request waits for its turn; and the end of a connection after an upgrade the relay does not take.
+take; no reading while a request waits for its turn; the end of a connection after an upgrade the relay does not take; and the
+end of one that is to close while the body of its request still comes in.
 
 uvicorn's httptools protocol has none of these. Whenever no request is being served, one of the timers here (or uvicorn's
 keep-alive timer) must be running; while an answer is under way or data waits for the client, the looks at the credit go on.
@@ -38,11 +39,13 @@ except ImportError:  # no POSIX: the transport's buffer is the measure
 HEADERS_DEADLINE_S = 30.0  # for all headers of a request: from the connection, later from the request's first byte
 REST_DEADLINE_S = 30.0  # from an answer to the end of a request that was not all there
 MAX_HEADERS = 64 * 1024  # request line and header lines as sent; also the trailer fields of a chunked body
-REFUSAL_LINGER_S = 2.0  # a refused client has this long to read the answer and close
+REFUSAL_LINGER_S = 2.0  # to read the last answer and close, for a client whose request is not all read
 ABORT_LOG_EVERY_S = 60.0  # between two lines of one kind about connections the relay ended
 ANSWER_CREDIT_S = 600.0  # a connection's time for data the client has not acknowledged
 ANSWER_RATE = 2048  # bytes acknowledged that buy one second back
 ANSWER_LOOK_S = 5.0  # between two looks at a connection that has an answer under way
+LINGER_LOOK_S = 0.25  # the same while a connection that is to end waits for its last answer to be taken, but only
+LINGER_QUICK_S = 5.0  # for this long after its sending side is closed; then ANSWER_LOOK_S again
 _SLICE = 4096  # of a chunked body, the parser is fed at most this much, then the bytes that are no body are counted
 
 _TEXT = re.compile(rb"[^\r\n]")
@@ -125,6 +128,23 @@ class _Flow(FlowControl):
             super().resume_reading()
 
 
+class _Transport:
+    """The transport as uvicorn sees it. uvicorn closes a connection from the middle of its own code, so ``close()`` asks the
+    protocol first, and a connection that only waits for its end counts as closing."""
+
+    def __init__(self, real: asyncio.Transport, proto: RelayHttpProtocol) -> None:
+        self.real, self._proto = real, proto
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+    def is_closing(self) -> bool:
+        return self._proto._ending or self.real.is_closing()
+
+    def close(self) -> None:
+        self._proto._close(self.real)
+
+
 class RelayHttpProtocol(HttpToolsProtocol):
     """uvicorn's httptools protocol with the limits. The parser does not say how far into the data it has got, so it is fed in
     slices that end where headers or a body of a declared length end, and the raw bytes are counted. Where a chunked body ends is
@@ -136,10 +156,10 @@ class RelayHttpProtocol(HttpToolsProtocol):
 
     def __init__(self, config: Config, server_state: ServerState, app_state: dict[str, Any], _loop: asyncio.AbstractEventLoop | None = None) -> None:
         super().__init__(config, server_state, app_state, _loop)
-        self._timer: asyncio.TimerHandle | None = None  # a deadline, or the linger after a refusal
+        self._timer: asyncio.TimerHandle | None = None  # a deadline, or the linger after the last answer
         self._begun = False  # a request has begun and is not complete
         self._reading_body = False  # its headers are complete
-        self._body_left: int | None = None  # of a declared length, what the parser has not passed on yet; None: chunked
+        self._body_left: int | None = None  # of a declared length, what the parser has not passed on yet (0: no body); None: chunked
         self._head_size = 0  # raw bytes of headers that are not complete yet
         self._tail = b""  # the last three of them: the blank line may be cut between two reads
         self._framing = 0  # raw bytes of a chunked body since its last data: the trailer fields are among them
@@ -147,7 +167,8 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._body_seen = 0
         self._ignoring = False  # no further request is taken from this connection: what still comes in is thrown away
         self._handed_over = False
-        self._refused = False
+        self._ending = False  # the last answer is written: what still comes in is thrown away until the connection ends
+        self._quick_until = 0.0  # in the loop's time: up to then an ending connection is looked at every LINGER_LOOK_S
         self._look_timer: asyncio.TimerHandle | None = None  # the next look at the time credit
         self._sock: Any = None  # to ask the kernel; None: the transport's buffer is the measure
         self._credit = ANSWER_CREDIT_S
@@ -159,7 +180,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._held = b""  # read, and not parsed before the queue is empty
 
     def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
-        super().connection_made(transport)
+        super().connection_made(_Transport(transport, self))  # type: ignore[arg-type]
         self.flow = _Flow(transport, lambda: bool(self.pipeline) and not self._ignoring)
         self._sock = transport.get_extra_info("socket") if _kernel_ok else None
         self._arm(HEADERS_DEADLINE_S)
@@ -176,7 +197,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._unset_keepalive_if_required()  # uvicorn leaves it when the connection ends with an error
 
     def data_received(self, data: bytes) -> None:
-        if self._refused or self._ignoring:
+        if self._ending or self._ignoring:
             return
         if self.pipeline:  # a read that was on its way when reading was paused
             self._held += data
@@ -268,6 +289,7 @@ class RelayHttpProtocol(HttpToolsProtocol):
             if cycle.response_started:
                 self.transport.close()
             else:
+                cycle.response_complete = True  # by this 400; the application, disconnected, writes nothing
                 self._send_400(msg)
 
     def _send_400(self, msg: str) -> None:
@@ -303,7 +325,8 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._reading_body = self._head_done = True
         self._framing = 0
         self._ignoring = self.parser.should_upgrade() and not self._should_upgrade()
-        self._body_left = next((int(value) for name, value in self.headers if name == b"content-length"), None)
+        chunked = any(name == b"transfer-encoding" for name, _ in self.headers)
+        self._body_left = next((int(value) for name, value in self.headers if name == b"content-length"), None if chunked else 0)
         if not self._ignoring:
             super().on_headers_complete()
             return
@@ -361,12 +384,13 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._handed_over = True
         self._disarm()  # the WebSocket protocol has a deadline of its own
         self._stop_looking()  # and limits of its own on what is not read
+        self.transport = self.transport.real  # type: ignore[attr-defined]  # it closes its connection itself
         super().handle_websocket_upgrade()
 
     def _refuse(self, *, may_answer: bool) -> None:
         """Headers over the limit. The answer is written and the sending side closed, and what still comes in is thrown away for a
         moment: closing at once, with data unread, would reset the connection and the client would lose the answer."""
-        self._refused = True
+        self._ending = True
         self._unset_keepalive_if_required()
         self._stop_looking()  # the time to read the 431 is shorter than any credit
         if not may_answer:  # an answer is under way or given: nothing may be written into or after it
@@ -378,10 +402,39 @@ class RelayHttpProtocol(HttpToolsProtocol):
         head = [STATUS_LINE[431], *(name + b": " + value + b"\r\n" for name, value in self.server_state.default_headers),
                 b"content-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n" % len(_TOO_LARGE)]
         self.transport.write(b"".join(head) + _TOO_LARGE)
-        if self.transport.can_write_eof():
-            self.transport.write_eof()
-        self.flow.resume_reading()
+        self._half_close()
         self._arm(REFUSAL_LINGER_S)
+
+    def _body_is_due(self) -> bool:
+        """The last request read has its whole answer, and its body is not all here."""
+        return self._reading_body and self._body_left != 0 and (self.cycle is None or self.cycle.response_complete)
+
+    def _close(self, transport: asyncio.Transport) -> None:
+        """``close()`` as uvicorn calls it. With a body still to come behind the answer, closing at once would reset the
+        connection and the client could lose the answer. So the sending side is closed, what comes in is thrown away, and from
+        when a look finds that the client has taken the answer (up to ``ANSWER_LOOK_S`` late for a slow client) the connection
+        lasts ``REFUSAL_LINGER_S`` more."""
+        if self._ending:
+            return
+        if transport.is_closing() or not self._body_is_due():
+            transport.close()
+            return
+        self._disarm()  # the time for the rest of a request, when a kept connection is closed
+        self._half_close()
+        self._look()  # when nothing waits for the client, the last timer starts here
+
+    def _half_close(self) -> None:
+        """The last answer is written: close the sending side, and read on to throw away what comes in."""
+        self._ending = True
+        self._quick_until = self.loop.time() + LINGER_QUICK_S
+        self._unset_keepalive_if_required()
+        if self.transport.can_write_eof():
+            try:
+                self.transport.write_eof()
+            except OSError:  # the client has reset the connection just now
+                self.transport.abort()
+                return
+        self.flow.resume_reading()
 
     def _arm(self, delay: float) -> None:
         self._disarm()
@@ -409,10 +462,16 @@ class RelayHttpProtocol(HttpToolsProtocol):
         self._credit = min(ANSWER_CREDIT_S, self._credit)
         self._acked, self._mark = acked, acked + waiting
         if self._credit <= 0:
-            self._log_cut()
-            self.transport.abort()
+            try:
+                self._log_cut()
+            finally:  # no timer is left: without the abort the connection would stay
+                self.transport.abort()
+        elif self._ending and not waiting:  # the client has taken the last answer
+            if self._timer is None:  # neither later looks nor later bytes extend it
+                self._arm(REFUSAL_LINGER_S)
         elif waiting or (self.cycle is not None and not self.cycle.response_complete):
-            self._look_timer = self.loop.call_later(min(ANSWER_LOOK_S, self._credit), self._look)
+            delay = LINGER_LOOK_S if self._ending and now < self._quick_until else ANSWER_LOOK_S
+            self._look_timer = self.loop.call_later(min(delay, self._credit), self._look)
 
     def _progress(self) -> tuple[int, int]:
         """Bytes the client has taken so far (without the kernel's numbers: bytes that left the write buffer), and bytes waiting."""
@@ -458,11 +517,11 @@ class RelayHttpProtocol(HttpToolsProtocol):
         if _cut_logged_at is not None and now - _cut_logged_at < ABORT_LOG_EVERY_S:
             _cuts_omitted += 1
             return
-        scope = self._serving.scope
+        scope = self._serving.scope if self._serving is not None else self.scope  # a 400 to a first request has no cycle
         client = clientip.client_ip(HTTPConnection(scope), self.app_state.get("trusted_proxies", ()))
         _LOG.warning("http: an answer was not read in time, connection ended: peer=%s, client=%r, path=%r, "
                      "%d more not logged since the last line", self.client[0] if self.client else "unknown", client[:64],
-                     scope["raw_path"].decode("latin-1")[:100], _cuts_omitted)
+                     scope.get("raw_path", b"").decode("latin-1")[:100], _cuts_omitted)
         _cut_logged_at, _cuts_omitted = now, 0
 
 
@@ -630,6 +689,20 @@ async def _probe() -> None:
     await asyncio.sleep(0)
 
     await _probe_credit(config, server_state)
+
+    proto, transport, answered = connect()
+    proto.data_received(b"POST /limit-check HTTP/1.1\r\nHost: relay\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
+    expect(await answered_200(transport, answered) and transport.eof and not transport.closing and due(proto, 2),
+           "a connection with a body still to come is closed at once with the answer")
+    timer = proto._timer
+    proto.data_received(b"abcd" + start + b"\r\n")
+    expect(proto._timer is timer and answered.empty() and proto in server_state.connections,
+           "bytes after the last answer are not thrown away")
+    proto.shutdown()
+    expect(not transport.closing, "a shutdown closes a connection that waits for its end at once")
+    proto._expired()
+    expect(transport.aborted, "a connection that waits for its end is not ended")
+    await asyncio.sleep(0)
 
 
 async def _probe_credit(config: Config, server_state: ServerState) -> None:

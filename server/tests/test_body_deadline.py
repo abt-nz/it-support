@@ -83,11 +83,10 @@ async def answer(reader: asyncio.StreamReader) -> tuple[int, dict[str, str], byt
 
 
 async def closing_answer(reader: asyncio.StreamReader) -> tuple[int, dict[str, str], bytes]:
-    """The answer, which announces the close, and then the close."""
+    """The answer, which announces the close, and then the end of the stream, not a reset."""
     got = await answer(reader)
     assert got[1].get("connection") == "close", got
-    with contextlib.suppress(ConnectionError):
-        assert await asyncio.wait_for(reader.read(), 10) == b""
+    assert await asyncio.wait_for(reader.read(), 10) == b""
     return got
 
 

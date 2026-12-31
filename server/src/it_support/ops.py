@@ -241,10 +241,12 @@ async def job_shot(s: Session, job_id: str, stall_seq: int, index: int, max_byte
     return await _fetch_png(s, "job_shot", max_bytes, "stall picture", job_id=job_id, stall_seq=stall_seq, index=index)
 
 
-async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int, line: TransferLine | None = None, *,
+async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: int, line: TransferLine | None = None,
+               stated: Callable[[int], None] | None = None, *,
                ai_action: dict[str, str] | None = None) -> tuple[int, str]:
     """file_get: stream the PC file into ``sink``; verifies size and sha256 against the daemon's res. ``line`` learns of a refusal by
-    the PC as soon as it is here; a download that the PC accepted settles only when this returns."""
+    the PC as soon as it is here; a download that the PC accepted settles only when this returns. ``stated`` gets the size the PC
+    answered. What ``sink`` or ``stated`` raises ends the transfer and comes out as it is, a ValueError of ``sink`` as OpError."""
     tun = s.require_active()
     tid = str(uuid.uuid4())
     tr = tun.expect_transfer(tid, sink, max_bytes)
@@ -262,6 +264,8 @@ async def pull(s: Session, path: str, sink: Callable[[bytes], None], max_bytes: 
         size = _stated_size(res)
         if size > max_bytes:
             raise OpError(f"file is {size} bytes; the transfer limit is {max_bytes}")
+        if stated is not None:
+            stated(size)
         if size == 0 and not tr.done.done():  # an empty file sends no chunk: check what has arrived, without waiting
             got, sha = tr.received, tr.sha.hexdigest()
         else:

@@ -543,7 +543,7 @@ class RequestStore:
         Returns them ordered (at, request_id, id)."""
         # a request whose PC row is missing counts as a PC without a pool (the LEFT JOIN gives NULLs)
         pool_sql = "" if pool_id is ANY_POOL else (" AND c.pool_id IS ?" + (" AND c.former_agent_id IS NULL" if pool_id is None else ""))
-        if eligible_only:  # relay start: only the requests that are in bot mode now (their pool has a responsible operator)
+        if eligible_only:  # only the requests that are in bot mode now (their pool has a responsible operator)
             pool_sql += " AND " + self._BOT_ELIGIBLE
         rows = [dict(r) for r in self._db.execute(
             "SELECT m.* FROM support_request_messages m JOIN support_requests r ON r.request_id=m.request_id LEFT JOIN pcs c ON c.pc_id=r.pc_id "
@@ -555,11 +555,12 @@ class RequestStore:
                              "bot_attempts=0 WHERE request_id=? AND id=?", (now, r["request_id"], r["id"]))
         return rows
 
-    def flush_hold(self, now: float, enabled: bool = True) -> list[dict[str, Any]]:
-        """Relay start (also see `responsible_add`): `_flush_hold` of the requests that are in bot mode, in its own transaction."""
+    def flush_hold(self, now: float, enabled: bool = True, pool_id: Any = ANY_POOL) -> list[dict[str, Any]]:
+        """Relay start, and PCs that moved into ``pool_id`` (pools.py; also see `responsible_add`): `_flush_hold` of the requests that are in
+        bot mode, in its own transaction. ``enabled`` is whether the webhook is set."""
         if not enabled:
             return []
-        return self._tx(lambda: self._flush_hold(now, eligible_only=True))
+        return self._tx(lambda: self._flush_hold(now, pool_id=pool_id, eligible_only=True))
 
     def responsible_add(self, user_id: str, name: str | None, by: str, now: float, pool_id: str | None = None) -> tuple[bool, bool, list[dict[str, Any]]]:
         """Upsert one responsible operator. Returns (added, list_was_empty, flushed): when the list WAS empty, the parked user messages
@@ -772,7 +773,7 @@ class RequestManager:
         req, msg_id, opened, bot_state = after
         stored = self.store.message(req["request_id"], msg_id)
         if bot_state == "queued" or (stored is not None and stored["bot_state"] != "hold"):
-            # bot mode (or the first-assignment flush took it while the ack was going out): the operator bot has the message, agents get no push
+            # bot mode (or a flush of `hold` rows took it while the ack was going out): the operator bot has the message, agents get no push
             try:
                 self._changed()
             except Exception:  # noqa: BLE001

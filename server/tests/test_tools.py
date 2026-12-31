@@ -52,7 +52,7 @@ def test_initialize_tools_list_and_protocol(env):
         async with httpx.AsyncClient() as c:
             h = env.headers()
             init = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).json()["result"]
-            assert init["protocolVersion"] == "2025-03-26" and 0 < len(init["instructions"].strip()) <= 2250
+            assert init["protocolVersion"] == "2025-03-26" and 0 < len(init["instructions"].strip()) < 2048
             old = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})).json()["result"]
             assert old["protocolVersion"] == "2024-11-05"
             other = (await c.post(f"{env.base}/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1999"}})).json()["result"]
@@ -817,7 +817,7 @@ def test_tool_list_and_instructions_follow_require_consent(env_factory, on):
         opener = next(t for t in lst["tools"] if t["name"] == "support_session_open")
         mode = opener["inputSchema"]["properties"]["mode"]
         said = json.dumps(opener)
-        assert 0 < len(text) <= 2250
+        assert 0 < len(text) < 2048
         if on:
             assert mode["enum"] == ["ask"]
             assert "consent_required" in text and "consent_required" in opener["description"]

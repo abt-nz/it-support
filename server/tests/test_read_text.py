@@ -222,7 +222,7 @@ def test_the_tool_is_listed_and_described():
         assert words in tool["description"], words
     assert (mcp_tools.CALL_MAX_S, mcp_tools.READ_MARGIN_S, mcp_tools.READ_LIMIT, mcp_tools.READ_LIMIT_MAX) == (50.0, 1.0, 100, 300)
     for text in (srv.INSTRUCTIONS, srv.INSTRUCTIONS_CONSENT):
-        assert "find_text/read_text" in text and "`look`" in text and "OCR" in text and len(text.strip()) <= 2250
+        assert "find_text/read_text" in text and "`look`" in text and "OCR" in text
 
 
 def test_every_line_with_its_click_point_and_one_untrusted_block(env, monkeypatch):

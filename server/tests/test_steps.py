@@ -291,6 +291,7 @@ def test_a_value_that_differs_stops_the_list_after_the_typing(env):
         data = data_of(await steps(env, sid, [click_(), type_("new"), keys_("enter")]))
         last = failed_at(data, 2, "value_differs")
         assert last["typed"] is True and data["sent"] == 2
+        assert last["message"].endswith("(ctrl+a); a keyboard layout switcher on the PC may have changed it")
         assert "OLD-VALUE" not in json.dumps(data) and "OLD-VALUE" not in env.journal()
         assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
         await d.wait_for(lambda: presses(d, "F9") == 1, 5)

@@ -12,6 +12,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **`support_exec` refuses fewer commands as `nested_powershell`.** Only a nested `powershell -Command` (or `pwsh`)
   whose own argument is a double-quoted string with a `$` in it is refused. A `$` in a later statement, a bare argument
   such as `-Command Write-Output "$x"` and an expression in parentheses are allowed.
+- **`support_type` warns that a keyboard layout switcher on the PC can change typed text.** The tool description and the
+  `value_differs` message say so; use `check=true` when the text matters. Typing itself is not changed.
 - **Ending a program no longer hands the keyboard to the session indicator or the consent prompt, with one
   exception.** When the program in front closed, Windows could hand the keyboard to one of these two windows of the
   installed agent: what you typed was lost, and Esc on the prompt meant Deny. Now Windows passes over them. The

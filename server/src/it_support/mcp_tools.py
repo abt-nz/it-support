@@ -368,6 +368,7 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id"], rw="write", tier="medium"),
     _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
           "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
+          "A keyboard layout switcher on the PC can change typed text: use check=true when it matters. value=no: look, clear, type again. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
           "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
@@ -1997,7 +1998,7 @@ _FOCUS_LEFT = ("the focus left the field, or the field was replaced, while the t
                "screen before you go on. A form that moves on when a field is full and a grid cell that opens its editor do this too")
 _CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
 _VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
-                  "(ctrl+a)")
+                  "(ctrl+a); a keyboard layout switcher on the PC may have changed it")
 
 
 def _field_arg(a: dict[str, Any], check: bool) -> tuple[str, str] | None:

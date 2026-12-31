@@ -54,13 +54,19 @@ func runScript(t *testing.T, pwsh, script string) psRun {
 	c := exec.CommandContext(ctx, pwsh, args...)
 	c.WaitDelay = 5 * time.Second
 	c.Env = append(os.Environ(), "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TERM=dumb", "NO_COLOR=1",
-		"POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off")
+		"POWERSHELL_TELEMETRY_OPTOUT=1", "POWERSHELL_UPDATECHECK=Off",
+		// pwsh processes that start at once can crash on a shared cache (PowerShell/PowerShell#26528)
+		"XDG_CACHE_HOME="+t.TempDir())
 	var out, errb bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errb
 	err := c.Run()
 	var ee *exec.ExitError
 	if ctx.Err() != nil || (err != nil && !errors.As(err, &ee)) {
 		t.Fatalf("pwsh: %v (%v)", err, ctx.Err())
+	}
+	if strings.Contains(out.String(), "The PowerShell process will exit") { // it can still exit with code 0
+		t.Fatalf("pwsh itself crashed at start, the script did not run (exit code %d): stdout %q stderr %q",
+			c.ProcessState.ExitCode(), out.String(), errb.String())
 	}
 	return psRun{stdout: out.String(), stderr: errb.String(), code: c.ProcessState.ExitCode()}
 }

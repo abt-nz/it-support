@@ -41,7 +41,7 @@ const (
 )
 
 const relayLauncher = `
-import sys, threading, time, stat, json, hashlib, base64, struct
+import sys, socket, threading, time, stat, json, hashlib, base64, struct
 from pathlib import Path
 tmp, port = Path(sys.argv[1]), int(sys.argv[2])
 public_port = int(sys.argv[3])  # the port in public_url: the relay's own, or that of a proxy in front of it
@@ -78,16 +78,24 @@ for uid, name in NAMES.items():
 auth.close()
 (tmp / "tokens.json").write_text(json.dumps(tokens))
 app = srv.create_app(settings=cfg)
-relay_server(server_config(app, host="127.0.0.1", port=port, log_level="warning")).run()
+sock = socket.socket(fileno=3)  # the listening socket the test bound and handed over
+relay_server(server_config(app, host="127.0.0.1", port=port, log_level="warning")).run(sockets=[sock])
 `
 
-func freePort(t *testing.T) int {
+// relayListener is the relay's listening socket, as a file to hand to its process, and its port. The port stays
+// bound from here on, so nothing else can take it before the relay serves it.
+func relayListener(t *testing.T) (*os.File, int) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	defer l.Close() // the file is a duplicate: the socket lives until that is closed too
+	f, err := l.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, l.Addr().(*net.TCPAddr).Port
 }
 
 type relayEnv struct {
@@ -133,7 +141,8 @@ func startRelayBehind(t *testing.T, publicPort int) *relayEnv {
 	if err := os.WriteFile(script, []byte(relayLauncher), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := &relayEnv{t: t, dir: dir, port: freePort(t), out: &bytes.Buffer{}, client: &http.Client{Timeout: 60 * time.Second}}
+	sock, port := relayListener(t)
+	e := &relayEnv{t: t, dir: dir, port: port, out: &bytes.Buffer{}, client: &http.Client{Timeout: 60 * time.Second}}
 	e.base = fmt.Sprintf("http://127.0.0.1:%d", e.port)
 	if publicPort == 0 {
 		publicPort = e.port
@@ -142,7 +151,11 @@ func startRelayBehind(t *testing.T, publicPort int) *relayEnv {
 	cmd.Stdout, cmd.Stderr = e.out, e.out
 	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH="+relaySrc)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	cmd.ExtraFiles = []*os.File{sock} // fd 3 in the launcher
+	err := cmd.Start()
+	// only the relay holds the socket now: when it dies, a waiting connection fails and does not hang
+	_ = sock.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 	e.cmd = cmd
@@ -153,8 +166,10 @@ func startRelayBehind(t *testing.T, publicPort int) *relayEnv {
 		}
 	})
 	t.Cleanup(func() { stopProc(cmd) })
+	// a connection is accepted by the kernel before the relay serves it: a short timeout keeps a hung start within the wait
+	probe := &http.Client{Timeout: 2 * time.Second}
 	waitFor(t, 30*time.Second, "relay /healthz", func() bool {
-		r, err := e.client.Get(e.base + "/healthz")
+		r, err := probe.Get(e.base + "/healthz")
 		if err != nil {
 			return false
 		}

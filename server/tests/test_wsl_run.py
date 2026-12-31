@@ -76,6 +76,23 @@ public static class Stub {
 """
 
 
+@pytest.fixture(scope="module", autouse=True)
+def own_pwsh_cache(tmp_path_factory):
+    """pwsh processes share ~/.cache/powershell, and starts at the same moment in two xdist workers can crash it
+    (PowerShell/PowerShell#26528): each worker gets a cache of its own. Windows PowerShell 5.1 ignores the variable."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("pwsh-cache")))
+        yield
+
+
+def not_crashed(p) -> None:
+    """Fails the test when pwsh itself crashed at start (it can still exit with code 0)."""
+    out = p.stdout.decode("utf-8", "replace")
+    if "The PowerShell process will exit" in out:
+        pytest.fail(f"pwsh itself crashed at start, the script did not run (exit code {p.returncode}); its output:\n"
+                    f"{out[-2000:]}\n{p.stderr.decode('utf-8', 'replace')[-2000:]}")
+
+
 @pytest.fixture(scope="module")
 def stub(tmp_path_factory):
     folder = tmp_path_factory.mktemp("stub")
@@ -89,6 +106,7 @@ def stub(tmp_path_factory):
     build = (f"Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '{uia.ps_quote(str(source))}') "
              f"-OutputAssembly '{uia.ps_quote(str(exe))}' -OutputType ConsoleApplication")
     p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", build], capture_output=True, timeout=120)
+    not_crashed(p)
     assert p.returncode == 0 and exe.is_file(), p.stderr.decode("utf-8", "replace")[-2000:]
     return exe
 
@@ -112,6 +130,7 @@ def pc(tmp_path, stub):
                     "WSLSTUB_LOG": str(log), "WSLSTUB_LIST": LIST, **{f"WSLSTUB_{k.upper()}": v for k, v in stand_in.items()}})
         p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(outer)],
                            capture_output=True, stdin=subprocess.DEVNULL, timeout=120, env=env)
+        not_crashed(p)
         stdout, stderr = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
         calls = [[base64.b64decode(word).decode() for word in ln.split(" ")] for ln in log.read_text().splitlines()]
         return SimpleNamespace(code=p.returncode, stdout=stdout, stderr=stderr, failure=wsl.failure(stdout, NONCE),

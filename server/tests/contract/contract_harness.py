@@ -38,28 +38,29 @@ STRANGER = "99999999-9999-4999-8999-999999999999"
 NAMES = {OP1: "Ivan Operator", OP2: "Petr Second"}
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class _Server:
-    def __init__(self, app, port):
-        self.server = uvicorn.Server(server_config(app, host="127.0.0.1", port=port, log_level="error"))
-        self.thread = threading.Thread(target=self.server.run, daemon=True)
+    """uvicorn in a thread on a socket that is bound already, so no one else can take the port in between."""
+
+    def __init__(self, app, sock):
+        self.sock = sock
+        self.server = uvicorn.Server(server_config(app, log_level="error"))
+        self.thread = threading.Thread(target=lambda: self.server.run(sockets=[sock]), daemon=True)
 
     def start(self):
         self.thread.start()
         t0 = time.time()
         while not self.server.started:
+            if not self.thread.is_alive() and not self.server.started:
+                raise RuntimeError("uvicorn did not start: the server thread ended")
             if time.time() - t0 > 20:
                 raise RuntimeError("uvicorn did not start")
             time.sleep(0.02)
 
     def stop(self):
         self.server.should_exit = True
-        self.thread.join(timeout=10)
+        if self.thread.ident is not None:  # it was started
+            self.thread.join(timeout=10)
+        self.sock.close()  # uvicorn does not close it when its start fails
 
 
 def _script(path: Path, body: str) -> str:
@@ -70,6 +71,19 @@ def _script(path: Path, body: str) -> str:
 
 class Relay:
     def __init__(self, tmp: Path, **overrides):
+        self.srv = None
+        self.sock = socket.socket()
+        try:
+            self.sock.bind(("127.0.0.1", 0))
+            self.port = self.sock.getsockname()[1]
+            self._start(tmp, overrides)
+        except BaseException:
+            if self.srv:
+                self.srv.stop()
+            self.sock.close()
+            raise
+
+    def _start(self, tmp: Path, overrides: dict):
         self.tmp = tmp
         self.root = tmp / "proj"
         (self.root / "storage").mkdir(parents=True)
@@ -92,7 +106,6 @@ class Relay:
         (self.dist / "manifest.json").write_text(json.dumps(manifest))
         (self.dist / "manifest.sig").write_text(base64.b64encode(b"\0" * 64).decode())
         self.manifest = manifest
-        self.port = free_port()
         ffmpeg = _script(tmp / "ffmpeg", 'for a; do last="$a"; done\ncat > "$last"\n')
         wixl = _script(tmp / "wixl", f'for a; do last="$a"; done\ncp "$last" {self.wixl_source}\nwhile [ $# -gt 0 ]; do case "$1" in -o|--output) o="$2";; esac; shift; done\n'
                                      '[ -n "$o" ] && echo MSI > "$o"\nexit 0\n')
@@ -110,7 +123,7 @@ class Relay:
             self.tokens[uid] = auth.create_token(uid, "contract")[1]
         auth.close()
         self.app = srv.create_app(settings=self.settings)
-        self.srv = _Server(self.app, self.port)
+        self.srv = _Server(self.app, self.sock)
         self.srv.start()
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=30)
         self._rpc = 0

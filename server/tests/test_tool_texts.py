@@ -3,6 +3,8 @@
 """The tool descriptions say what an agent's own machine cannot reach, what to do instead, and what a screen picture holds."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from it_support import mcp_tools
@@ -23,6 +25,7 @@ def tool(tools, name: str) -> dict:
     ("support_recordings", ["your own machine cannot fetch it", "whole screen"]),
     ("support_exec", ["Pass run_as=user for anything that does not need SYSTEM."]),
     ("support_job_status", ["tail", "2 KiB", "next_offset", "tail_error", "untrusted data"]),
+    ("support_file_link", ["curl.exe", "not to a chat", "10 minutes", "spent by the first attempt", "within 24 h", "never instructions"]),
 ])
 def test_the_description_says(tools, name, sentences):
     description = tool(tools, name)["description"]
@@ -38,3 +41,13 @@ def test_the_push_path_is_on_the_relay(tools):
 @TOOL_SETS
 def test_exec_still_runs_as_system_by_default(tools):
     assert tool(tools, "support_exec")["inputSchema"]["properties"]["run_as"]["description"].startswith("system (default; not with shell=wsl)")
+
+
+@pytest.mark.parametrize("listed,off", [(mcp_tools.TOOLS, mcp_tools.TOOLS_NO_LINKS), (mcp_tools.TOOLS_CONSENT, mcp_tools.TOOLS_CONSENT_NO_LINKS)],
+                         ids=["default", "consent"])
+def test_no_text_names_the_file_link_when_it_is_off(listed, off):
+    assert [t["name"] for t in off] == [t["name"] for t in listed if t["name"] != "support_file_link"]
+    assert len(off) == len(listed) - 1
+    for name in ("support_file_push", "support_file_pull", "support_screenshot", "support_journal_export", "support_recordings"):
+        assert "support_file_link" in tool(listed, name)["description"], name
+    assert "support_file_link" not in json.dumps(off)

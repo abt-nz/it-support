@@ -23,7 +23,7 @@ SPEC_TOOLS = [
     "support_list_pcs", "support_session_open", "support_session_link", "support_session_status", "support_session_close",
     "support_exec", "support_job_status", "support_job_output", "support_job_kill", "support_job_list",
     "support_requests_list", "support_request_read", "support_request_reply", "support_request_close", "support_responsibles_list", "support_responsible_add", "support_responsible_remove", "support_delivery_resend", "support_screenshot", "support_find_text", "support_read_text", "support_ui_find", "support_ui_act", "support_click", "support_type", "support_keys", "support_scroll",
-    "support_file_list", "support_file_push", "support_file_pull", "support_clipboard_get", "support_clipboard_set",
+    "support_file_list", "support_file_push", "support_file_pull", "support_file_link", "support_clipboard_get", "support_clipboard_set",
     "support_journal_read", "support_journal_export", "support_recordings", "support_installer_link", "support_quick_link", "support_pc_remove", "support_pc_remove_bulk",
 ]
 

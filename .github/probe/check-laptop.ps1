@@ -35,7 +35,9 @@ function Run($name, [string[]]$l2, [hashtable]$l3 = @{}) {
     Assert "$name no error" (-not $r.error)
     Assert "$name clicked" $r.click
     Assert "$name files deleted" $r.files_deleted
-    Assert "$name modules" (@($r.modules.PSObject.Properties).Count -gt 1)
+    $mods = @($r.modules.PSObject.Properties | ForEach-Object { $_.Value })
+    Write-Host "modules: $($mods.Count); companies: $(@($r.modules.PSObject.Properties.Name) -join ' | ')"
+    Assert "$name modules" ($mods.Count -gt 20 -and $mods -contains 'user32.dll' -and $mods -contains 'system.windows.forms.ni.dll')
     $r
 }
 $want = @(('typed-marker-42 typed-marker-42 ').ToCharArray() | ForEach-Object { '{0:x4}' -f [int]$_ }) -join ' '

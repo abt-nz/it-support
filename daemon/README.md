@@ -251,6 +251,10 @@ two layers that do not depend on each other:
 `helper/refusals.go` counts what both dropped and limits the reports. The quick-support window is watched, and gets the
 styles that keep Windows from handing it the keyboard, at its first `ShowIndicator`; its prompt after it is first shown.
 
+Input that Windows does not take is reported the same way, as H→S `input_failed` (hello feature `input_failed`).
+`helper/inputfailed.go` collects it and limits the reports; `core/session/inputfailed.go` checks and forwards them.
+After a failed event, only releases of what remote input holds down are sent from the rest of its batch.
+
 The picture is paced (`helper/pace.go`, `core/session/stream.go`). Every S→H `stream_start` carries `paced:true`, and
 after a frame with an end-of-frame tile the helper captures no next one until S→H `frame_left {seq}` names that tile's
 seq (the helper's own) or a later one, or 60 s have passed; so the next frame is current and a difference to the last

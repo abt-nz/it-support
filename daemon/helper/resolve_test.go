@@ -3,7 +3,10 @@
 
 package helper
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 var testMonitors = []Monitor{{I: 0, X: 0, Y: 0, W: 1920, H: 1080, Primary: true}}
 
@@ -120,5 +123,22 @@ func TestResolveInputEvents_UnknownKindSkipped(t *testing.T) {
 	}
 	if len(out) != 0 {
 		t.Fatalf("got %d events, want 0", len(out))
+	}
+}
+
+// An unknown monitor leaves out the moves only: the caller learns what else the batch held.
+func TestResolveInputEvents_UnknownMonitorKeepsTheOtherEvents(t *testing.T) {
+	out, err := ResolveInputEvents(testMonitors, 9, []InputEvent{
+		{K: "move", X: 1, Y: 1}, {K: "down", B: "left"}, {K: "move", X: 2, Y: 2}, {K: "up", B: "left"}, {K: "text", S: "ab"},
+	})
+	if err == nil {
+		t.Fatal("expected error for unknown monitor")
+	}
+	var kinds []string
+	for _, ev := range out {
+		kinds = append(kinds, ev.Kind)
+	}
+	if want := []string{"down", "up", "text"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("events %v, want %v", kinds, want)
 	}
 }

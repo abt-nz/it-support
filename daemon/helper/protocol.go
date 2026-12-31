@@ -310,6 +310,17 @@ type InputRefusedMsg struct {
 	Count  int    `json:"count"`
 }
 
+// InputFailedMsg is H→S `input_failed`: remote input that Windows did not take. Kind is one of link.InputFailedKinds,
+// By one of link.InputRefusedBy. All fields are always sent, zeros too. Additive: a service that does not know it
+// ignores it.
+type InputFailedMsg struct {
+	T     string `json:"t"` // "input_failed"
+	Kind  string `json:"kind"`
+	By    string `json:"by"`
+	Count int    `json:"count"`
+	Errno uint32 `json:"errno"`
+}
+
 type AbortMsg struct {
 	T string `json:"t"` // "abort"
 }

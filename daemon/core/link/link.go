@@ -97,10 +97,10 @@ type HelloInfo struct {
 // (up to 3 operators on one session); a relay never sends them to a daemon without it. "jobs": the daemon serves
 // job_start / job_status / job_output / job_kill / job_release and sends job_event (background exec). "screen_errors": the
 // daemon sends screen_error while it cannot make the screen image (FeatureScreenErrors). "input_guard": the
-// daemon drops remote input on its own windows and says so (FeatureInputGuard). 'job_stall' is added on Windows
-// builds only (features_windows.go).
+// daemon drops remote input on its own windows and says so (FeatureInputGuard). "input_failed": the daemon says what
+// input Windows did not take (FeatureInputFailed). 'job_stall' is added on Windows builds only (features_windows.go).
 var DefaultFeatures = []string{"exec", "screen", "input", "files", "clipboard", "multi_operator", "jobs", FeatureScreenErrors,
-	FeaturePictureLate, FeatureInputGuard}
+	FeaturePictureLate, FeatureInputGuard, FeatureInputFailed}
 
 // FeatureSupportRequests is the hello / welcome feature of the PC user <-> support request channel
 // (PROTOCOL.md "Support requests"). It is NOT in DefaultFeatures: only the installed service lists it.

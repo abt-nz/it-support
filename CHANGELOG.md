@@ -4,6 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Input that Windows does not take is no longer lost in silence.** When Windows refuses a key, a click or a character
+  of a remote session, the PC stops the rest of that text or click, still releases what it holds down, and says so:
+  `support_session_status` has the new `input_failed` (what kind of input, from the viewer or an agent, how many presses
+  or characters are missing, the Windows error number), the journal gets `INPUT_FAILED` lines, and `support_steps` stops
+  before its next step with `input_failed`. `support_type`, `support_click`, `support_keys` and `support_scroll` still
+  answer ok when the input was sent, because the report comes afterwards. Nothing is typed again by itself. Input that
+  Windows blocks without an error, such as for a window with higher rights, is still not noticed. This needs a relay and
+  an agent built from a version that includes this support.
 - **A call no longer loses its place to the idle limit at the last moment.** When several places of a session were idle
   at once, a call that started while the first one was leaving could not keep the next one: it left all the same, and if
   it was the last one, the session ended under the running call. Now each place is checked again right before it leaves.

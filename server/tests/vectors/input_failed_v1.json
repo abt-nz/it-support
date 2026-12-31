@@ -1,0 +1,41 @@
+{
+  "doc": "D->R input_failed: the feature, the words, the limits and reports to take and to drop, PROTOCOL.md section A",
+  "feature": "input_failed",
+  "kinds": ["text", "key", "button", "wheel", "move"],
+  "by": ["viewer", "agent"],
+  "count_max": 1000000,
+  "errno_max": 4294967295,
+  "valid": [
+    {"name": "text_agent", "report": {"kind": "text", "by": "agent", "count": 12, "errno": 5}},
+    {"name": "key_viewer", "report": {"kind": "key", "by": "viewer", "count": 1, "errno": 5}},
+    {"name": "button_agent", "report": {"kind": "button", "by": "agent", "count": 1, "errno": 5}},
+    {"name": "wheel_agent", "report": {"kind": "wheel", "by": "agent", "count": 1, "errno": 5}},
+    {"name": "move_alone", "report": {"kind": "move", "by": "agent", "count": 0, "errno": 5}},
+    {"name": "unknown_monitor", "report": {"kind": "move", "by": "agent", "count": 1, "errno": 0}},
+    {"name": "button_release", "report": {"kind": "button", "by": "agent", "count": 0, "errno": 5}},
+    {"name": "largest", "report": {"kind": "text", "by": "viewer", "count": 1000000, "errno": 4294967295}}
+  ],
+  "invalid": [
+    {"name": "no_kind", "report": {"by": "agent", "count": 12, "errno": 5}},
+    {"name": "no_by", "report": {"kind": "text", "count": 12, "errno": 5}},
+    {"name": "no_count", "report": {"kind": "text", "by": "agent", "errno": 5}},
+    {"name": "no_errno", "report": {"kind": "text", "by": "agent", "count": 12}},
+    {"name": "unknown_kind", "report": {"kind": "click", "by": "agent", "count": 12, "errno": 5}},
+    {"name": "kind_in_capitals", "report": {"kind": "Text", "by": "agent", "count": 12, "errno": 5}},
+    {"name": "kind_not_a_string", "report": {"kind": 1, "by": "agent", "count": 12, "errno": 5}},
+    {"name": "unknown_by", "report": {"kind": "text", "by": "person", "count": 12, "errno": 5}},
+    {"name": "by_empty", "report": {"kind": "text", "by": "", "count": 12, "errno": 5}},
+    {"name": "count_negative", "report": {"kind": "text", "by": "agent", "count": -1, "errno": 5}},
+    {"name": "count_too_large", "report": {"kind": "text", "by": "agent", "count": 1000001, "errno": 5}},
+    {"name": "count_fraction", "report": {"kind": "text", "by": "agent", "count": 1.5, "errno": 5}},
+    {"name": "count_string", "report": {"kind": "text", "by": "agent", "count": "3", "errno": 5}},
+    {"name": "count_bool", "report": {"kind": "text", "by": "agent", "count": true, "errno": 5}},
+    {"name": "count_null", "report": {"kind": "text", "by": "agent", "count": null, "errno": 5}},
+    {"name": "errno_negative", "report": {"kind": "text", "by": "agent", "count": 12, "errno": -1}},
+    {"name": "errno_too_large", "report": {"kind": "text", "by": "agent", "count": 12, "errno": 4294967296}},
+    {"name": "errno_fraction", "report": {"kind": "text", "by": "agent", "count": 12, "errno": 1.5}},
+    {"name": "errno_string", "report": {"kind": "text", "by": "agent", "count": 12, "errno": "5"}},
+    {"name": "errno_bool", "report": {"kind": "text", "by": "agent", "count": 12, "errno": true}},
+    {"name": "errno_null", "report": {"kind": "text", "by": "agent", "count": 12, "errno": null}}
+  ]
+}

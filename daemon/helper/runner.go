@@ -174,6 +174,12 @@ type runner struct {
 	// "run the job inline on the caller's goroutine".
 	desk *deskWorker
 
+	// pasting: a paste has the clipboard, from its arrival until its result (paste.go). pasteWG counts its work, for
+	// the end of the run. pasteT is zero but in tests.
+	pasting atomic.Bool
+	pasteWG sync.WaitGroup
+	pasteT  pasteTimes
+
 	// gate stops remote input while a consent prompt is up (inputgate.go).
 	gate inputGate
 	// refusals reports what was dropped (refusals.go); set by run() before anything is dispatched.
@@ -233,6 +239,7 @@ func (r *runner) run(ctx context.Context) error {
 	follower, _ := r.backend.(DesktopFollower)
 	r.desk = newDeskWorker(follower, desktop, r.sendDesktop, deskPollEvery)
 	defer r.desk.Stop()
+	defer r.endPaste(cancel) // runs before the Stop: a paste in flight still has to put the clipboard back
 
 	r.refusals = newRefusals(func(m InputRefusedMsg) { _ = r.conn.WriteJSON(m) })
 	go r.refusals.run(ctx)
@@ -315,6 +322,13 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 		var msg InputMsg
 		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
 			r.handleInput(msg)
+		}
+	case "paste":
+		var msg PasteMsg
+		ok := json.Unmarshal(payload, &msg) == nil
+		clear(payload) // it holds the text, and the frame's buffer is ours alone
+		if ok && r.indicatorUp.Load() {
+			r.handlePaste(ctx, msg) // queues from here: input before and after it keeps its order
 		}
 	case "screenshot":
 		var msg ScreenshotMsg
@@ -550,8 +564,18 @@ func (r *runner) sendDesktop(kind string) {
 func (r *runner) handleClipGet() {
 	var text string
 	var err error
-	if !r.deskDo(func() { text, err = r.backend.GetClipboardText() }) {
+	busy := false
+	// Looked at in the job: a paste that came first has set the flag by now, and what is on the clipboard is its own.
+	if !r.deskDo(func() {
+		if busy = r.pasting.Load(); !busy {
+			text, err = r.backend.GetClipboardText()
+		}
+	}) {
 		err = errDeskStopped
+	}
+	if busy {
+		_ = r.conn.WriteJSON(ClipMsg{T: "clip", Error: link.PasteBusy})
+		return
 	}
 	if err != nil {
 		text = ""

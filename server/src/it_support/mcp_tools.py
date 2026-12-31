@@ -32,6 +32,7 @@ from . import jobs as jobsmod
 from . import keys as keysmod
 from . import localpath
 from . import ops
+from . import paste
 from . import pcjson
 from . import pcnames
 from . import protected_folder
@@ -139,7 +140,14 @@ _LOOK = _s("object", "Also show the effect in this answer, after delay_ms", addi
     "monitor": _s("integer", "Monitor index (default: the one clicked, else the streamed one)", minimum=0),
     "region": _region("Look only here, monitor pixels")})
 _LOOK_HELP = "look = see the effect in this answer (look.ok=false: the action was sent all the same, do not repeat it). "
-_STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double", "window"), "type": ("text", "check", "name", "automation_id"),
+_METHOD = ("keys (default) = typed as key presses. paste = entered with ctrl+v through the PC's clipboard, so that a keyboard layout "
+           "switcher does not rewrite it; password fields too. Paste works only where ctrl+v pastes, and success does not prove that the "
+           "text was entered: use check=true or look at the screen. No line breaks. An empty clipboard or plain text is put back "
+           "afterwards (clipboard: restored, changed_by_other or not_restored). clipboard_not_text: the clipboard holds a picture, files "
+           "or formatted text, nothing was entered; support_clipboard_set first, which replaces the user's clipboard, then repeat. The "
+           "text is marked to stay out of the clipboard history and cloud sync; other clipboard programs may see it. Not on the logon, "
+           "lock or UAC screen (secure_desktop). Never falls back to keys.")
+_STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double", "window"), "type": ("text", "check", "name", "automation_id", "method"),
                 "keys": ("keys",), "wait": ("ms", "window")}
 _STEP = _s("object", additionalProperties=False, required=["do"], properties={
     "do": _s(enum=list(_STEP_FIELDS)),
@@ -150,6 +158,7 @@ _STEP = _s("object", additionalProperties=False, required=["do"], properties={
     "check": _s("boolean", "type: check the focus first and compare afterwards (default true)"),
     "name": _s(desc="type with check: part of the field's label", maxLength=uia.ARG_STRING_MAX),
     "automation_id": _s(desc="type with check: exact AutomationId", maxLength=uia.ARG_STRING_MAX),
+    "method": _s(enum=["keys", "paste"], desc="type: keys (default) or paste (ctrl+v through the clipboard), as method of support_type"),
     "keys": _s(["string", "array"], "keys: chords as for support_keys", items={"type": "string"}),
     "window": _s(desc="click, wait: part of a window's title. click: sent only when that window is at the point; wait: until it is in front, at most ms",
                  minLength=1, maxLength=uia.ARG_STRING_MAX),
@@ -378,7 +387,7 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id"], rw="write", tier="medium"),
     _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
           "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
-          "A keyboard layout switcher on the PC can change typed text: use check=true when it matters. value=no: look, clear, type again. "
+          "A keyboard layout switcher on the PC can change typed text: use check=true when it matters. value=no: look, clear, type again. method=paste avoids it. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
           "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
@@ -386,6 +395,7 @@ TOOLS: list[dict[str, Any]] = [
           "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. "
           "A click on the it-support window does not take the focus: text goes to the program that had it. " + _ASKED + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "text": _s(desc="Up to 4096 chars"),
+           "method": _s(enum=["keys", "paste"], desc=_METHOD),
            "check": _s("boolean", "true = type only into the field clicked last, and compare afterwards (default false)"),
            "name": _s(desc="With check: part of the field's label", maxLength=uia.ARG_STRING_MAX),
            "automation_id": _s(desc="With check: exact AutomationId", maxLength=uia.ARG_STRING_MAX), "look": _LOOK},
@@ -398,7 +408,7 @@ TOOLS: list[dict[str, Any]] = [
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
           "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
           "note with why=changed: the focus left the field while typing, part of the text may be elsewhere. "
-          "Rich editors, designMode, CSS-masked fields: as for support_type. "
+          "Rich editors, designMode, CSS-masked fields, method=paste: as for support_type. "
           "Take points from support_read_text or support_ui_find; a moving page needs a new look. look = effect after the last step run (look.ok=false: steps were sent as answered, do not repeat it for a look). " + _UNDER_WINDOW + _ASKED + "kind=ai sessions only.",
           {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
           ["session_id", "steps"], rw="write", tier="medium"),
@@ -2035,6 +2045,8 @@ _FOCUS_LEFT = ("the focus left the field, or the field was replaced, while the t
 _CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
 _VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
                   "(ctrl+a); a keyboard layout switcher on the PC may have changed it")
+_VALUE_DIFFERS_PASTE = ("the text was pasted, but the field does not hold exactly it: look at the screen; to paste again, clear the field "
+                        "first (ctrl+a); a field may block or change a paste: then use method=keys")
 
 
 def _field_arg(a: dict[str, Any], check: bool) -> tuple[str, str] | None:
@@ -2092,17 +2104,52 @@ async def _compare_field(c: Ctx, s: Session, text: str, ident: str, until: float
     return "not_readable", "changed" if code == "elsewhere" else code  # elsewhere now: the focus has moved on
 
 
-async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | None, until: float, *, note: str = "",
-                     step: str = "") -> dict[str, Any]:
-    """Type ``text``, for support_type and a type step; ``field`` (``_field_arg``) asks for the check: the answer is then
-    {focus, value, why?, note?}, else {}. ``note`` ends the AI_TYPE line, ``step`` every line. Raises only while nothing has been typed."""
-    _not_asked(c, s)
-    # Typed text may be a password, so only its length is journaled.
-    line = f"length={len(text)}"
-    if field is None:
-        c.log(s, "AI_TYPE", line + note + step)
+def _method_arg(a: dict[str, Any], text: str) -> str:
+    method = _enum(a, "method", ("keys", "paste"), "keys")
+    if method == "paste" and paste.LINE_BREAKS.search(text):
+        raise ToolError(paste.LINE_BREAK)
+    return method
+
+
+def _paste_time(method: str, until: float) -> None:
+    """A paste is not begun when the call would end before the PC's answer can be waited for."""
+    if method == "paste" and until - time.monotonic() < ops.PASTE_TIMEOUT_S:
+        raise ToolError("out_of_time: no time left in this call for the paste; nothing was entered: repeat it in a new call")
+
+
+async def _enter(c: Ctx, s: Session, text: str, method: str) -> dict[str, Any]:
+    """Send the text by ``method``: the answer fields of a paste, {} for keys. Raises ToolError or OpError; ``paste_sent`` on the
+    exception says that a paste may have entered the text all the same."""
+    if method == "keys":
         await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
         return {}
+    try:
+        word = await ops.paste_text(s, text, **_act(c, s, "type_text"))
+    except ops.PasteRefused as exc:
+        if exc.code in ("prompt_open", "own_window"):  # as for typing: the point of the last click says nothing any more
+            s.last_click.pop(c.who.pid, None)
+        raise ToolError(str(exc)) from None
+    except ops.OpError as exc:
+        if not exc.maybe_sent:
+            raise
+        failed: Exception = exc if ops.pc_lost(exc) else ToolError(paste.UNKNOWN)
+        failed.paste_sent = True
+        raise failed from None
+    return {"clipboard": word, **({"clipboard_note": paste.NOTE_NOT_RESTORED} if word == "not_restored" else {})}
+
+
+async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | None, until: float, *, method: str = "keys",
+                     note: str = "", step: str = "") -> dict[str, Any]:
+    """Enter ``text`` by ``method``, for support_type and a type step; ``field`` (``_field_arg``) asks for the check: the answer then
+    has {focus, value, why?, note?}, and a paste adds its own (``_enter``). ``note`` ends the AI_TYPE line, ``step`` every line.
+    Raises only while nothing has been typed, or with ``paste_sent``."""
+    _not_asked(c, s)
+    # Typed text may be a password, so only its length is journaled.
+    line = f"length={len(text)}" + (" method=paste" if method == "paste" else "")
+    if field is None:
+        _paste_time(method, until)
+        c.log(s, "AI_TYPE", line + note + step)
+        return await _enter(c, s, text, method)
     click = s.last_click.get(c.who.pid)
     if click is None:
         raise ToolError(_NO_CLICK)
@@ -2142,11 +2189,12 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
         value, why = "not_compared", "empty_text"
     _recheck(c, s)  # right before typing: the check may have taken long
     _not_asked(c, s)
+    _paste_time(method, until)
     c.log(s, "AI_TYPE", f"{line} focus={focus}" + (f" value={value}" if value else "") + note + step)
-    await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
+    entered = await _enter(c, s, text, method)
     if not value:
         value, why = await _compare_field(c, s, text, ident, until, step)
-    return {"focus": focus, "value": value, **({"why": why} if why else {}), **({"note": _FOCUS_LEFT} if why == "changed" else {})}
+    return {"focus": focus, "value": value, **({"why": why} if why else {}), **({"note": _FOCUS_LEFT} if why == "changed" else {}), **entered}
 
 
 def _check_monitor(s: Session, monitor: int) -> None:
@@ -2321,10 +2369,13 @@ async def t_support_type(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_type")
     text = _str(a, "text", max_len=4096)
+    method = _method_arg(a, text)
     field = _field_arg(a, _bool(a, "check"))
     look = _look_arg(s, a, s.monitor)
     s.require_active(c.who)
-    checked = await _type_text(c, s, text, field, c.started + CALL_MAX_S, note=_look_note(look))
+    if method == "paste" and not s.tunnel.paste_text:
+        raise ToolError(paste.PC_TOO_OLD)
+    checked = await _type_text(c, s, text, field, c.started + CALL_MAX_S, method=method, note=_look_note(look))
     res: dict[str, Any] = {"ok": True, "length": len(text)}
     if look or field:
         res["sent"] = True
@@ -2386,10 +2437,11 @@ def _step_arg(s: Session, v: Any, monitor: int, clicked: bool) -> dict[str, Any]
         return {"do": do, "monitor": monitor, "x": x, "y": y, "button": button, "double": double, "window": _window_arg(v)}
     if do == "type":
         text = _str(v, "text", max_len=4096)
+        method = _method_arg(v, text)
         field = _field_arg(v, _bool(v, "check", True))
         if field is not None and not clicked:
             raise ToolError("check needs a click step before it or an earlier left click of your place (check=false: type without it)")
-        return {"do": do, "text": text, "field": field}
+        return {"do": do, "text": text, "field": field, "method": method}
     if do == "keys":
         raw = v.get("keys")
         events = _chords(s, raw)
@@ -2418,6 +2470,8 @@ def _steps_arg(c: Ctx, s: Session, a: dict[str, Any]) -> tuple[list[dict[str, An
         if step["do"] == "click":
             monitor, clicked = step["monitor"], step["button"] == "left"
         steps.append(step)
+    if any(step.get("method") == "paste" for step in steps) and not s.tunnel.paste_text:
+        raise ToolError(paste.PC_TOO_OLD)  # of the whole call, before anything is sent: never keys instead
     return steps, monitor
 
 
@@ -2426,6 +2480,8 @@ async def _run_step(c: Ctx, s: Session, step: dict[str, Any], tail: str, until: 
     do, window = step["do"], step.get("window", "")
     if do == "wait":
         need = step["ms"] / 1000 + (CHECK_NEED_S if window else 0)
+    elif step.get("method") == "paste":
+        need = ops.PASTE_TIMEOUT_S + (CHECK_NEED_S if step["field"] is not None else 0)
     else:
         need = CHECK_NEED_S if window or (do == "type" and step["field"] is not None) else STEP_NEED_S
     if until - time.monotonic() < need:
@@ -2447,9 +2503,10 @@ async def _run_step(c: Ctx, s: Session, step: dict[str, Any], tail: str, until: 
         _recheck(c, s)
         return {"result": "done"}
     else:
-        checked = await _type_text(c, s, step["text"], step["field"], until, step=tail)
+        checked = await _type_text(c, s, step["text"], step["field"], until, method=step["method"], step=tail)
         if checked.get("value") == "no":
-            return {"result": "failed", "error": "value_differs", "message": _VALUE_DIFFERS, "typed": True, **checked}
+            differs = _VALUE_DIFFERS_PASTE if step["method"] == "paste" else _VALUE_DIFFERS
+            return {"result": "failed", "error": "value_differs", "message": differs, "typed": True, **checked}
         return {"result": "checked" if checked.get("value") == "yes" else "sent", **checked}
     return {"result": "sent"}
 
@@ -2473,7 +2530,7 @@ async def t_support_steps(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             code, message = ("timeout", "the PC did not finish in time") if isinstance(exc, TimeoutError) else _look_error(c, exc)
             res.update(result="failed", error=code, message=message)
             if step["do"] == "type":
-                res["typed"] = False
+                res["typed"] = "unknown" if getattr(exc, "paste_sent", False) else False
         done.append(res)
         if step["do"] != "wait" and (res["result"] != "failed" or res.get("typed")):
             sent += 1

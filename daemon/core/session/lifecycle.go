@@ -830,6 +830,8 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		m.onProbeResult(hc, raw)
 	case "indicator_place_result":
 		m.onPlaceResult(s, hc, raw)
+	case "paste_result":
+		m.onPasteResult(hc, raw)
 	case "cursor":
 		m.onCursor(s, hc, env.X, env.Y)
 	case "screen_error":

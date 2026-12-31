@@ -141,6 +141,8 @@ type script struct {
 	reportsDesktop bool
 	// indicator_place (place_test.go): answered with these fields (result, reason); nil = never
 	place map[string]any
+	// paste (paste_test.go): answered with paste_result and these fields; nil = never
+	paste map[string]any
 }
 
 type fakeHelper struct {
@@ -219,6 +221,14 @@ func (h *fakeHelper) Send(v any) error {
 		if h.sc.place != nil {
 			ans := map[string]any{"t": "indicator_place_result", "req": m["req"]}
 			for k, v := range h.sc.place {
+				ans[k] = v
+			}
+			go h.push(ans)
+		}
+	case "paste":
+		if h.sc.paste != nil {
+			ans := map[string]any{"t": "paste_result", "req": m["req"]}
+			for k, v := range h.sc.paste {
 				ans[k] = v
 			}
 			go h.push(ans)

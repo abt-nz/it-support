@@ -133,6 +133,8 @@ func (m *Manager) OnMessage(msg link.Message) {
 		go m.clipGet(req)
 	case "clip_set":
 		go m.clipSet(req)
+	case "paste_text":
+		go m.pasteText(req) // an input before it is with the helper already: a click stays before the paste
 	case "exec":
 		go m.exec(req)
 	case "job_start":

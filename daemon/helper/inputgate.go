@@ -30,6 +30,24 @@ func (g *inputGate) send(ev ResolvedInputEvent, one func(ResolvedInputEvent) err
 	return false, nil
 }
 
+// chord runs send, which presses keys and lets go of them in one call, unless a prompt is up: then paused is true and
+// nothing is sent. Nothing is booked: it holds nothing down afterwards.
+func (g *inputGate) chord(send func() error) (paused bool, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.prompts > 0 {
+		return true, nil
+	}
+	return false, send()
+}
+
+// shut says whether a prompt is up.
+func (g *inputGate) shut() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.prompts > 0
+}
+
 // book keeps held in step with an event that was sent. g.mu is held.
 func (g *inputGate) book(ev ResolvedInputEvent) {
 	var press, release bool

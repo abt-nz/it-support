@@ -240,6 +240,15 @@ type ClipSetMsg struct {
 	Text string `json:"text"`
 }
 
+// PasteMsg asks for a text to be entered with ctrl+v through the clipboard (paste.go). Answered once, by
+// paste_result.
+type PasteMsg struct {
+	T       string `json:"t"` // "paste"
+	Req     string `json:"req"`
+	Text    string `json:"text"`
+	Expires int64  `json:"expires"` // unix ms; ctrl+v is never sent after it
+}
+
 // ---- §E message bodies (H→S) ----
 
 type HelloMsg struct {
@@ -325,10 +334,23 @@ type AbortMsg struct {
 	T string `json:"t"` // "abort"
 }
 
+// PasteResultMsg answers paste. No Error: the program with the focus was given the text. Error is one of
+// link.PasteErrors, or "unsupported". Clipboard is one of link.PasteClipboard and is set exactly when the clipboard
+// was changed. Asked ("other" | "unknown") says that somebody who is not, or may not be, that program asked for the
+// text and was refused; it is for the PC's log only.
+type PasteResultMsg struct {
+	T         string `json:"t"` // "paste_result"
+	Req       string `json:"req"`
+	Error     string `json:"error,omitempty"`
+	Clipboard string `json:"clipboard,omitempty"`
+	Asked     string `json:"asked,omitempty"`
+}
+
 type ClipMsg struct {
 	T    string `json:"t"` // "clip"
 	Text string `json:"text"`
-	// Error is "too_large" when the clipboard text is over MaxClipBytes (Text is then empty).
+	// Error is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a paste has the clipboard (Text
+	// is then empty).
 	Error string `json:"error,omitempty"`
 }
 

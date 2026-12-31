@@ -1005,6 +1005,20 @@ class Store:
             _LOG.exception("cannot read the principals/end marks")
             return "store_unavailable"
 
+    def pool_refusal(self, agent_id: str) -> str | None:
+        """Why the pool of ``agent_id`` may not be served now: "pool_suspended", "pool_closed", "pool_unavailable" when there is no pool row,
+        "store_unavailable" when the row cannot be read (never a pass), else None. A bearer operator (agent "") has no pool."""
+        if not agent_id:
+            return None
+        try:
+            row = self.pool_by_agent(agent_id)
+        except Exception:  # noqa: BLE001 — whatever failed, the caller refuses
+            _LOG.exception("cannot read the pool state")
+            return "store_unavailable"
+        if row is None:
+            return "pool_unavailable"
+        return {POOL_ACTIVE: None, POOL_SUSPENDED: "pool_suspended", POOL_CLOSED: "pool_closed"}[row["state"]]
+
     def quick_issuer_agent(self, quick_row: dict[str, Any]) -> str:
         """The agent of the principal that issued a quick ticket, as recorded at issue time ("" for a bearer-issued one, whatever pool the ticket
         sits in now: migrate-legacy moves bearer tickets into a pool without changing who issued them)."""

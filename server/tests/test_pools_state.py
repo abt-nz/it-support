@@ -218,6 +218,31 @@ def test_a_suspended_pool_is_refused_by_the_call_path(store):
     assert store.pool_for_call("a")[0]["state"] == "active"
 
 
+def test_pool_refusal_names_why_an_agents_pool_is_not_served(store):
+    assert store.pool_refusal("") is None  # a bearer operator has no pool
+    assert store.pool_refusal("a") == "pool_unavailable" and store.pool_by_agent("a") is None  # asking creates nothing
+    store.pool_ensure("a")
+    assert store.pool_refusal("a") is None
+    store.pool_set_state("a", "suspended", "r")
+    assert store.pool_refusal("a") == "pool_suspended"
+    store.pool_set_state("a", "active")
+    assert store.pool_refusal("a") is None
+    store.pool_set_state("a", "closed", "r")
+    assert store.pool_refusal("a") == "pool_closed"
+
+
+def test_pool_refusal_of_an_unreadable_state_is_never_a_pass(store, monkeypatch, caplog):
+    store.pool_ensure("a")
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "pool_by_agent", broken)
+    assert store.pool_refusal("a") == "store_unavailable"
+    assert any(r.levelname == "ERROR" for r in caplog.records)
+    assert store.pool_refusal("") is None
+
+
 def test_state_changes_are_final_for_closed_and_idempotent_otherwise(store):
     store.pool_ensure("a")
     assert store.pool_set_state("a", "suspended", "r")[1] is True and store.pool_set_state("a", "suspended", "r")[1] is False

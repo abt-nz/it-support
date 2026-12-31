@@ -6,6 +6,20 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 - **A failed database write no longer ends a PC's heartbeat in silence.** The relay now writes "last seen" for all
   connected PCs together, apart from the heartbeat, and logs a warning when that write fails.
+- **An agent can enter text by paste.** `support_type` and the `type` step of `support_steps` take `method`: `keys` (the
+  default, as before) or `paste`, which enters the text with ctrl+v through the PC's clipboard, so that a program that
+  switches the keyboard layout does not rewrite it. It works in password fields too. An empty clipboard or plain text is
+  put back afterwards, and `clipboard` in the answer says whether that worked. A clipboard with a picture, files or
+  formatted text, or a very large text, is left alone: nothing is entered (`clipboard_not_text`). The text is marked to
+  stay out of the clipboard history and cloud sync, but other clipboard programs may see it. Paste takes no line breaks
+  or control characters (tab included), does not work on the logon, lock and UAC screens, and works only where ctrl+v
+  pastes. The journal holds the length and the method, never the text. This needs an agent on the PC built from a version that includes this support; an older one answers
+  `pc_too_old` and nothing is entered.
+- **A call that waits is refused when its pool was suspended or closed meanwhile.** Until now a waiting call of a gateway
+  agent (`wait_s` of `support_list_pcs`, `support_requests_list`, `support_request_read` and `support_job_status`) still
+  returned current data after the wait. It now fails with `pool_suspended` or `pool_closed`, as a new call does, and marks
+  no message as read. The same check covers the other calls that wait on the relay: the journal, file links and the
+  screen. The wait is not cut short, and a pool resumed before the wait ends gets its answer.
 - **Input that Windows does not take is no longer lost in silence.** When Windows refuses a key, a click or a character
   of a remote session, the PC stops the rest of that text or click, still releases what it holds down, and says so:
   `support_session_status` has the new `input_failed` (what kind of input, from the viewer or an agent, how many presses

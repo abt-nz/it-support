@@ -4,6 +4,9 @@
 on tools/call, on push and on POST /bot/reply, and a long poll that the end overtakes returns no data. A token issued later works, and a bearer
 operator is never affected.
 
+The same check after a wait also refuses a gateway agent whose pool is not active by then: `pool_suspended` or `pool_closed`, or
+`store_unavailable` when the pool state cannot be read. Only the state after the wait counts.
+
 The marks are set with an explicit time and the tokens with an explicit `iat`, so no test waits for a second to pass."""
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from gw_helpers import Gateway
 from test_gateway_auth_app import message
 from test_gateway_pools import BOT_TOKEN, FEATS, JSONH, LOGIN, NAME, SID, SSE, USER1, USER2, _body, _tool_result, pools_env, rpc
 from test_jobs import until
+from test_journal_reading import take_slots
 from test_pools_admin import adm, make, pool_daemon
 
 GW = Gateway()
@@ -391,6 +395,139 @@ def test_a_failed_mark_read_after_the_wait_refuses(env_factory, monkeypatch, too
     run(go())
 
 
+# ============================================================ long polls: the pool is suspended or closed during the wait
+def seen_upto(env, rid) -> int:
+    return env.relay.requests.store.get(rid)["seen_upto"]
+
+
+@pytest.mark.parametrize("state", ["suspended", "closed"])
+@pytest.mark.parametrize("tool", WAIT_TOOLS)
+def test_a_long_poll_overtaken_by_a_pool_state_change_returns_no_data(env_factory, monkeypatch, tool, state):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, args, target, method, rid = await waiting_call(env, tool)
+        waited = during_the_wait(monkeypatch, target, method, lambda: env.relay.store.pool_set_state("a", state, "abuse"))
+        r = await call(env, tool, args)
+        assert waited, "the call did not wait"
+        assert r["isError"] and r["text"].startswith(f"Tool Access Error: pool_{state}: "), r["text"]
+        assert TEXT not in r["text"]
+        if rid is not None:
+            assert seen_upto(env, rid) == 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool", WAIT_TOOLS)
+def test_a_long_poll_is_not_disturbed_by_the_suspension_of_another_pool(env_factory, monkeypatch, tool):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, args, target, method, rid = await waiting_call(env, tool)
+        waited = during_the_wait(monkeypatch, target, method, lambda: env.relay.store.pool_set_state("b", "suspended", "abuse"))
+        r = await call(env, tool, args)
+        assert waited and not r["isError"], r["text"]
+        if tool == "support_request_read":
+            assert seen_upto(env, rid) > 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool", WAIT_TOOLS)
+def test_a_pool_suspended_and_resumed_during_one_wait_is_answered(env_factory, monkeypatch, tool):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, args, target, method, rid = await waiting_call(env, tool)
+
+        def suspend_and_resume() -> None:
+            env.relay.store.pool_set_state("a", "suspended", "abuse")
+            env.relay.store.pool_set_state("a", "active")
+
+        waited = during_the_wait(monkeypatch, target, method, suspend_and_resume)
+        r = await call(env, tool, args)
+        assert waited and not r["isError"], r["text"]
+        if tool == "support_request_read":
+            assert seen_upto(env, rid) > 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool", WAIT_TOOLS)
+def test_a_failed_pool_read_after_the_wait_refuses(env_factory, monkeypatch, tool):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, args, target, method, rid = await waiting_call(env, tool)
+
+        def broken(*a, **kw):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with monkeypatch.context() as pool_read:  # undone before the cleanup
+            waited = during_the_wait(monkeypatch, target, method, lambda: pool_read.setattr(env.relay.store, "pool_by_agent", broken))
+            r = await call(env, tool, args)
+        assert waited, "the call did not wait"
+        assert r["isError"] and r["text"].startswith("Tool Access Error: store_unavailable: "), r["text"]
+        assert TEXT not in r["text"]
+        if rid is not None:
+            assert seen_upto(env, rid) == 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("tool", WAIT_TOOLS)
+def test_the_end_of_the_principal_is_reported_before_the_suspension(env_factory, monkeypatch, tool):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, args, target, method, rid = await waiting_call(env, tool)
+
+        def both() -> None:
+            env.relay.store.pool_set_state("a", "suspended", "abuse")
+            env.relay.store.principal_end_mark(USER1, "a")
+
+        waited = during_the_wait(monkeypatch, target, method, both)
+        r = await call(env, tool, args)
+        assert waited, "the call did not wait"
+        assert r["isError"] and r["text"].startswith("Tool Access Error: principal_ended: "), r["text"]
+        assert TEXT not in r["text"]
+        if rid is not None:
+            assert seen_upto(env, rid) == 0
+        await d.close()
+    run(go())
+
+
+def test_a_journal_read_overtaken_by_a_suspension_while_it_waits_for_a_slot_is_refused(env_factory, monkeypatch):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, pc_id = await pool_daemon(env, "a")
+        pc = env.relay.store.pc(pc_id)
+        path = env.relay.journal.abs_path(pc["name"], pc_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"2026-01-01T00:00:00.000Z | s | op | EV | {TEXT}\n", encoding="utf-8")
+        r = await call(env, "support_journal_read", {"pc": pc_id})
+        assert not r["isError"] and TEXT in r["text"], r["text"]
+
+        slots, waited = env.relay.journal_slots, []
+        real = slots.acquire
+
+        async def acquire():
+            waited.append(True)
+            env.relay.store.pool_set_state("a", "suspended", "abuse")
+            return await real()
+
+        with monkeypatch.context() as wait:
+            wait.setattr(slots, "acquire", acquire)
+            r = await call(env, "support_journal_read", {"pc": pc_id})
+        assert waited, "the call did not wait"
+        assert r["isError"] and r["text"].startswith("Tool Access Error: pool_suspended: "), r["text"]
+        assert TEXT not in r["text"]
+        await take_slots(env, 2)  # the refused call gave its slot back
+        await d.close()
+    run(go())
+
+
 # ============================================================ bearer operators
 def test_a_bearer_operator_with_the_same_user_id_is_unaffected(env_factory, monkeypatch):
     env = pools_env(env_factory)
@@ -408,5 +545,17 @@ def test_a_bearer_operator_with_the_same_user_id_is_unaffected(env_factory, monk
 
     waited = during_the_wait(monkeypatch, env.relay.requests, "wait_cursor",
                              lambda: env.relay.store.principal_end_mark(OP_ALICE, None, at=time.time() + 7200))
+    r = run(env.tool("support_requests_list", {"wait_s": 1}))
+    assert waited and not r["isError"], r["text"]
+
+
+def test_a_bearer_operator_waiting_while_pools_are_suspended_is_answered(env_factory, monkeypatch):
+    env = pools_env(env_factory)
+
+    def suspend() -> None:
+        for agent in ("a", "b"):
+            env.relay.store.pool_set_state(agent, "suspended", "abuse")
+
+    waited = during_the_wait(monkeypatch, env.relay.requests, "wait_cursor", suspend)
     r = run(env.tool("support_requests_list", {"wait_s": 1}))
     assert waited and not r["isError"], r["text"]

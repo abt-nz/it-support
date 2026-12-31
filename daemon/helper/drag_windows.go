@@ -41,6 +41,20 @@ const (
 	dragStop  = time.Second      // how long the end of a hold may take
 )
 
+// maNoActivate answers WM_MOUSEACTIVATE: the press goes on to the window, and Windows itself activates nothing.
+const maNoActivate = 3
+
+// isPress reports whether msg, the mouse message of a WM_MOUSEACTIVATE, is the press of a button, on the window or
+// on its frame.
+func isPress(msg uint16) bool {
+	switch msg {
+	case win.WM_LBUTTONDOWN, win.WM_RBUTTONDOWN, win.WM_MBUTTONDOWN, win.WM_XBUTTONDOWN,
+		win.WM_NCLBUTTONDOWN, win.WM_NCRBUTTONDOWN, win.WM_NCMBUTTONDOWN, win.WM_NCXBUTTONDOWN:
+		return true
+	}
+	return false
+}
+
 // watchedWindow is a helper window whose modal loops are watched. UI thread only.
 type watchedWindow struct {
 	old         uintptr
@@ -49,6 +63,9 @@ type watchedWindow struct {
 	menu        bool // the hold that runs was begun for its menu
 	clamp       bool
 	dropped     func(at pxRect, moved bool)
+	// pressActivates: a press of a mouse button on any part of the window activates it, which notByItself keeps
+	// Windows from doing.
+	pressActivates bool
 }
 
 // drag is the state of the one hold that can run on the window thread.
@@ -128,6 +145,13 @@ var dragProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintp
 		return win.DefWindowProc(h, uint32(msg), wParam, lParam)
 	}
 	switch uint32(msg) {
+	case win.WM_MOUSEACTIVATE:
+		// It comes for every part, the labels and buttons too: they pass it on. Only for a press: Windows also asks
+		// when it activates windows by hovering. The window is active before the press reaches it. If Windows
+		// refuses, the press goes on all the same.
+		if w.pressActivates && isPress(win.HIWORD(uint32(lParam))) && win.SetForegroundWindow(h) {
+			return maNoActivate
+		}
 	case win.WM_SYSCOMMAND:
 		if c := wParam & 0xFFF0; c != win.SC_MOVE && c != win.SC_SIZE {
 			break
@@ -200,13 +224,13 @@ func (w *watchedWindow) stopTimer() {
 	}
 }
 
-// watchHold watches the modal loops of mw. With clamp the window cannot be dragged out of a work area; dropped is
-// told at the end of every move loop where the window is and whether the person moved it. UI thread only.
-func watchHold(mw *walk.MainWindow, clamp bool, dropped func(at pxRect, moved bool)) {
+// watchHold watches the modal loops of mw as w says. With clamp the window cannot be dragged out of a work area;
+// dropped is told at the end of every move loop where the window is and whether the person moved it; with
+// pressActivates a press on the window activates it. UI thread only.
+func watchHold(mw *walk.MainWindow, w *watchedWindow) {
 	if drag.windows == nil {
 		drag.windows = map[win.HWND]*watchedWindow{}
 	}
-	w := &watchedWindow{clamp: clamp, dropped: dropped}
 	drag.windows[mw.Handle()] = w
 	w.old = win.SetWindowLongPtr(mw.Handle(), win.GWLP_WNDPROC, dragProc)
 }

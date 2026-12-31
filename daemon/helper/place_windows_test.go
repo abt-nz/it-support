@@ -58,7 +58,7 @@ var holdNames = map[uint32]string{
 	win.WM_CAPTURECHANGED: "WM_CAPTURECHANGED", win.WM_ACTIVATE: "WM_ACTIVATE", win.WM_KEYDOWN: "WM_KEYDOWN",
 	win.WM_WINDOWPOSCHANGED: "WM_WINDOWPOSCHANGED", win.WM_ENTERMENULOOP: "WM_ENTERMENULOOP",
 	win.WM_EXITMENULOOP: "WM_EXITMENULOOP", win.WM_NCRBUTTONDOWN: "WM_NCRBUTTONDOWN",
-	win.WM_NCRBUTTONUP: "WM_NCRBUTTONUP", win.WM_CONTEXTMENU: "WM_CONTEXTMENU",
+	win.WM_NCRBUTTONUP: "WM_NCRBUTTONUP", win.WM_CONTEXTMENU: "WM_CONTEXTMENU", win.WM_MOUSEACTIVATE: "WM_MOUSEACTIVATE",
 }
 
 func (m holdMsg) String() string {
@@ -1530,30 +1530,6 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 			t.Fatalf("%d enter: the frame was not taken", n)
 		}
 		p.reachRect(t, "fitted again", func() pxRect { return at })
-		if got := p.place(t); got != (placement{}) {
-			t.Errorf("the place is %+v", got)
-		}
-	})
-
-	part("Esc puts the window back and records no place", func(t *testing.T) {
-		if p.posted {
-			t.Log("not checked: this runner takes no injected input, and Esc is a key")
-			return
-		}
-		g := p.mustGrab(t)
-		p.travel(t, g.x-150, g.y-100)
-		t.Logf("foreground %#x, ours %#x", win.GetForegroundWindow(), p.h)
-		for _, down := range []bool{true, false} {
-			if err := sendKey(win.VK_ESCAPE, down); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if !waitFor(3*time.Second, notHeld) {
-			t.Fatal("Esc did not end the hold")
-		}
-		p.release(t)
-		p.cursorHome()
-		p.reachRect(t, "back where it was", func() pxRect { return g.start })
 		if got := p.place(t); got != (placement{}) {
 			t.Errorf("the place is %+v", got)
 		}

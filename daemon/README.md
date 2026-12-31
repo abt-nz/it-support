@@ -78,8 +78,14 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   always on top. The PC user can drag the indicator elsewhere inside the work area, and an AI agent can ask for
   another corner of it, but not move it from where the user dragged it; both last until the session ends or the
   helper is restarted. Both carry the blue badge of the tray icon; in Windows high contrast they use the system
-  colours. Neither takes the keyboard focus when it is shown, and no button has it: a key meant for another
-  program presses nothing. After the user switches to a window, Tab moves to its buttons. Long names and
+  colours. Neither takes the keyboard focus when it is shown. Neither gets it when the program the person works in
+  ends, with one exception, an accepted limit: when the user had that window in front right before that program,
+  Windows gives the keyboard back to it. No button has the focus then either, so Space or Enter alone presses
+  nothing, but the window does answer the keyboard: on the prompt Esc refuses, and Tab then Space presses Allow
+  (on the indicator Tab then Space presses Abort). A click on the indicator, or a drag, leaves the
+  keyboard with that program (so Esc does not cancel a drag); a click on the prompt switches to it. Both windows are
+  on the taskbar and in Alt+Tab: after the user switches to one, a screen reader reads it and Tab moves to its
+  buttons. (Windows can be set to activate windows by hovering; that works on these two as well.) Long names and
   purposes wrap and the window grows with them. A join prompt is at the usual corner; where the indicator stands
   there, the prompt sits directly above it, or beside it when there is no room above, without overlap. A moved
   indicator that would leave the prompt no room is shown at the usual corner while the prompt is up. The prompt has no Minimize and no
@@ -367,7 +373,11 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    its title bar, a large bold headline, a small grey countdown, and Allow (green check) and Deny (red cross)
    of equal size, neither the default and neither with a focus rectangle; Space and Enter typed right after it
    appears do nothing (try this on the first prompt of a freshly started helper, with another program in front).
-   Click the window: Esc refuses, Tab then Space presses a button. Win+D, "Show desktop" and Win+M: it is back within about half a second.
+   Click the window: Esc refuses, Tab then Space presses a button. Close and kill (Task Manager) the program in
+   front while the prompt is up, and again while the indicator is up, also with every other window minimized: keys
+   typed then do not reach our windows. The exception is the one you were in right before that program: Windows
+   returns to it, Space or Enter alone presses nothing there, and on the prompt Esc refuses and Tab then Space
+   presses Allow. Win+D, "Show desktop" and Win+M: it is back within about half a second.
    Deny, [X], Esc, Alt+F4 and waiting out the countdown each refuse. With three 80-character operator names
    (join prompt) and a 500-character purpose every word is visible and the buttons are on screen. Allow: the
    indicator (same corner, same width) has a dark background, bold white text, the badge inside the window, no
@@ -377,8 +387,13 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    above the indicator (or beside it) without overlapping it, and moves when the indicator grows.
    Moving the indicator: drag it to each edge and to a second monitor (also one with another scaling): it stays
    whole inside the work area and Abort is always visible; let operators join and leave: the place stays. Hold it
-   for over 10 s: the hold ends by itself. Win+L and unlock keep the place. Unplug the monitor it is on, then plug
-   it back; change the resolution and the scaling. With the window moved, and again dropped onto the prompt's
+   for over 10 s: the hold ends by itself. While you drag it, and after a click beside Abort, the program in front
+   keeps the keyboard; Esc does not cancel the drag. Both windows are on the taskbar and in Alt+Tab: switch to each
+   by Alt+Tab and by its taskbar button; Narrator reads the window, and Tab then Space presses Abort (on the prompt,
+   Allow). Right-click the prompt's title bar: its system menu opens, closes on a click elsewhere, and its Close
+   refuses. On a touch screen, tap the prompt beside its buttons: it gets the keyboard; one tap on Allow or Deny
+   answers it. Win+L and unlock keep the place. Unplug the monitor it is on, then plug it back;
+   change the resolution and the scaling. With the window moved, and again dropped onto the prompt's
    place, start a join: the prompt is whole and nothing overlaps. Ask for a corner from the agent before a drag
    (it moves) and after one (`person_placed`). In an AI session
    the indicator has the action rows ("No actions yet" first): run a command with a note, click and take a

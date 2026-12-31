@@ -4,6 +4,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Ending a program no longer hands the keyboard to the session indicator or the consent prompt, with one
+  exception.** When the program in front closed, Windows could hand the keyboard to one of these two windows of the
+  installed agent: what you typed was lost, and Esc on the prompt meant Deny. Now Windows passes over them. The
+  exception: when you had that window in front right before the program that ends, Windows still gives the keyboard
+  back to it. On the prompt Esc then refuses, and Tab then Space presses Allow; Space or Enter alone presses nothing.
+  A click or a drag on the indicator leaves the keyboard with your program, so Esc no longer cancels a drag; one
+  click on Abort, Allow or Deny works as before. Both windows stay on the taskbar and in Alt+Tab; Tab then moves to
+  the buttons. This needs an agent built from a version that includes this support. The quick-support window is not
+  changed.
 - **`support_ui_find` answers in a shorter form.** With `window`, the controls no longer come as the list `elements` but as
   `rows`: one numbered line for each control in one untrusted block, with `count` beside it. A line has the type, the name,
   `id=`, `can=` (the actions of `support_ui_act`), the states, `box=` and `click=`; every text from the PC in it is a JSON

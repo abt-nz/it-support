@@ -14,8 +14,8 @@ import pytest
 pytest.importorskip("PIL")
 
 from conftest import OP_BOB, run  # noqa: E402
-from field_helpers import SILENT, FieldPC, presses, typed  # noqa: E402
-from it_support import mcp_tools  # noqa: E402
+from field_helpers import SILENT, FieldPC, presses, typed, window_answer  # noqa: E402
+from it_support import mcp_tools, uia  # noqa: E402
 from it_support.journal import JournalError  # noqa: E402
 from screen_helpers import payload, raw, revoke_access, rows_tsv, sent  # noqa: E402
 from test_ai_actions import ai_session, carried  # noqa: E402
@@ -523,3 +523,174 @@ def test_a_journal_that_fails_in_the_middle_stops_the_list(env, monkeypatch):
         assert presses(d, "KeyA") == 0 and presses(d, "KeyB") == 0 and not sent(d, "screenshot")
         await d.close()
     run(go())
+
+
+# ------------------------------------------------------------------ window: on a click and on a wait
+
+def test_a_click_and_a_wait_with_window(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        mark = len(d.received)
+        data = data_of(await steps(env, sid, [click_(window="Amount report"), type_("sample text one"),
+                                              {**wait_(2000), "window": "Saved as"}]))
+        assert data == {"ok": True, "count": 3, "sent": 2, "steps": [
+            {"n": 1, "do": "click", "result": "sent"},
+            {"n": 2, "do": "type", "result": "checked", "focus": "checked", "value": "yes"},
+            {"n": 3, "do": "wait", "result": "done"}]}
+        assert [m["t"] for m in d.received[mark:] if m["t"] in ("exec", "input")] == ["exec", "input", "exec", "input", "exec", "exec"]
+        point, front = pc.window_runs
+        assert point == {"op": "window", "when": "point", "x": 100, "y": 50, "window": "Amount report", "own": "it-support"}
+        assert front == {"op": "window", "when": "front", "window": "Saved as", "own": "it-support", "wait": 2.0}
+        assert [m["timeout_s"] for m in pc.window_requests] == [15, 17]
+        assert all((m["shell"], m["run_as"]) == ("powershell", "user") and "ai_action" not in m for m in pc.window_requests)
+        assert ai_events(env) == ["AI_STEPS", "AI_UI", "AI_UI", "AI_CLICK", "AI_UI", "AI_UI", "AI_TYPE", "AI_UI", "AI_UI",
+                                  "AI_WAIT", "AI_UI", "AI_UI"]
+        sha = uia.script_sha256("window")
+        lines = [ln for ln in details(env, "AI_UI") if "op=window" in ln]
+        assert lines == [
+            f'phase=start op=window when=point monitor=0 x=100 y=50 window="Amount report" script_sha256={sha} step=1/3',
+            "phase=end op=window when=point result=yes exit_code=0 step=1/3",
+            f'phase=start op=window when=front ms=2000 window="Saved as" script_sha256={sha} step=3/3',
+            "phase=end op=window when=front result=yes exit_code=0 step=3/3",
+        ]
+        assert details(env, "AI_WAIT") == ['ms=2000 window="Saved as" step=3/3']
+        assert [ln.endswith(" step=2/3") for ln in details(env, "AI_UI") if "op=check" in ln] == [True] * 4
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("plan, error, said", [
+    (window_answer("no", "notepad", "Notes"), "window_not_there", "another window is at that point; nothing was clicked."),
+    ("own", "window_not_there", "a window of this support program (it-support) lies over that point; nothing was clicked."),
+    ("none", "window_unknown", "it cannot be told which window is at that point (Windows names no window there); nothing was clicked."),
+], ids=["another", "own", "unknown"])
+def test_a_refused_click_stops_the_list(env, plan, error, said):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.window = plan
+        data = data_of(await steps(env, sid, [keys_("a"), click_(window="Report"), keys_("b")]))
+        assert data["sent"] == 1 and data["count"] == 3, data
+        last = failed_at(data, 2, error)
+        assert last["do"] == "click" and last["message"].startswith(said), last
+        if isinstance(plan, dict):
+            assert "Notes" in last["message"] and "<untrusted:support" in last["message"], last
+        assert "AI_CLICK" not in ai_events(env)
+        assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
+        await d.wait_for(lambda: presses(d, "F9") == 1, 5)
+        assert [e for e in d.inputs if e["k"] in ("down", "up", "move")] == [] and presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("plan, error, said", [
+    (window_answer("no", "notepad", "Notes"), "window_not_there",
+     "that window did not come to the front within 2500 ms; nothing more was sent. Look at the screen; "),
+    ("own", "window_not_there", "a window of this support program (it-support) is in front, not that window, after 2500 ms; "
+     "nothing more was sent. Look at the screen"),
+    ("failed", "window_unknown", "it cannot be told which window is in front (the check failed on the PC); nothing more was sent. "
+     "To go on without the check, repeat without window and look at the screen"),
+], ids=["another", "own", "unknown"])
+def test_a_wait_for_a_window_that_is_not_in_front_stops_the_list(env, plan, error, said):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.window = plan
+        data = data_of(await steps(env, sid, [keys_("a"), {**wait_(2500), "window": "Report"}, keys_("b")]))
+        last = failed_at(data, 2, error)
+        assert data["sent"] == 1 and last["do"] == "wait", data
+        if isinstance(plan, dict):
+            assert last["message"].startswith(said), last
+            got = json.loads(last["message"][len(said):])
+            assert set(got) == {"in_front"} and "notepad" in got["in_front"]["process"] and "Notes" in got["in_front"]["title"]
+            assert got["in_front"]["title"].startswith("<untrusted:support")
+        else:
+            assert last["message"] == said, last
+        assert (pc.window_requests[0]["timeout_s"], pc.window_runs[0]["wait"]) == (18, 2.5)  # 15 s and the whole seconds of ms
+        await asyncio.sleep(0.3)
+        assert presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+def test_the_relay_waits_for_the_check_of_a_wait_as_long_as_the_wait_and_the_check(env, monkeypatch):
+    monkeypatch.setattr(mcp_tools, "CHECK_CALL_S", 0.5)
+
+    async def go():
+        d, _, sid, pc = await opened(env)
+
+        async def late():
+            await asyncio.sleep(1.5)
+        pc.on["window"] = late  # later than CHECK_CALL_S, within CHECK_CALL_S + ms
+        data = data_of(await steps(env, sid, [{**wait_(4000), "window": "Report"}]))
+        assert data["ok"] is True and data["steps"][0]["result"] == "done", data
+        del pc.on["window"]
+        pc.window = SILENT
+        start = time.monotonic()
+        data = data_of(await steps(env, sid, [{**wait_(1000), "window": "Report"}]))
+        assert time.monotonic() - start >= 1.5
+        last = failed_at(data, 1, "window_unknown")
+        assert "(the PC did not finish the check in time)" in last["message"], last
+        await d.close()
+    run(go())
+
+
+def test_a_wait_with_window_may_take_20_s(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        data = data_of(await steps(env, sid, [{**wait_(20000), "window": "Report"}]))
+        assert data["ok"] is True, data
+        assert (pc.window_requests[0]["timeout_s"], pc.window_runs[0]["wait"]) == (35, 20.0)
+        await d.close()
+    run(go())
+
+
+BAD_WINDOW_STEPS = {
+    "wait_over_20_s": ([GOOD, {**wait_(20001), "window": "Report"}], None),
+    "wait_over_5_s_without_window": ([GOOD, wait_(5001)], "bad_step: step 2: ms must be within 1..5000"),
+    "waits_over_20_s_together": ([GOOD, {**wait_(20000), "window": "Report"}, wait_(1)], "bad_step: step 3: "),
+    "window_on_type": ([GOOD, type_("a", check=False, window="Report")], "bad_step: step 2: "),
+    "window_on_keys": ([GOOD, {**GOOD, "window": "Report"}], "bad_step: step 2: "),
+    "empty_window_on_click": ([GOOD, click_(window="&")], None),
+    "blank_window_on_wait": ([GOOD, {**wait_(10), "window": " "}], None),
+}
+
+
+@pytest.mark.parametrize("case", list(BAD_WINDOW_STEPS))
+def test_a_bad_window_step_is_refused_before_anything(env, case):
+    items, said = BAD_WINDOW_STEPS[case]
+
+    async def go():
+        d, _, sid, pc = await opened(env)
+        r = await steps(env, sid, items)
+        assert r["isError"], r["text"]
+        if said:
+            assert r["text"].startswith(f"Tool Access Error: {said}"), r["text"]
+        if "window_on" in case:
+            assert "window" in r["text"], r["text"]
+        assert ai_events(env) == [] and pc.window_runs == [] and not sent(d, "input")
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("limit, items", [
+    (2.0, [click_(window="Report")]),
+    (4.0, [{**wait_(2000), "window": "Report"}]),
+], ids=["click", "wait"])
+def test_a_check_is_not_started_without_time_for_it(env, monkeypatch, limit, items):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        monkeypatch.setattr(mcp_tools, "CALL_MAX_S", limit)
+        data = data_of(await steps(env, sid, items))
+        failed_at(data, 1, "out_of_time")
+        assert data["sent"] == 0 and pc.window_runs == [] and not sent(d, "exec") and not sent(d, "input")
+        assert "AI_CLICK" not in ai_events(env)
+        await d.close()
+    run(go())
+
+
+def test_the_texts_say_what_the_window_check_does():
+    texts = {t["name"]: t["description"] for t in mcp_tools.TOOLS}
+    for said in ("window_not_there", "window_unknown", "1-2 s", "quick", "can still change"):
+        assert said in texts["support_click"], said
+    for said in ("window_not_there", "window_unknown", "1-2 s"):
+        assert said in texts["support_steps"], said
+    assert len(texts["support_steps"]) < 2048  # some clients cut a longer text

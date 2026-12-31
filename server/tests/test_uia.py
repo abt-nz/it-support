@@ -846,3 +846,75 @@ def test_act_does_not_count_or_leave_out_hidden_controls(action):
     src = uia.script("act", action)
     assert "$HF" not in src and "$hn" not in src
     assert "$HF" in uia.script("find") and "$hn" in uia.script("find")
+
+
+# -- the window check
+
+WINDOW_CODES = ["yes", "no", "own", "none", "no_scale", "unavailable", "failed"]
+
+
+def test_the_window_command_at_every_maximum_fits():
+    title = "ж" * uia.ARG_STRING_MAX
+    args = {"when": "point", "x": -65535, "y": -65535, "window": title, "own": "o" * 40, "wait": 20.0}
+    cmd = uia.window_command(args)
+    assert uia.ARG_STRING_MAX == 100 and uia.encoded_length(cmd) <= uia.MAX_ENCODED == 30000
+    assert cmd.endswith(uia.script("window")) and title not in cmd and "ж" not in cmd
+    sent = [json.loads(base64.b64decode(m)) for m in re.findall(r"'([A-Za-z0-9+/]{40,}={0,2})'", cmd)]
+    assert sent == [{"op": "window", **args}]  # nothing is cut
+
+
+@pytest.mark.parametrize("args", [{"when": "point", "text": "SECRET"}, {"when": "front", "name": "x"}, {"when": "after"}],
+                         ids=["unknown_key", "key_of_another_command", "unknown_when"])
+def test_the_window_command_takes_only_its_own_arguments(args):
+    with pytest.raises(uia.UiaError) as e:
+        uia.window_command(args)
+    assert e.value.code == "bad_args"
+
+
+def test_the_window_script_only_looks_and_says_no_text_of_an_exception():
+    assert "window" in uia.OPS
+    src = uia.script("window")
+    assert len(src.encode("utf-8")) <= 9400
+    for text in ("UIAutomationClient", "SetForegroundWindow", "ShowWindowAsync"):
+        assert text not in src, text
+    calls = re.findall(r"(?<!function )\bSay [^;{}\n]*", src)
+    assert calls
+    for call in calls:
+        assert "Exception" not in call and "$_" not in call, call
+
+
+@pytest.mark.parametrize("code", WINDOW_CODES)
+def test_parse_window_takes_every_code_and_gives_process_and_title_with_no_only(code):
+    assert set(uia.WINDOW_CODES) == set(WINDOW_CODES)
+    out = "noise\n" + _line({"ok": True, "code": code, "process": "notepad", "title": "Notes"}) + "\r\nWARNING: x\r\n"
+    assert uia.parse_window(out, "") == ((code, "notepad", "Notes") if code == "no" else (code, "", ""))
+
+
+@pytest.mark.parametrize("value", [5, ["a", "b"], {"a": 1}, None, True], ids=["number", "list", "object", "null", "bool"])
+def test_parse_window_takes_only_strings_of_the_window(value):
+    assert uia.parse_window(_line({"ok": True, "code": "no", "process": value, "title": value}), "") == ("no", "", "")
+    assert uia.parse_window(_line({"ok": True, "code": "no"}), "") == ("no", "", "")
+
+
+def test_parse_window_cuts_long_texts_and_replaces_lone_surrogates():
+    _, process, title = uia.parse_window(_line({"ok": True, "code": "no", "process": "p" * 300, "title": "t" * 300}), "")
+    assert uia.CAP_STRING == 256 and (process, title) == ("p" * 256, "t" * 256)
+    _, process, title = uia.parse_window(_line({"ok": True, "code": "no", "process": "a\ud800b", "title": "c\udfffd"}), "")
+    assert (process[0], process[-1], title[0], title[-1]) == ("a", "b", "c", "d")
+    (process + title).encode("utf-8")  # no lone surrogate is left
+
+
+@pytest.mark.parametrize("out", ["", "no marker SECRET", "@@UIA@@not json", "@@UIA@@", "@@UIA@@[1,2]", '@@UIA@@"yes"',
+                                 '@@UIA@@{"ok":true}', '@@UIA@@{"ok":true,"code":"maybe","title":"SECRET"}',
+                                 '@@UIA@@{"ok":true,"code":["yes"]}'])
+def test_parse_window_junk_is_failed(out):
+    assert uia.parse_window(out, "SECRET") == ("failed", "", "")
+
+
+def test_parse_window_tells_constrained_language_mode_and_reads_the_last_marker_line():
+    stderr = "    + FullyQualifiedErrorId : " + CLM_IDS[0]
+    assert uia.parse_window("", stderr) == ("unavailable", "", "")
+    # the script did run: its own word counts
+    assert uia.parse_window(_line({"ok": True, "code": "yes"}), stderr) == ("yes", "", "")
+    two = _line({"ok": True, "code": "yes"}) + "\n" + _line({"ok": True, "code": "no", "process": "p", "title": "t"}) + "\njunk"
+    assert uia.parse_window(two, "") == ("no", "p", "t")

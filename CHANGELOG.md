@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The session indicator and the consent prompt no longer take the keyboard when a program ends.** When the program in
+  front closed, Windows could hand the keyboard to one of these two windows of the installed agent: what you typed was
+  lost, and Esc on the prompt meant Deny. Now Windows passes over them. A click or a drag on the indicator leaves the
+  keyboard with your program, so Esc no longer cancels a drag; one click on Abort, Allow or Deny works as before. Both
+  windows stay on the taskbar and in Alt+Tab; Tab then moves to the buttons. This needs an agent built from a version
+  that includes this support. The quick-support window is not changed.
 - **The session indicator can be moved.** The PC user can drag it anywhere inside the work area, and it stays there until
   the session ends or its helper on the PC restarts; before, the program put it back by the clock. The new tool
   `support_indicator_place` lets an AI agent ask for another corner when the window covers what it works on. The agent

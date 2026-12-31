@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 import threading
 import time
 
@@ -20,12 +21,13 @@ from conftest import OP_ALICE, OP_BOB, PROJECT_NUM, new_daemon, read_journal, ru
 from fake_daemon import DEFAULT_FEATURES
 from gw_helpers import Gateway
 from it_support import app as srv
+from it_support import support_bot
 from it_support.auth import Operator
 from it_support.mcp_push import McpPush
 from it_support.storage import StorageError, resolve_source, write_tmp
 from test_jobs import until
 from test_pools_admin import ADMIN, adm, aadm, make, pool_daemon, put_pool
-from test_requests import FEATS, LOGIN, NAME, SECRET, SID
+from test_requests import FEATS, LOGIN, NAME, SECRET, SID, SID2
 
 GW = Gateway()
 USER1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"  # gateway users: not rows of the operators table
@@ -435,6 +437,239 @@ def test_a_restart_style_recovery_keeps_each_pool_in_its_own_mode(env_factory):
         assert {n["agent_id"] for n in env.notes if n["event"] == "support_message"} == {"a"}
         assert [r["state"] for r in [env.relay.requests.store.get(r["request_id"]) for r in env.relay.requests.store.select(pool_id=env.relay.store.pool_by_agent("b")["pool_id"])]] == ["open"]
         await da.close(); await db.close()
+    run(go())
+
+
+# ============================================================ parked messages of a PC that joins a pool (assign, migrate-legacy)
+def _rows(env, *states):
+    return env.relay.requests.store.bot_messages(states)
+
+
+def _sent(env):
+    return [n for n in env.notes if n["event"] == "support_message"]
+
+
+def _audit(caplog, event):
+    rows = [json.loads(r.getMessage()) for r in caplog.records if r.name == "support.audit" and r.getMessage().startswith("{")]
+    return [x for x in rows if x.get("event") == event]
+
+
+async def _pc_in_a(env):
+    d, pc = await pool_daemon(env, "a", features=FEATS)
+    await until(lambda: env.relay.requests.tunnel(pc) is not None, timeout=30)
+    return d, pc
+
+
+async def _say(d, text, sid=SID):
+    return (await d.request_msg(sid, text, login=LOGIN, full_name=NAME, timeout=30))["request_id"]
+
+
+async def _close_and_assign(env, pc):
+    assert (await aadm(env, "POST", "/admin/pools/a/close", {"reason": "gone"})).status_code == 200
+    r = await aadm(env, "POST", f"/admin/pcs/{pc}/assign", {"agent_id": "b"})
+    assert r.status_code == 200 and r.json() == {"pc_id": pc, "agent_id": "b", "revoked": False}, r.text  # the answer does not change
+
+
+def _slow_retries(monkeypatch):
+    """A refused event waits an hour and the worker has no tick within a test: only a `kick` can make it look again."""
+    for name, value in (("BOT_RETRY_EXTRA_S", (3600.0,)), ("BOT_RETRY_REPEAT_S", 3600.0), ("BOT_IDLE_MAX_S", 3600.0)):
+        monkeypatch.setattr(support_bot, name, value)
+
+
+def _on_the_long_retry(env):
+    rows = _rows(env, "retrying")
+    return len(rows) == 1 and rows[0]["bot_next_at"] > time.time() + 1800
+
+
+def test_assign_sends_the_parked_messages_to_the_new_pools_bot_before_a_newer_one(env_factory, caplog):
+    env = pools_env(env_factory)
+
+    async def go():
+        await gok(env, "b", "support_responsible_add", {"user_id": "tg-b"})
+        d, pc = await _pc_in_a(env)
+        rid = await _say(d, "first")  # pool a has no responsible operator: parked
+        assert (await aadm(env, "POST", "/admin/pools/a/close", {"reason": "gone"})).status_code == 200
+        assert await _say(d, "second") == rid  # an orphan's: parked too
+        assert [r["id"] for r in _rows(env, "hold")] == [1, 2] and not _sent(env)
+        with caplog.at_level(logging.INFO, logger="support.audit"):
+            r = await aadm(env, "POST", f"/admin/pcs/{pc}/assign", {"agent_id": "b"})
+        assert r.status_code == 200 and r.json() == {"pc_id": pc, "agent_id": "b", "revoked": False}, r.text  # the answer does not change
+        assert await _say(d, "third") == rid
+        await until(lambda: len(_sent(env)) >= 3, timeout=30)
+        got = _sent(env)
+        assert [(n["message_text"], n["message_id"], n["backlog"]) for n in got] == [("first", f"{rid}/1", True), ("second", f"{rid}/2", True), ("third", f"{rid}/3", False)]
+        assert all(n["agent_id"] == "b" and n["pc_id"] == pc and n["responsible_user_ids"] == ["tg-b"] for n in got), got
+        assert [x["backlog"] for x in _audit(caplog, "pc_assigned")] == [2]
+        await d.close()
+    run(go())
+
+
+def test_assign_takes_a_closed_requests_message_only_when_it_was_accepted_in_bot_mode(env_factory, monkeypatch, caplog):
+    _slow_retries(monkeypatch)
+    env = pools_env(env_factory)
+
+    async def go():
+        await gok(env, "a", "support_responsible_add", {"user_id": "tg-a"})
+        await gok(env, "b", "support_responsible_add", {"user_id": "tg-b"})
+        d, pc = await _pc_in_a(env)
+        env.hook_status = 503
+        accepted = await _say(d, "accepted in bot mode")
+        await until(lambda: _on_the_long_retry(env), timeout=30)
+        delivery_id = _rows(env, "retrying")[0]["bot_delivery_id"]
+        assert delivery_id
+        assert (await aadm(env, "POST", "/admin/pools/a/close", {"reason": "gone"})).status_code == 200
+        await until(lambda: [r["request_id"] for r in _rows(env, "hold")] == [accepted], timeout=30)
+        agents = await _say(d, "written in agents mode", SID2)
+        for rid in (accepted, agents):
+            closed = await env.tool("support_request_close", {"request_id": rid})
+            assert not closed["isError"], closed["text"]
+        env.hook_status = 200
+        with caplog.at_level(logging.INFO, logger="support.audit"):
+            r = await aadm(env, "POST", f"/admin/pcs/{pc}/assign", {"agent_id": "b"})
+        assert r.status_code == 200, r.text
+        assert [x["request_id"] for x in _rows(env, "hold")] == [agents]  # decided by the time the assign answers
+        await until(lambda: [x["request_id"] for x in _rows(env, "sent")] == [accepted], timeout=30)
+        assert [(n["message_id"], n["backlog"], n["agent_id"]) for n in _sent(env)] == [(f"{accepted}/1", True, "b")]
+        assert _rows(env, "sent")[0]["bot_delivery_id"] == delivery_id  # the same delivery as before the close
+        assert [x["backlog"] for x in _audit(caplog, "pc_assigned")] == [1]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("missing", ["responsible", "webhook"])
+def test_assign_into_a_pool_that_is_not_in_bot_mode_leaves_the_messages_parked(env_factory, monkeypatch, caplog, missing):
+    env = pools_env(env_factory)
+
+    async def go():
+        if missing == "webhook":
+            await gok(env, "b", "support_responsible_add", {"user_id": "tg-b"})
+            monkeypatch.setattr(type(env.relay.notifier), "enabled", property(lambda _self: False))
+        d, pc = await _pc_in_a(env)
+        await _say(d, "first")
+        await _say(d, "second")
+        with caplog.at_level(logging.INFO, logger="support.audit"):
+            await _close_and_assign(env, pc)
+        await _say(d, "third")
+        assert [r["id"] for r in _rows(env, "hold")] == [1, 2, 3]
+        assert not _rows(env, "queued", "sending", "retrying", "sent", "failed")
+        assert not [c for c in env.calls if c["body"]["event"] == "support_message"]
+        assert [x["backlog"] for x in _audit(caplog, "pc_assigned")] == [0]
+        await d.close()
+    run(go())
+
+
+def test_assign_wakes_the_bot_worker_so_a_pc_from_before_the_pools_is_announced_to_the_agents_at_once(env_factory, monkeypatch):
+    """No pool and no former one: the message waits for the bot of the relay-wide list; pool b has no responsible operator."""
+    _slow_retries(monkeypatch)
+    env = make(env_factory, bot_token=BOT_TOKEN)
+    put_pool(env, "b")
+
+    async def go():
+        assert not (await env.tool("support_responsible_add", {"user_id": "tg-1"}))["isError"]
+        d, pc = await new_daemon(env, features=FEATS)
+        await d.connect()
+        await until(lambda: env.relay.requests.tunnel(pc) is not None, timeout=30)
+        env.hook_status = 503
+        rid = await _say(d, "printer is down")
+        await until(lambda: _on_the_long_retry(env), timeout=30)
+        bot = env.relay.requests.bot
+
+        async def asleep():  # the finished attempt has woken the worker and it went back to sleep: nothing left over wakes it later
+            while bot._active or bot._wake.is_set():
+                await asyncio.sleep(0.01)
+        await env.on_relay_loop(asleep)
+        assert not [c for c in env.calls if c["body"]["event"] == "support_request"]
+        env.hook_status = 200
+        r = await aadm(env, "POST", f"/admin/pcs/{pc}/assign", {"agent_id": "b"})
+        assert r.status_code == 200, r.text
+        await until(lambda: any(n["event"] == "support_request" for n in env.notes), timeout=30)
+        notice = next(n for n in env.notes if n["event"] == "support_request")
+        assert notice["agent_id"] == "b" and notice["pc_id"] == pc
+        assert [x["request_id"] for x in _rows(env, "hold")] == [rid] and not _sent(env)
+        await d.close()
+    run(go())
+
+
+def test_migrate_legacy_into_a_pool_with_a_responsible_sends_the_parked_messages(env_factory, caplog):
+    env = make(env_factory, bot_token=BOT_TOKEN)
+    put_pool(env, "a")
+
+    async def go():
+        await gok(env, "a", "support_responsible_add", {"user_id": "tg-a"})  # the pool has no PCs and the relay-wide list is empty
+        d, pc = await new_daemon(env, features=FEATS)
+        await d.connect()
+        await until(lambda: env.relay.requests.tunnel(pc) is not None, timeout=30)
+        rid = await _say(d, "printer is down")
+        assert [r["request_id"] for r in _rows(env, "hold")] == [rid]
+        with caplog.at_level(logging.INFO, logger="support.audit"):
+            r = await aadm(env, "POST", "/admin/migrate-legacy", {"agent_id": "a", "dry_run": True})
+            assert r.status_code == 200 and r.json()["dry_run"] is True, r.text
+            assert [x["request_id"] for x in _rows(env, "hold")] == [rid] and not _sent(env) and not _audit(caplog, "legacy_migrated")
+            r = await aadm(env, "POST", "/admin/migrate-legacy", {"agent_id": "a", "dry_run": False})
+        assert r.status_code == 200 and r.json()["migrated"] is True and "backlog" not in r.json(), r.text
+        await until(lambda: _sent(env), timeout=30)
+        assert [(n["message_id"], n["backlog"], n["agent_id"], n["pc_id"]) for n in _sent(env)] == [(f"{rid}/1", True, "a", pc)]
+        assert [x["backlog"] for x in _audit(caplog, "legacy_migrated")] == [1]
+        await d.close()
+    run(go())
+
+
+def test_a_message_queued_by_assign_is_not_queued_again_by_a_responsible_add_or_a_recovery(env_factory):
+    env = pools_env(env_factory)
+
+    async def go():
+        await gok(env, "b", "support_responsible_add", {"user_id": "tg-b"})
+        d, pc = await _pc_in_a(env)
+        rid = await _say(d, "first")
+        await _close_and_assign(env, pc)
+        added = await gok(env, "b", "support_responsible_add", {"user_id": "tg-c"})
+        assert not added.get("backlog")
+
+        async def on_loop():
+            env.relay.requests.bot.recover()
+        await env.on_relay_loop(on_loop)
+        await _say(d, "last")  # one queue per request, in msg id order: a second delivery of the first would arrive before this one
+        await until(lambda: any(n["message_text"] == "last" for n in _sent(env)), timeout=30)
+        assert [c["body"]["message_id"] for c in env.calls if c["body"]["event"] == "support_message"] == [f"{rid}/1", f"{rid}/2"]
+        await d.close()
+    run(go())
+
+
+def test_assign_succeeds_when_queueing_the_parked_messages_fails_and_the_next_start_sends_them(env_factory, monkeypatch, caplog):
+    env = pools_env(env_factory)
+
+    async def go():
+        await gok(env, "b", "support_responsible_add", {"user_id": "tg-b"})
+        d, pc = await _pc_in_a(env)
+        rid = await _say(d, "first")
+        assert (await aadm(env, "POST", "/admin/pools/a/close", {"reason": "gone"})).status_code == 200
+        failed, kicks, bot = [], [], env.relay.requests.bot
+        kick = bot.kick
+
+        def broken(*_a, **_k):
+            failed.append(True)
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def counted():
+            kicks.append(True)
+            kick()
+
+        with monkeypatch.context() as m:
+            m.setattr(env.relay.requests.store, "_flush_hold", broken)
+            m.setattr(bot, "kick", counted)
+            r = await aadm(env, "POST", f"/admin/pcs/{pc}/assign", {"agent_id": "b"})
+        assert r.status_code == 200 and r.json() == {"pc_id": pc, "agent_id": "b", "revoked": False}, r.text
+        assert failed and kicks  # the write was tried, and the worker is woken all the same
+        assert env.relay.store.pc(pc)["pool_id"] == env.relay.store.pool_by_agent("b")["pool_id"]
+        assert [x["request_id"] for x in _rows(env, "hold")] == [rid] and not _sent(env)
+        assert [x for x in caplog.records if x.levelno >= logging.ERROR]
+
+        async def on_loop():  # what a relay start does
+            bot.recover()
+        await env.on_relay_loop(on_loop)
+        await until(lambda: _sent(env), timeout=30)
+        assert [(n["message_id"], n["backlog"], n["agent_id"]) for n in _sent(env)] == [(f"{rid}/1", True, "b")]
+        await d.close()
     run(go())
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
 
 from .journal import JournalError
@@ -51,6 +52,18 @@ class PoolManager:
             self.relay.requests._changed()
         except RuntimeError:  # no running loop (a synchronous caller): the cursor moved, the next poll sees it
             pass
+
+    def _flush_moved(self, pool_id: str) -> int:
+        """PCs joined this pool: when it is in bot mode its parked user messages are queued for the operator bot (`RequestStore.flush_hold`).
+        The bot worker is woken in any case: the messages of a moved PC may now be for another list, or for the agents. Returns how many were
+        queued. A store failure does not fail the move, which is committed: the next relay start queues them (`BotLink.recover`)."""
+        requests, queued = self.relay.requests, 0
+        try:
+            queued = len(requests.store.flush_hold(time.time(), self.relay.notifier.enabled, pool_id))
+        except Exception:  # noqa: BLE001
+            _LOG.exception("parked support messages of pool %s not queued", pool_id)
+        requests.bot.kick()  # no await since the move
+        return queued
 
     def _pool_sessions(self, pool_id: str) -> list[Any]:
         r = self.relay
@@ -149,19 +162,22 @@ class PoolManager:
     def assign(self, pc_id: str, agent_id: str) -> dict[str, Any]:
         out = self.store.pool_assign(pc_id, agent_id)
         pc = out["pc"]
+        backlog = self._flush_moved(out["pool"]["pool_id"])  # before the cursor bump: a woken long poll sees the final state
         self._requests_moved([out["pool"]["pool_id"]])
         self._journal(pc, "PC_ASSIGNED", f"agent_id={agent_id} former_agent_id={out['former_agent_id'] or '-'}")
-        self.relay.audit("pc_assigned", pc_id=pc_id, agent_id=agent_id, former_agent_id=out["former_agent_id"])
+        self.relay.audit("pc_assigned", pc_id=pc_id, agent_id=agent_id, former_agent_id=out["former_agent_id"], backlog=backlog)
         return {"pc_id": pc_id, "agent_id": agent_id, "revoked": pc["state"] == "revoked"}
 
     def migrate_legacy(self, agent_id: str, dry_run: bool) -> tuple[dict[str, Any], bool]:
-        """`Store.migrate_legacy` plus the PC journals and the audit line. Returns (result, repeat)."""
+        """`Store.migrate_legacy` plus the parked messages (`_flush_moved`), the PC journals and the audit line. Returns (result, repeat)."""
         result, did = self.store.migrate_legacy(agent_id, dry_run)
         if did:
-            self._requests_moved([self.store.pool_by_agent(agent_id)["pool_id"]])
-            for pc in self.store.pool_pcs(self.store.pool_by_agent(agent_id)["pool_id"], include_revoked=True):
+            pool_id = self.store.pool_by_agent(agent_id)["pool_id"]
+            backlog = self._flush_moved(pool_id)
+            self._requests_moved([pool_id])
+            for pc in self.store.pool_pcs(pool_id, include_revoked=True):
                 self._journal(pc, "PC_ASSIGNED", f"agent_id={agent_id} via=migrate_legacy")
-            self.relay.audit("legacy_migrated", agent_id=agent_id, pcs=result["pcs"], responsibles=result["responsibles"])
+            self.relay.audit("legacy_migrated", agent_id=agent_id, pcs=result["pcs"], responsibles=result["responsibles"], backlog=backlog)
         else:
             self.relay.audit("legacy_migrate_checked", agent_id=agent_id, dry_run=dry_run, repeat=bool(result.get("migrated")))
         return result, (not did) and bool(result.get("migrated"))

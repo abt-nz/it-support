@@ -113,7 +113,7 @@ class BotLink:
         self._ensure()
 
     def kick(self) -> None:
-        """Something changed in the store (a queued event, a re-queue, the mode): the worker looks again at once."""
+        """Something changed in the store (a queued event, a re-queue, the mode, PCs that moved into a pool): the worker looks again at once."""
         self._ensure()
         self._wake.set()
 

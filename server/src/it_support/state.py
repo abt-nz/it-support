@@ -137,7 +137,7 @@ _SUPPORT_MIGRATIONS = (
     ("support_request_messages", "author_id", "TEXT"),
     ("support_request_messages", "reply_id", "TEXT"),
     ("support_request_messages", "conversation_id", "TEXT"),  # user messages: the conversation as typed with THAT message
-    ("support_request_messages", "bot_backlog", "INTEGER"),  # 1: sent (or to be sent) by the first-assignment flush
+    ("support_request_messages", "bot_backlog", "INTEGER"),  # 1: sent (or to be sent) by a flush of `hold` rows (`_flush_hold`)
     # Redelivery of bot-bound events (user messages AND reply echoes, https://abt.nz/it-support/en/docs/notifications/ "Delivery state and restarts"). Old rows keep all NULL:
     # NULL delivery id = never attempted (one is made at the first attempt and then kept for every resend).
     ("support_request_messages", "bot_delivery_id", "TEXT"),  # the X-It-Support-Delivery / delivery_id of every attempt of this event

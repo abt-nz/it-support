@@ -9,4 +9,8 @@ package link
 // job_report / job_shot. Only Windows builds have the job accounting and the window probes, so only they advertise it.
 //
 // "upload_desktop": file_put without a path puts the file on the user's Desktop, which this program finds itself.
-func init() { DefaultFeatures = append(DefaultFeatures, "job_stall", "upload_desktop") }
+//
+// "paste_text": a text is entered with ctrl+v through the clipboard, which only Windows builds do.
+func init() {
+	DefaultFeatures = append(DefaultFeatures, "job_stall", "upload_desktop", FeaturePasteText)
+}

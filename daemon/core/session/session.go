@@ -146,6 +146,7 @@ type Timeouts struct {
 	Clip         time.Duration
 	Screenshot   time.Duration
 	Place        time.Duration // indicator_place_result after indicator_place; 0 = the default
+	Paste        time.Duration // paste_result after paste; 0 = the default
 	EOFIdle      time.Duration // a tile run that stops without end-of-frame gets it after this
 	KeyWait      time.Duration // how long to wait for the full picture that was asked for before asking again
 	FrameMaxWait time.Duration // a frame whose sending has not begun by then is dropped; 0 = the default
@@ -165,6 +166,7 @@ var DefaultTimeouts = Timeouts{
 	Clip:         10 * time.Second,
 	Screenshot:   25 * time.Second,
 	Place:        3 * time.Second,
+	Paste:        10 * time.Second,
 	EOFIdle:      100 * time.Millisecond,
 	KeyWait:      3 * time.Second,
 	FrameMaxWait: 3 * time.Second,
@@ -177,6 +179,13 @@ func (t Timeouts) placeWait() time.Duration {
 		return DefaultTimeouts.Place
 	}
 	return t.Place
+}
+
+func (t Timeouts) pasteWait() time.Duration {
+	if t.Paste <= 0 {
+		return DefaultTimeouts.Paste
+	}
+	return t.Paste
 }
 
 func (t Timeouts) followPoll() time.Duration {
@@ -554,6 +563,9 @@ type helperConn struct {
 
 	place    chan placeAnswer // the answer to indicator_place placeReq
 	placeReq string           // guarded by Manager.mu
+
+	paste    chan pasteAnswer // the answer to paste pasteReq
+	pasteReq string           // guarded by Manager.mu
 }
 
 func newHelperConn(h Helper, gen int) *helperConn {
@@ -564,6 +576,7 @@ func newHelperConn(h Helper, gen int) *helperConn {
 		indicator: make(chan bool, 1),
 		clip:      make(chan clipAnswer, 1),
 		place:     make(chan placeAnswer, 1),
+		paste:     make(chan pasteAnswer, 1),
 		lost:      make(chan struct{}),
 	}
 }

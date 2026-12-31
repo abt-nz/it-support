@@ -14,6 +14,9 @@
 //	CONFHELPER_STREAM      tiles (default) | fail: answer stream_start with screen_error and send no tile
 //	CONFHELPER_PLACE       moved (default) | silent | a reason: indicator_place is refused with it. A request
 //	                       with wait_s is refused as too_soon where it would be moved
+//	CONFHELPER_PASTE       answers of paste, comma separated, one per paste, the last one repeats: restored (default) |
+//	                       changed_by_other | not_restored = entered; <code> or <code>:<clipboard> = not entered;
+//	                       silent = no paste_result
 //	CONFHELPER_REFUSE      prompt | indicator: answer `input` with `input_refused` for that window, by the viewer when
 //	                       the message says `viewer`, else by the agent; a batch of moves and releases gets no report
 package main
@@ -29,6 +32,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -94,6 +98,7 @@ func main() {
 	var mu sync.Mutex
 	clip := ""
 	var stop chan struct{}
+	pastes := strings.Split(env("CONFHELPER_PASTE", "restored"), ",")
 	for {
 		fr, err := conn.rd.Recv()
 		if err != nil {
@@ -141,6 +146,24 @@ func main() {
 				}
 				_ = conn.Send(map[string]any{"t": "input_refused", "window": w, "by": by, "count": n})
 			}
+		case "paste":
+			answer := pastes[0]
+			if len(pastes) > 1 {
+				pastes = pastes[1:]
+			}
+			if answer == "silent" {
+				continue
+			}
+			res := map[string]any{"t": "paste_result", "req": m["req"]}
+			if code, clipboard, _ := strings.Cut(answer, ":"); slices.Contains(link.PasteClipboard, code) {
+				res["clipboard"] = code
+			} else {
+				res["error"] = code
+				if clipboard != "" {
+					res["clipboard"] = clipboard
+				}
+			}
+			_ = conn.Send(res)
 		case "stream_start":
 			if stop != nil {
 				close(stop)

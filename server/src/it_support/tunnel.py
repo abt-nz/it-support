@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import ai_actions, frames, input_failed, input_guard, pcjson, picture_late, screen_errors, targets, update_report, wsguard
+from . import ai_actions, frames, input_failed, input_guard, paste, pcjson, picture_late, screen_errors, targets, update_report, wsguard
 from .clientip import rate_key
 from .pop import PC_ID_RE, verify_pop
 from .state import is_quick
@@ -142,6 +142,11 @@ class Tunnel:
     def upload_desktop(self) -> bool:
         """The daemon finds the Desktop itself: a ``file_put`` may carry ``name`` instead of ``path``."""
         return targets.UPLOAD_DESKTOP in self.features
+
+    @property
+    def paste_text(self) -> bool:
+        """The daemon takes ``paste_text``: it can enter a text through its clipboard (PROTOCOL.md "Entering text by paste")."""
+        return paste.FEATURE in self.features
 
     @property
     def indicator_place(self) -> bool:
@@ -593,7 +598,6 @@ async def _retire_replaced(relay: Any, old: Tunnel) -> None:
 
 async def _heartbeat(relay: Any, t: Tunnel) -> None:
     s = relay.settings
-    n = 0
     try:
         while not t.closed:
             await asyncio.sleep(s.heartbeat_s)
@@ -602,9 +606,6 @@ async def _heartbeat(relay: Any, t: Tunnel) -> None:
                 await t.close(1011, "no pong")
                 return
             await t.send_json({"t": "ping", "ts": time.time()})
-            n += 1
-            if n % 5 == 0:
-                relay.store.touch_pc(t.pc_id)
     except (asyncio.CancelledError, TunnelClosed):
         return
 

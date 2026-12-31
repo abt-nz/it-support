@@ -2407,14 +2407,19 @@ class SessionManager:
 
     async def settle_own_place(self, s: Session, p: Participant) -> None:
         """Wait for the manual place being made for the viewer of this AI place (if any), so a close does not race it."""
-        if p.kind != "ai":
-            return
-        task = self._own_places.get((s.id, *p.operator.principal_key))
-        if task is not None and not task.done():
+        task = self._own_place_pending(s, p)
+        if task is not None:
             try:
                 await asyncio.shield(task)
             except Exception:  # noqa: BLE001  (the failure is the waiters' business)
                 pass
+
+    def _own_place_pending(self, s: Session, p: Participant) -> asyncio.Task | None:
+        """The manual place still being made for the viewer of this AI place, None when there is none."""
+        if p.kind != "ai":
+            return None
+        task = self._own_places.get((s.id, *p.operator.principal_key))
+        return task if task is not None and not task.done() else None
 
     def _own_manual(self, s: Session, p: Participant) -> Participant | None:
         """The operator's active manual place in this session, whatever credential opened it."""
@@ -2633,6 +2638,14 @@ class SessionManager:
                     except Exception as exc:  # noqa: BLE001 — the watchdog must survive; a failed line already ends the session
                         self.relay.log.warning("session %s: control period end failed: %r", s.id, exc)
 
+    def _idle(self, s: Session, p: Participant) -> bool:
+        """Whether the watchdog may make this place leave now. A place held by a tool call under way is not idle, nor is the owner of a
+        running background job: a job over idle_s must not end the session (it is bounded by the job timeout, 2 h, and max_session_s).
+        An AI place waits for a later round while its viewer's own place is being made: leave() would suspend on it, and a call could
+        start in the meantime."""
+        return (time.monotonic() - p.last_activity > self.settings.idle_s and not p.calls and not self.relay.jobs.has_running(p.pid)
+                and self._own_place_pending(s, p) is None)
+
     async def _watch(self) -> None:
         n = 0
         while True:
@@ -2678,17 +2691,22 @@ class SessionManager:
                 try:
                     await self._drop_revoked(s)
                     if s.state == "active":
-                        # a place held by a tool call under way is not idle, nor is the owner of a running background job: a job over idle_s
-                        # must not end the session (it is bounded by the job timeout, 2 h, and max_session_s)
-                        idle = [p for p in s.active_participants()
-                                if now - p.last_activity > self.settings.idle_s and not p.calls and not self.relay.jobs.has_running(p.pid)]
+                        idle = [p for p in s.active_participants() if self._idle(s, p)]
                         if s.recorder is not None and getattr(s.recorder, "failed", None):
                             self.spawn(self.end_recorder(s))  # not awaited: a slow finalisation must not hold the other sessions
                         elif idle:  # each participant idles out on its own; the last one leaving ends the session ("idle")
                             for p in idle:
                                 p.leaving = True
-                            for p in idle:
-                                await self.leave(s, p, "relay", "idle")
+                            try:
+                                for p in idle:
+                                    # asked again: the leave before this one can take seconds, and a call may have started meanwhile
+                                    if self._idle(s, p):
+                                        await self.leave(s, p, "relay", "idle")
+                                    else:
+                                        p.leaving = False
+                            finally:
+                                for p in idle:
+                                    p.leaving = False
                         elif wall > s.expires_at:
                             await self.end(s, "relay", "max_duration")
                         elif s.first_tile_at is None and s.active_since and now - s.active_since > self.settings.stream_start_s:

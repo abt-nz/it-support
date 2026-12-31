@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A call no longer loses its place to the idle limit at the last moment.** When several places of a session were idle
+  at once, a call that started while the first one was leaving could not keep the next one: it left all the same, and if
+  it was the last one, the session ended under the running call. Now each place is checked again right before it leaves.
 - **Remote input no longer presses anything on the consent prompt or the session indicator.** Clicks, the wheel, keys and
   text that come through a remote session (the web viewer or an AI agent) do nothing in these windows of the program on
   the PC, Abort included, and a remote click does not bring them to the front: only the person at the PC presses there.

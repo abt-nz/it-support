@@ -471,6 +471,9 @@ async def _tools_call(relay: Relay, request: Request, params: dict[str, Any], op
         outcome = exc.code
         return _mcp_error(f"{exc.code}: {exc.agent_message}")
     except ops.OpError as exc:
+        if ops.pc_lost(exc):
+            outcome = "pc_offline"
+            return _mcp_error("pc_offline: the PC went offline")
         outcome = "op_error"
         return _mcp_error(exc.agent_message)
     except JournalError as exc:

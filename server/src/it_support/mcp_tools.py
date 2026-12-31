@@ -51,10 +51,10 @@ from .requests import LIST_URI as REQUESTS_URI, RequestError, normalize_user_id,
 from .support_bot import MAX_RESPONSIBLES, USER_ID_RE, clean_name
 from .surrogates import has_surrogate
 from .pcnames import clean_os, clean_version, shown_name, unwrap_user
-from .sessions import Participant, Session, SessionError, TransferLine, seconds
+from .sessions import LINE_PC_OFFLINE, Participant, Session, SessionError, TransferLine, seconds
 from .storage import FILE_NOTE
 from .state import NEW_PC_WINDOW_S, PoolError, RemovalChanged, is_quick, pcid8, safe_name
-from .tunnel import TooManyWaits, TunnelClosed, kick_revoked
+from .tunnel import TooManyWaits, kick_revoked
 from ._vendor.untrusted import new_marker_id, wrap_untrusted
 
 CAPABILITY = "support"
@@ -209,7 +209,7 @@ TOOLS: list[dict[str, Any]] = [
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; a running background job holds it (held_by_job). The clock starts at the beginning of a call; a longer foreground call does not hold it. ended_at = when the session ended.",
+    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job, held_by_call}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; such a call also holds it while it runs (held_by_call) and the clock starts again when it ends. A running background job holds it too (held_by_job). ended_at = when the session ended.",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
@@ -641,6 +641,7 @@ class Ctx:
         self.mid = new_marker_id()
         self.who: Participant | None = None  # the caller's participant, set by session()
         self.held: Session | None = None  # the session of that participant, set with it
+        self.holds: dict[Participant, Session] | None = None  # the places this call holds the idle clock of; None outside call(): none is held
         self.began = time.time()  # wall clock: compared with the principals/end marks after a wait
         self.started = time.monotonic()  # the deadlines of this call count from it
         self.pictures: list[shots.Picture] = []  # image content of the answer
@@ -712,7 +713,18 @@ class Ctx:
         self.who, self.held = p, s
         if touch and p.live:
             s.touch(p)
+            if self.holds is not None and p not in self.holds:  # once per call, however often it comes here
+                self.holds[p] = s
+                p.calls += 1
         return s
+
+    def release(self) -> None:
+        """The end of the call: the idle clock of each place it held starts again. One that left, or whose session ended, stays as it is."""
+        holds, self.holds = self.holds or {}, None
+        for p, s in holds.items():
+            p.calls -= 1
+            if p.live and s.state != "ended":
+                s.touch(p)
 
     def log(self, s: Session, event: str, detail: str = "", *, detail_limit: int = MAX_DETAIL) -> None:
         s.log(event, detail, who=self.who, detail_limit=detail_limit)
@@ -730,12 +742,16 @@ class Ctx:
         return found[0]
 
 
+class ManualSession(ToolError):
+    """The `manual_session` refusal: call() adds when and why the caller's AI place left, if it had one."""
+
+
 def _ai_only(p: Participant | None, tool: str) -> None:
     """Every tool that acts on or looks at the PC needs an AI place. The indicator on the PC says «operator drives» for a
     manual participant, so the AI must not act or look as one: it would be an unlabelled AI. Checked on the CALLER's participant."""
     if p is None or p.kind != "ai":
-        raise ToolError(f"manual_session: {tool} is only available in an AI session (your place in this one is kind=manual, operated by a person "
-                        f"through the viewer); open again with support_session_open kind=ai: it adds an AI place beside this one, no need to close")
+        raise ManualSession(f"manual_session: {tool} is only available in an AI session (your place in this one is kind=manual, operated by a person "
+                            f"through the viewer); open again with support_session_open kind=ai: it adds an AI place beside this one, no need to close")
 
 
 def _act(c: Ctx, s: Session, code: str, *, file: str = "", note: str = "") -> dict[str, Any]:
@@ -933,7 +949,7 @@ async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64), touch=False, allow_joining=True, kind=_kind_arg(a))
     you = {k: q.pid for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None}
     # the idle clock of each admitted place, as the watchdog reads it: a joining place is not counted, nor any of an ended session
-    you_idle = {k: {"idle_s": int(time.monotonic() - q.last_activity), "held_by_job": c.relay.jobs.has_running(q.pid)}
+    you_idle = {k: {"idle_s": int(time.monotonic() - q.last_activity), "held_by_job": c.relay.jobs.has_running(q.pid), "held_by_call": q.calls > 0}
                 for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None and q.state == "active"}
     return {**s.info(c.mid), "target": s.target_public(_login_mark(c.mid)), "you": you,
             "you_idle": you_idle, "idle_limit_s": seconds(c.relay.settings.idle_s),
@@ -1556,7 +1572,7 @@ def _look_error(c: Ctx, exc: Exception) -> tuple[str, str]:
     if isinstance(exc, ToolError):
         m = _CODE_RE.fullmatch(str(exc))
         return (m.group(1), m.group(2)) if m else ("failed", str(exc))
-    if isinstance(exc, TunnelClosed) or (isinstance(exc, ops.OpError) and str(exc) == "PC went offline"):
+    if ops.pc_lost(exc):
         return "pc_offline", "the PC went offline"
     if isinstance(exc, ops.OpError):
         msg = exc.agent_message  # what the PC wrote is marked there
@@ -2219,7 +2235,7 @@ async def _window_there(c: Ctx, s: Session, window: str, until: float, tail: str
         error = _look_error(c, exc)[0]
         _quiet_log(c, s, "AI_UI", f"phase=end {head} error={error}{tail}")
         if error == "pc_offline":  # the text of a lost tunnel has no code of its own
-            raise ToolError("pc_offline: the PC went offline") from None
+            raise SessionError("pc_offline", "the PC went offline") from None
         if not isinstance(exc, (TimeoutError, ops.OpError)):
             raise
         code = "timeout" if error == "timeout" else "failed"
@@ -2663,6 +2679,8 @@ async def t_support_file_push(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     except BaseException as exc:
         line.broken(exc)
         raise
+    if line.error == LINE_PC_OFFLINE:
+        raise SessionError("pc_offline", "the PC went offline; the journal has this upload as failed; the file may be on the PC")
     if line.error is not None:  # the place left or the session ended meanwhile: the answer agrees with the line
         raise ToolError(f"{line.error}: the journal has this upload as failed; the file may be on the PC")
     protected = protected_folder.is_inside(s.protected_dir, answered)
@@ -2710,6 +2728,8 @@ async def t_support_file_pull(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         try:
             room(file_links.SPACE_EVERY)  # before the PC is asked
             size, sha = await ops.pull(s, path, sink, st.file_max_bytes, line=line, stated=stated, **_act(c, s, "get_file", file=path))
+            if line.failure == LINE_PC_OFFLINE:
+                raise SessionError("pc_offline", "the PC went offline")
             if line.failure is not None:  # the place left or the session ended meanwhile: the file is dropped
                 raise ToolError(line.failure)
             rel = writer.commit()
@@ -3257,11 +3277,16 @@ async def call(relay: Any, request: Any, name: str, args: dict[str, Any], op: Op
     """Run one tool as the authenticated operator. Raises ToolError / SessionError / ops.OpError (mapped to a tool error by app.py).
     ``mcp`` is the caller's McpSession, when there is one (a tool may subscribe it to the resource it creates)."""
     c = Ctx(relay, op, request, mcp)
+    c.holds = {}
     try:
         payload = await HANDLERS[name](c, args)
+    except ManualSession as exc:
+        raise ToolError(f"{exc}{c._left_note(c.held, 'ai') if c.held else ''}") from None
     except ops.OpError as exc:
         # the PC's own session_ended of a call that the end cut has no time, reason or idle limit
         if c.held is not None and c.held.state == "ended" and exc.agent_message.partition(":")[0] == "session_ended":
             exc.agent_message = f"session_ended: {c.held.ended_text(c.who)}; the call was cut short; open a new one"
         raise
+    finally:
+        c.release()
     return Answer(payload, tuple(c.pictures)) if c.pictures else payload

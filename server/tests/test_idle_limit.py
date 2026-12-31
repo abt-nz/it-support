@@ -102,8 +102,8 @@ def test_status_of_a_running_session(env_factory):
         assert st["idle_limit_s"] == 1200 and type(st["idle_limit_s"]) is int
         assert st["ended_at"] is None
         assert st["you"] == {"ai": place(env, sid).pid}
-        assert set(st["you_idle"]) == {"ai"} and set(st["you_idle"]["ai"]) == {"idle_s", "held_by_job"}
-        assert type(st["you_idle"]["ai"]["idle_s"]) is int and st["you_idle"]["ai"]["held_by_job"] is False
+        assert set(st["you_idle"]) == {"ai"} and set(st["you_idle"]["ai"]) == {"idle_s", "held_by_job", "held_by_call"}
+        assert type(st["you_idle"]["ai"]["idle_s"]) is int and st["you_idle"]["ai"]["held_by_job"] is False and st["you_idle"]["ai"]["held_by_call"] is False
         await d.close()
     run(go())
 
@@ -427,18 +427,18 @@ def test_a_place_that_leaves_during_a_wait_step_is_told_why(env_factory):
     async def go():
         d, _, sid = await started(env, (OP_ALICE, "ai"), (OP_BOB, "ai"))
         items = [{"do": "keys", "keys": "a"}, {"do": "wait", "ms": 4000}, {"do": "keys", "keys": "b"}]
-        alice = place(env, sid)
         task = asyncio.create_task(call(env, "support_steps", sid, steps=items))
         await until(lambda: "AI_WAIT" in env.journal(), 30)
         await asyncio.sleep(0.3)
-        await idle_out(env, alice)
+        closed = await call(env, "support_session_close", sid)  # the running call holds the idle clock, not the place itself
+        assert not closed["isError"] and closed["data"]["ended"] is False, closed["text"]
         r = await task
         assert not r["isError"], r["text"]
         data = r["data"]
         assert data["ok"] is False and data["sent"] == 1 and data["stopped_at"] in (2, 3), data
         last = data["steps"][-1]
         assert last["error"] == "not_a_participant", last
-        assert re.search(left("ai", idle_why(600)), last["message"]), last
+        assert re.search(left("ai", r"\(operator_close\)"), last["message"]), last
         await d.close()
     run(go())
 
@@ -455,7 +455,8 @@ def test_a_place_joined_again_during_a_wait_is_told_why_the_old_one_left(env_fac
             c.session(sid, kind="ai")
             return c
         c = await env.on_relay_loop(begin)
-        await idle_out(env, alice)
+        closed = await call(env, "support_session_close", sid)
+        assert not closed["isError"] and closed["data"]["ended"] is False, closed["text"]
         assert (await opened(env, pc_id))["session_id"] == sid  # joined again meanwhile
 
         async def after_the_wait():
@@ -463,7 +464,7 @@ def test_a_place_joined_again_during_a_wait_is_told_why_the_old_one_left(env_fac
                 mcp_tools._recheck(c, sess(env, sid))
             return str(refusal.value)
         text = await env.on_relay_loop(after_the_wait)
-        assert re.fullmatch(rf"not_a_participant: your ai place in this session has ended; {left('ai', idle_why(600))}", text), text
+        assert re.fullmatch(rf"not_a_participant: your ai place in this session has ended; {left('ai', r'\(operator_close\)')}", text), text
         await d.close()
     run(go())
 

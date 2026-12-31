@@ -63,7 +63,30 @@ namespace System.Windows.Automation {
     public static readonly AutomationPattern Pattern = new AutomationPattern("ValuePatternIdentifiers.Pattern");
     public ValueInfo Current; public ValuePattern(AutomationElement e) { Current = new ValueInfo(e); }
   }
-  public class TextPattern { public static readonly AutomationPattern Pattern = new AutomationPattern("TextPatternIdentifiers.Pattern"); }
+  // the Text pattern gives its read-only flag for the whole document and nothing else: a read of text, of the selection or of what is
+  // visible is printed (CheckRun fails on it) and throws
+  public class TextAttribute { }
+  public class TextRange {
+    AutomationElement el; public TextRange(AutomationElement e) { el = e; }
+    public object GetAttributeValue(TextAttribute a) {
+      if (a != TextPattern.IsReadOnlyAttribute) throw new ArgumentException("attribute");
+      Console.Out.WriteLine("FLAG-READ"); Console.Out.Flush();
+      if (el.TextFlag == "broken") throw new InvalidOperationException("SECRET-EXCEPTION");
+      if (el.TextFlag == "unsupported") return AutomationElement.NotSupported;
+      if (el.TextFlag == "mixed") return TextPattern.MixedAttributeValue;
+      return el.TextFlag == "yes";
+    }
+    public string GetText(int max) { Console.Out.WriteLine("TEXT-READ"); Console.Out.Flush(); throw new InvalidOperationException("SECRET-TEXT"); }
+  }
+  public class TextPattern {
+    public static readonly AutomationPattern Pattern = new AutomationPattern("TextPatternIdentifiers.Pattern");
+    public static readonly TextAttribute IsReadOnlyAttribute = new TextAttribute();
+    public static readonly object MixedAttributeValue = new object();
+    AutomationElement el; public TextPattern(AutomationElement e) { el = e; }
+    public TextRange DocumentRange { get { return new TextRange(el); } }
+    public TextRange[] GetSelection() { Console.Out.WriteLine("TEXT-READ"); Console.Out.Flush(); throw new InvalidOperationException("SECRET-TEXT"); }
+    public TextRange[] GetVisibleRanges() { Console.Out.WriteLine("TEXT-READ"); Console.Out.Flush(); throw new InvalidOperationException("SECRET-TEXT"); }
+  }
   public class Info {
     public string Name = "", AutomationId = "", ClassName = ""; public ControlType ControlType = new ControlType();
     public bool IsEnabled = true, IsOffscreen = false; public int ProcessId = 0, NativeWindowHandle = 0; public Box BoundingRectangle;
@@ -121,6 +144,7 @@ namespace System.Windows.Automation {
     public static AutomationElement FocusedElement { get {
       if (FocusList.Count == 0) return null; AutomationElement e = FocusList[focusAt]; if (focusAt < FocusList.Count - 1) focusAt++; return e; } }
     public int[] Rid = new int[0]; public string Password = ""; public bool ReadOnly = false;
+    public string TextFlag = "no";  // what the Text pattern says of IsReadOnly: no, yes, mixed, unsupported, broken
     public List<string> Values = new List<string>(); int valueAt = 0;
     public string NextValue() { if (Values.Count == 0) return ""; string v = Values[valueAt]; if (valueAt < Values.Count - 1) valueAt++; return v; }
     public int[] GetRuntimeId() { return Rid; }
@@ -144,7 +168,7 @@ namespace System.Windows.Automation {
       if (p == ExpandCollapsePattern.Pattern && has) return new ExpandCollapsePattern(this);
       if (p == WindowPattern.Pattern && State != "") { WindowPattern w = new WindowPattern(); w.Current.WindowVisualState = State; return w; }
       if (p == ValuePattern.Pattern && Pats.Contains("value")) return new ValuePattern(this);
-      if (p == TextPattern.Pattern && Pats.Contains("text")) return new TextPattern();
+      if (p == TextPattern.Pattern && Pats.Contains("text")) return new TextPattern(this);
       throw new InvalidOperationException("pattern");
     }
   }
@@ -239,7 +263,7 @@ function CheckEl($o){
   $e.Current.ControlType.ProgrammaticName='ControlType.'+$o.t; $e.Current.Name=[string]$o.n; $e.Current.AutomationId=[string]$o.id
   $e.Current.IsOffscreen=[bool]$o.off; $e.Current.ProcessId=[int]$o.pid
   $e.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make($o.rect[0],$o.rect[1],$o.rect[2],$o.rect[3])
-  $e.Pats=[string]$o.p; $e.Password=[string]$o.pw; $e.ReadOnly=[bool]$o.ro; $e.Rid=[int[]]$o.rid
+  $e.Pats=[string]$o.p; $e.Password=[string]$o.pw; $e.ReadOnly=[bool]$o.ro; $e.Rid=[int[]]$o.rid; $e.TextFlag=[string]$o.tro
   foreach($v in $o.v){ $e.Values.Add([string]$v) }
   $e
 }
@@ -831,7 +855,7 @@ def test_no_cv_when_it_cannot_be_told(tmp_path):
     screen = {"spots": [[0, 0, 200, 30, 8888], [0, 30, 800, 570, APP]]}
     hidden = at("Button", "Hidden", (10, 70, 100, 20), off=True)
     nowhere = at("Button", "Nowhere", (0, 0, -1, -1))
-    r = Run(tmp_path, "find", [mine(SEND, OPEN, hidden, nowhere)], window="fake", screen=screen)
+    r = Run(tmp_path, "find", [mine(SEND, OPEN, hidden, nowhere)], window="fake", hidden=True, screen=screen)
     assert cvs(r) == {"Send": None, "Open": False, "Hidden": None, "Nowhere": None}
     assert (60, 80) not in r.points
     r = Run(tmp_path, "find", [mine(SEND)], window="fake", screen={"spots": []})  # no window at the point
@@ -1069,12 +1093,13 @@ SALT = bytes(range(16))
 VECTORS = json.loads((Path(__file__).parent / "vectors" / "field_check_v1.json").read_text(encoding="utf-8"))
 
 
-def fld(t="Edit", p="value", *, n="", aid="", rect=(100, 100, 200, 30), off=False, v=("",), ro=False, pw="no", rid=(42, 1), pid=1234,
-        dlg=False):
+def fld(t="Edit", p="value", *, n="", aid="", rect=(100, 100, 200, 30), off=False, v=("",), ro=False, tro="no", pw="no", rid=(42, 1),
+        pid=1234, dlg=False):
     """One control of the fake window; ``p``: its patterns, ``v``: what each read of its value gives, the last one for good,
-    ``dlg``: it is in the dialog the window owns."""
-    return {"t": t, "p": p, "n": n, "id": aid, "rect": list(rect), "off": off, "v": list(v), "ro": ro, "pw": pw, "rid": list(rid), "pid": pid,
-            "dlg": dlg}
+    ``ro``: its Value pattern is read-only, ``tro``: what its Text pattern says of read-only text (no, yes, mixed, unsupported, broken:
+    the read throws), ``dlg``: it is in the dialog the window owns."""
+    return {"t": t, "p": p, "n": n, "id": aid, "rect": list(rect), "off": off, "v": list(v), "ro": ro, "tro": tro, "pw": pw, "rid": list(rid),
+            "pid": pid, "dlg": dlg}
 
 
 def hashed(text):
@@ -1082,7 +1107,8 @@ def hashed(text):
 
 
 class CheckRun:
-    """One run of the check: ``code`` and ``id`` as the relay reads them, ``reads`` = how often a value was read. ``focus``: the index of
+    """One run of the check: ``code`` and ``id`` as the relay reads them, ``reads`` = how often a value was read, ``flags`` = how often the
+    read-only flag of a Text pattern was asked; no run reads a text. ``focus``: the index of
     the focused control at each look (-1: none), ``front``: the foreground window (the fake one is 4242, its dialog 5151, 0: none),
     ``width``: of the desktop, ``win``: the rectangle of the foreground top window (None: 0x0), ``aware``: the PC takes per-monitor DPI awareness."""
 
@@ -1105,8 +1131,12 @@ class CheckRun:
         assert "SECRET" not in self.text, self.text[-2000:]  # no exception text and nothing of a control
         self.code, self.id = uia.parse_check(self.text, errors, when)
         self.reads = len(re.findall(r"^VALUE-READ\s*$", self.text, re.M))
+        self.flags = len(re.findall(r"^FLAG-READ\s*$", self.text, re.M))
+        assert not re.search(r"^TEXT-READ\s*$", self.text, re.M), "a text of a control was asked for"
         if when == "before":
             assert self.reads == 0, "a value was read before typing"
+        else:
+            assert self.flags == 0, "the sign that the text can be edited was asked again after typing"
 
 
 def test_check_the_field_at_the_click_is_field_with_its_runtime_id(tmp_path):
@@ -1115,7 +1145,7 @@ def test_check_the_field_at_the_click_is_field_with_its_runtime_id(tmp_path):
 
 
 @pytest.mark.parametrize("t, p", [("ComboBox", "value"), ("Spinner", "value"), ("Document", "value"), ("Document", "text"),
-                                  ("Custom", "value"), ("Group", ""), ("DataItem", "value")])
+                                  ("Custom", "value"), ("Group", "text"), ("DataItem", "value")])
 def test_check_every_kind_of_field(tmp_path, t, p):
     assert CheckRun(tmp_path, "before", [fld(t, p)]).code == "field"
 
@@ -1171,15 +1201,14 @@ def test_check_the_edges_of_the_field(tmp_path, x, y):
     assert CheckRun(tmp_path, "before", [fld()], x=x, y=y).code == "field"
 
 
-@pytest.mark.parametrize("control, focus", [(fld(), (-1,)), (fld("Pane", ""), (0,)), (fld("Window", ""), (0,)), (fld("Document", ""), (0,))],
-                         ids=["no_focus", "pane", "window", "document_without_patterns"])
+@pytest.mark.parametrize("control, focus", [(fld(), (-1,)), (fld("Pane", ""), (0,)), (fld("Window", ""), (0,))],
+                         ids=["no_focus", "pane", "window"])
 def test_check_an_app_that_reports_no_field(tmp_path, control, focus):
     assert CheckRun(tmp_path, "before", [control], focus).code == "no_info"
 
 
 WIN = (50, 50, 400, 300)
-NO_FIELDS = pytest.mark.parametrize("t, p", [("Pane", ""), ("Window", ""), ("Document", "")],
-                                    ids=["pane", "window", "document_without_patterns"])
+NO_FIELDS = pytest.mark.parametrize("t, p", [("Pane", ""), ("Window", "")], ids=["pane", "window"])
 
 
 @NO_FIELDS
@@ -1255,6 +1284,94 @@ def test_check_no_ui_automation_is_unavailable(tmp_path, when):
     assert (r.code, r.id, r.reads) == ("unavailable", "", 0)
 
 
+# a Document, Custom, Group or DataItem may be a message, a card or a row: a field only with a sign that its text can be edited
+CONTAINERS = pytest.mark.parametrize("t", ["Document", "Custom", "Group", "DataItem"])
+
+
+@CONTAINERS
+@pytest.mark.parametrize("p, tro", [("value", "no"), ("text", "no"), ("text", "mixed"), ("value text", "no"), ("value text", "yes"),
+                                    ("value text", "broken")],
+                         ids=["value", "editable_text", "partly_editable_text", "both", "value_and_read_only_text",
+                              "value_and_failing_text"])
+def test_check_a_container_type_with_a_sign_of_editing_is_a_field(tmp_path, t, p, tro):
+    r = CheckRun(tmp_path, "before", [fld(t, p, tro=tro)])
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+@CONTAINERS
+@pytest.mark.parametrize("p, tro", [("", "no"), ("text", "yes"), ("text", "unsupported"), ("text", "broken")],
+                         ids=["no_pattern", "read_only_text", "flag_not_supported", "flag_read_fails"])
+def test_check_a_container_type_without_a_sign_of_editing_is_not_a_text_field(tmp_path, t, p, tro):
+    """An error of the read is no sign either: it must not end as no_info, which would type the text."""
+    r = CheckRun(tmp_path, "before", [fld(t, p, tro=tro, n="SECRET-NAME", v=("SECRET-VALUE",))])
+    assert (r.code, r.id) == ("not_a_text_field", "")
+
+
+@pytest.mark.parametrize("p", ["value", "value text"], ids=["value", "value_and_editable_text"])
+@pytest.mark.parametrize("t, code", [("Custom", "read_only"), ("Group", "read_only"), ("DataItem", "read_only"), ("Document", "elsewhere")])
+def test_check_a_read_only_value_of_a_container_type_is_told_as_before(tmp_path, t, code, p):
+    r = CheckRun(tmp_path, "before", [fld(t, p, ro=True)])
+    assert (r.code, r.id) == (code, "")
+
+
+@pytest.mark.parametrize("p, tro", [("", "no"), ("text", "yes")], ids=["no_pattern", "read_only_text"])
+@pytest.mark.parametrize("t", ["Edit", "ComboBox", "Spinner"])
+def test_check_other_field_types_need_no_sign_of_editing(tmp_path, t, p, tro):
+    r = CheckRun(tmp_path, "before", [fld(t, p, tro=tro)])
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+@pytest.mark.parametrize("t, p, pw, code, ident", [
+    ("Custom", "", "yes", "password", IDENT),
+    ("Group", "", "unsupported", "not_a_text_field", ""),
+    ("Group", "text", "unsupported", "password_unknown", IDENT),
+    ("Group", "value", "unsupported", "password_unknown", IDENT),
+], ids=["password_without_a_sign", "unknown_without_a_sign", "unknown_with_editable_text", "unknown_with_value"])
+def test_check_a_password_of_a_container_type(tmp_path, t, p, pw, code, ident):
+    r = CheckRun(tmp_path, "before", [fld(t, p, pw=pw, v=("SECRET-PASSWORD",))])
+    assert (r.code, r.id) == (code, ident)
+
+
+@pytest.mark.parametrize("control, kw, code", [
+    (fld("Group", ""), {"x": 99}, "elsewhere"),
+    (fld("Group", ""), {"front": 999}, "elsewhere"),
+    (fld("Group", "", off=True), {}, "elsewhere"),
+    (fld("Group", "", n="SECRET Total"), {"name": "amount"}, "wrong_field"),
+    (fld("Group", "", aid="total"), {"automation_id": "amount"}, "wrong_field"),
+    (fld("Document", "", aid="RootWebArea"), {}, "elsewhere"),
+    # inside the window, outside the document: the window's rectangle counts for a window or pane only
+    (fld("Document", "", rect=(60, 60, 20, 20)), {"win": WIN, "aware": True}, "elsewhere"),
+], ids=["point_outside", "another_window_in_front", "offscreen", "another_name", "another_id", "web_page", "bare_document_elsewhere"])
+def test_check_the_sign_of_editing_is_asked_after_the_other_tests(tmp_path, control, kw, code):
+    r = CheckRun(tmp_path, "before", [control], **kw)
+    assert (r.code, r.id) == (code, "")
+
+
+@pytest.mark.parametrize("first, late", [
+    (fld("Group", "", rid=(1, 1)), fld()),
+    (fld("Group", ""), fld("Group", "text")),
+    (fld("Group", ""), fld("Group", "value")),
+    (fld("Document", "text", tro="yes"), fld("Document", "text")),
+], ids=["another_element", "late_text_pattern", "late_value_pattern", "late_editable"])
+def test_check_the_sign_of_editing_may_arrive_late(tmp_path, first, late):
+    r = CheckRun(tmp_path, "before", [first, late], (0, 1), wait=10)
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+@CONTAINERS
+@pytest.mark.parametrize("p, tro", [("", "no"), ("text", "yes"), ("text", "broken")],
+                         ids=["no_pattern", "read_only_text", "flag_read_fails"])
+def test_check_after_typing_the_sign_of_editing_is_not_asked_again(tmp_path, t, p, tro):
+    """The element accepted before may have lost its sign since (a cell rebuilds, an editor locks): it is not refused then."""
+    r = CheckRun(tmp_path, "after", [fld(t, p, tro=tro)])
+    assert (r.code, r.reads) == ("no_value", 0)
+
+
+def test_check_after_the_focus_moved_to_a_bare_document(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld("Document", "", rid=(42, 2))])
+    assert (r.code, r.reads) == ("changed", 0)
+
+
 def test_check_an_error_of_the_script_is_failed_without_its_text(tmp_path):
     r = CheckRun(tmp_path, "before", [fld()], vw="SECRET-ARG")  # not a number: the script's own error holds it
     assert (r.code, r.id) == ("failed", "")
@@ -1320,3 +1437,76 @@ def test_check_the_script_hashes_as_the_relay(tmp_path, case):
 def test_check_the_script_tells_near_misses_apart(tmp_path, case):
     r = CheckRun(tmp_path, "after", [fld(v=(case["field"],))], hash=case["hash"], salt=VECTORS["salt"], rounds=VECTORS["rounds"])
     assert r.code == "no"
+
+
+# -- find counts hidden controls instead of listing them
+
+
+def off(e):
+    return {**e, "off": True}
+
+
+# a hidden group with a visible button in it, a hidden button and a visible one
+def scrolled(**more):
+    return mine(off(el("Group", button("Child"), n="Box")), off({**button("Gone"), "id": "g"}), button("Seen"), **more)
+
+
+EVERY = ["Box", "Child", "Gone", "Seen"]
+
+
+@pytest.mark.parametrize("args, state, names, hidden", [
+    ({}, "", ["Child", "Seen"], 2),
+    ({"control_type": "Button"}, "", ["Child", "Seen"], 1),
+    ({"hidden": True}, "", EVERY, 0),
+    ({"name": "gone"}, "", ["Gone"], 0),
+    ({"automation_id": "g"}, "", ["Gone"], 0),
+    ({}, "Minimized", EVERY, 0),
+], ids=["no_filter", "control_type_alone", "hidden_true", "name", "automation_id", "minimized"])
+def test_hidden_controls_are_counted_or_listed(tmp_path, args, state, names, hidden):
+    r = Run(tmp_path, "find", [scrolled(state=state)], window="fake", **args)
+    assert not r.code, (r.code, r.out)
+    assert r.names == names and r.out["hidden"] == hidden and r.out["truncated"] is False
+
+
+@pytest.mark.parametrize("limit, hidden, truncated", [(2, 2, True), (3, 3, False)])
+def test_hidden_controls_do_not_count_for_the_limit(tmp_path, limit, hidden, truncated):
+    tree = mine(off(button("h1")), off(button("h2")), button("A"), button("B"), off(button("h3")))
+    r = Run(tmp_path, "find", [tree], window="fake", limit=limit)
+    assert r.names == ["A", "B"] and (r.out["hidden"], r.out["truncated"]) == (hidden, truncated)
+
+
+def test_hidden_and_removed_by_type_are_counted_apart(tmp_path):
+    # no name: it would switch the hidden filter off. Not form(): its caption buttons and LABELS[3] are visible Buttons
+    r = Run(tmp_path, "find", [mine(*LABELS[:3], off(send("Button")))], window="fake", control_type="Button")
+    assert not r.code and r.names == [] and r.out["hidden"] == 1
+    assert (r.out["removed"], r.out["removed_hidden"]) == ({"Text": 2, "Pane": 1}, 1)
+
+
+@pytest.mark.parametrize("args", [{"name": "Gone"}, {"automation_id": "g"}], ids=["name", "automation_id"])
+def test_act_reaches_a_hidden_control(tmp_path, args):
+    r = Run(tmp_path, "act", [scrolled()], window="fake", **args)
+    assert not r.code and r.invoked == ["Gone"]
+
+
+# a web page: while waiting for it, hidden controls count as seen
+
+TOO_DEEP = nested(30, button("Deep"))
+
+
+def test_a_later_cut_walk_that_only_hid_controls_is_kept(tmp_path):
+    cut = window(web(off(button("Save")), off(button("Cancel")), TOO_DEEP))
+    r = Run(tmp_path, "find", [ASLEEP, AWAKE, cut], window="fake", control_type="Button")
+    assert r.names == FRAME and r.out["hidden"] == 2 and r.out["truncated"] is True and r.out["page"] == "woken"
+
+
+def test_a_later_cut_walk_with_fewer_hidden_controls_is_thrown_away(tmp_path):
+    first = window(web(off(button("Save")), off(button("Cancel"))))
+    cut = window(web(off(button("Save")), TOO_DEEP))
+    r = Run(tmp_path, "find", [ASLEEP, first, cut], window="fake", control_type="Button")
+    assert r.names == FRAME and r.out["hidden"] == 2 and r.out["truncated"] is False and r.out["page"] == "woken"
+
+
+def test_a_later_walk_cut_because_the_list_is_full_is_kept(tmp_path):
+    mostly_hidden = window(web(*(off(button(f"h{i}")) for i in range(5))))
+    r = Run(tmp_path, "find", [ASLEEP, mostly_hidden, AWAKE], window="fake", control_type="Button", limit=4)
+    assert r.names == FRAME + ["Save"] and r.out["hidden"] == 0 and r.out["truncated"] is True and r.out["page"] == "woken"

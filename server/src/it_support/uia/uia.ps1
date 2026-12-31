@@ -61,8 +61,19 @@ function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); r
 function Idt($e){ ($e.GetRuntimeId() -join ".")+"/"+$e.Current.ProcessId }
 # whether the click point lies outside the rectangle
 function Miss($r){ $x=$a.x*$sf; $y=$a.y*$sf; $x -lt $r.X -or $y -lt $r.Y -or $x -ge $r.X+$r.Width -or $y -ge $r.Y+$r.Height }
-# "field", "password", "password_unknown", "read_only" (before typing), or why the focused element is not taken. Taken: in the foreground window, of a field's type, not a
-# page, and before typing holding the click point (and named as asked), after it the same element as before. Reads no Value
+# whether the Text pattern says that the text, or a part of it, can be edited (a mixed value: Firefox gives it for an editor with a part
+# that cannot). Asks for that flag only, never for the text, and of the whole document, which needs no caret. Everything else is no: no
+# pattern, read-only, a flag the provider does not support, an error. The try is needed: an error that leaves Foc keeps the answer of the
+# pass before in the poll loop, at first no_info, and the text would be typed. ReferenceEquals, not -eq: that could take $true for mixed
+function Ed($e){
+  $y=[Windows.Automation.TextPattern]; $p=Pat $e "Text"; if(-not $p){return $false}
+  try{$v=$p.DocumentRange.GetAttributeValue($y::IsReadOnlyAttribute)}catch{return $false}
+  if($v -is [bool]){-not $v}else{[object]::ReferenceEquals($v,$y::MixedAttributeValue)}
+}
+# "field", "password", "password_unknown", "read_only", "not_a_text_field" (the last two only before typing), or why the focused element is
+# not taken. Taken: in the foreground window, of a field's type, not a page, and before typing holding the click point (and named as asked),
+# after it the same element as before. Before typing, a Document, Custom, Group or DataItem also needs a sign that its text can be edited.
+# Reads no Value
 function Foc($e){
   if(-not $e){return "no_info"}
   $c=$e.Current; $t=Tn $e
@@ -71,7 +82,7 @@ function Foc($e){
   $f=[Sup.Dpi]::GetForegroundWindow(); if($f -eq [IntPtr]::Zero){return "elsewhere"}
   $w=$e; $n=0; while($w -and $w -ne $AE::RootElement -and $n -lt 200 -and [IntPtr]$w.Current.NativeWindowHandle -ne $f){$w=$RV.GetParent($w);$n++}
   if(-not $w -or $w -eq $AE::RootElement -or $n -ge 200){return "elsewhere"}
-  if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){
+  if($t -in "Window","Pane"){
     # no field to check, but before typing a click outside both the foreground window and the focused element (it may be in a popup the window
     # owns) is known to be elsewhere. Not known for a window without a size, nor on a PC without per-monitor awareness (the scale is a guess)
     if($a.when -eq "before" -and $Dpi -eq "per_monitor_v2"){ $r=$w.Current.BoundingRectangle; if($r.Width -gt 0 -and $r.Height -gt 0 -and (Miss $r) -and (Miss $c.BoundingRectangle)){return "elsewhere"} }
@@ -86,8 +97,13 @@ function Foc($e){
     if(($a.name -and -not (N $c.Name).Contains((N $a.name))) -or ($a.automation_id -and $c.AutomationId -cne $a.automation_id)){return "wrong_field"}
   }elseif($c.IsOffscreen -or (Idt $e) -cne $a.id){return "changed"}
   $p=$e.GetCurrentPropertyValue($AE::IsPasswordProperty,$true)
+  if($p -is [bool] -and $p){return "password"}
+  # these types are containers too (a message, a card, a grid cell), and a program may pass the keys pressed in one on to another field:
+  # taken only with a sign that the text can be edited, a Value pattern (read-only: see below) or an editable Text pattern. Asked before
+  # typing only: after it the element is the accepted one, and asking again could only turn a right answer into a wrong one (an editor may
+  # turn mixed or read-only)
+  if($a.when -eq "before" -and $t -in "Document","Custom","Group","DataItem" -and -not (Pat $e "Value") -and -not (Ed $e)){return "not_a_text_field"}
   if($p -isnot [bool]){return "password_unknown"}
-  if($p){return "password"}
   # typing cannot change it. Asks for the flag only, never the Value
   if($a.when -eq "before"){ $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "read_only"} }
   "field"
@@ -166,7 +182,7 @@ function Walk($root,$max){
   $st=New-Object Collections.Stack; $st.Push(@($root,0,0,0))
   #]
   #[find
-  $rm=@{}; $rh=0
+  $rm=@{}; $rh=$hn=0
   #]
   #[act
   $ol=1
@@ -189,6 +205,8 @@ function Walk($root,$max){
   #[find
         # for an empty answer: the controls that only control_type took away, by type, and how many of them are hidden
         if($y -and -not $x -and -not $hit.Count){ $rm[$tn]++; if($e.Current.IsOffscreen){$rh++} }
+        # a hidden control is counted, not listed; the walk goes on below it
+        if($x -and $HF -and $e.Current.IsOffscreen){ $hn++; $x=$false }
   #]
   #[act
         # $an: how many hits are parents of this one; $ol: every hit so far lies below all the hits before it, on one line of parents, and
@@ -207,7 +225,7 @@ function Walk($root,$max){
   }
   #]
   #[find
-  @{hit=$hit;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh}
+  @{hit=$hit;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh;hn=$hn}
   #]
   #[act
   @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg;line=$ol -and -not $tr}
@@ -225,7 +243,15 @@ function Page($max){
       try{ while(-not $r.truncated -and $wi.state -ne "minimized" -and (-not $r.page -or ($l -and $r.n -gt $l)) -and $T0.Elapsed.TotalSeconds -lt $q){
         $l=$r.n; sleep -m 300
         $y=Walk ($AE::FromHandle([IntPtr]$win.Current.NativeWindowHandle)) $max
+  #]
+  #[find
+        # hidden controls count too: the page may only have hidden some. A list cut because it is full is not one with fewer hits
+        if($y.truncated -and (-not $y.page -or ($y.hit.Count -lt $max -and $y.hit.Count+$y.hn -lt $r.hit.Count+$r.hn))){break}
+  #]
+  #[act
         if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
+  #]
+  #[find act
         $r=$y
       } }catch{}
       if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"; $r.line=0}
@@ -258,8 +284,10 @@ try{
   #]
   #[find
   if($op -eq "find"){
+    # $HF: hidden controls are only counted. Not with a name or an id, and not in a minimized window, where nothing is on the screen
+    $HF=-not ($a.hidden -or $a.name -or $a.automation_id) -and $wi.state -ne "minimized"
     $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
-    $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
+    $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated;hidden=$r.hn}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
   }
   #]
   # Can: whether a control supports the action (focus: can take the keyboard focus)

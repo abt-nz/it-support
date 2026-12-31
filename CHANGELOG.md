@@ -13,10 +13,25 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   click on Abort, Allow or Deny works as before. Both windows stay on the taskbar and in Alt+Tab; Tab then moves to
   the buttons. This needs an agent built from a version that includes this support. The quick-support window is not
   changed.
+- **`support_ui_find` answers in a shorter form.** With `window`, the controls no longer come as the list `elements` but as
+  `rows`: one numbered line for each control in one untrusted block, with `count` beside it. A line has the type, the name,
+  `id=`, `can=` (the actions of `support_ui_act`), the states, `box=` and `click=`; every text from the PC in it is a JSON
+  string, so it cannot look like another line or field. The monitor is said once when it is the same for all controls, and
+  the class name is left out. The number of a line is not the `index` of `support_ui_act`. The list of windows,
+  `support_ui_act` and all errors keep their form. The new form comes with the relay, not with the agent.
+- **`support_ui_find` counts hidden controls and no longer lists them.** Controls that are scrolled away or otherwise not
+  shown are counted in `hidden`. `hidden=true`, a `name` or an `automation_id` lists them, and so does a minimized window.
+- **Checked typing no longer types into a control that shows no sign that its text can be edited.** With `check`,
+  `support_type` and `support_steps` took any message, card, grid cell or document with the focus at the clicked point as a
+  field, and a program could pass the keys on to another box. Now the answer is `not_a_text_field` and nothing is typed;
+  click the text field itself. Refused by mistake: a web grid cell that opens its input only on the first key, and any editor
+  that reports neither a value nor editable text; type there with `check=false` and look at the screen. When the focus
+  leaves the field while the text is typed (`why=changed`), the answer now has a `note`: a part of the text may be elsewhere.
 - **An AI agent is told when another program's window lies over the control it wants to click.** `support_ui_find` and
   `support_ui_act` now say when another program's window covers the click point of a control: `covered` is true, there is no `click`, and
   `covered_by` and `cover_note` name the covering window and say what to do. `window.foreground` says whether the window is
-  in front. When it cannot be told, `covered` is left out; a dialog or menu of the same program is not seen.
+  in front. When it cannot be told, `covered` is left out (in a row of
+  `support_ui_find`: `covered`, or `cover=?` when it is not known); a dialog or menu of the same program is not seen.
 - **`support_ui_act` can bring a window to the front.** The new `action=activate` takes only `window`: it restores a
   minimized window and brings it forward, or answers `activate_failed`. No other tool does this by itself. The call is in
   the journal, and the PC user sees "Uses a control in a window" as for the other actions.

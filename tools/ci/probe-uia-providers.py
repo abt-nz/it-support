@@ -256,17 +256,17 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 """ + NATIVE + r"""
 $form=New-Object Windows.Forms.Form
-$form.Text='TITLE'; $form.StartPosition='Manual'; $form.TopMost=$TOPMOST
-$form.Location=New-Object Drawing.Point(LEFT,TOP); $form.Size=New-Object Drawing.Size(360,260)
-$form.Enabled=$ENABLED
+$form.Text='@TITLE@'; $form.StartPosition='Manual'; $form.TopMost=@TOPMOST@
+$form.Location=New-Object Drawing.Point(@LEFT@,@TOP@); $form.Size=New-Object Drawing.Size(360,260)
+$form.Enabled=@ENABLED@
 function Say($path,$text){ [IO.File]::WriteAllText($path+'.tmp',$text); [IO.File]::Move($path+'.tmp',$path) }
 $timer=New-Object Windows.Forms.Timer; $timer.Interval=200
 $timer.Add_Tick({ if(-not $form.Enabled -and [IO.File]::Exists($Out+'.enable')){ $form.Enabled=$true; Say ($Out+'.enabled') 'true' } })
 $dialog=New-Object Windows.Forms.Form
-$dialog.Text='TITLE dialog'; $dialog.StartPosition='Manual'; $dialog.Location=New-Object Drawing.Point(600,400); $dialog.Size=New-Object Drawing.Size(300,120)
+$dialog.Text='@TITLE@ dialog'; $dialog.StartPosition='Manual'; $dialog.Location=New-Object Drawing.Point(600,400); $dialog.Size=New-Object Drawing.Size(300,120)
 $shown={ $b=$form.Bounds; Say $Out ([string]$form.Handle+' '+($b.X+($b.Width -shr 1))+' '+($b.Y+($b.Height -shr 1))+' '+[string]$dialog.Handle) }
 $dialog.Add_Shown($shown)
-$form.Add_Shown({ $form.Activate(); $timer.Start(); if($MODAL){ $null=$dialog.ShowDialog($form) }else{ & $shown } })
+$form.Add_Shown({ $form.Activate(); $timer.Start(); if(@MODAL@){ $null=$dialog.ShowDialog($form) }else{ & $shown } })
 [Windows.Forms.Application]::Run($form)
 """
 AT = r"""param([long]$x,[long]$y,[long]$a,[long]$b)
@@ -299,8 +299,8 @@ if(-not $ok1){ $null=$W32::ShowWindowAsync($hw,6); sleep -m 300; $null=$W32::Sho
 
 def form(title: str, left: int = 100, top: int = 100, topmost: bool = True, enabled: bool = True, modal: bool = False) -> str:
     out = FORM
-    for k, v in (("TITLE", title), ("LEFT", str(left)), ("TOP", str(top)), ("$TOPMOST", f"${topmost}"), ("$ENABLED", f"${enabled}"),
-                 ("$MODAL", f"${modal}")):
+    for k, v in (("@TITLE@", title), ("@LEFT@", str(left)), ("@TOP@", str(top)), ("@TOPMOST@", f"${topmost}"),
+                 ("@ENABLED@", f"${enabled}"), ("@MODAL@", f"${modal}")):
         out = out.replace(k, v)
     return out
 

@@ -5,7 +5,8 @@ on tools/call, on push and on POST /bot/reply, and a long poll that the end over
 operator is never affected.
 
 The same check after a wait also refuses a gateway agent whose pool is not active by then: `pool_suspended` or `pool_closed`, or
-`store_unavailable` when the pool state cannot be read. Only the state after the wait counts.
+`store_unavailable` when the pool state cannot be read. Only the state after the wait counts. That holds for a second wait of a call too:
+the journal's worker thread, the release check of a quick link and of an installer, the installer build.
 
 The marks are set with an explicit time and the tokens with an explicit `iat`, so no test waits for a second to pass."""
 from __future__ import annotations
@@ -19,13 +20,15 @@ import time
 import httpx
 import pytest
 
-from conftest import OP_ALICE, run
+from conftest import OP_ALICE, fake_exe, run
 from gw_helpers import Gateway
+from it_support import quick
 from test_gateway_auth_app import message
 from test_gateway_pools import BOT_TOKEN, FEATS, JSONH, LOGIN, NAME, SID, SSE, USER1, USER2, _body, _tool_result, pools_env, rpc
 from test_jobs import until
-from test_journal_reading import take_slots
-from test_pools_admin import adm, make, pool_daemon
+from test_journal_reading import after_read, open_under_tmp, pc_with, take_slots, tmp_files
+from test_pools_admin import FAKE_WIXL, adm, make, pool_daemon
+from test_quick import publish
 
 GW = Gateway()
 INIT_PARAMS = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
@@ -528,6 +531,325 @@ def test_a_journal_read_overtaken_by_a_suspension_while_it_waits_for_a_slot_is_r
     run(go())
 
 
+# ============================================================ a second wait: the access ends, or the pool is suspended or closed, during it
+CODES = {"ended": "principal_ended", "suspended": "pool_suspended", "closed": "pool_closed"}
+
+
+def end_access(env, state) -> None:
+    """End what (USER1, "a") may do, in the way named by ``state``; "others" ends what other principals may do and nothing of its own."""
+    store = env.relay.store
+    if state == "ended":
+        store.principal_end_mark(USER1, "a")
+    elif state == "others":
+        store.principal_end_mark(USER2, "a")
+        store.principal_end_mark(USER1, "b")
+        store.pool_set_state("b", "suspended", "abuse")
+    else:
+        store.pool_set_state("a", state, "abuse")
+
+
+def assert_refused(r: dict, state: str) -> None:
+    assert r["isError"] and r["text"].startswith(f"Tool Access Error: {CODES[state]}: "), r["text"]
+    assert TEXT not in r["text"]
+
+
+def count_rows(env, table: str) -> int:
+    with env.relay.store._lock:
+        return env.relay.store._db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+# ------------------------------------------------------------------ the journal: the second wait is the worker thread
+NEWER = "2026-01-02T00:00:00.000Z | s | op | EV | written after the first export\n"
+
+
+async def journal_pc(env):
+    """A PC of pool a with TEXT in its journal and no tunnel: (pc_id, the journal file)."""
+    _, pc_id = await pool_daemon(env, "a", connect=False)
+    path = env.relay.journal.abs_path(env.relay.store.pc(pc_id)["name"], pc_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"2026-01-01T00:00:00.000Z | s | op | EV | {TEXT}\n", encoding="utf-8")
+    return pc_id, path
+
+
+@pytest.mark.parametrize("state", CODES)
+def test_a_journal_read_overtaken_while_it_reads_returns_no_lines(env_factory, monkeypatch, state):
+    env = pools_env(env_factory)
+
+    async def go():
+        pc_id, _ = await journal_pc(env)
+        done = after_read(monkeypatch, env, lambda: end_access(env, state))
+        r = await call(env, "support_journal_read", {"pc": pc_id})
+        assert done, "the journal was not read to the end"
+        assert_refused(r, state)
+        await take_slots(env, 2)  # the refused call gave its slot back
+    run(go())
+
+
+@pytest.mark.parametrize("earlier", [True, False], ids=["an_earlier_export", "no_earlier_export"])
+@pytest.mark.parametrize("state", CODES)
+def test_a_journal_export_overtaken_while_it_writes_leaves_the_files_as_they_were(env_factory, monkeypatch, state, earlier):
+    env = pools_env(env_factory)
+
+    async def go():
+        pc_id, path = await journal_pc(env)
+        if earlier:
+            first = await call(env, "support_journal_export", {"pc": pc_id})
+            assert not first["isError"], first["text"]
+        with path.open("a", encoding="utf-8") as f:  # the refused export would differ from the earlier one
+            f.write(NEWER)
+        before = tmp_files(env)
+        assert len(before) == int(earlier)
+        done = after_read(monkeypatch, env, lambda: end_access(env, state))
+        r = await call(env, "support_journal_export", {"pc": pc_id})
+        assert done, "the journal was not read to the end"
+        assert_refused(r, state)
+        assert "executor_path" not in r["text"]
+        assert tmp_files(env) == before  # no new file, no .part file, an earlier export byte for byte
+        assert open_under_tmp(env) == []
+        await take_slots(env, 2)
+    run(go())
+
+
+def test_journal_calls_are_not_disturbed_during_the_read_by_the_end_of_another_principal(env_factory, monkeypatch):
+    env = pools_env(env_factory)
+
+    async def go():
+        pc_id, path = await journal_pc(env)
+        done = after_read(monkeypatch, env, lambda: end_access(env, "others"))
+        r = await call(env, "support_journal_read", {"pc": pc_id})
+        assert not r["isError"] and TEXT in r["text"], r["text"]
+        first = await call(env, "support_journal_export", {"pc": pc_id})
+        assert not first["isError"], first["text"]
+        with path.open("a", encoding="utf-8") as f:
+            f.write(NEWER)
+        r = await call(env, "support_journal_export", {"pc": pc_id})
+        assert not r["isError"] and r["data"]["executor_path"] == first["data"]["executor_path"], r["text"]
+        assert len(done) == 3
+        (body,) = tmp_files(env).values()  # one file, replaced, and no .part file beside it
+        assert TEXT.encode() in body and body.endswith(NEWER.encode())
+    run(go())
+
+
+# ------------------------------------------------------------------ support_request_read: nothing is awaited after the check
+async def open_request(env):
+    """A request with one unread message of the user of a connected PC of pool a: (daemon, the relay's tunnel to it, request_id)."""
+    d, pc = await pool_daemon(env, "a", features=FEATS)
+    await until(lambda: env.relay.requests.tunnel(pc) is not None)
+    rid = (await d.request_msg(SID, TEXT, login=LOGIN, full_name=NAME))["request_id"]
+    return d, env.relay.requests.tunnel(pc), rid
+
+
+@pytest.mark.parametrize("state", CODES)
+def test_a_refused_request_read_tells_the_pc_nothing(env_factory, monkeypatch, state):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, tunnel, rid = await open_request(env)
+        sent, real = [], tunnel.send_json
+
+        async def send_json(obj):
+            if obj["t"] == "request_state":
+                sent.append(obj)
+            await real(obj)
+
+        monkeypatch.setattr(tunnel, "send_json", send_json)
+        waited = during_the_wait(monkeypatch, env.relay.requests, "wait_message", lambda: end_access(env, state))
+        r = await call(env, "support_request_read", {"request_id": rid, "wait_s": 1})
+        assert waited, "the call did not wait"
+        assert_refused(r, state)
+        await env.on_relay_loop(lambda: asyncio.sleep(0))  # a send that the call had started in the background has begun by now
+        assert sent == [] and seen_upto(env, rid) == 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("extra", [{}, {"wait_s": 1}], ids=["at_once", "after_a_wait"])
+def test_a_request_read_is_answered_while_the_socket_to_the_pc_is_held(env_factory, extra):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, tunnel, rid = await open_request(env)
+        await env.on_relay_loop(tunnel._send_lock.acquire)  # nothing goes out to the PC
+        try:
+            r = await call(env, "support_request_read", {"request_id": rid, **extra})
+            assert not r["isError"] and TEXT in r["text"], r["text"]
+            assert r["data"]["seen_upto"] == 1 == seen_upto(env, rid)
+            assert d.request_states == []
+        finally:
+            env.loop.call_soon_threadsafe(tunnel._send_lock.release)
+        await until(lambda: d.request_states)
+        assert d.request_states == [{"t": "request_state", "user": {"sid": SID}, "request_id": rid, "state": "open", "seen_upto": 1}]
+        await d.close()
+    run(go())
+
+
+def test_a_request_closed_while_the_socket_is_held_does_not_end_as_open_on_the_tray(env_factory):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, tunnel, rid = await open_request(env)
+        await env.on_relay_loop(tunnel._send_lock.acquire)
+        try:
+            r = await call(env, "support_request_read", {"request_id": rid})
+            assert not r["isError"], r["text"]
+            closing = asyncio.ensure_future(call(env, "support_request_close", {"request_id": rid}))
+            await until(lambda: env.relay.requests.store.get(rid)["state"] == "closed")
+        finally:
+            env.loop.call_soon_threadsafe(tunnel._send_lock.release)
+        r = await closing
+        assert not r["isError"], r["text"]
+        await until(lambda: len(d.request_states) == 2)
+        assert d.request_states[-1]["state"] == "closed", d.request_states
+        await d.close()
+    run(go())
+
+
+def test_a_read_state_that_is_sent_after_the_close_says_closed(env_factory, monkeypatch):
+    env = pools_env(env_factory)
+
+    async def go():
+        d, _, rid = await open_request(env)
+        delayed: list = []  # the read's background work, held back until the request is closed
+        with monkeypatch.context() as held:
+            held.setattr(env.relay.sessions, "spawn", delayed.append)
+            r = await call(env, "support_request_read", {"request_id": rid})
+        assert not r["isError"] and delayed, r["text"]
+        r = await call(env, "support_request_close", {"request_id": rid})
+        assert not r["isError"], r["text"]
+        for coro in delayed:
+            await env.on_relay_loop(lambda: coro)
+        await d.request_sync(SID, login=LOGIN)  # its answer comes after every frame sent before it
+        assert d.request_states and {s["state"] for s in d.request_states} == {"closed"}, d.request_states
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ support_quick_link: the second wait is the release check
+def quick_env(env_factory):
+    env = pools_env(env_factory, idle_s=1200.0)
+    publish(env)
+    return env
+
+
+def after_release_gate(monkeypatch, action) -> list:
+    done: list = []
+    real = quick.release_gate
+
+    def release_gate(*args, **kwargs):
+        why = real(*args, **kwargs)
+        action()
+        done.append(True)
+        return why
+
+    monkeypatch.setattr(quick, "release_gate", release_gate)
+    return done
+
+
+@pytest.mark.parametrize("state", CODES)
+def test_a_quick_link_overtaken_during_the_release_check_is_not_issued(env_factory, monkeypatch, state):
+    env = quick_env(env_factory)
+
+    async def go():
+        done = after_release_gate(monkeypatch, lambda: end_access(env, state))
+        r = await call(env, "support_quick_link", {"purpose": "fix the printer", "kind": "ai"})
+        assert done, "the release was not checked"
+        assert_refused(r, state)
+        assert "/dist/quick" not in r["text"]
+        assert count_rows(env, "quick_tickets") == 0
+    run(go())
+
+
+def test_a_quick_link_is_not_disturbed_during_the_release_check_by_the_end_of_another_principal(env_factory, monkeypatch):
+    env = quick_env(env_factory)
+
+    async def go():
+        done = after_release_gate(monkeypatch, lambda: end_access(env, "others"))
+        r = await call(env, "support_quick_link", {"purpose": "fix the printer", "kind": "ai"})
+        assert done and not r["isError"] and "/dist/quick?k=" in r["data"]["download_url"], r["text"]
+        assert count_rows(env, "quick_tickets") == 1
+    run(go())
+
+
+# ------------------------------------------------------------------ support_installer_link: the release check and the build
+def installer_env(env_factory, tmp_path):
+    wixl, wxs = tmp_path / "wixl", tmp_path / "support.wxs"
+    wixl.write_text(FAKE_WIXL)
+    wixl.chmod(0o755)
+    wxs.write_text("<Wix/>")
+    env = pools_env(env_factory, wxs_path=wxs, wixl=str(wixl))
+    publish(env, "261101-20261110-abc1234", fake_exe("26.11.10.1718", b"\0" * 2000))
+    return env
+
+
+def after_await(monkeypatch, target, method, action) -> list:
+    """``action`` runs when the awaited ``target.method`` has done its work; the returned list grows once per call."""
+    done: list = []
+    real = getattr(target, method)
+
+    async def wrapped(*args, **kwargs):
+        result = await real(*args, **kwargs)
+        action()
+        done.append(True)
+        return result
+
+    monkeypatch.setattr(target, method, wrapped)
+    return done
+
+
+@pytest.mark.parametrize("state", CODES)
+def test_an_installer_link_overtaken_during_the_release_check_keeps_the_key(env_factory, tmp_path, monkeypatch, state):
+    env = installer_env(env_factory, tmp_path)
+    store = env.relay.store
+    pool = store.pool_by_agent("a")["pool_id"]
+    key, version = store.install_key(pool), store.key_version(pool)
+
+    async def go():
+        built = after_await(monkeypatch, env.relay.msi, "build", lambda: None)
+        done = after_await(monkeypatch, env.relay.msi, "release", lambda: end_access(env, state))
+        r = await call(env, "support_installer_link", {"rotate_key": True})
+        assert done, "the release was not checked"
+        assert_refused(r, state)
+        assert "/dist/installer" not in r["text"]
+        kept = "" if state == "closed" else key  # closing a pool revokes its key by itself
+        assert (store.install_key(pool), store.key_version(pool)) == (kept, version)  # not rotated
+        assert built == [] and count_rows(env, "installer_tickets") == 0
+    run(go())
+
+
+@pytest.mark.parametrize("state", CODES)
+def test_an_installer_link_overtaken_during_the_build_gets_no_ticket(env_factory, tmp_path, monkeypatch, state):
+    env = installer_env(env_factory, tmp_path)
+    store = env.relay.store
+    pool = store.pool_by_agent("a")["pool_id"]
+    key, version = store.install_key(pool), store.key_version(pool)
+
+    async def go():
+        done = after_await(monkeypatch, env.relay.msi, "build", lambda: end_access(env, state))
+        r = await call(env, "support_installer_link", {"rotate_key": True})
+        assert done, "the installer was not built"
+        assert_refused(r, state)
+        assert "/dist/installer" not in r["text"]
+        assert count_rows(env, "installer_tickets") == 0
+        assert store.key_version(pool) == version + 1 and store.install_key(pool) != key  # the rotation made before it stays
+    run(go())
+
+
+@pytest.mark.parametrize("step", ["release", "build"])
+def test_an_installer_link_is_not_disturbed_during_a_wait_by_the_end_of_another_principal(env_factory, tmp_path, monkeypatch, step):
+    env = installer_env(env_factory, tmp_path)
+    store = env.relay.store
+    pool = store.pool_by_agent("a")["pool_id"]
+    version = store.key_version(pool)
+
+    async def go():
+        done = after_await(monkeypatch, env.relay.msi, step, lambda: end_access(env, "others"))
+        r = await call(env, "support_installer_link", {"rotate_key": True})
+        assert done and not r["isError"] and "/dist/installer?k=" in r["data"]["msi_url"], r["text"]
+        assert r["data"]["key_version"] == store.key_version(pool) == version + 1
+        assert count_rows(env, "installer_tickets") == 1
+    run(go())
+
+
 # ============================================================ bearer operators
 def test_a_bearer_operator_with_the_same_user_id_is_unaffected(env_factory, monkeypatch):
     env = pools_env(env_factory)
@@ -547,6 +869,23 @@ def test_a_bearer_operator_with_the_same_user_id_is_unaffected(env_factory, monk
                              lambda: env.relay.store.principal_end_mark(OP_ALICE, None, at=time.time() + 7200))
     r = run(env.tool("support_requests_list", {"wait_s": 1}))
     assert waited and not r["isError"], r["text"]
+
+
+def test_a_bearer_operator_is_unaffected_by_what_happens_during_a_second_wait(env_factory, monkeypatch):
+    env = pools_env(env_factory)
+
+    def end_everything() -> None:
+        env.relay.store.principal_end_mark(OP_ALICE, None, at=time.time() + 3600)
+        for agent in ("a", "b"):
+            env.relay.store.pool_set_state(agent, "suspended", "abuse")
+
+    async def go():
+        _, pc_id = await pc_with(env)  # a PC without a pool: the bearer's
+        done = after_read(monkeypatch, env, end_everything)
+        r = await env.tool("support_journal_export", {"pc": pc_id})
+        assert done and not r["isError"] and r["data"]["lines"] == 30, r["text"]
+        assert len(tmp_files(env)) == 1
+    run(go())
 
 
 def test_a_bearer_operator_waiting_while_pools_are_suspended_is_answered(env_factory, monkeypatch):

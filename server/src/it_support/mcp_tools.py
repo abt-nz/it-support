@@ -1388,9 +1388,9 @@ def _float(args: dict[str, Any], key: str, default: float, lo: float, hi: float)
     return float(v)
 
 
-async def _thread_in_slot(slots: asyncio.Semaphore, fn, *args, **kwargs):
+async def _thread_in_slot(slots: asyncio.Semaphore, fn, *args, discard=None, **kwargs):
     """Run ``fn`` in a worker thread. The caller has acquired one of ``slots``; it is given back when the THREAD ends, also when the
-    calling task was cancelled meanwhile."""
+    calling task was cancelled meanwhile. ``discard`` gets the result that such a caller no longer takes."""
     try:
         fut = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
     except BaseException:
@@ -1403,7 +1403,12 @@ async def _thread_in_slot(slots: asyncio.Semaphore, fn, *args, **kwargs):
             f.exception()  # retrieved: a cancelled caller no longer awaits it
 
     fut.add_done_callback(_done)
-    return await asyncio.shield(fut)
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        if discard is not None:  # runs also when the thread is done already
+            fut.add_done_callback(lambda f: None if f.cancelled() or f.exception() else discard(f.result()))
+        raise
 
 
 async def _ocr(slots: asyncio.Semaphore, fn, *args, **kwargs):
@@ -2891,9 +2896,11 @@ async def t_support_clipboard_set(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "length": len(text)}
 
 
-async def _journal_worker(c: Ctx, fn, *args):
+async def _journal_worker(c: Ctx, fn, *args, discard=None):
     """``fn(*args, stop)`` in a worker thread that holds one of the relay's journal slots (``_thread_in_slot``). ``stop`` is set once
-    nobody waits for the result. No free slot within JOURNAL_WAIT_S: ``busy``."""
+    nobody waits for the result. No free slot within JOURNAL_WAIT_S: ``busy``. The caller's access is checked after the wait for the slot
+    and again after the thread; nothing is awaited from the second check to the return. ``discard`` gets a result that nobody takes (the
+    call is refused or its caller is gone)."""
     slots = c.relay.journal_slots
     try:
         async with asyncio.timeout(JOURNAL_WAIT_S):
@@ -2907,7 +2914,14 @@ async def _journal_worker(c: Ctx, fn, *args):
         raise
     stop = threading.Event()
     try:
-        return await _thread_in_slot(slots, fn, *args, stop)
+        result = await _thread_in_slot(slots, fn, *args, stop, discard=discard)
+        try:
+            c.check_not_ended()  # the thread took its time too; a running read is not cut short, its result is refused
+        except BaseException:
+            if discard is not None:
+                discard(result)
+            raise
+        return result
     finally:
         stop.set()
 
@@ -2918,8 +2932,9 @@ def _journal_text(journal: Journal, pc, date: str | None, tail: int, before: int
         return page, "\n".join(page.lines)
 
 
-def _journal_file(c: Ctx, pc, date: str | None, before: int | None, stop: threading.Event) -> tuple[JournalPage, str]:
-    """Write the page into the caller's tmp slot, piece by piece; a failed or stopped export leaves no file. Runs in a worker thread."""
+def _journal_file(c: Ctx, pc, date: str | None, before: int | None, stop: threading.Event) -> tuple[JournalPage, storage.TmpWriter]:
+    """Write the page into the caller's tmp slot, piece by piece, and sync it; a failed or stopped export leaves no file. The file is still a
+    .part one: the caller gives it its name (``rename``) or drops it (``abort``). Runs in a worker thread."""
     name = f"{file_stem(pc['name'], pc['pc_id'])}{'_' + date if date else ''}{f'_before_{before}' if before else ''}.log"
     with c.relay.journal.open_page(pc["name"], pc["pc_id"], max_bytes=JOURNAL_EXPORT_MAX, date=date, before=before, stop=stop) as page:
         if not page.returned:
@@ -2934,9 +2949,10 @@ def _journal_file(c: Ctx, pc, date: str | None, before: int | None, stop: thread
                     piece.clear()
             if piece:
                 writer.write(bytes(piece))
-            if stop.is_set():
+            writer.sync()
+            if stop.is_set():  # after the slow fsync: a loop that is shutting down hands no result to ``discard``
                 raise JournalError("journal read stopped")
-            return page, writer.commit()
+            return page, writer
         except BaseException:
             writer.abort()
             raise
@@ -2966,7 +2982,8 @@ async def t_support_journal_export(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     pc = c.pc(_str(a, "pc", max_len=200), include_revoked=True)
     date, before = _date(a), _before(a)
     try:
-        page, path = await _journal_worker(c, _journal_file, c, pc, date, before)
+        page, writer = await _journal_worker(c, _journal_file, c, pc, date, before, discard=lambda made: made[1].abort())
+        path = writer.rename()  # only now the export has its name; nothing is awaited since the check of _journal_worker
     except (JournalError, storage.StorageError) as exc:
         raise ToolError(str(exc)) from None
     return {"executor_path": path, "lines": page.returned, "omitted": page.omitted, "next_before": page.next_before, "file_note": FILE_NOTE}
@@ -3033,6 +3050,7 @@ async def t_support_installer_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     pool_id = c.pool_id  # the caller's pool: its key, its MSI, its tickets (a bearer operator: the global key)
     try:
         checked = await r.msi.release()  # before the rotation: a refused release leaves the key as it is
+        c.check_not_ended()  # the rule of every call that waited: an ended caller rotates nothing
         if _bool(a, "rotate_key"):
             r.store.rotate_key(pool_id)
             r.audit("install_key_rotated", user=c.op.user_id, key_version=r.store.key_version(pool_id), **({"agent_id": c.agent} if c.agent else {}))
@@ -3046,6 +3064,7 @@ async def t_support_installer_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(f"{exc.code}: {exc.message}") from None
     except MsiError as exc:
         raise ToolError(f"installer_unavailable: {exc}") from None
+    c.check_not_ended()  # the build was a wait too; a rotation made above stays
     ticket = r.store.ticket_issue(r.settings.installer_ticket_ttl_s, pool_id)
     return {"msi_url": f"{r.settings.public_url}/dist/installer?k={ticket}",
             "silent_install": f"msiexec /i {r.settings.brand.exe_stem}-{r.settings.instance_id}.msi /qn", "key_version": version,
@@ -3063,6 +3082,7 @@ async def t_support_quick_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     kind = _enum(a, "kind", ("manual", "ai"), "manual")
     if why := await asyncio.to_thread(quick.release_gate, r.dist):
         raise ToolError(f"quick_unavailable: {why}")
+    c.check_not_ended()  # the rule of every call that waited: principals/end voids only the links that exist by then
     issued = r.store.quick_issue(issuer_id=c.op.user_id, issuer_name=c.op.name, kind=kind, purpose=purpose,
                                  ttl_s=r.settings.quick_ticket_ttl_s, max_pending=r.settings.quick_max_pending,
                                  credential=c.op.credential, pool_id=c.pool_id, issuer_agent_id=c.op.agent_id)  # the ticket binds the caller's pool: the quick PC row joins it
@@ -3115,7 +3135,7 @@ async def t_support_request_read(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         req = _request_or_error(c, a)
     users = [m["id"] for m in mgr.store.messages(req["request_id"], after_id) if m["sender"] == "user"]
     if users:
-        await mgr.mark_seen(req, max(users))
+        mgr.mark_seen_soon(req, max(users))  # no await from the check above to the answer
         req = _request_or_error(c, a)
     return mgr.request_doc(req, c.mid, after_id)
 

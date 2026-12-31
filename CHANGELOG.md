@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Access that ends while the relay is still working on a call now refuses the call.** When a gateway agent's access
+  ends, or its pool is suspended or closed, while the journal is being read, `support_journal_read` and
+  `support_journal_export` now fail instead of returning it; a refused export leaves no file and keeps an earlier export
+  of the same name. `support_quick_link` and `support_installer_link` check again before they issue a link, and
+  `support_installer_link` before it rotates the install key (a rotation already made stays). `support_request_read` no
+  longer waits for the PC before it answers: the PC learns "read by support" right afterwards.
 - **A failed database write no longer ends a PC's heartbeat in silence.** The relay now writes "last seen" for all
   connected PCs together, apart from the heartbeat, and logs a warning when that write fails.
 - **An agent can enter text by paste.** `support_type` and the `type` step of `support_steps` take `method`: `keys` (the

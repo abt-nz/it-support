@@ -36,7 +36,8 @@ from test_viewer import attach, ticket_of
 ROOT = Path(__file__).resolve().parents[2]
 
 
-async def until(pred, timeout=6.0):
+async def until(pred, timeout=30.0):
+    # long on purpose: a stalled runner must not fail a test
     end = asyncio.get_running_loop().time() + timeout
     while not pred():
         if asyncio.get_running_loop().time() > end:

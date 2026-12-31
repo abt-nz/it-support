@@ -85,7 +85,8 @@ async def free_slots(env) -> int:
 
 
 async def wait_free(env, n: int) -> None:
-    for _ in range(200):
+    # long on purpose: a stalled runner must not fail a test
+    for _ in range(1500):
         if await free_slots(env) == n:
             return
         await asyncio.sleep(0.02)

@@ -84,8 +84,10 @@ var focusProgramProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr 
 		focusSay("key %d", wp)
 	case win.WM_LBUTTONDOWN:
 		focusSay("button")
+		win.SetCapture(hwnd) // as a button or a text field does: the release is its own wherever it comes
 	case win.WM_LBUTTONUP:
 		focusSay("up")
+		win.ReleaseCapture()
 	case win.WM_ACTIVATE:
 		focusSay("active %d", min(1, int(win.LOWORD(uint32(wp)))))
 	case focusMsgFront:

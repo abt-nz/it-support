@@ -154,7 +154,8 @@ func wantAnswer(t *testing.T, c *ConsentCountdown, want ConsentResult, what stri
 	}
 }
 
-// captionButton is a point where Windows answers hit, one of the buttons at the right of the title bar.
+// captionButton is a point where Windows answers hit, one of the buttons at the right of the title bar, to a sent
+// WM_NCHITTEST. Good for the close box only: for the minimize box see minimizeBox.
 func captionButton(t *testing.T, h win.HWND, hit uintptr) (int, int) {
 	t.Helper()
 	_, y := hitPointOf(t, h, win.HTCAPTION)
@@ -167,6 +168,44 @@ func captionButton(t *testing.T, h win.HWND, hit uintptr) (int, int) {
 	}
 	if len(found) == 0 {
 		t.Fatalf("PRECONDITION: no point of the title bar of %v answers hit %d", r, hit)
+	}
+	return found[len(found)/2], y
+}
+
+// minimizeBox is the middle of the minimize box of h, a window of this process, as the person's pointer meets it.
+// WM_NCHITTEST sent by a program does not tell: on Windows Server 2025 it answers HTMINBUTTON at points where the
+// real pointer is on the maximize box. From the left, up to the first point past the box.
+func (o *ownRig) minimizeBox(t *testing.T, h win.HWND) (int, int) {
+	t.Helper()
+	_, y := hitPointOf(t, h, win.HTCAPTION)
+	r := rectOfWindow(h)
+	saw := o.spy(t, h)
+	defer saw()
+	var found []int
+	var said []int32
+	o.by(senderPerson, func() {
+		for x := (r.L + r.R) / 2; x < r.R; x += 6 {
+			o.cursorTo(t, x, y)
+			hit := int32(win.HTNOWHERE)
+			waitFor(300*time.Millisecond, func() bool {
+				msgSpy.Lock()
+				defer msgSpy.Unlock()
+				if msgSpy.hwnd != h || msgSpy.at != cursorNow() {
+					return false
+				}
+				hit = msgSpy.hit
+				return true
+			})
+			said = append(said, hit)
+			if hit == win.HTMINBUTTON {
+				found = append(found, x)
+			} else if len(found) > 0 {
+				return
+			}
+		}
+	})
+	if len(found) == 0 {
+		t.Fatalf("PRECONDITION: the pointer meets no minimize box on the title bar of %v: hits %v", r, said)
 	}
 	return found[len(found)/2], y
 }
@@ -279,14 +318,13 @@ func wantSessionStyles(t *testing.T, what string, h win.HWND) {
 // minimizes wants the person's click on the minimize box to minimize h and to leave it so.
 func (o *ownRig) minimizes(t *testing.T, h win.HWND, when string) {
 	t.Helper()
-	x, y := captionButton(t, h, win.HTMINBUTTON)
+	x, y := o.minimizeBox(t, h)
 	before := o.sceneOf(t, h, x, y)
 	saw := o.spy(t, h)
 	o.click(t, x, y, h)
 	if !waitFor(3*time.Second, func() bool { return win.IsIconic(h) }) {
 		t.Errorf("DEFECT: %s: the quick window does not minimize\nbefore the click: %s\nafter it: %s\nmessages:\n%s",
 			when, before, o.sceneOf(t, h, x, y), saw())
-		o.minimizeControls(t, h)
 		t.FailNow()
 	}
 	saw()
@@ -366,14 +404,17 @@ func (o *ownRig) hideSession(t *testing.T, w *walkQuickWindow, h win.HWND) {
 
 var procOwnUnhookWindowsHookEx = modUser32.NewProc("UnhookWindowsHookEx")
 
-// msgSpy records, for the text of a failure, the mouse messages that the window thread takes from its queue and what
-// is sent to one window. Its hook is put on after the program's, so it runs before it and sees also what that one
-// drops.
+// msgSpy records, for the checks and the text of a failure, the mouse messages that the window thread takes from its
+// queue and what is sent to one window. Its hook is put on after the program's, so it runs before it and sees also
+// what that one drops.
 var msgSpy struct {
 	sync.Mutex
 	start time.Time
 	old   uintptr // the window's own procedure
 	lines []string
+	at    win.POINT // where the latest mouse message was, over which window and with which hit
+	hwnd  win.HWND
+	hit   int32
 }
 
 func spySay(format string, a ...any) {
@@ -386,6 +427,9 @@ func spySay(format string, a ...any) {
 var msgSpyHook = syscall.NewCallback(func(code, wParam, lParam uintptr) uintptr {
 	if int32(code) >= 0 {
 		m := *(**mouseHookStruct)(unsafe.Pointer(&lParam))
+		msgSpy.Lock()
+		msgSpy.at, msgSpy.hwnd, msgSpy.hit = m.pt, m.hwnd, int32(m.hit)
+		msgSpy.Unlock()
 		spySay("queue %#x hwnd %#x at %d,%d hit %d extra %#x code %d",
 			wParam, m.hwnd, m.pt.X, m.pt.Y, int32(m.hit), m.extra, int32(code))
 	}
@@ -412,6 +456,7 @@ func (o *ownRig) spy(t *testing.T, h win.HWND) (saw func() string) {
 	t.Helper()
 	msgSpy.Lock()
 	msgSpy.start, msgSpy.lines = time.Now(), nil
+	msgSpy.at, msgSpy.hwnd, msgSpy.hit = win.POINT{}, 0, 0
 	msgSpy.Unlock()
 	var hook, old uintptr
 	o.onUI(t, func() {
@@ -442,7 +487,7 @@ func (o *ownRig) spy(t *testing.T, h win.HWND) (saw func() string) {
 func (o *ownRig) sceneOf(t *testing.T, h win.HWND, x, y int) string {
 	t.Helper()
 	g := focusOf(t, h)
-	return fmt.Sprintf("style %#x, ex %#x, rect %v, iconic %v, visible %v, enabled %v; at %d,%d: hit %d, %s under it; "+
+	return fmt.Sprintf("style %#x, ex %#x, rect %v, iconic %v, visible %v, enabled %v; at %d,%d: sent hit %d, %s under it; "+
 		"cursor %v, left button down %v, in front %s; thread: flags %#x, active %#x, focus %#x, capture %#x, "+
 		"menu %#x, move/size %#x, held %#x",
 		uint32(win.GetWindowLong(h, win.GWL_STYLE)), uint32(win.GetWindowLong(h, win.GWL_EXSTYLE)), rectOfWindow(h),
@@ -452,57 +497,11 @@ func (o *ownRig) sceneOf(t *testing.T, h win.HWND, x, y int) string {
 		g.flags, g.active, g.focus, g.capture, g.menuOwner, g.moveSize, drag.held.Load())
 }
 
-// minimizeControls tells which windows of this runner take the person's click on the minimize box, after h did not:
-// h once more, a plain window on the hooked thread, and the window of a program that has no hooks.
-func (o *ownRig) minimizeControls(t *testing.T, h win.HWND) {
-	t.Helper()
-	try := func(name string, h win.HWND, spied bool) {
-		t.Helper()
-		x, y := captionButton(t, h, win.HTMINBUTTON)
-		saw := func() string { return "" }
-		if spied {
-			saw = o.spy(t, h)
-		}
-		o.click(t, x, y, h)
-		minimized := waitFor(3*time.Second, func() bool { return win.IsIconic(h) })
-		t.Logf("PROBE the person's click on the minimize box of %s: minimized %v\n%s", name, minimized, saw())
-	}
-	if win.IsIconic(h) { // it minimized after the wait: it has no minimize box to click
-		t.Log("PROBE the same window again: skipped, it is minimized by now")
-	} else {
-		try("the same window again", h, true)
-	}
-	work, _ := trayWorkArea()
-	plain := o.plain(t, "minimize control", win.WS_OVERLAPPEDWINDOW, win.WS_EX_TOPMOST,
-		pxRect{work.L + 40, work.T + 330, work.L + 300, work.T + 530}, false)
-	try("a plain window on the hooked thread", plain.h, true)
-	try("the program before, which has no hooks", o.before.h, false)
-	procFocusShowWindowAsync.Call(uintptr(o.before.h), win.SW_RESTORE)
-}
-
 // said is what a program has said since mark.
 func said(p *focusProgram, mark int) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.lines[mark:])
-}
-
-// releaseControl does the press on the margin, the move and the release as the person, whose input no hook takes: it
-// shows where Windows itself gives such a release.
-func (o *ownRig) releaseControl(t *testing.T, ind win.HWND) {
-	t.Helper()
-	o.front(t, o.before)
-	mark := o.before.mark()
-	saw := o.spy(t, ind)
-	mx, my := marginOf(ind)
-	o.pressAt(t, mx, my, ind)
-	x, y := focusClientMiddle(o.before.h)
-	o.cursorTo(t, x, y)
-	time.Sleep(100 * time.Millisecond)
-	o.release(t)
-	_, up := o.before.waitLine(mark, "up", 3*time.Second)
-	t.Logf("PROBE the same by the person: the other program gets \"up\": %v, it said %q\nmessages of our thread:\n%s",
-		up, said(o.before, mark), saw())
 }
 
 // ---- the runner over a pipe ----
@@ -960,31 +959,71 @@ func TestRemoteInputLeavesOurWindows(t *testing.T) {
 			says(mark, who.String()+" key", "key 65")
 			says(mark, who.String()+" text", "key 231") // VK_PACKET
 			o.wantRefused(t, who.String()+" elsewhere", map[string]int{})
+		}
 
-			// pressed on our window, released over the other program: the release passes
-			mark = o.before.mark()
+		// Pressed on our window, released over the other program. That program got no press, and Windows gives it no
+		// release either, whoever pressed: the person is the control. What has to hold: no button stays down, the
+		// program gets no half of a click, and the next click there is whole.
+		for _, who := range []sender{senderPerson, senderViewer, senderAgent} {
+			o.front(t, o.before)
+			mark := o.before.mark()
 			saw := o.spy(t, ind)
-			var atRelease string
+			x, y := focusClientMiddle(o.before.h)
 			o.by(who, func() {
 				mx, my := marginOf(ind)
 				o.pressAt(t, mx, my, ind)
-				x, y := focusClientMiddle(o.before.h)
 				o.cursorTo(t, x, y)
 				time.Sleep(100 * time.Millisecond)
-				atRelease = o.sceneOf(t, ind, x, y)
 				o.release(t)
 			})
+			buttonUp := waitFor(2*time.Second, func() bool { return !keyIsDown(win.VK_LBUTTON) })
+			time.Sleep(300 * time.Millisecond)
+			lines, trace := said(o.before, mark), saw()
+			t.Logf("PROBE %s release after a press on the indicator: the other program said %q", who, lines)
+			if !buttonUp {
+				t.Errorf("DEFECT: %s release after a press on the indicator: the left button stays down\n"+
+					"messages of our thread:\n%s", who, trace)
+			}
+			if slices.Contains(lines, "button") {
+				t.Errorf("DEFECT: %s press on the indicator reached the other program: %q\nmessages of our thread:\n%s",
+					who, lines, trace)
+			}
+			want := map[string]int{}
+			if who != senderPerson {
+				want["indicator "+who.String()] = 1
+				if strings.Contains(trace, fmt.Sprintf("queue %#x ", win.WM_LBUTTONUP)) {
+					t.Errorf("DEFECT: %s release outside our window came to our thread, which drops it:\n%s", who, trace)
+				}
+			}
+			o.wantRefused(t, who.String()+" press on the margin", want)
+
+			mark = o.before.mark()
+			o.by(who, func() { o.click(t, x, y, o.before.h) })
+			says(mark, who.String()+" next click", "button")
+			says(mark, who.String()+" next release", "up")
+		}
+
+		// The other way round: a program that takes the capture on its press, as the focus program does, gets the
+		// release also over our window.
+		for _, who := range remoteSenders {
+			mark := o.before.mark()
+			saw := o.spy(t, ind)
+			o.by(who, func() {
+				x, y := focusClientMiddle(o.before.h)
+				o.pressAt(t, x, y, o.before.h)
+				mx, my := marginOf(ind)
+				o.cursorTo(t, mx, my)
+				time.Sleep(100 * time.Millisecond)
+				o.release(t)
+			})
+			says(mark, who.String()+" press, released over the indicator", "button")
 			_, up := o.before.waitLine(mark, "up", 3*time.Second)
-			trace := saw()
-			if !up {
-				t.Errorf("DEFECT: %s release after a press on the indicator: the other program does not get \"up\"\n"+
-					"it said %q\nbefore the release: %s\nleft button down now: %v\nmessages of our thread:\n%s",
-					who, said(o.before, mark), atRelease, keyIsDown(win.VK_LBUTTON), trace)
+			if trace := saw(); !up {
+				t.Errorf("DEFECT: %s release over the indicator: the program that got the press gets no \"up\"\n"+
+					"it said %q\nleft button down now: %v\nmessages of our thread:\n%s",
+					who, said(o.before, mark), keyIsDown(win.VK_LBUTTON), trace)
 			}
-			o.wantRefused(t, who.String()+" press on the margin", map[string]int{"indicator " + who.String(): 1})
-			if !up {
-				o.releaseControl(t, ind)
-			}
+			o.wantRefused(t, who.String()+" release over the indicator", map[string]int{})
 		}
 	})
 
@@ -1147,7 +1186,7 @@ func TestRemoteInputLeavesOurWindows(t *testing.T) {
 		for _, who := range remoteSenders {
 			ax, ay := middle(rectOfWindow(abort))
 			cx, cy := captionButton(t, h, win.HTCLOSE)
-			mx, my := captionButton(t, h, win.HTMINBUTTON)
+			mx, my := o.minimizeBox(t, h)
 			stop := o.trail(t)
 			o.by(who, func() {
 				o.click(t, ax, ay, h)
@@ -1220,10 +1259,14 @@ func TestRemoteInputLeavesOurWindows(t *testing.T) {
 			}
 		}
 		o.front(t, o.before)
-		x, y := captionButton(t, h, win.HTMINBUTTON)
+		x, y := o.minimizeBox(t, h)
 		stop = o.trail(t)
+		saw := o.spy(t, h)
 		o.click(t, x, y, h)
 		time.Sleep(time.Second) // the click minimizes it first
+		if trace := saw(); !strings.Contains(trace, fmt.Sprintf("sent %#x wp 0x1 ", win.WM_SIZE)) {
+			t.Errorf("DEFECT: the person's click on the minimize box in a session does not minimize:\n%s", trace)
+		}
 		if !waitFor(5*time.Second, func() bool { return !win.IsIconic(h) && win.IsWindowVisible(h) }) {
 			t.Error("DEFECT: a window minimized in a session does not come back")
 		}

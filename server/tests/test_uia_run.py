@@ -1320,3 +1320,75 @@ def test_check_the_script_hashes_as_the_relay(tmp_path, case):
 def test_check_the_script_tells_near_misses_apart(tmp_path, case):
     r = CheckRun(tmp_path, "after", [fld(v=(case["field"],))], hash=case["hash"], salt=VECTORS["salt"], rounds=VECTORS["rounds"])
     assert r.code == "no"
+
+
+# -- find counts hidden controls instead of listing them
+
+
+def off(e):
+    return {**e, "off": True}
+
+
+# a hidden group with a visible button in it, a hidden button and a visible one
+def scrolled(**more):
+    return mine(off(el("Group", button("Child"), n="Box")), off({**button("Gone"), "id": "g"}), button("Seen"), **more)
+
+
+EVERY = ["Box", "Child", "Gone", "Seen"]
+
+
+@pytest.mark.parametrize("args, state, names, hidden", [
+    ({}, "", ["Child", "Seen"], 2),
+    ({"control_type": "Button"}, "", ["Child", "Seen"], 1),
+    ({"hidden": True}, "", EVERY, 0),
+    ({"name": "gone"}, "", ["Gone"], 0),
+    ({"automation_id": "g"}, "", ["Gone"], 0),
+    ({}, "Minimized", EVERY, 0),
+], ids=["no_filter", "control_type_alone", "hidden_true", "name", "automation_id", "minimized"])
+def test_hidden_controls_are_counted_or_listed(tmp_path, args, state, names, hidden):
+    r = Run(tmp_path, "find", [scrolled(state=state)], window="fake", **args)
+    assert not r.code, (r.code, r.out)
+    assert r.names == names and r.out["hidden"] == hidden and r.out["truncated"] is False
+
+
+@pytest.mark.parametrize("limit, hidden, truncated", [(2, 2, True), (3, 3, False)])
+def test_hidden_controls_do_not_count_for_the_limit(tmp_path, limit, hidden, truncated):
+    tree = mine(off(button("h1")), off(button("h2")), button("A"), button("B"), off(button("h3")))
+    r = Run(tmp_path, "find", [tree], window="fake", limit=limit)
+    assert r.names == ["A", "B"] and (r.out["hidden"], r.out["truncated"]) == (hidden, truncated)
+
+
+def test_hidden_and_removed_by_type_are_counted_apart(tmp_path):
+    r = Run(tmp_path, "find", [form(*LABELS, off(send("Button")))], window="fake", name="send", control_type="Button")
+    assert not r.code and r.names == [] and r.out["hidden"] == 1
+    assert (r.out["removed"], r.out["removed_hidden"]) == ({"Text": 2, "Pane": 1}, 1)
+
+
+@pytest.mark.parametrize("args", [{"name": "Gone"}, {"automation_id": "g"}], ids=["name", "automation_id"])
+def test_act_reaches_a_hidden_control(tmp_path, args):
+    r = Run(tmp_path, "act", [scrolled()], window="fake", **args)
+    assert not r.code and r.invoked == ["Gone"]
+
+
+# a web page: while waiting for it, hidden controls count as seen
+
+TOO_DEEP = nested(30, button("Deep"))
+
+
+def test_a_later_cut_walk_that_only_hid_controls_is_kept(tmp_path):
+    cut = window(web(off(button("Save")), off(button("Cancel")), TOO_DEEP))
+    r = Run(tmp_path, "find", [ASLEEP, AWAKE, cut], window="fake", control_type="Button")
+    assert r.names == FRAME and r.out["hidden"] == 2 and r.out["truncated"] is True and r.out["page"] == "woken"
+
+
+def test_a_later_cut_walk_with_fewer_hidden_controls_is_thrown_away(tmp_path):
+    first = window(web(off(button("Save")), off(button("Cancel"))))
+    cut = window(web(off(button("Save")), TOO_DEEP))
+    r = Run(tmp_path, "find", [ASLEEP, first, cut], window="fake", control_type="Button")
+    assert r.names == FRAME and r.out["hidden"] == 2 and r.out["truncated"] is False and r.out["page"] == "woken"
+
+
+def test_a_later_walk_cut_because_the_list_is_full_is_kept(tmp_path):
+    mostly_hidden = window(web(*(off(button(f"h{i}")) for i in range(5))))
+    r = Run(tmp_path, "find", [ASLEEP, mostly_hidden, AWAKE], window="fake", control_type="Button", limit=4)
+    assert r.names == FRAME + ["Save"] and r.out["hidden"] == 0 and r.out["truncated"] is True and r.out["page"] == "woken"

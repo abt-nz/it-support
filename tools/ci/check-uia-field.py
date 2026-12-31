@@ -4,7 +4,8 @@
 `windows`, see docs/ci.md). It needs an interactive desktop, where it clicks and types: only for a throwaway machine.
 
 Then find and act of the same script against a second, WPF window: each run prints one result line and its process ends with exit code 0,
-also an invoke that opens a modal dialog, which answers pending.
+also an invoke that opens a modal dialog, which answers pending. A hidden control of that window is counted by find, and listed with
+hidden=true or by its name.
 
 Last, against a third, WinForms window and windows of a second process over it: its buttons come as buttons and its own Close stays the only
 one; a control under another program's window is said to be covered and is still invoked by name; activate brings the window from behind
@@ -61,7 +62,8 @@ $form.Add_Shown({
 })
 [Windows.Forms.Application]::Run($form)
 """
-# the window of find and act: a text box, a button Send and a button Open, which shows a modal dialog with an owner.
+# the window of find and act: a text box, a button Send, a button Open, which shows a modal dialog with an owner, and a button Away, which
+# tells UI Automation that it is offscreen (as a scrolled away control does, without depending on a layout).
 # WPF: its controls have UI Automation providers of their own, so what is checked here does not depend on the client-side ones. Open has its
 # own peer because WPF's Invoke only posts the click and returns, so it would never be pending
 ACT_FORM = r"""param([string]$Out)
@@ -89,10 +91,12 @@ function New-Window($title,$left,$height){
   $w
 }
 function Add-Control($w,$c,$name){ $c.Name=$name; $c.Margin='10'; $null=$w.Content.Children.Add($c); $c }
-$window=New-Window 'act check' 40 260
+$window=New-Window 'act check' 40 300
 $null=Add-Control $window (New-Object Windows.Controls.TextBox) 'plain'
 $send=Add-Control $window (New-Object Windows.Controls.Button) 'send'; $send.Content='Send'
 $open=Add-Control $window (New-Object ModalButton) 'open'; $open.Content='Open'
+$away=Add-Control $window (New-Object Windows.Controls.Button) 'away'; $away.Content='Away'
+[Windows.Automation.AutomationProperties]::SetIsOffscreenBehavior($away,'Offscreen')
 $dialog=New-Window 'act check dialog' 120 120
 $null=Add-Control $dialog (New-Object Windows.Controls.TextBox) 'inner'
 $dialog.Add_ContentRendered({ [IO.File]::WriteAllText($Out+'.dialog.tmp','true'); [IO.File]::Move($Out+'.dialog.tmp',$Out+'.dialog') })
@@ -270,8 +274,22 @@ def run_ui(folder: Path, op: str, holds, **args) -> dict:
     return got
 
 
+def run_hidden_checks(folder: Path) -> None:
+    def find(**args) -> dict:
+        return run_ui(folder, "find", lambda got: True, **args)
+
+    shown, every = find(control_type="Button"), find(control_type="Button", hidden=True)
+    assert "Away" not in [e["name"] for e in shown["elements"]], "a hidden control is listed"
+    assert control(every, "Away")["offscreen"] is True and control(every, "Send")["offscreen"] is False
+    hidden = sum(e["offscreen"] for e in every["elements"])
+    assert (shown["hidden"], every["hidden"]) == (hidden, 0), f"hidden: {shown['hidden']}, {every['hidden']}, expected {hidden}, 0"
+    named = find(name="Away", control_type="Button")
+    assert control(named, "Away")["offscreen"] is True and named["hidden"] == 0, "a name does not list a hidden control"
+
+
 def run_act_checks(folder: Path, host: subprocess.Popen) -> None:
     run_ui(folder, "find", lambda got: any(e["name"] == "Send" and e["type"] == "Button" for e in got["elements"]))
+    run_hidden_checks(folder)
     run_ui(folder, "act", lambda got: not got.get("pending"), action="invoke", name="Send", control_type="Button")
     run_ui(folder, "act", lambda got: True, action="focus", automation_id="plain", control_type="Edit")
     # last: the dialog stays until the host is killed. read_points waits for the file that the shown dialog writes

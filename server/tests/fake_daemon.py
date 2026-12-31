@@ -19,6 +19,8 @@ makes the running job stall: it stores a report and PNG pictures under the next 
 until it is set (``job_shot_gate_index``: only for that picture); ``stall_job(..., seq=N)`` picks the stall number; ``png_head`` builds a picture that
 is a PNG header only.
 
+``exec_result`` is the res fields of the next ``exec``; a callable gets the message and gives them (None: no answer; may be async).
+
 Protected upload folder: an ``exec`` as system whose command prints ``@@PF1@@`` is the preparation. It is recorded in ``folder_execs``; ``folder_gate`` (an
 asyncio.Event) holds its answer back; ``folder_result`` (res fields, or a callable taking the message) replaces the answer, which by default is the two
 result lines of a good folder built from ``folder_programs``, ``folder_attrs`` and ``folder_sddl`` (Program Files, root, session folder).
@@ -224,7 +226,7 @@ class FakeDaemon:
         self.job_output_hook: Any = None
         self.mute_kill = False
         self._later_tasks: set[asyncio.Task] = set()
-        self.exec_result: dict = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
+        self.exec_result: Any = {"exit_code": 0, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 7}
         self.folder_execs: list[dict] = []  # the preparations of a protected upload folder
         self.folder_gate: asyncio.Event | None = None
         self.folder_result: Any = None
@@ -438,7 +440,10 @@ class FakeDaemon:
             if m["run_as"] == "system" and "@@PF1@@" in m["command"]:
                 await self._prepare_folder(m)
             elif not (m["run_as"] == "user" and "Desktop" in m["command"]):
-                await self._res(m, **self.exec_result)
+                if callable(self.exec_result):
+                    self._later(self._exec_called(m))
+                else:
+                    await self._res(m, **self.exec_result)
             elif self.desktop_result is not None:  # a test's own answer to the Desktop lookup
                 await self._res(m, **self.desktop_result)
             else:
@@ -484,6 +489,14 @@ class FakeDaemon:
         elif t == "clip_set":
             self.clipboard = m["text"]
             await self._res(m)
+
+    async def _exec_called(self, m: dict) -> None:
+        """``exec_result`` as a callable: it takes the message and gives the res fields, or None (the PC does not answer); may be async."""
+        out = self.exec_result(m)
+        if inspect.isawaitable(out):
+            out = await out
+        if out is not None:
+            await self._res(m, **out)
 
     # -- the protected upload folder
     def folder_answer(self, removed: str = "") -> dict:

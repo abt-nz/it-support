@@ -56,6 +56,7 @@ HINTS = {
     "support_keys": DESTRUCTIVE,
     "support_type": DESTRUCTIVE,
     "support_click": DESTRUCTIVE,
+    "support_steps": DESTRUCTIVE,
     "support_ui_act": DESTRUCTIVE,
     "support_session_open": DESTRUCTIVE,
     "support_session_close": DESTRUCTIVE,

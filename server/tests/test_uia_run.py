@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Andrei Shvechkov
 """uia.ps1 as the relay sends it, run by a real PowerShell against a fake UI Automation: a Chromium window whose page appears only after the
 first query. The CI job `python` runs it in PowerShell 7 on Linux, the job `windows` in Windows PowerShell 5.1 (IT_SUPPORT_TEST_POWERSHELL,
-`--noconftest`: only it_support.uia is imported). Real UI Automation is not covered."""
+`--noconftest`: only it_support.uia is imported). Real UI Automation is not covered here (for the field check: tools/ci/check-uia-field.py
+in the job `windows`)."""
 from __future__ import annotations
 
 import base64
@@ -11,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -29,7 +31,21 @@ namespace System.Windows.Automation {
   public class Condition { public static readonly Condition TrueCondition = new Condition(); }
   public class AutomationPattern { public string ProgrammaticName; public AutomationPattern(string n) { ProgrammaticName = n; } }
   public class ControlType { public string ProgrammaticName = ""; }
-  public struct Box { public double X, Y, Width, Height; public bool IsEmpty { get { return Width <= 0; } } }
+  public struct Box {
+    public double X, Y, Width, Height; public bool IsEmpty { get { return Width < 0; } }  // as Rect: only Rect.Empty
+    public static Box Make(double x, double y, double w, double h) { Box b = new Box(); b.X = x; b.Y = y; b.Width = w; b.Height = h; return b; }
+  }
+  public class AutomationProperty { }
+  public class ValueInfo {
+    AutomationElement el; public ValueInfo(AutomationElement e) { el = e; }
+    public bool IsReadOnly { get { return el.ReadOnly; } }
+    public string Value { get { Console.Out.WriteLine("VALUE-READ"); Console.Out.Flush(); return el.NextValue(); } }
+  }
+  public class ValuePattern {
+    public static readonly AutomationPattern Pattern = new AutomationPattern("ValuePatternIdentifiers.Pattern");
+    public ValueInfo Current; public ValuePattern(AutomationElement e) { Current = new ValueInfo(e); }
+  }
+  public class TextPattern { public static readonly AutomationPattern Pattern = new AutomationPattern("TextPatternIdentifiers.Pattern"); }
   public class Info {
     public string Name = "", AutomationId = "", ClassName = ""; public ControlType ControlType = new ControlType();
     public bool IsEnabled = true, IsOffscreen = false; public int ProcessId = 0, NativeWindowHandle = 0; public Box BoundingRectangle;
@@ -74,6 +90,22 @@ namespace System.Windows.Automation {
       if (Frames[frame].State == "gone") throw new InvalidOperationException("gone");
       return Frames[frame];
     }
+    // the field check: the focus moves one place along FocusList at each look, a value one along Values at each read
+    public static readonly AutomationProperty IsPasswordProperty = new AutomationProperty();
+    public static readonly object NotSupported = new object();
+    public static List<AutomationElement> FocusList = new List<AutomationElement>(); static int focusAt = 0;
+    public static AutomationElement FocusedElement { get {
+      if (FocusList.Count == 0) return null; AutomationElement e = FocusList[focusAt]; if (focusAt < FocusList.Count - 1) focusAt++; return e; } }
+    public int[] Rid = new int[0]; public string Password = ""; public bool ReadOnly = false;
+    public List<string> Values = new List<string>(); int valueAt = 0;
+    public string NextValue() { if (Values.Count == 0) return ""; string v = Values[valueAt]; if (valueAt < Values.Count - 1) valueAt++; return v; }
+    public int[] GetRuntimeId() { return Rid; }
+    public object GetCurrentPropertyValue(AutomationProperty p, bool ignoreDefaultValue) {
+      if (p != IsPasswordProperty) throw new ArgumentException("property");
+      if (Password == "broken") throw new InvalidOperationException("SECRET-EXCEPTION");
+      if (Password == "unsupported") { if (ignoreDefaultValue) return NotSupported; return false; }
+      return Password == "yes";
+    }
     public AutomationPattern[] GetSupportedPatterns() {
       List<AutomationPattern> l = new List<AutomationPattern>();
       if (Current.ControlType.ProgrammaticName == "ControlType.Button" || Pats.Contains("invoke")) l.Add(InvokePattern.Pattern);
@@ -87,14 +119,25 @@ namespace System.Windows.Automation {
       if (p == SelectionItemPattern.Pattern && has) return new SelectionItemPattern(this);
       if (p == ExpandCollapsePattern.Pattern && has) return new ExpandCollapsePattern(this);
       if (p == WindowPattern.Pattern && State != "") { WindowPattern w = new WindowPattern(); w.Current.WindowVisualState = State; return w; }
+      if (p == ValuePattern.Pattern && Pats.Contains("value")) return new ValuePattern(this);
+      if (p == TextPattern.Pattern && Pats.Contains("text")) return new TextPattern();
       throw new InvalidOperationException("pattern");
     }
   }
   public class TreeWalker {
     public static readonly TreeWalker ControlViewWalker = new TreeWalker();
+    public static readonly TreeWalker RawViewWalker = new TreeWalker();
     public AutomationElement GetFirstChild(AutomationElement e) { return e.Kids.Count > 0 ? e.Kids[0] : null; }
     public AutomationElement GetNextSibling(AutomationElement e) { int i = e.Parent.Kids.IndexOf(e) + 1; return i < e.Parent.Kids.Count ? e.Parent.Kids[i] : null; }
     public AutomationElement GetParent(AutomationElement e) { return e.Parent; }
+  }
+}
+namespace Sup {
+  public static class Dpi {
+    public static long Front = 0;
+    public static bool Aware = false;  // whether the process can become per-monitor aware
+    public static IntPtr GetForegroundWindow() { return new IntPtr(Front); }
+    public static IntPtr SetThreadDpiAwarenessContext(IntPtr c) { return new IntPtr(Aware ? 1 : 0); }  // 0: as without the class
   }
 }
 '@
@@ -111,6 +154,33 @@ function FakeEl($o){
 $fake=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('FRAMES'))|ConvertFrom-Json
 foreach($f in $fake.f){ [System.Windows.Automation.AutomationElement]::Frames.Add((FakeEl $f)) }
 foreach($f in $fake.o){ if($f){ [System.Windows.Automation.AutomationElement]::Others.Add((FakeEl $f)) } }
+function CheckEl($o){
+  $e=New-Object System.Windows.Automation.AutomationElement
+  $e.Current.ControlType.ProgrammaticName='ControlType.'+$o.t; $e.Current.Name=[string]$o.n; $e.Current.AutomationId=[string]$o.id
+  $e.Current.IsOffscreen=[bool]$o.off; $e.Current.ProcessId=[int]$o.pid
+  $e.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make($o.rect[0],$o.rect[1],$o.rect[2],$o.rect[3])
+  $e.Pats=[string]$o.p; $e.Password=[string]$o.pw; $e.ReadOnly=[bool]$o.ro; $e.Rid=[int[]]$o.rid
+  foreach($v in $o.v){ $e.Values.Add([string]$v) }
+  $e
+}
+if($fake.check){
+  $top=New-Object System.Windows.Automation.AutomationElement
+  $top.Current.ControlType.ProgrammaticName='ControlType.Window'; $top.Current.NativeWindowHandle=4242
+  $top.Parent=[System.Windows.Automation.AutomationElement]::RootElement
+  # a dialog this window owns: UI Automation shows it as a child of its owner, with its own window handle
+  $dlg=New-Object System.Windows.Automation.AutomationElement
+  $dlg.Current.ControlType.ProgrammaticName='ControlType.Window'; $dlg.Current.NativeWindowHandle=5151; $top.Add($dlg)
+  $made=@(); foreach($o in $fake.check.els){ $x=CheckEl $o; if($o.dlg){ $dlg.Add($x) }else{ $top.Add($x) }; $made+=$x }
+  foreach($i in $fake.check.focus){
+    if($i -lt 0){ [System.Windows.Automation.AutomationElement]::FocusList.Add($null) }
+    else{ [System.Windows.Automation.AutomationElement]::FocusList.Add($made[$i]) }
+  }
+  $at=$fake.check.win
+  if($at){ $top.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make($at[0],$at[1],$at[2],$at[3]) }
+  [System.Windows.Automation.AutomationElement]::RootElement.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make(0,0,$fake.check.width,720)
+  [Sup.Dpi]::Front=$fake.check.front
+  [Sup.Dpi]::Aware=[bool]$fake.check.aware
+}
 """
 
 
@@ -585,3 +655,262 @@ def test_select_and_invoke_report_the_state_change(tmp_path, action, p):
 def test_a_failing_action_is_act_failed_with_its_message(tmp_path):
     r = Run(tmp_path, "act", [control("expand broken")], window="fake", name="Item", action="expand")
     assert r.code == "act_failed" and "the tree broke" in r.out["detail"]
+
+
+# -- the field check (`check`): the part of its own, against the same fake with a focus, passwords and values
+
+IDENT = "42.1/1234"
+SALT = bytes(range(16))
+VECTORS = json.loads((Path(__file__).parent / "vectors" / "field_check_v1.json").read_text(encoding="utf-8"))
+
+
+def fld(t="Edit", p="value", *, n="", aid="", rect=(100, 100, 200, 30), off=False, v=("",), ro=False, pw="no", rid=(42, 1), pid=1234,
+        dlg=False):
+    """One control of the fake window; ``p``: its patterns, ``v``: what each read of its value gives, the last one for good,
+    ``dlg``: it is in the dialog the window owns."""
+    return {"t": t, "p": p, "n": n, "id": aid, "rect": list(rect), "off": off, "v": list(v), "ro": ro, "pw": pw, "rid": list(rid), "pid": pid,
+            "dlg": dlg}
+
+
+def hashed(text):
+    return uia.slow_hash(text, SALT, 1000)
+
+
+class CheckRun:
+    """One run of the check: ``code`` and ``id`` as the relay reads them, ``reads`` = how often a value was read. ``focus``: the index of
+    the focused control at each look (-1: none), ``front``: the foreground window (the fake one is 4242, its dialog 5151, 0: none),
+    ``width``: of the desktop, ``win``: the rectangle of the foreground top window (None: 0x0), ``aware``: the PC takes per-monitor DPI awareness."""
+
+    def __init__(self, tmp_path, when, els, focus=(0,), *, front=4242, width=640, win=None, aware=False, prelude="", **args):
+        base = ({"x": 150, "y": 110, "vw": 640} if when == "before" else
+                {"id": IDENT, "salt": base64.b64encode(SALT).decode(), "rounds": 1000, "hash": hashed("sample text one"),
+                 "spaces": uia.CHECK_SPACES})
+        fake = {"f": [], "o": [], "check": {"els": els, "focus": list(focus), "front": front, "width": width, "win": win, "aware": aware}}
+        data = base64.b64encode(json.dumps(fake).encode()).decode()
+        path = tmp_path / "check.ps1"
+        command = uia.check_command(when, {**base, "wait": 0.3, **args})
+        path.write_text(FAKE.replace("FRAMES", data) + prelude + command, encoding="ascii")
+        env = {**os.environ, "TERM": "dumb", "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
+        p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                           capture_output=True, timeout=120, env=env)
+        self.text = p.stdout.decode("utf-8", "replace")
+        errors = p.stderr.decode("utf-8", "replace")
+        assert self.text.count(uia.MARKER) == 1, (p.returncode, self.text[-2000:], errors[-2000:])
+        assert "SECRET" not in self.text, self.text[-2000:]  # no exception text and nothing of a control
+        self.code, self.id = uia.parse_check(self.text, errors, when)
+        self.reads = len(re.findall(r"^VALUE-READ\s*$", self.text, re.M))
+        if when == "before":
+            assert self.reads == 0, "a value was read before typing"
+
+
+def test_check_the_field_at_the_click_is_field_with_its_runtime_id(tmp_path):
+    r = CheckRun(tmp_path, "before", [fld(n="SECRET-NAME", v=("SECRET-VALUE",))])
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+@pytest.mark.parametrize("t, p", [("ComboBox", "value"), ("Spinner", "value"), ("Document", "value"), ("Document", "text"),
+                                  ("Custom", "value"), ("Group", ""), ("DataItem", "value")])
+def test_check_every_kind_of_field(tmp_path, t, p):
+    assert CheckRun(tmp_path, "before", [fld(t, p)]).code == "field"
+
+
+@pytest.mark.parametrize("t", ["Edit", "ComboBox"])
+def test_check_a_read_only_field_is_told_before_typing(tmp_path, t):
+    r = CheckRun(tmp_path, "before", [fld(t, ro=True, v=("SECRET-VALUE",))])
+    assert (r.code, r.id) == ("read_only", "")  # no value is read before typing: CheckRun asserts it
+
+
+@pytest.mark.parametrize("pw, code", [("yes", "password"), ("unsupported", "password_unknown")])
+def test_check_a_read_only_password_field_is_told_as_a_password_field(tmp_path, pw, code):
+    assert CheckRun(tmp_path, "before", [fld(ro=True, pw=pw)]).code == code
+
+
+@pytest.mark.parametrize("control, kw", [
+    (fld("Button", "invoke"), {}),
+    (fld("CheckBox", ""), {}),
+    (fld("Hyperlink"), {}),
+    (fld("Document", aid="RootWebArea"), {}),
+    (fld("Document", "value text", ro=True), {}),
+    (fld(off=True), {}),
+    (fld(rect=(400, 300, 200, 30)), {}),
+    (fld(rect=(150, 110, 0, 30)), {}),
+    (fld(), {"x": 99}),
+    (fld(), {"x": 300}),
+    (fld(), {"y": 130}),
+    (fld(), {"front": 999}),
+    (fld(), {"front": 0}),
+    (fld(), {"front": 5151}),
+    (fld(dlg=True), {"front": 999}),
+], ids=["button", "checkbox", "link", "web_page", "firefox_page_area", "offscreen", "point_outside", "empty_rect", "left_of_it",
+        "right_edge", "bottom_edge", "another_window_in_front", "no_window_in_front", "dialog_in_front_of_its_owner",
+        "another_window_than_the_dialog"])
+def test_check_focus_elsewhere(tmp_path, control, kw):
+    r = CheckRun(tmp_path, "before", [control], **kw)
+    assert (r.code, r.id) == ("elsewhere", "")
+
+
+def test_check_a_field_of_an_owned_dialog_is_in_the_foreground_window(tmp_path):
+    """The dialog is in front, the top window above it in the tree is its owner."""
+    r = CheckRun(tmp_path, "before", [fld(dlg=True)], front=5151)
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+def test_check_after_typing_into_an_owned_dialog(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld(dlg=True, v=("sample text one",))], front=5151)
+    assert r.code == "yes"
+
+
+@pytest.mark.parametrize("x, y", [(100, 100), (299, 129)])
+def test_check_the_edges_of_the_field(tmp_path, x, y):
+    assert CheckRun(tmp_path, "before", [fld()], x=x, y=y).code == "field"
+
+
+@pytest.mark.parametrize("control, focus", [(fld(), (-1,)), (fld("Pane", ""), (0,)), (fld("Window", ""), (0,)), (fld("Document", ""), (0,))],
+                         ids=["no_focus", "pane", "window", "document_without_patterns"])
+def test_check_an_app_that_reports_no_field(tmp_path, control, focus):
+    assert CheckRun(tmp_path, "before", [control], focus).code == "no_info"
+
+
+WIN = (50, 50, 400, 300)
+NO_FIELDS = pytest.mark.parametrize("t, p", [("Pane", ""), ("Window", ""), ("Document", "")],
+                                    ids=["pane", "window", "document_without_patterns"])
+
+
+@NO_FIELDS
+@pytest.mark.parametrize("x, y, code", [
+    (50, 50, "no_info"), (449, 349, "no_info"), (49, 110, "elsewhere"), (450, 110, "elsewhere"), (150, 49, "elsewhere"),
+    (150, 350, "elsewhere"),
+], ids=["first_pixel", "last_pixel", "left", "right", "above", "below"])
+def test_check_a_window_without_fields_takes_only_a_click_inside_it(tmp_path, t, p, x, y, code):
+    # the focused element lies within the window, away from every point outside it
+    control = fld(t, p, rect=(60, 60, 20, 20))
+    assert CheckRun(tmp_path, "before", [control], win=WIN, aware=True, x=x, y=y).code == code
+
+
+def test_check_a_click_in_an_owned_popup_outside_its_owner_is_no_info(tmp_path):
+    popup = fld("Pane", "", rect=(500, 100, 100, 50))
+    assert CheckRun(tmp_path, "before", [popup], win=WIN, aware=True, x=550, y=120).code == "no_info"
+    assert CheckRun(tmp_path, "before", [popup], win=WIN, aware=True, x=620, y=120).code == "elsewhere"
+
+
+@pytest.mark.parametrize("win", [None, (50, 50, 0, 300), (50, 50, 400, 0), (0, 0, -1, -1)],
+                         ids=["zero_size", "no_width", "no_height", "empty"])
+def test_check_a_window_without_a_size_is_still_no_info(tmp_path, win):
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=win, aware=True, x=5000, y=5000).code == "no_info"
+
+
+@pytest.mark.parametrize("width", [640, 2560])
+def test_check_a_pc_without_dpi_awareness_does_not_test_the_window(tmp_path, width):
+    assert CheckRun(tmp_path, "before", [fld("Pane", "")], win=WIN, x=5000, y=5000, width=width).code == "no_info"
+
+
+def test_check_after_typing_a_window_without_fields_is_no_info_wherever_it_is(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld("Pane", "")], win=(900, 900, 10, 10), aware=True)
+    assert (r.code, r.reads) == ("no_info", 0)
+
+
+@pytest.mark.parametrize("t", ["Edit", "ComboBox"])
+def test_check_after_a_read_only_value_is_not_read(tmp_path, t):
+    r = CheckRun(tmp_path, "after", [fld(t, ro=True, v=("sample text one",))])
+    assert (r.code, r.reads) == ("no_value", 0)
+
+
+@pytest.mark.parametrize("control, args, code", [
+    (fld(n="SECRET Total"), {"name": "amount"}, "wrong_field"),
+    (fld(aid="amt"), {"automation_id": "Amt"}, "wrong_field"),
+    (fld(aid="amount-2"), {"automation_id": "amount"}, "wrong_field"),
+    (fld(n="Card Amount *"), {"name": "amount"}, "field"),
+    (fld(n="Amount", aid="amt"), {"name": "AMOUNT", "automation_id": "amt"}, "field"),
+    (fld(n="Amount", aid="other"), {"name": "amount", "automation_id": "amt"}, "wrong_field"),
+], ids=["name", "id_case", "id_in_part", "name_in_part", "both", "one_of_both"])
+def test_check_the_named_field(tmp_path, control, args, code):
+    assert CheckRun(tmp_path, "before", [control], **args).code == code
+
+
+@pytest.mark.parametrize("pw, code", [("yes", "password"), ("unsupported", "password_unknown")])
+def test_check_a_password_field_is_told_and_not_read(tmp_path, pw, code):
+    r = CheckRun(tmp_path, "before", [fld(pw=pw, v=("SECRET-PASSWORD",))])
+    assert (r.code, r.id) == (code, IDENT)
+
+
+def test_check_the_focus_may_arrive_late(tmp_path):
+    r = CheckRun(tmp_path, "before", [fld("Button", "invoke", rid=(1, 1)), fld()], (-1, 0, 1), wait=10)
+    assert (r.code, r.id) == ("field", IDENT)
+
+
+def test_check_an_unaware_process_scales_the_point(tmp_path):
+    assert CheckRun(tmp_path, "before", [fld()], x=60, y=55, width=1280).code == "field"
+    assert CheckRun(tmp_path, "before", [fld()], x=60, y=55, width=640).code == "elsewhere"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_check_no_ui_automation_is_unavailable(tmp_path, when):
+    r = CheckRun(tmp_path, when, [fld()], prelude="function Add-Type{throw 'SECRET-EXCEPTION'}\n")
+    assert (r.code, r.id, r.reads) == ("unavailable", "", 0)
+
+
+def test_check_an_error_of_the_script_is_failed_without_its_text(tmp_path):
+    r = CheckRun(tmp_path, "before", [fld()], vw="SECRET-ARG")  # not a number: the script's own error holds it
+    assert (r.code, r.id) == ("failed", "")
+
+
+def test_check_after_the_field_holds_the_text(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld(v=("1234 5678",))], hash=hashed("12345678"))
+    assert r.code == "yes" and r.reads >= 1
+
+
+def test_check_after_the_text_may_arrive_late(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld(v=("", "sample", "sample text one"))], wait=10)
+    assert r.code == "yes" and r.reads >= 3
+
+
+def test_check_after_no_is_said_only_after_looking_again(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld(v=("SECRET other text",))], wait=2.0)
+    assert r.code == "no" and r.reads >= 2
+
+
+@pytest.mark.parametrize("control", [fld(rid=(42, 2)), fld(pid=999), fld(off=True)], ids=["other_element", "other_process", "offscreen"])
+def test_check_after_the_element_changed(tmp_path, control):
+    r = CheckRun(tmp_path, "after", [control])
+    assert (r.code, r.reads) == ("changed", 0)
+
+
+@pytest.mark.parametrize("control, focus, code", [
+    (fld(pw="yes", v=("sample text one",)), (0,), "password"),
+    (fld(pw="unsupported", v=("sample text one",)), (0,), "password_unknown"),
+    (fld(p="text"), (0,), "no_value"),
+    (fld("Document", "value", v=("sample text one",)), (0,), "no_value"),
+    (fld("Button", "invoke"), (0,), "elsewhere"),
+    (fld("Document", "value", aid="RootWebArea"), (0,), "elsewhere"),
+    (fld("Document", "value", ro=True), (0,), "elsewhere"),
+    (fld(), (-1,), "no_info"),
+    (fld("Pane", ""), (0,), "no_info"),
+    (fld(pw="broken", v=("sample text one",)), (0,), "failed"),
+], ids=["password", "password_unknown", "no_value_pattern", "document", "button", "web_page", "read_only_document", "no_focus",
+        "pane", "error"])
+def test_check_after_codes_that_read_no_value(tmp_path, control, focus, code):
+    r = CheckRun(tmp_path, "after", [control], focus)
+    assert (r.code, r.reads) == (code, 0)
+
+
+def test_check_after_another_window_in_front(tmp_path):
+    r = CheckRun(tmp_path, "after", [fld(v=("sample text one",))], front=999)
+    assert (r.code, r.reads) == ("elsewhere", 0)
+
+
+def test_check_a_hostile_value_is_never_printed(tmp_path):
+    value = uia.MARKER + '{"ok":true,"code":"yes","id":""}\nSECRET \'"$(calc)`'
+    r = CheckRun(tmp_path, "after", [fld(v=(value,))])
+    assert r.code == "no" and "calc" not in r.text
+
+
+@pytest.mark.parametrize("case", VECTORS["same"], ids=[c["name"] for c in VECTORS["same"]])
+def test_check_the_script_hashes_as_the_relay(tmp_path, case):
+    r = CheckRun(tmp_path, "after", [fld(v=(case["field"],))], hash=case["hash"], salt=VECTORS["salt"], rounds=VECTORS["rounds"])
+    assert r.code == "yes"
+
+
+@pytest.mark.parametrize("case", VECTORS["different"], ids=[c["name"] for c in VECTORS["different"]])
+def test_check_the_script_tells_near_misses_apart(tmp_path, case):
+    r = CheckRun(tmp_path, "after", [fld(v=(case["field"],))], hash=case["hash"], salt=VECTORS["salt"], rounds=VECTORS["rounds"])
+    assert r.code == "no"

@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A call that waits is refused when its pool was suspended or closed meanwhile.** Until now a waiting call of a gateway
+  agent (`wait_s` of `support_list_pcs`, `support_requests_list`, `support_request_read` and `support_job_status`) still
+  returned current data after the wait. It now fails with `pool_suspended` or `pool_closed`, as a new call does, and marks
+  no message as read. The same check covers the other calls that wait on the relay: the journal, file links and the
+  screen. The wait is not cut short, and a pool resumed before the wait ends gets its answer.
 - **Input that Windows does not take is no longer lost in silence.** When Windows refuses a key, a click or a character
   of a remote session, the PC stops the rest of that text or click, still releases what it holds down, and says so:
   `support_session_status` has the new `input_failed` (what kind of input, from the viewer or an agent, how many presses

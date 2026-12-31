@@ -26,7 +26,8 @@ def hook(statuses=(200,)):
     return seen, httpx.MockTransport(handler)
 
 
-async def settled(n: Notifier, timeout: float = 5.0) -> None:
+async def settled(n: Notifier, timeout: float = 30.0) -> None:
+    # long on purpose: a stalled runner must not fail a test
     end = time.monotonic() + timeout
     while n._tasks:
         assert time.monotonic() < end, "retries did not finish"

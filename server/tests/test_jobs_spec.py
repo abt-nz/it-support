@@ -294,7 +294,10 @@ def test_finish_pushes_to_auto_subscribed_mcp_session_and_resource_shows_final(e
     run(go())
 
 
-def test_timed_out_and_killed_events_are_published_with_their_names(env):
+def test_timed_out_and_killed_events_are_published_with_their_names(env, monkeypatch):
+    # above the 30 s event wait: the relay's own "killed" must not stand in for a lost PC event
+    monkeypatch.setattr("it_support.jobs.KILL_GRACE_S", 120.0)
+
     async def go():
         d, pc, sid = await setup(env)
         mcp = await init(env)

@@ -443,6 +443,8 @@ var msgSpyProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 		win.WM_LBUTTONUP, win.WM_CAPTURECHANGED, win.WM_SYSCOMMAND, win.WM_SIZE, win.WM_SHOWWINDOW,
 		win.WM_ENTERSIZEMOVE, win.WM_EXITSIZEMOVE, win.WM_ENTERMENULOOP:
 		spySay("sent %#x wp %#x lp %#x", msg, wp, lp)
+	case win.WM_WINDOWPOSCHANGED: // walk answers it itself for a MainWindow, so no WM_SIZE follows
+		spySay("pos changed, iconic %v", win.IsIconic(win.HWND(h)))
 	}
 	msgSpy.Lock()
 	old := msgSpy.old
@@ -1264,7 +1266,7 @@ func TestRemoteInputLeavesOurWindows(t *testing.T) {
 		saw := o.spy(t, h)
 		o.click(t, x, y, h)
 		time.Sleep(time.Second) // the click minimizes it first
-		if trace := saw(); !strings.Contains(trace, fmt.Sprintf("sent %#x wp 0x1 ", win.WM_SIZE)) {
+		if trace := saw(); !strings.Contains(trace, "pos changed, iconic true") {
 			t.Errorf("DEFECT: the person's click on the minimize box in a session does not minimize:\n%s", trace)
 		}
 		if !waitFor(5*time.Second, func() bool { return !win.IsIconic(h) && win.IsWindowVisible(h) }) {

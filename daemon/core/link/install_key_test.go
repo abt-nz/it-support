@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,15 +184,12 @@ func TestInstallKeyRemovedWhileTheRelayRefuses(t *testing.T) {
 }
 
 func TestInstallKeyRemovedWhileTheRelayIsUnreachable(t *testing.T) {
-	gone := httptest.NewServer(nil)
-	base := gone.URL + "/support"
-	gone.Close()
-
 	r := newFakeRelay(t)
 	dir := t.TempDir()
 	src := newMSISource(t, r.installKey, sealedIn(dir))
 	cfg := keyConfig(t, r, dir, src)
-	cfg.EnrollURL = base
+	// Nothing listens on port 1, while a port just freed can go to the fake relay.
+	cfg.EnrollURL = "http://127.0.0.1:1/support"
 	l := mustNew(t, cfg)
 	if src.calls.Load() != 1 || src.read() != "" {
 		t.Fatalf("not removed once sealed: calls=%d", src.calls.Load())

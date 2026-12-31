@@ -28,6 +28,8 @@ from .surrogates import may_hold_surrogate, replace_surrogates
 PROTO_VERSION = 1
 CLOSE_AUTH, CLOSE_REVOKED, CLOSE_UNKNOWN_PC, CLOSE_REPLACED = 4401, 4403, 4404, 4409
 FEATURES = {"exec", "screen", "input", "files", "clipboard"}
+MAX_WAITS = 200  # calls that wait for a change of a PC, on the whole relay
+MAX_WAITS_PER_CALLER = 8
 HELLO_LIMIT = 256 * 1024  # a hello may carry up to 200 win_users (a 256-rune login each)
 PROOF_LIMIT = 64 * 1024
 PUSH_OFF_ABORT_S = 5.0  # a tunnel the relay ends on its own side (pushed off, revoked, replaced, send failed) is aborted when its close takes longer
@@ -51,6 +53,10 @@ def next_stream(last: int, used: Any) -> int:
         if n not in used:
             return n
     raise ValueError("all stream numbers are in use")
+
+
+class TooManyWaits(Exception):
+    """MAX_WAITS or MAX_WAITS_PER_CALLER calls wait already."""
 
 
 class Transfer:
@@ -270,6 +276,8 @@ class Tunnel:
 class Registry:
     def __init__(self) -> None:
         self._by_pc: dict[str, Tunnel] = {}
+        self._waits: dict[str, list[Any]] = {}  # pc_id -> [event of the next change, how many wait for it]; only while somebody waits
+        self._waiting: collections.Counter[Any] = collections.Counter()  # caller -> its waits under way
 
     def get(self, pc_id: str) -> Tunnel | None:
         t = self._by_pc.get(pc_id)
@@ -285,13 +293,58 @@ class Registry:
     def put(self, t: Tunnel) -> Tunnel | None:
         old = self._by_pc.get(t.pc_id)
         self._by_pc[t.pc_id] = t
+        self._changed(t.pc_id)
         return old
 
     def drop(self, t: Tunnel) -> bool:
         if self._by_pc.get(t.pc_id) is t:
             del self._by_pc[t.pc_id]
+            self._changed(t.pc_id)
             return True
         return False
+
+    def users_changed(self, t: Tunnel) -> None:
+        """The win_users of ``t`` differ from what they were; nothing for a tunnel that no longer holds its PC's place."""
+        if self._by_pc.get(t.pc_id) is t:
+            self._changed(t.pc_id)
+
+    def _changed(self, pc_id: str) -> None:
+        entry = self._waits.pop(pc_id, None)
+        if entry:
+            entry[0].set()
+
+    def pc_state(self, pc_id: str) -> str:
+        """targets.seen_state() of the PC now."""
+        t = self.get(pc_id)
+        return targets.seen_state(t is not None, t.win_users if t is not None else None)
+
+    async def wait_change(self, pc_id: str, seen: str, timeout: float, *, caller: Any = None) -> None:
+        """Return when pc_state() differs from ``seen``, or after ``timeout`` seconds. TooManyWaits when there is no place to wait."""
+        if timeout <= 0 or self.pc_state(pc_id) != seen:
+            return
+        if self._waiting.total() >= MAX_WAITS or self._waiting[caller] >= MAX_WAITS_PER_CALLER:
+            raise TooManyWaits
+        self._waiting[caller] += 1
+        try:
+            end = time.monotonic() + timeout
+            # no await between the comparison and taking the event: a change cannot fall between them
+            while self.pc_state(pc_id) == seen and (left := end - time.monotonic()) > 0:
+                entry = self._waits.get(pc_id)
+                if entry is None:
+                    entry = self._waits[pc_id] = [asyncio.Event(), 0]
+                entry[1] += 1
+                try:
+                    await asyncio.wait_for(entry[0].wait(), left)
+                except asyncio.TimeoutError:
+                    return
+                finally:
+                    entry[1] -= 1
+                    if not entry[1] and self._waits.get(pc_id) is entry:  # a change took it out already, maybe for a newer one
+                        del self._waits[pc_id]
+        finally:
+            self._waiting[caller] -= 1
+            if not self._waiting[caller]:
+                del self._waiting[caller]
 
     def all(self) -> list[Tunnel]:
         return list(self._by_pc.values())
@@ -615,7 +668,10 @@ async def _on_json(relay: Any, t: Tunnel, m: dict[str, Any]) -> None:
         relay.sessions.on_monitors(t, m)
     elif typ == "win_users":  # a full snapshot that replaces the previous one (PROTOCOL.md "Target user"); ignored without the feature
         if targets.FEATURE in t.features:
-            t.win_users = targets.parse_win_users(m.get("users"))
+            users = targets.parse_win_users(m.get("users"))
+            changed, t.win_users = users != t.win_users, users
+            if changed:  # a PC that repeats its list wakes nobody
+                relay.registry.users_changed(t)
     elif typ == "session_target":  # where the helper really is now (PROTOCOL.md "Logon screen"); ignored without the feature
         if t.logon_screen:
             await relay.sessions.on_daemon_session_target(t, m)

@@ -47,6 +47,8 @@ MAX_CAPTURE_BYTES = 2 << 20  # final output kept per stream, in the stream's own
 PAGE_BYTES = 262144  # one job_output page
 TAIL_BYTES = 2048  # raw bytes of each stream that support_job_status carries
 TAIL_S = 5.0  # both tails are read within this
+COMMAND_SHORT = 80  # characters of a job's command in the documents about it
+COMMAND_LONG = 500  # support_job_status with command=true
 TAIL_MIN_S = 0.2  # with less time than this left in the call the PC is not asked
 TAIL_PAGES = 3  # a held page ends where its segment ends: the window may need another one
 RESOURCE_HEAD_BYTES = 16384  # what a resource read carries of each stream: the head ...
@@ -927,10 +929,11 @@ class JobManager:
                 self._settled(s, job)
 
     # -- documents
-    async def status(self, s: Session | None, job: Job, *, live: bool = True, op: Operator | None = None, wrap: Any = None) -> dict[str, Any]:
+    async def status(self, s: Session | None, job: Job, *, live: bool = True, op: Operator | None = None, wrap: Any = None,
+                     command_chars: int = COMMAND_SHORT) -> dict[str, Any]:
         """The status document of a job. A running job asks the PC for its live totals (best effort). ``wrap`` wraps text that came from the
         PC (window titles, probe errors) as untrusted; without it that text is left out. ``op`` decides whether picture paths are given
-        (the owner's: they live in the owner's storage slot)."""
+        (the owner's: they live in the owner's storage slot). ``command`` is cut to ``command_chars``, ``command_length`` is its full length."""
         stdout_total, stderr_total, duration_ms, truncated = job.stdout.total, job.stderr.total, job.duration_ms, job.truncated
         idle_s: int | None = None
         probe_error = ""
@@ -954,7 +957,7 @@ class JobManager:
             "job_id": job.job_id, "session_id": job.session_id, "pc": job.pc_name, "state": job.state, "exit_code": job.exit_code, "pid": job.pid,
             "started_at": _iso(job.started_at), "ended_at": _iso(job.ended_at), "duration_ms": duration_ms, "timeout_s": job.timeout_s,
             "end_reason": job.end_reason, "owner": job.owner_name, "shell": job.shell, "run_as": job.run_as,
-            "command": _plain(job.command, 500), "stdout_total": stdout_total, "stderr_total": stderr_total, "truncated": truncated,
+            "command": _plain(job.command, command_chars), "command_length": len(job.command), "stdout_total": stdout_total, "stderr_total": stderr_total, "truncated": truncated,
             "output_available": job.output_available, "resource_uri": job.uri,
         }
         if job.session_end_reason:
@@ -1074,7 +1077,7 @@ class JobManager:
         for job in sorted(self.by_id.values(), key=lambda j: j.created, reverse=True):
             if self.can_read(op, job):
                 out.append({"uri": job.uri, "name": job.job_id, "mimeType": "application/json",
-                            "description": f"{job.state}: {_plain(job.command, 80)}"})
+                            "description": f"{job.state}: {_plain(job.command, COMMAND_SHORT)}"})
         return out[:200]
 
     async def read(self, op: Operator, uri: str) -> list[dict[str, Any]]:

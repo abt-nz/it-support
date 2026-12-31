@@ -293,7 +293,7 @@ def test_the_refusal_is_written_to_the_audit_log(env_factory, caplog, path):
 
 
 # ============================================================ long polls: the end comes during the wait
-WAIT_TOOLS = ("support_requests_list", "support_request_read", "support_job_status")
+WAIT_TOOLS = ("support_requests_list", "support_request_read", "support_job_status", "support_list_pcs")
 TEXT = "printer is down"
 
 
@@ -308,6 +308,10 @@ async def waiting_call(env, tool):
         assert not job["isError"], job["text"]
         jid = job["data"]["job_id"]
         return d, {"job_id": jid, "wait_s": 1}, env.relay.jobs.get(jid), "wait_change", None
+    if tool == "support_list_pcs":  # `seen` of a state that differs: the call waits whatever the PC reports
+        d, pc = await pool_daemon(env, "a")
+        await until(lambda: env.relay.registry.get(pc) is not None)
+        return d, {"query": pc, "wait_s": 1, "seen": "0"}, env.relay.registry, "wait_change", None
     d, pc = await pool_daemon(env, "a", features=FEATS)
     await until(lambda: env.relay.requests.tunnel(pc) is not None)
     rid = (await d.request_msg(SID, TEXT, login=LOGIN, full_name=NAME))["request_id"]

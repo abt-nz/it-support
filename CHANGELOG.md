@@ -4,6 +4,17 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent can wait for the PC user.** `support_list_pcs` has two new optional arguments. With `wait_s` (0..50) and a
+  query that matches one PC, the call returns when the PC goes on- or offline, or when a Windows user, a user's state or
+  the lock screen changes, and `wait` in the answer says what changed or that the time ran out. No support session is
+  needed. An answer about one PC has `seen`; pass it back to miss nothing between two calls. A program on a PC that cannot
+  report the lock screen says so at once (`locked_reported`). At most 8 calls of one caller and 200 on the relay wait at
+  the same time.
+- **Job answers are shorter.** The status, list and kill answers and the job resource carry the first 80 characters of the
+  command, not 500, and its full length in `command_length`. `support_job_status` with `command=true` gives up to 500
+  characters.
+- **An upload into a missing folder names it.** When `support_file_push` with a `dest_path` answers `not_found`, the error
+  names the first folder that is missing. No folder is created. The journal has one `FILE_LIST` line for this lookup.
 - **The session indicator can be moved.** The PC user can drag it anywhere inside the work area, and it stays there until
   the session ends or its helper on the PC restarts; before, the program put it back by the clock. The new tool
   `support_indicator_place` lets an AI agent ask for another corner when the window covers what it works on. The agent

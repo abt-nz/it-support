@@ -122,6 +122,7 @@ var wordings = map[string][2]string{
 	"get_file":        {"Copies the file “report.docx” from this computer", "Копирует файл «report.docx» с компьютера"},
 	"read_clipboard":  {"Reads the clipboard", "Читает буфер обмена"},
 	"write_clipboard": {"Puts text on the clipboard", "Помещает текст в буфер обмена"},
+	"move_indicator":  {"Moves this window", "Перемещает это окно"},
 }
 
 func TestEveryCodeHasBothWordings(t *testing.T) {

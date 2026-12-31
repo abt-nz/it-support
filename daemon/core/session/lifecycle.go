@@ -828,6 +828,8 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		offer(hc.clip, clipAnswer{text: env.Text, err: env.Error})
 	case "probe_windows_result":
 		m.onProbeResult(hc, raw)
+	case "indicator_place_result":
+		m.onPlaceResult(s, hc, raw)
 	case "cursor":
 		m.onCursor(s, hc, env.X, env.Y)
 	case "screen_error":

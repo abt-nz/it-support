@@ -17,7 +17,8 @@
     "support_file_push": ["send_file"],
     "support_file_pull": ["get_file"],
     "support_clipboard_get": ["read_clipboard"],
-    "support_clipboard_set": ["write_clipboard"]
+    "support_clipboard_set": ["write_clipboard"],
+    "support_indicator_place": ["move_indicator"]
   },
   "codes": {
     "run_command": {"file": false, "note": true},
@@ -36,7 +37,8 @@
     "send_file": {"file": true, "note": false},
     "get_file": {"file": true, "note": false},
     "read_clipboard": {"file": false, "note": false},
-    "write_clipboard": {"file": false, "note": false}
+    "write_clipboard": {"file": false, "note": false},
+    "move_indicator": {"file": false, "note": false}
   },
   "requests": [
     {"t": "exec", "ai_action": {"code": "run_command", "by": "p_ai", "note": "Installs the printer driver"}},
@@ -48,7 +50,8 @@
     {"t": "file_put", "ai_action": {"code": "send_file", "by": "p_ai", "file": "setup.exe"}},
     {"t": "clip_get", "ai_action": {"code": "read_clipboard", "by": "p_ai"}},
     {"t": "clip_set", "ai_action": {"code": "write_clipboard", "by": "p_ai"}},
-    {"t": "input", "ai_action": {"code": "click", "by": "p_ai"}}
+    {"t": "input", "ai_action": {"code": "click", "by": "p_ai"}},
+    {"t": "indicator_place", "ai_action": {"code": "move_indicator", "by": "p_ai"}}
   ],
   "bad": [
     "click",

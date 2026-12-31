@@ -44,6 +44,7 @@ type request struct {
 	Overwrite  bool            `json:"overwrite"`
 	MaxBytes   int64           `json:"max_bytes"`
 	Text       *string         `json:"text"`
+	Corner     string          `json:"corner"` // indicator_place (place.go)
 	// background jobs (feature "jobs")
 	JobID         string `json:"job_id"`
 	ParticipantID string `json:"participant_id"`
@@ -124,6 +125,8 @@ func (m *Manager) OnMessage(msg link.Message) {
 		m.input(req)
 	case "screenshot":
 		go m.screenshot(req)
+	case "indicator_place":
+		go m.indicatorPlace(req)
 	case "clip_get":
 		go m.clipGet(req)
 	case "clip_set":

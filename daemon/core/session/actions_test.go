@@ -297,7 +297,12 @@ func TestRowsAreReservedOnlyWithAnAIOperator(t *testing.T) {
 
 func TestEachRequestGivesItsLine(t *testing.T) {
 	v := loadActionVectors(t)
-	m, up, _, h := aiAlone(t)
+	moves := granted
+	moves.place = map[string]any{"result": "moved"}
+	m, up, l := newTest(t, moves)
+	agreed(m)
+	startAs(t, m, up, "s_1", "p_ai", "Boris", "ai")
+	h := l.helper(0)
 	dir := t.TempDir()
 	file := filepath.Join(dir, "report.docx")
 	if err := os.WriteFile(file, []byte("abc"), 0o600); err != nil {
@@ -324,6 +329,8 @@ func TestEachRequestGivesItsLine(t *testing.T) {
 			f["path"], f["transfer_id"], f["max_bytes"] = file, uuid.NewString(), 1000
 		case "file_put":
 			f["path"], f["transfer_id"], f["size"], f["sha256"] = filepath.Join(dir, "new.bin"), uuid.NewString(), 3, sha256Hex([]byte("abc"))
+		case "indicator_place":
+			f["corner"] = "top_left"
 		case "clip_get":
 		case "clip_set":
 			f["text"] = "x"
@@ -363,7 +370,7 @@ func TestEachRequestGivesItsLine(t *testing.T) {
 			t.Errorf("%s: a name with one operator: %v", r.T, top)
 		}
 	}
-	if len(seen) != 10 {
+	if len(seen) != 11 {
 		t.Fatalf("request types covered: %v", seen)
 	}
 }

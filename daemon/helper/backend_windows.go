@@ -8,6 +8,7 @@ package helper
 import (
 	"image"
 	"os"
+	"time"
 )
 
 // windowsBackend is the real Backend: GDI capture, SendInput, the system
@@ -104,6 +105,14 @@ func (b *windowsBackend) ShowActions(msg IndicatorActionsMsg) {
 		return
 	}
 	b.indicator.showActions(msg)
+}
+
+// PlaceIndicator makes windowsBackend an IndicatorMover.
+func (b *windowsBackend) PlaceIndicator(corner string, waitS int, until time.Time) (result, reason string) {
+	if b.uiErr != nil {
+		return "busy", ""
+	}
+	return b.indicator.place(corner, waitS, until)
 }
 
 func (b *windowsBackend) HideIndicator() {

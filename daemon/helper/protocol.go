@@ -170,6 +170,15 @@ type IndicatorHideMsg struct {
 	T string `json:"t"` // "indicator_hide"
 }
 
+// IndicatorPlaceMsg asks for the indicator in another corner, on behalf of an AI agent.
+type IndicatorPlaceMsg struct {
+	T       string `json:"t"` // "indicator_place"
+	Req     string `json:"req"`
+	Corner  string `json:"corner"`
+	WaitS   int    `json:"wait_s,omitempty"` // seconds left of the session's limit on moves
+	Expires int64  `json:"expires"`          // unix ms; never carried out later
+}
+
 type StreamStartMsg struct {
 	T       string `json:"t"` // "stream_start"
 	Monitor int    `json:"monitor"`
@@ -269,6 +278,14 @@ type IndicatorStateMsg struct {
 	T     string `json:"t"` // "indicator_state"
 	Shown bool   `json:"shown"`
 	Error string `json:"error,omitempty"`
+}
+
+// IndicatorPlaceResultMsg answers indicator_place: every request gets one. Reason is set only with "refused".
+type IndicatorPlaceResultMsg struct {
+	T      string `json:"t"` // "indicator_place_result"
+	Req    string `json:"req"`
+	Result string `json:"result"` // "moved" | "unchanged" | "refused" | "busy"
+	Reason string `json:"reason,omitempty"`
 }
 
 // ProbeWindowsResultMsg answers probe_windows. Monitors are the indexes of the monitors that hold a visible window (what a

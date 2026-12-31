@@ -228,13 +228,14 @@ var errRetiredFull = errors.New("helper: too many closed windows in this process
 // retired window is dead: nothing shows it or lays it out again, and nothing done to it counts as an answer.
 // UI thread only.
 func retire(mw *walk.MainWindow) {
+	unwatchHold(mw.Handle())
 	retiredWindows.add(mw)
 	mw.SetVisible(false)
 }
 
 // everyUI runs fn on mw's UI thread, each time `every` after the previous run ended, until fn says no, stop is
 // closed or mw is retired. The next run is asked for only after the last one ran, so while the user drags a
-// window, runs are missing and none pile up.
+// window, runs are missing and none pile up: nothing queued for this thread runs during a hold (drag_windows.go).
 func everyUI(mw *walk.MainWindow, stop <-chan struct{}, every time.Duration, fn func() (again bool)) {
 	t := time.NewTimer(every)
 	defer t.Stop()

@@ -365,18 +365,20 @@ try{
   # the window to the front: restored only when it is minimized, then asked for the foreground; only when that did not help it is minimized and
   # restored. Each time the foreground window is read back. ShowWindowAsync: a window that hangs does not block it.
   # $hw is the window itself, not its owner: some programs have a hidden one that all their windows share, so another window of the same
-  # root owner (Fg) may be in front. Own: the window itself, its active popup or a dialog it owns is
+  # root owner (Fg) may be in front. Own: the window itself, its active popup or a dialog it owns is. A disabled window has a modal dialog open,
+  # which need not be its own (a hidden owner, a dialog of a dialog): there the root owner is enough
   function Wt($c){ for($i=0;$i -lt 20;$i++){ if(& $c){return $true}; sleep -m 50 }; $false }
-  function Own{ $f=$W32::GetForegroundWindow(); $f -eq $hw -or $f -eq $W32::GetLastActivePopup($hw) -or $W32::GetWindow($f,4) -eq $hw }
+  function Own{ $f=$W32::GetForegroundWindow(); $f -eq $hw -or $f -eq $W32::GetLastActivePopup($hw) -or $W32::GetWindow($f,4) -eq $hw -or (-not $win.Current.IsEnabled -and (Fg)) }
   # the root owner is enough only when nothing of it was in front before the call
   function Up{ $was=Fg; $null=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); Wt {(Own) -or (-not $was -and (Fg))} }
   function Back{ $null=$W32::ShowWindowAsync($hw,9); $null=Wt {-not $W32::IsIconic($hw)} }
-  $hw=[IntPtr]$win.Current.NativeWindowHandle; $how="already"
+  $hw=[IntPtr]$win.Current.NativeWindowHandle; $how="already"; $had=Fg
   if($W32::IsIconic($hw)){ $how="restored"; Back }
   $up=Own; if(-not $up){ if($how -eq "already"){$how="raised"}; $up=Up }
   if(-not $up){ $how="minimized_and_restored"; $null=$W32::ShowWindowAsync($hw,6); $null=Wt {$W32::IsIconic($hw)}; Back; $up=Up }
-  # read once more after a moment: the foreground, the state and the place as they stay
-  sleep -m 200; $up=($up -or (Own)) -and (Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
+  # read once more after a moment: the foreground, the state and the place as they stay. When something of its root owner was in front before the
+  # call, only Own will do: another window of that owner may have taken the foreground back
+  sleep -m 200; $up=((Own) -or ($up -and -not $had)) -and (Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
   if(-not $up){ Fail "activate_failed" @{window=$wi} }
   Fin @{ok=$true;window=$wi;how=$how}
   #]

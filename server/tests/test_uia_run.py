@@ -229,6 +229,10 @@ if($scr){
   foreach($q in $scr.spots){ [Sup.Dpi]::Spots.Add([long[]]$q) }
   foreach($q in $scr.answers){ [Sup.Dpi]::Answers.Add([bool]$q) }
   foreach($q in $scr.windows){ if($q){ $key=[long]$q.h; [System.Windows.Automation.AutomationElement]::Windows[$key]=(FakeEl $q) } }
+  if($scr.back){  # during the pause before the last read another window takes the foreground
+    Remove-Item Alias:sleep -Force -ErrorAction SilentlyContinue
+    function sleep{ param([int]$m) if($m -eq 200){ [Sup.Dpi]::Front=[long]$scr.back }; [Threading.Thread]::Sleep($m) }
+  }
 }
 function CheckEl($o){
   $e=New-Object System.Windows.Automation.AutomationElement
@@ -288,7 +292,7 @@ ASLEEP, EMPTY, AWAKE = window(), window(web()), window(web(button("Save"), butto
 class Run:
     """The parsed answer (``out``) or the error (``code``, ``out`` = its data), how often the window was taken again and what was invoked.
     ``screen``: what the fake user32 knows (``front``, ``spots``, ``windows``, ``roots``, ``owners`` and, for activate, ``iconic``,
-    ``owned``, ``stuck``, ``popup``, ``answers``); without it no window is in front and none at any point. ``points``: where the script asked for a
+    ``owned``, ``stuck``, ``popup``, ``answers``, ``back``); without it no window is in front and none at any point. ``points``: where the script asked for a
     window, ``looked``: the handles of the further windows it took, ``setfg`` / ``shown``: its calls that move windows."""
 
     def __init__(self, tmp_path, op, frames, others=(), screen=None, **args):
@@ -870,8 +874,8 @@ def test_in_front_is_told_by_the_root_owner(tmp_path, front, owners, foreground)
 
 # -- activate
 
-def activate(tmp_path, screen, state="Normal"):
-    return Run(tmp_path, "act", [mine(SEND, state=state)], window="fake", action="activate", screen=screen)
+def activate(tmp_path, screen, state="Normal", **more):
+    return Run(tmp_path, "act", [mine(SEND, state=state, **more)], window="fake", action="activate", screen=screen)
 
 
 @pytest.mark.parametrize("screen, state, how, setfg, shown", [
@@ -909,6 +913,29 @@ def test_activate_is_not_done_while_another_window_of_the_same_owner_stays_in_fr
     screen = {"front": SIBLING, "owners": [[SIBLING, HIDDEN], [APP, HIDDEN]], "answers": [False, False]}
     r = activate(tmp_path, screen)
     assert r.code == "activate_failed" and r.setfg == [APP, APP] and r.out["window"]["foreground"] is False
+
+
+@pytest.mark.parametrize("screen", [
+    # the dialog and the window share a hidden owner
+    {"front": DIALOG, "owners": [[DIALOG, HIDDEN], [APP, HIDDEN]]},
+    # a message box of the window's dialog
+    {"front": CHILD, "owners": [[CHILD, HIDDEN], [DIALOG, HIDDEN], [APP, HIDDEN]], "owned": [[CHILD, DIALOG], [DIALOG, APP]]},
+], ids=["beside_it", "of_its_dialog"])
+def test_activate_of_a_disabled_window_with_its_modal_dialog_in_front_moves_nothing(tmp_path, screen):
+    r = activate(tmp_path, screen, dis=True)
+    assert not r.code and (r.out["how"], r.setfg, r.shown) == ("already", [], []), (r.code, r.out)
+    assert r.out["window"]["foreground"] is True
+
+
+def test_activate_of_a_disabled_window_behind_another_program_still_asks_for_it(tmp_path):
+    r = activate(tmp_path, {"front": OTHER, "answers": [True]}, dis=True)
+    assert not r.code and (r.out["how"], r.setfg) == ("raised", [APP]), (r.code, r.out)
+
+
+def test_activate_is_not_done_when_the_same_owner_takes_the_front_back(tmp_path):
+    screen = {"front": SIBLING, "owners": [[SIBLING, HIDDEN], [APP, HIDDEN]], "answers": [True], "back": SIBLING}
+    r = activate(tmp_path, screen)
+    assert r.code == "activate_failed" and r.setfg == [APP] and r.out["window"]["foreground"] is False, (r.code, r.out)
 
 
 def test_activate_of_a_window_that_stays_minimized_is_an_error(tmp_path):

@@ -1905,6 +1905,30 @@ def test_ui_error_offers_no_click_of_a_covered_window(env, element):
     run(go())
 
 
+def test_ui_a_popup_of_its_own_program_does_not_cover_the_window(env):
+    async def go():
+        d, _, sid = await session(env)
+        win = {**UI_WINDOW, **HIT}
+        # a control of the covering process itself: cv false under the same window
+        inside, under = {**UIA_EL, "cv": False, "by": "9"}, {**UIA_EL, "name": "Under", **HIT}
+
+        d.exec_result = _aware(ok=True, window=win, elements=[inside, under], over=OVERS)
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        window = r["data"]["window"]
+        assert "covered" not in window and window["click"] == GEO["click"], window
+        _free(r["data"]["elements"][0])
+        _covered(r["data"]["elements"][1])
+        assert len(r["data"]["covered_by"]) == 1
+
+        d.exec_result = _aware(ok=False, error="no_pattern", window=win, element=inside, over=OVERS)
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        extra = _error_extra(r["text"], "no_pattern")
+        assert "covered" not in extra["window"] and "covered_by" not in extra, extra
+        await d.close()
+    run(go())
+
+
 OVER_THE_EDGE = {"x": -20, "y": 200, "w": 80, "h": 24}
 
 

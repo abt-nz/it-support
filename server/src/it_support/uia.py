@@ -243,6 +243,17 @@ def _marker_line(stdout: str) -> str | None:
     return line
 
 
+def _own_popup(obj: dict[str, Any]) -> None:
+    """Drop the window's ``cv`` when what lies over its middle is a popup of its own program: of a process that also has a control in this
+    answer (``cv`` false under the same ``by``: under another process's window the script says that only of that process's controls)."""
+    window = obj.get("window")
+    if not isinstance(window, dict) or window.get("cv") is not True or not isinstance(window.get("by"), str):
+        return
+    parts = [obj.get("element"), *(x for k in ("elements", "candidates") if isinstance(obj.get(k), list) for x in obj[k])]
+    if any(isinstance(e, dict) and e.get("cv") is False and e.get("by") == window["by"] for e in parts):
+        del window["cv"]
+
+
 def parse_output(stdout: str) -> dict[str, Any]:
     """The JSON object of the LAST ``@@UIA@@`` line of the script's stdout, capped. No marker line, or JSON that is not an
     object -> UiaError(uia_failed). An error object of the script (``ok`` false / ``error``) raises UiaError(<its code>) with the
@@ -257,6 +268,7 @@ def parse_output(stdout: str) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise UiaError("uia_failed", "the PC script printed an unreadable result")
     obj = _clean(obj)
+    _own_popup(obj)
     if obj.get("ok") is False or (obj.get("error") and not obj.get("ok")):
         code = obj.get("error")
         code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,32}", code) else "uia_failed"

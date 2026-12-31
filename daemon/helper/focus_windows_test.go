@@ -46,6 +46,7 @@ import (
 const (
 	focusProgramEnv = "IT_SUPPORT_TEST_FOCUS_PROGRAM" // set: this process is a program of the test
 	focusPlaceEnv   = "IT_SUPPORT_TEST_FOCUS_AT"      // where its window goes: "x,y"
+	focusTopmostEnv = "IT_SUPPORT_TEST_FOCUS_TOPMOST" // "1": its window is a topmost one
 
 	// what the test tells its program, posted to the program's own window
 	focusMsgFront    = win.WM_APP + 101
@@ -55,13 +56,16 @@ const (
 
 	focusMANoActivate = 3 // MA_NOACTIVATE
 	focusButtonID     = 101
-	focusLimit        = 4 * time.Minute // after this no further part starts
+	focusLimit        = 5 * time.Minute // after this no further part starts
+	focusCloaked      = 14              // DWMWA_CLOAKED
 )
 
 var (
 	procFocusWindowFromPoint     = modUser32.NewProc("WindowFromPoint")
 	procFocusGetWindowTextW      = modUser32.NewProc("GetWindowTextW")
 	procFocusSetForegroundWindow = modUser32.NewProc("SetForegroundWindow")
+	procFocusShowWindowAsync     = modUser32.NewProc("ShowWindowAsync")
+	procFocusDwmGetAttribute     = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 )
 
 // ---- the program in a child process ----
@@ -125,7 +129,11 @@ func runFocusProgram(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := win.CreateWindowEx(0, class, syscall.StringToUTF16Ptr("it-support test program "+name), win.WS_OVERLAPPEDWINDOW,
+	var ex uint32
+	if os.Getenv(focusTopmostEnv) == "1" {
+		ex = win.WS_EX_TOPMOST
+	}
+	h := win.CreateWindowEx(ex, class, syscall.StringToUTF16Ptr("it-support test program "+name), win.WS_OVERLAPPEDWINDOW,
 		int32(x), int32(y), 260, 200, 0, 0, win.GetModuleHandle(nil), nil)
 	if h == 0 {
 		t.Fatalf("CreateWindowEx: error %d", win.GetLastError())
@@ -246,6 +254,7 @@ type focusPlain struct {
 
 	mu           sync.Mutex
 	frontOnPress bool // WM_MOUSEACTIVATE calls SetForegroundWindow
+	moveOnPress  bool // a press on the title bar goes straight to the move command, not through DefWindowProc
 	asked        []focusAsk
 	clicks       int // BN_CLICKED of the button
 }
@@ -287,6 +296,13 @@ var focusPlainProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 		w.asked = append(w.asked, focusAsk{win.HIWORD(uint32(lp)), answer})
 		w.mu.Unlock()
 		return answer
+	case win.WM_NCLBUTTONDOWN:
+		w.mu.Lock()
+		move := w.moveOnPress
+		w.mu.Unlock()
+		if move && wp == win.HTCAPTION {
+			return win.SendMessage(hwnd, win.WM_SYSCOMMAND, win.SC_MOVE|win.HTCAPTION, lp)
+		}
 	case win.WM_COMMAND:
 		if win.LOWORD(uint32(wp)) == focusButtonID && win.HIWORD(uint32(wp)) == win.BN_CLICKED {
 			w.mu.Lock()
@@ -362,15 +378,21 @@ func focusDescendants(h win.HWND, class string) []win.HWND {
 
 // ---- the rig ----
 
-// focusCells are the ways a program ends. With the program before minimized no ordinary window is left to pick.
-var focusCells = [4]struct {
-	name              string
-	killed, minimized bool
-}{
-	{"killed, the program before is open", true, false},
-	{"closed, the program before is open", false, false},
-	{"killed, the program before is minimized", true, true},
-	{"closed, the program before is minimized", false, true},
+// focusCell is one way a program ends.
+type focusCell struct {
+	name      string
+	killed    bool
+	minimized bool // the program before is minimized: no ordinary window is left to pick
+	topmost   bool // the program that ends has a topmost window, as ours are: ours is the next one below it
+}
+
+var focusCells = [...]focusCell{
+	{name: "killed, the program before is open", killed: true},
+	{name: "closed, the program before is open"},
+	{name: "killed, the program before is minimized", killed: true, minimized: true},
+	{name: "closed, the program before is minimized", minimized: true},
+	{name: "topmost, killed, the program before is open", killed: true, topmost: true},
+	{name: "topmost, closed, the program before is open", topmost: true},
 }
 
 var focusSubjects = []string{"control", "new styles", "indicator", "prompt"}
@@ -385,8 +407,9 @@ type focusRig struct {
 	beforeAt, activeAt pxRect
 
 	names    map[win.HWND]string
-	clicked  win.POINT             // where the last press of click was
-	evidence map[string]*[4]string // of each subject, by cell: taken, left, no scene
+	aside    []win.HWND          // windows of other programs that the test minimized
+	clicked  win.POINT           // where the last press of click was
+	evidence map[string][]string // of each subject, by cell: taken, left, no scene
 }
 
 func (r *focusRig) describe(h win.HWND) string {
@@ -410,8 +433,78 @@ func (r *focusRig) describe(h win.HWND) string {
 
 func (r *focusRig) inFront() string { return r.describe(win.GetForegroundWindow()) }
 
+// onDesk are the windows on screen from the top down: visible, not minimized, not cloaked, not empty.
+func onDesk() (out []win.HWND) {
+	h := win.GetWindow(win.GetDesktopWindow(), win.GW_CHILD)
+	for i := 0; h != 0 && i < 5000; i++ {
+		var cloaked uint32
+		procFocusDwmGetAttribute.Call(uintptr(h), focusCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked))
+		if r := rectOfWindow(h); win.IsWindowVisible(h) && !win.IsIconic(h) && cloaked == 0 && r.R > r.L && r.B > r.T {
+			out = append(out, h)
+		}
+		h = win.GetWindow(h, win.GW_HWNDNEXT)
+	}
+	return out
+}
+
+// clearDesk minimizes the ordinary windows of other programs, such as the runner's console: Windows would pick them
+// when a program ends, and they cover the programs of the test. The shell's own windows stay. The end of the test
+// restores them.
+func (r *focusRig) clearDesk(t *testing.T) {
+	t.Helper()
+	for _, h := range onDesk() {
+		var pid uint32
+		win.GetWindowThreadProcessId(h, &pid)
+		var name [64]uint16
+		win.GetClassName(h, &name[0], len(name))
+		class, ex := windows.UTF16ToString(name[:]), uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))
+		if _, ours := r.names[h]; ours || pid == uint32(os.Getpid()) || win.GetWindow(h, win.GW_OWNER) != 0 ||
+			ex&(win.WS_EX_TOOLWINDOW|win.WS_EX_NOACTIVATE) != 0 ||
+			slices.Contains([]string{"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"}, class) {
+			continue
+		}
+		procFocusShowWindowAsync.Call(uintptr(h), win.SW_SHOWMINNOACTIVE)
+		gone := waitFor(3*time.Second, func() bool { return win.IsIconic(h) || !win.IsWindowVisible(h) })
+		t.Logf("a window of another program is put aside: %s; minimized: %v", r.describe(h), gone)
+		if !slices.Contains(r.aside, h) {
+			r.aside = append(r.aside, h)
+		}
+	}
+}
+
+func (r *focusRig) restoreDesk(t *testing.T) {
+	t.Helper()
+	for _, h := range r.aside {
+		procFocusShowWindowAsync.Call(uintptr(h), win.SW_SHOWNOACTIVATE)
+		back := waitFor(3*time.Second, func() bool { return !win.IsIconic(h) })
+		t.Logf("a window of another program is put back: %s; restored: %v", r.describe(h), back)
+	}
+	r.aside = nil
+}
+
+// logDesk says what is on screen, from the top down.
+func (r *focusRig) logDesk(t *testing.T) {
+	t.Helper()
+	var said []string
+	for _, h := range onDesk() {
+		top := ""
+		if uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST != 0 {
+			top = "topmost "
+		}
+		said = append(said, top+r.describe(h))
+	}
+	t.Logf("on screen, from the top down: %s", strings.Join(said, " | "))
+}
+
+// uncover puts the window of a program above the other ordinary windows, without activating it.
+func (r *focusRig) uncover(h win.HWND) {
+	for _, after := range []win.HWND{win.HWND_TOPMOST, win.HWND_NOTOPMOST} {
+		win.SetWindowPos(h, after, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
+	}
+}
+
 // start runs a program and waits for its window.
-func (r *focusRig) start(t *testing.T, name string, at pxRect) *focusProgram {
+func (r *focusRig) start(t *testing.T, name string, at pxRect, topmost bool) *focusProgram {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -420,6 +513,9 @@ func (r *focusRig) start(t *testing.T, name string, at pxRect) *focusProgram {
 	p := &focusProgram{name: name, exited: make(chan struct{})}
 	p.cmd = exec.Command(exe, "-test.run=^TestHelperWindowsLeaveTheKeyboard$", "-test.timeout=7m")
 	p.cmd.Env = append(os.Environ(), focusProgramEnv+"="+name, fmt.Sprintf("%s=%d,%d", focusPlaceEnv, at.L, at.T))
+	if topmost {
+		p.cmd.Env = append(p.cmd.Env, focusTopmostEnv+"=1")
+	}
 	p.cmd.Stderr = &p.stderr // not os.Stderr: an inherited handle keeps go test waiting
 	p.cmd.WaitDelay = 5 * time.Second
 	if p.in, err = p.cmd.StdinPipe(); err != nil {
@@ -504,6 +600,22 @@ func (r *focusRig) click(t *testing.T, x, y int, want win.HWND) {
 	r.release(t)
 }
 
+// rightClick presses and releases the right button at x,y, where want has to be under the pointer.
+func (r *focusRig) rightClick(t *testing.T, x, y int, want win.HWND) {
+	t.Helper()
+	r.cursorTo(t, x, y)
+	time.Sleep(50 * time.Millisecond)
+	if got := focusRootAt(x, y); got != want {
+		t.Fatalf("PRECONDITION: under the pointer at %d,%d is %s, not %s", x, y, r.describe(got), r.describe(want))
+	}
+	for _, down := range []bool{true, false} {
+		if err := sendMouseButton("right", down); err != nil {
+			t.Fatalf("PRECONDITION: injected right button down=%v: %v", down, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // front brings a program to the front as a person does, by a click; else by its own request after a press of Alt.
 func (r *focusRig) front(t *testing.T, p *focusProgram) {
 	t.Helper()
@@ -512,7 +624,13 @@ func (r *focusRig) front(t *testing.T, p *focusProgram) {
 	}
 	if r.injected {
 		x, y := focusClientMiddle(p.h)
-		if under := focusRootAt(x, y); under == p.h {
+		under := focusRootAt(x, y)
+		if under != p.h {
+			t.Logf("%s is covered at %d,%d by %s: it is put above", r.describe(p.h), x, y, r.describe(under))
+			r.uncover(p.h)
+			waitFor(time.Second, func() bool { under = focusRootAt(x, y); return under == p.h })
+		}
+		if under == p.h {
 			r.click(t, x, y, p.h)
 			if holdsFront(p.h, time.Second) {
 				t.Logf("%s is in front by a click", r.describe(p.h))
@@ -655,17 +773,17 @@ func (r *focusRig) restoreBefore(t *testing.T) {
 
 // ends lets the active program end while subject is up: taken says that subject was in front at any moment after
 // that, last is what is in front at the end.
-func (r *focusRig) ends(t *testing.T, subject win.HWND, killed, beforeMinimized bool) (taken bool, last win.HWND) {
+func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool, last win.HWND) {
 	t.Helper()
 	r.front(t, r.before)
-	active := r.start(t, "active", r.activeAt)
+	active := r.start(t, "active", r.activeAt, c.topmost)
 	defer active.stop(t)
 	s, a, b := rectOfWindow(subject), rectOfWindow(active.h), rectOfWindow(r.before.h)
 	if s.overlaps(a) || s.overlaps(b) || a.overlaps(b) {
 		t.Fatalf("PRECONDITION: the windows overlap: ours %v, active %v, before %v", s, a, b)
 	}
 	r.front(t, active)
-	if beforeMinimized {
+	if c.minimized {
 		r.before.send(t, "minimize")
 		defer r.restoreBefore(t)
 		if !waitFor(3*time.Second, func() bool { return win.IsIconic(r.before.h) }) {
@@ -675,8 +793,12 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, killed, beforeMinimized 
 	if !holdsFront(active.h, time.Second) {
 		t.Fatalf("PRECONDITION: the active program is not in front before its end, but %s", r.inFront())
 	}
+	if top := uint32(win.GetWindowLong(active.h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST != 0; top != c.topmost {
+		t.Fatalf("PRECONDITION: the active program has a topmost window: %v, want %v", top, c.topmost)
+	}
+	r.logDesk(t)
 	stop := r.trail(t)
-	if killed {
+	if c.killed {
 		if err := active.cmd.Process.Kill(); err != nil {
 			t.Fatalf("PRECONDITION: the active program cannot be killed: %v", err)
 		}
@@ -814,8 +936,9 @@ func (r *focusRig) ready(t *testing.T) {
 	r.unshow(t)
 	r.cursorHome()
 	if !r.before.alive() {
-		r.before = r.start(t, "before", r.beforeAt)
+		r.before = r.start(t, "before", r.beforeAt, false)
 	}
+	r.clearDesk(t)
 	r.restoreBefore(t)
 	r.front(t, r.before)
 }
@@ -842,10 +965,10 @@ func (r *focusRig) part(t *testing.T, name string, f func(t *testing.T)) {
 }
 
 // cells runs f once for every way a program ends.
-func (r *focusRig) cells(t *testing.T, f func(t *testing.T, cell int, killed, minimized bool)) {
+func (r *focusRig) cells(t *testing.T, f func(t *testing.T, i int, c focusCell)) {
 	t.Helper()
 	for i, c := range focusCells {
-		r.part(t, c.name, func(t *testing.T) { f(t, i, c.killed, c.minimized) })
+		r.part(t, c.name, func(t *testing.T) { f(t, i, c) })
 	}
 }
 
@@ -929,10 +1052,10 @@ func (r *focusRig) wantStyles(t *testing.T, what string, h win.HWND) {
 	}
 }
 
-// probePresses logs what a press on a plain window with the new styles does.
-func (r *focusRig) probePresses(t *testing.T, w *focusPlain) {
+// probePresses logs what a press on a plain window with the new styles does; fresh makes one for every press.
+func (r *focusRig) probePresses(t *testing.T, fresh func(t *testing.T) *focusPlain) {
 	t.Helper()
-	body := func(t *testing.T) (int, int) {
+	body := func(t *testing.T, w *focusPlain) (int, int) {
 		x, y := focusClientMiddle(w.h)
 		if got := focusWindowAt(x, y); got != w.h {
 			t.Fatalf("PRECONDITION: the middle of the probe window is %s", r.describe(got))
@@ -941,23 +1064,25 @@ func (r *focusRig) probePresses(t *testing.T, w *focusPlain) {
 	}
 	for _, spot := range []struct {
 		name string
-		at   func(t *testing.T) (int, int)
+		at   func(t *testing.T, w *focusPlain) (int, int)
 	}{
 		{"the body", body},
-		{"a static text", func(*testing.T) (int, int) { return middle(rectOfWindow(w.static)) }},
-		{"the title bar", func(t *testing.T) (int, int) { return hitPointOf(t, w.h, win.HTCAPTION) }},
+		{"a static text", func(_ *testing.T, w *focusPlain) (int, int) { return middle(rectOfWindow(w.static)) }},
+		{"the title bar", func(t *testing.T, w *focusPlain) (int, int) { return hitPointOf(t, w.h, win.HTCAPTION) }},
 	} {
 		r.part(t, "press on "+spot.name, func(t *testing.T) {
-			x, y := spot.at(t)
+			w := fresh(t)
+			x, y := spot.at(t, w)
 			w.reset()
+			stop := r.trail(t)
 			r.pressAt(t, x, y, w.h)
 			time.Sleep(400 * time.Millisecond)
 			held := r.inFront()
 			r.release(t)
-			time.Sleep(300 * time.Millisecond)
+			seen := stop()
 			asked, _ := w.got()
-			t.Logf("PROBE press on %s: in front with the button down %s, after it %s; WM_MOUSEACTIVATE (mouse message, answer): %#v",
-				spot.name, held, r.inFront(), asked)
+			t.Logf("PROBE press on %s: the foreground went to the probe window: %v; in front with the button down %s, after it %s; WM_MOUSEACTIVATE (mouse message, answer): %#v",
+				spot.name, slices.Contains(seen, w.h), held, r.inFront(), asked)
 		})
 	}
 }
@@ -966,18 +1091,21 @@ func (r *focusRig) probeButton(t *testing.T, w *focusPlain, what string) {
 	t.Helper()
 	w.reset()
 	x, y := middle(rectOfWindow(w.button))
+	stop := r.trail(t)
 	r.click(t, x, y, w.h)
 	time.Sleep(500 * time.Millisecond)
+	seen := stop()
 	asked, clicks := w.got()
 	info := focusOf(t, w.h)
-	t.Logf("PROBE %s: one click on a button: %d BN_CLICKED; in front %s; active %s, focus %#x (button %#x); WM_MOUSEACTIVATE %#v",
-		what, clicks, r.inFront(), r.describe(info.active), info.focus, w.button, asked)
+	t.Logf("PROBE %s: one click on a button: %d BN_CLICKED; the foreground went to the probe window: %v; in front %s; active %s, focus %#x (button %#x); WM_MOUSEACTIVATE %#v",
+		what, clicks, slices.Contains(seen, w.h), r.inFront(), r.describe(info.active), info.focus, w.button, asked)
 }
 
-func (r *focusRig) probeDrag(t *testing.T, w *focusPlain) {
+func (r *focusRig) probeDrag(t *testing.T, w *focusPlain, what string) {
 	t.Helper()
 	x, y := hitPointOf(t, w.h, win.HTCAPTION)
 	start := rectOfWindow(w.h)
+	stop := r.trail(t)
 	r.pressAt(t, x, y, w.h)
 	for i := 1; i <= 10; i++ {
 		r.cursorTo(t, x-10*i, y-6*i)
@@ -987,9 +1115,10 @@ func (r *focusRig) probeDrag(t *testing.T, w *focusPlain) {
 	held, front := rectOfWindow(w.h), r.inFront()
 	r.release(t)
 	time.Sleep(500 * time.Millisecond)
+	seen := stop()
 	want := pxRect{start.L - 100, start.T - 60, start.R - 100, start.B - 60}
-	t.Logf("PROBE drag by the title bar: follows the mouse before the release: %v (%v, from %v); after it %v; in front with the button down %s, after it %s",
-		closeTo(held, want, 8), held, start, rectOfWindow(w.h), front, r.inFront())
+	t.Logf("PROBE %s: the foreground went to the probe window: %v; follows the mouse before the release: %v (%v, from %v); after it %v; in front with the button down %s, after it %s",
+		what, slices.Contains(seen, w.h), closeTo(held, want, 8), held, start, rectOfWindow(w.h), front, r.inFront())
 }
 
 func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
@@ -1014,10 +1143,10 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 			three: []IndicatorOperator{{Name: "Alice Admin", Kind: "ai"}, {Name: "Борис", Kind: "manual"}, {Name: "Carol", Kind: "ai"}},
 		},
 		started: time.Now(), beforeAt: at(40, 60), activeAt: at(360, 60),
-		names: map[win.HWND]string{}, evidence: map[string]*[4]string{},
+		names: map[win.HWND]string{}, evidence: map[string][]string{},
 	}
 	for _, s := range focusSubjects {
-		r.evidence[s] = &[4]string{"no scene", "no scene", "no scene", "no scene"}
+		r.evidence[s] = slices.Repeat([]string{"no scene"}, len(focusCells))
 	}
 	// Cleanups run in the reverse order: the programs end, the windows go, drag and cursor come back, the summary.
 	t.Cleanup(func() {
@@ -1032,6 +1161,7 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 	})
 	cursor := cursorNow()
 	t.Cleanup(func() { win.SetCursorPos(cursor.X, cursor.Y) })
+	t.Cleanup(func() { r.restoreDesk(t) })
 	// A drag has to move the window itself; the runner drags only an outline.
 	wasFull, err := fullDrag()
 	if err != nil {
@@ -1068,65 +1198,85 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 		return r.injected
 	}
 	var controlStyle, controlEx uint32
+	r.logDesk(t)
+	r.clearDesk(t)
 
 	r.part(t, "the control window with the old styles", func(t *testing.T) {
 		style, ex, spot := r.indicatorStyles(t)
 		controlStyle, controlEx = style, ex
-		w := r.plain(t, "control", style, ex, spot, false)
-		r.cells(t, func(t *testing.T, i int, killed, minimized bool) {
-			taken, last := r.ends(t, w.h, killed, minimized)
+		r.cells(t, func(t *testing.T, i int, c focusCell) {
+			// A new one for every case: a window that was active before is not what is on screen in a session.
+			w := r.plain(t, "control", style, ex, spot, false)
+			taken, last := r.ends(t, w.h, c)
 			r.record("control", i, taken)
 			if taken {
-				t.Logf("REPRODUCED: the control window got the keyboard when the program ended (%s)", focusCells[i].name)
+				t.Logf("REPRODUCED: the control window got the keyboard when the program ended (%s)", c.name)
 			} else {
-				t.Logf("NOT REPRODUCED HERE: the control window was not picked (%s); in front: %s", focusCells[i].name, r.describe(last))
+				t.Logf("NOT REPRODUCED HERE: the control window was not picked (%s); in front: %s", c.name, r.describe(last))
 			}
 		})
 	})
 
 	r.part(t, "probe: a window with the new styles", func(t *testing.T) {
 		style, ex, spot := r.indicatorStyles(t)
-		w := r.plain(t, "probe", style, ex|win.WS_EX_NOACTIVATE|win.WS_EX_APPWINDOW, spot, true)
-		r.cells(t, func(t *testing.T, i int, killed, minimized bool) {
-			taken, last := r.ends(t, w.h, killed, minimized)
+		probe := func(t *testing.T) *focusPlain {
+			t.Helper()
+			return r.plain(t, "probe", style, ex|win.WS_EX_NOACTIVATE|win.WS_EX_APPWINDOW, spot, true)
+		}
+		r.cells(t, func(t *testing.T, i int, c focusCell) {
+			taken, last := r.ends(t, probe(t).h, c)
 			r.record("new styles", i, taken)
-			t.Logf("PROBE a program ends (%s): the probe window was taken: %v; in front: %s", focusCells[i].name, taken, r.describe(last))
+			t.Logf("PROBE a program ends (%s): the probe window was taken: %v; in front: %s", c.name, taken, r.describe(last))
 		})
 		if !needsInput(t) {
 			return
 		}
-		r.probePresses(t, w)
-		r.part(t, "a button", func(t *testing.T) { r.probeButton(t, w, "a button") })
-		r.part(t, "a drag", func(t *testing.T) { r.probeDrag(t, w) })
-		r.part(t, "SetForegroundWindow on a press", func(t *testing.T) {
+		r.probePresses(t, probe)
+		r.part(t, "a button", func(t *testing.T) { r.probeButton(t, probe(t), "a button") })
+		r.part(t, "a drag", func(t *testing.T) { r.probeDrag(t, probe(t), "drag by the title bar") })
+		r.part(t, "a drag without DefWindowProc", func(t *testing.T) {
+			w := probe(t)
+			w.mu.Lock()
+			w.moveOnPress = true
+			w.mu.Unlock()
+			r.probeDrag(t, w, "drag by the title bar, the press goes straight to the move command")
+		})
+		// onPress is a new window that calls SetForegroundWindow in its WM_MOUSEACTIVATE.
+		onPress := func(t *testing.T) *focusPlain {
+			t.Helper()
+			w := probe(t)
 			w.mu.Lock()
 			w.frontOnPress = true
 			w.mu.Unlock()
-			w.reset()
+			return w
+		}
+		r.part(t, "SetForegroundWindow on a press on the body", func(t *testing.T) {
+			w := onPress(t)
 			x, y := focusClientMiddle(w.h)
 			r.click(t, x, y, w.h)
 			time.Sleep(500 * time.Millisecond)
 			asked, _ := w.got()
 			t.Logf("PROBE SetForegroundWindow in WM_MOUSEACTIVATE, a press on the body: in front %s; %#v", r.inFront(), asked)
-			r.front(t, r.before)
-			r.probeButton(t, w, "SetForegroundWindow in WM_MOUSEACTIVATE")
+		})
+		r.part(t, "SetForegroundWindow on a press on a button", func(t *testing.T) {
+			r.probeButton(t, onPress(t), "SetForegroundWindow in WM_MOUSEACTIVATE")
 		})
 	})
 
 	r.part(t, "the indicator when the active program ends", func(t *testing.T) {
-		r.cells(t, func(t *testing.T, i int, killed, minimized bool) {
+		r.cells(t, func(t *testing.T, i int, c focusCell) {
 			h := r.indicator(t)
 			r.stillBefore(t, "the indicator was shown")
-			taken, last := r.ends(t, h, killed, minimized)
+			taken, last := r.ends(t, h, c)
 			r.judge(t, "indicator", i, taken, last)
 		})
 	})
 
 	r.part(t, "the prompt when the active program ends", func(t *testing.T) {
-		r.cells(t, func(t *testing.T, i int, killed, minimized bool) {
+		r.cells(t, func(t *testing.T, i int, c focusCell) {
 			_, h := r.openPrompt(t, focusRequest())
 			r.stillBefore(t, "the prompt was shown")
-			taken, last := r.ends(t, h, killed, minimized)
+			taken, last := r.ends(t, h, c)
 			r.judge(t, "prompt", i, taken, last)
 		})
 	})
@@ -1236,30 +1386,37 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 				badge = r.look.badge.Handle()
 			}
 		})
+		titleBar := func(t *testing.T) (int, int) { return r.hitPoint(t, win.HTCAPTION) }
 		for _, spot := range []struct {
-			name string
-			at   func(t *testing.T) (int, int)
+			name  string
+			click func(t *testing.T, x, y int, want win.HWND)
+			at    func(t *testing.T) (int, int)
 		}{
-			{"the margin", func(*testing.T) (int, int) {
+			{"the margin", r.click, func(*testing.T) (int, int) {
 				var origin win.POINT
 				win.ClientToScreen(ind, &origin)
 				return int(origin.X) + 3*r.dpi/96, int(origin.Y) + 2*r.dpi/96
 			}},
-			{"the operator's name", func(*testing.T) (int, int) { return middle(rectOfWindow(label)) }},
-			{"the badge", func(t *testing.T) (int, int) {
+			{"the operator's name", r.click, func(*testing.T) (int, int) { return middle(rectOfWindow(label)) }},
+			{"the badge", r.click, func(t *testing.T) (int, int) {
 				if badge == 0 {
 					t.Fatal("PRECONDITION: the indicator has no badge")
 				}
 				return middle(rectOfWindow(badge))
 			}},
-			{"the title bar", func(t *testing.T) (int, int) { return r.hitPoint(t, win.HTCAPTION) }},
+			{"the title bar", r.click, titleBar},
+			{"the title bar, right button", r.rightClick, titleBar},
+			{"the frame", r.click, func(t *testing.T) (int, int) { return r.hitPoint(t, win.HTLEFT) }},
 		} {
 			t.Run(spot.name, func(t *testing.T) {
 				r.front(t, r.before)
 				x, y := spot.at(t)
 				stop := r.trail(t)
-				r.click(t, x, y, ind)
+				spot.click(t, x, y, ind)
 				r.passedOver(t, "a press on "+spot.name, ind, stop())
+				if !waitFor(3*time.Second, notHeld) {
+					t.Errorf("DEFECT: the hold of a press on %s does not end with the button up", spot.name)
+				}
 			})
 		}
 	})
@@ -1321,17 +1478,7 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 			r.stillBefore(t, "the prompt was shown")
 			r.front(t, r.before)
 			x, y := hitPointOf(t, h, win.HTCAPTION)
-			r.cursorTo(t, x, y)
-			time.Sleep(50 * time.Millisecond)
-			if got := focusRootAt(x, y); got != h {
-				t.Fatalf("PRECONDITION: under the pointer at %d,%d is %s, not the prompt", x, y, r.describe(got))
-			}
-			for _, down := range []bool{true, false} {
-				if err := sendMouseButton("right", down); err != nil {
-					t.Fatalf("PRECONDITION: injected right button down=%v: %v", down, err)
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
+			r.rightClick(t, x, y, h)
 			if !waitFor(2*time.Second, func() bool { return drag.held.Load() == uintptr(h) }) {
 				t.Error("DEFECT: a right press on the title bar opens no menu")
 			}

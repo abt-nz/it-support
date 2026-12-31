@@ -1,5 +1,6 @@
-# UIA helper of support_ui_find/act and of the field check of support_type/steps (check). In: $uiaArgs=base64(UTF-8 JSON). Out: one line
-# @@UIA@@<json>. find and act never read Value; check reads it only to compare it, and never prints it.
+# UIA helper of support_ui_find/act, of the field check of support_type/steps (check) and of the window check of support_click/steps
+# (window). In: $uiaArgs=base64(UTF-8 JSON). Out: one line @@UIA@@<json>. find and act never read Value; check reads it only to compare it,
+# and never prints it; window uses no UI Automation.
 $Dpi="unaware"; $LM=[string]$ExecutionContext.SessionState.LanguageMode
 # Emit ends with exit 0: [Environment]::Exit costs about 2 s more. It is kept only while the Invoke of act is still pending in its runspace
 # (a modal dialog), which keeps the process alive (seen with a WPF dialog). The test reads $res, not $o: an error reported after that Invoke
@@ -22,12 +23,19 @@ function Fail($code,$h){ if(-not $h){$h=@{}}; $h["ok"]=$false; $h["error"]=$code
 function Say($c,$i){ $j="@@UIA@@"+(ConvertTo-Json -Compress -InputObject @{ok=$true;code=$c;id=[string]$i}); try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; exit 0 }
 function Fail($code,$h){ if($code -eq "uia_unavailable"){Say "unavailable"}; Say "failed" }
 #]
+#[window
+# window prints one fixed code, and the process and the title of the window it saw: never an exception text. exit 0 as for check
+function Say($c,$p,$t){ $j="@@UIA@@"+(ConvertTo-Json -Compress -InputObject @{ok=$true;code=$c;process=[string]$p;title=[string]$t}); try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; exit 0 }
+function Fail($code,$h){ if($code -eq "uia_unavailable"){Say "unavailable"}; Say "failed" }
+#]
 try{
   if($LM -ne "FullLanguage"){ Fail "uia_unavailable" @{detail="language mode "+$LM} }
   $T0=[Diagnostics.Stopwatch]::StartNew()
   $a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($uiaArgs))|ConvertFrom-Json
+  #[find act activate check
   Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
   $AE=[Windows.Automation.AutomationElement]; $null=$AE::RootElement; $DL=[double]$a.timeout_s-3
+  #]
 }catch{ Fail "uia_unavailable" @{detail=$_.Exception.Message} }
 #[check
 # client-side providers: native controls (WinForms, Notepad) are only Panes without them. Registered after the first AutomationElement access
@@ -49,9 +57,15 @@ try{
   #[check
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
   #]
+  #[window
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetShellWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetWindow(IntPtr h,uint c); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p); [DllImport("user32",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,System.Text.StringBuilder s,int n);'
+  $W32=[Sup.Dpi]
+  #]
   if([Sup.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4)) -ne [IntPtr]::Zero){$Dpi="per_monitor_v2"}
 }catch{}
+#[find act activate check
 $TW=[Windows.Automation.TreeWalker]::ControlViewWalker; $NR=@{}
+#]
 # never @(NL): Windows PowerShell 5.1 throws on @() of a List[object] made by New-Object
 function NL{ ,(New-Object Collections.Generic.List[object]) }
 function N($s){ if($null -eq $s){return ""}; ([string]$s).ToLowerInvariant().Replace([string][char]0x451,[string][char]0x435).Replace("&","") }
@@ -107,6 +121,30 @@ function Foc($e){
   # typing cannot change it. Asks for the flag only, never the Value
   if($a.when -eq "before"){ $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "read_only"} }
   "field"
+}
+#]
+#[window
+# the title as Windows keeps it. GetWindowText asks another program nothing, so it also reads the title of an elevated window and of one that
+# hangs. Not the name of UI Automation, which gives a menu without a title a name
+function Te($h){ $s=New-Object Text.StringBuilder 512; $null=$W32::GetWindowText($h,$s,512); $s.ToString() }
+# lower case without & and without the U+200B that Edge writes into its title
+function Nt($s){ (N $s) -replace "\u200b","" }
+function Pd($h){ $q=[uint32]0; $null=$W32::GetWindowThreadProcessId($h,[ref]$q); $q }
+function Nm($h){ try{[Diagnostics.Process]::GetProcessById([int](Pd $h)).ProcessName}catch{""} }
+# yes: the window, or one that owns it, has the title. A window without a title (a menu, a list) whose owners do not have it counts as part of
+# the first titled window of its process below it, but never one of the process of the desktop and the taskbar. own: a window of this program,
+# whatever its title. none: no window
+function Look($h){
+  $z=[IntPtr]::Zero; if($h -eq $z){return "none"}
+  $o=Nm $h; if($o -eq $a.own -or $o -like ($a.own+"-quick*")){return "own"}
+  $x=$h; for($n=0;$x -ne $z -and $n -lt 20;$n++){ if((Nt (Te $x)).Contains($nw)){return "yes"}; $x=$W32::GetWindow($x,4) }
+  $q=Pd $h; if((Te $h).Trim() -or $q -eq (Pd ($W32::GetShellWindow()))){return "no"}
+  $x=$W32::GetWindow($h,2)
+  for($n=0;$x -ne $z -and $n -lt 2000;$n++){
+    if((Pd $x) -eq $q -and $W32::IsWindowVisible($x)){ $t=Nt (Te $x); if($t.Trim()){ if($t.Contains($nw)){return "yes"}; return "no" } }
+    $x=$W32::GetWindow($x,2)
+  }
+  "no"
 }
 #]
 #[find act activate
@@ -409,6 +447,24 @@ try{
   sleep -m 200; $up=((Own) -or ($up -and -not $had)) -and (Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
   if(-not $up){ Fail "activate_failed" @{window=$wi} }
   Fin @{ok=$true;window=$wi;how=$how}
+  #]
+  #[window
+  if(-not $W32){Say "unavailable"}
+  $nw=Nt $a.window; if(-not $nw){Say "failed"}
+  if($a.when -eq "point"){
+    # the point is in the pixels of the screen: without per-monitor awareness this process would look at another one
+    if($Dpi -ne "per_monitor_v2"){Say "no_scale"}
+    $h=$W32::GetAncestor($W32::WindowFromPoint(([long]$a.y -shl 32) -bor ([long]$a.x -band 0xffffffffL)),2); $c=Look $h
+  }else{
+    # until the window is in front. Every pass reads the title anew. An error in a pass counts as no answer of that pass
+    $TC=[Diagnostics.Stopwatch]::StartNew()
+    while($true){
+      $c="failed"; try{ $h=$W32::GetForegroundWindow(); $c=Look $h }catch{}
+      if($c -eq "yes" -or $TC.Elapsed.TotalSeconds -ge [double]$a.wait){break}
+      sleep -m 150
+    }
+  }
+  if($c -eq "no"){ Say $c (Nm $h) (Te $h) }; Say $c
   #]
   #[check
   $RV=[Windows.Automation.TreeWalker]::RawViewWalker; $TC=[Diagnostics.Stopwatch]::StartNew()

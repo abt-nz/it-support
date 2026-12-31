@@ -14,6 +14,7 @@ import difflib
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import threading
@@ -73,7 +74,7 @@ LOOK_TOTAL_S = 20.0  # one look: the delay, the screenshot, the wait for an OCR 
 LOOK_MIN_S = 2.0  # a look is not started with less than its delay and this left
 LOOK_DELAY_MS = 500
 LOOK_DELAY_MAX_MS = 5000
-# the field check (support_type check=true, the type steps of support_steps)
+# the field check (support_type check=true, the type steps of support_steps); the window check takes CHECK_EXEC_S, _CALL_S and _NEED_S too
 CHECK_EXEC_S = 15  # the PC's timeout of one run of the check
 CHECK_CALL_S = 12.0  # the relay waits this long for it
 CHECK_BEFORE_S = 2.0  # the script waits for the focus to arrive in the field
@@ -81,7 +82,8 @@ CHECK_AFTER_S = 2.5  # ... and for the text to arrive there
 CHECK_NEED_S = 3.0  # a checked type step is not started with less than this left (both runs, measured: 2 s)
 STEP_NEED_S = 0.5  # any other step but a wait
 STEPS_MAX = 20  # of one support_steps call
-STEPS_WAIT_MS = 20000  # the waits of one call together
+STEP_WAIT_MS = 5000  # the longest wait of one step without `window`
+STEPS_WAIT_MS = 20000  # the waits of one call together, and the longest wait with `window`
 STEPS_LOOK_S = 8.0  # kept for the look after the steps, beside its delay
 READ_MARGIN_S = 1.0  # OCR stops this long before the deadline: the answer is still made in time
 READ_LIMIT = 100
@@ -137,8 +139,8 @@ _LOOK = _s("object", "Also show the effect in this answer, after delay_ms", addi
     "monitor": _s("integer", "Monitor index (default: the one clicked, else the streamed one)", minimum=0),
     "region": _region("Look only here, monitor pixels")})
 _LOOK_HELP = "look = see the effect in this answer (look.ok=false: the action was sent all the same, do not repeat it). "
-_STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double"), "type": ("text", "check", "name", "automation_id"), "keys": ("keys",),
-                "wait": ("ms",)}
+_STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double", "window"), "type": ("text", "check", "name", "automation_id"),
+                "keys": ("keys",), "wait": ("ms", "window")}
 _STEP = _s("object", additionalProperties=False, required=["do"], properties={
     "do": _s(enum=list(_STEP_FIELDS)),
     "x": _s("integer", "click: monitor pixels"), "y": _s("integer", "click: monitor pixels"),
@@ -149,7 +151,9 @@ _STEP = _s("object", additionalProperties=False, required=["do"], properties={
     "name": _s(desc="type with check: part of the field's label", maxLength=uia.ARG_STRING_MAX),
     "automation_id": _s(desc="type with check: exact AutomationId", maxLength=uia.ARG_STRING_MAX),
     "keys": _s(["string", "array"], "keys: chords as for support_keys", items={"type": "string"}),
-    "ms": _s("integer", "wait: milliseconds", minimum=1, maximum=5000)})
+    "window": _s(desc="click, wait: part of a window's title. click: sent only when that window is at the point; wait: until it is in front, at most ms",
+                 minLength=1, maxLength=uia.ARG_STRING_MAX),
+    "ms": _s("integer", f"wait: milliseconds, at most {STEP_WAIT_MS}, with window {STEPS_WAIT_MS}", minimum=1, maximum=STEPS_WAIT_MS)})
 
 CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")  # of support_indicator_place
 _UNDER_WINDOW = "A point under the it-support window lands in that window and may press Abort: move it first with support_indicator_place. "
@@ -362,9 +366,13 @@ TOOLS: list[dict[str, Any]] = [
            "action": _s(enum=list(uia.ACTIONS)),
            "state": _s(enum=list(uia.STATES), desc="Required by toggle"), "look": _LOOK},
           ["session_id", "window", "action"], rw="write", tier="medium"),
-    _tool("support_click", "Click at x,y (monitor pixels) from support_read_text/support_find_text/support_ui_find, or at a grid `cell` (e.g. C7) of the last screenshot. Named control: use support_ui_act instead. " + _LOOK_HELP + _UNDER_WINDOW + "kind=ai sessions only.",
+    _tool("support_click", "Click at x,y (monitor pixels) from support_read_text/support_find_text/support_ui_find, or at a grid `cell` (e.g. C7) of the last screenshot. Named control: use support_ui_act instead. " + _LOOK_HELP
+          + "window = a part of a window's title: the click is sent only when that window, or one it owns, is the top one at the point. Else nothing is clicked: window_not_there (another window lies there; the answer names it, untrusted) or window_unknown (it cannot be told: logon or lock screen, restricted PowerShell, unknown screen scale, no answer in time; to go on, repeat without window). The check starts PowerShell on the PC, about 1-2 s, and the window can still change between the check and the click. On a quick-help PC (quick:true) a UAC screen may not be noticed. "
+          + _UNDER_WINDOW + "kind=ai sessions only.",
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "cell": _s(desc="Grid cell, e.g. C7"),
-           "button": _s(enum=["left", "right", "middle"]), "double": _s("boolean"), "monitor": _MON, "look": _LOOK},
+           "button": _s(enum=["left", "right", "middle"]), "double": _s("boolean"), "monitor": _MON,
+           "window": _s(desc="Click only when this window is at the point: a short part of its title, such as the document or program name",
+                        minLength=1, maxLength=uia.ARG_STRING_MAX), "look": _LOOK},
           ["session_id"], rw="write", tier="medium"),
     _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
           "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
@@ -381,6 +389,7 @@ TOOLS: list[dict[str, Any]] = [
           ["session_id", "text"], rw="write", tier="medium"),
     _tool("support_steps",
           "Fill in a form in one call: steps run in order, do=click (x,y), type (text), keys (chords), wait (ms). Every step is checked for access and journaled; it stops at the first failed step: stopped_at, and steps says what was sent. Do not repeat the sent ones. "
+          "window on a click or wait: as for support_click; the wait lasts until that window is in front, at most ms. window_not_there / window_unknown: nothing sent, the steps stop. A check: 1-2 s. "
           "type checks first that the focus is in the field clicked last (focus_elsewhere: nothing typed) and compares afterwards, spaces ignored: value=no stops with value_differs, the text was typed. result=checked = focus and text are right; sent = only sent, look at the screen. focus=not_checked: the app does not report its fields. check=false: type without it, e.g. after tab. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
@@ -2011,18 +2020,24 @@ def _field_arg(a: dict[str, Any], check: bool) -> tuple[str, str] | None:
     return None
 
 
+async def _check_exec(c: Ctx, s: Session, command: str, call_s: float, exec_s: int, until: float) -> dict[str, Any]:
+    """The `exec` run of one check (field, window) as the logged-on user, without `ai_action`: ``exec_s`` is the PC's timeout of it, and
+    the relay waits ``call_s`` for it, less near ``until``."""
+    _recheck(c, s)
+    left = min(call_s, until - time.monotonic())
+    if left <= 0:
+        raise TimeoutError
+    async with asyncio.timeout(left):
+        return await ops.run_exec(s, command, "powershell", "user", exec_s)
+
+
 async def _field_run(c: Ctx, s: Session, when: str, args: dict[str, Any], where: str, until: float, tail: str) -> tuple[str, str]:
     """One run of the field check on the PC, journaled: (code, runtime id). No `ai_action`: the request that types names the action, so
     the PC user reads that one line. Raises what stops it; the relay waits CHECK_CALL_S for it, less near ``until``."""
     command = uia.check_command(when, args)
     c.log(s, "AI_UI", f"phase=start op=check when={when}{where} script_sha256={uia.script_sha256('check')}{tail}")
     try:
-        _recheck(c, s)
-        left = min(CHECK_CALL_S, until - time.monotonic())
-        if left <= 0:
-            raise TimeoutError
-        async with asyncio.timeout(left):
-            res = await ops.run_exec(s, command, "powershell", "user", CHECK_EXEC_S)
+        res = await _check_exec(c, s, command, CHECK_CALL_S, CHECK_EXEC_S, until)
         code, ident = uia.parse_check(str(res.get("stdout") or ""), str(res.get("stderr") or ""), when)  # stderr is not used further
         if code == "failed" and res.get("timed_out"):  # the PC had to kill it
             raise TimeoutError
@@ -2144,6 +2159,99 @@ async def _send_click(c: Ctx, s: Session, monitor: int, x: int, y: int, cell: An
         s.last_click[c.who.pid] = (monitor, x, y)
 
 
+# -- the window check (uia.py `window`): the window at the point of a click, or the one in front that a wait waits for
+# why it cannot be told; any other code: "the check failed on the PC"
+WINDOW_WHY = {
+    "logon_screen": "the PC shows the logon, lock or another secure screen",
+    "no_monitors": "the PC did not say where this monitor lies",
+    "no_scale": "the exact scale of the PC's screen is not known",
+    "none": "Windows names no window there",
+    "unavailable": "PowerShell on the PC is restricted (Constrained Language Mode) or could not start the check",
+    "timeout": "the PC did not finish the check in time",
+}
+
+
+def _window_arg(a: dict[str, Any]) -> str:
+    """The `window` of a click or a wait, "" when the key is absent. One with nothing to compare is refused: never a click without the
+    check that was asked for."""
+    if "window" not in a:
+        return ""
+    v = _str(a, "window", required=False, max_len=uia.ARG_STRING_MAX).strip()
+    if not uia.normal_title(v):
+        raise ToolError("bad_request: window is empty: give a part of the window's title, or leave window out")
+    return v
+
+
+async def _window_there(c: Ctx, s: Session, window: str, until: float, tail: str, *, point: tuple[int, int, int] | None = None,
+                        wait_ms: int = 0) -> None:
+    """The one window check, of a click at ``point`` (monitor, x, y) or of a wait of up to ``wait_ms`` for the window in front: returns only
+    when ``window`` is there, else raises window_not_there or window_unknown (ToolError), or what ended the call. Journaled before it runs,
+    with no text of the PC. No `ai_action`: the PC user reads of the click itself."""
+    args: dict[str, Any] = {"when": "front" if point is None else "point", "window": window, "own": c.relay.settings.brand.exe_stem}
+    spot = None
+    if point is None:
+        args["wait"] = wait_ms / 1000
+        where = f"ms={wait_ms}"
+    else:
+        s.last_click.pop(c.who.pid, None)  # before anything can refuse: a refused click leaves no point
+        monitor, x, y = point
+        where = f"monitor={monitor} x={x} y={y}"
+        spot = uia.desktop_point(s.monitors, monitor, x, y)
+        if spot is not None:
+            args["x"], args["y"] = spot[:2]
+    head = f"op=window when={args['when']}"
+    c.log(s, "AI_UI", f"phase=start {head} {where} window={quote_value(window)} script_sha256={uia.script_sha256('window')}{tail}")
+    code = process = title = ran = ""
+    try:
+        if s.screen != "desktop":
+            code = "logon_screen"
+        elif point is not None and spot is None:
+            code = "no_monitors"
+        else:
+            res = await _check_exec(c, s, uia.window_command(args), CHECK_CALL_S + wait_ms / 1000, CHECK_EXEC_S + math.ceil(wait_ms / 1000), until)
+            code, process, title = uia.parse_window(str(res.get("stdout") or ""), str(res.get("stderr") or ""))  # stderr is not used further
+            if code == "failed" and res.get("timed_out"):  # the PC had to kill it
+                raise TimeoutError
+            ran = f" exit_code={res.get('exit_code')}"
+        if s.screen != "desktop":  # looked at again: the screen may have been locked during the check
+            code = "logon_screen"
+    except Exception as exc:
+        error = _look_error(c, exc)[0]
+        _quiet_log(c, s, "AI_UI", f"phase=end {head} error={error}{tail}")
+        if error == "pc_offline":  # the text of a lost tunnel has no code of its own
+            raise ToolError("pc_offline: the PC went offline") from None
+        if not isinstance(exc, (TimeoutError, ops.OpError)):
+            raise
+        code = "timeout" if error == "timeout" else "failed"
+    else:
+        _quiet_log(c, s, "AI_UI", f"phase=end {head} result={code}{ran}{tail}")
+    _recheck(c, s)  # before any answer: access that has ended wins over an answer that tells of the screen
+    if code == "yes":
+        return
+    if code == "own" and point is None:
+        raise ToolError(f"window_not_there: a window of this support program (it-support) is in front, not that window, after {wait_ms} ms; "
+                        "nothing more was sent. Look at the screen")
+    if code == "own":
+        movable = not is_quick(c.relay.store.pc(s.pc_id)) and s.tunnel.indicator_place
+        raise ToolError("window_not_there: a window of this support program (it-support) lies over that point; nothing was clicked. "
+                        + ("support_indicator_place moves the session indicator, then repeat" if movable
+                           else "It cannot be moved on this PC: work around it"))
+    if code == "no":
+        other = {"process": _wrap(process, c.mid), "title": _wrap(title, c.mid)}
+        seen = json.dumps({"in_front" if point is None else "at": other}, ensure_ascii=False)
+        if point is None:
+            raise ToolError(f"window_not_there: that window did not come to the front within {wait_ms} ms; nothing more was sent. "
+                            f"Look at the screen; {seen}")
+        raise ToolError("window_not_there: another window is at that point; nothing was clicked. Look at the screen; support_ui_act "
+                        f"action=activate brings a window to the front; then take the point anew; {seen}")
+    why = WINDOW_WHY.get(code, "the check failed on the PC")
+    if point is None:
+        raise ToolError(f"window_unknown: it cannot be told which window is in front ({why}); nothing more was sent. To go on without the "
+                        "check, repeat without window and look at the screen")
+    raise ToolError(f"window_unknown: it cannot be told which window is at that point ({why}); nothing was clicked. To click without the "
+                    "check, repeat without window and look at the screen")
+
+
 async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_click")
@@ -2151,6 +2259,7 @@ async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     monitor = _int(a, "monitor", s.monitor, 0, 64)
     button = _enum(a, "button", ("left", "right", "middle"), "left")
     double = _bool(a, "double")
+    window = _window_arg(a)
     cell = a.get("cell")
     if cell is not None:
         info = s.grids.get(monitor)
@@ -2167,6 +2276,8 @@ async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     _check_xy(s, monitor, x, y)
     _check_monitor(s, monitor)  # before the journal line: nothing is logged for a click that will not happen
     look = _look_arg(s, a, monitor)
+    if window:
+        await _window_there(c, s, window, c.started + CALL_MAX_S, "", point=(monitor, x, y))
     await _send_click(c, s, monitor, x, y, cell, button, double, _look_note(look))
     res: dict[str, Any] = {"ok": True, "x": x, "y": y}
     if look:
@@ -2239,7 +2350,7 @@ def _step_arg(s: Session, v: Any, monitor: int, clicked: bool) -> dict[str, Any]
         x, y = _int(v, "x"), _int(v, "y")
         _check_xy(s, monitor, x, y)
         _check_monitor(s, monitor)
-        return {"do": do, "monitor": monitor, "x": x, "y": y, "button": button, "double": double}
+        return {"do": do, "monitor": monitor, "x": x, "y": y, "button": button, "double": double, "window": _window_arg(v)}
     if do == "type":
         text = _str(v, "text", max_len=4096)
         field = _field_arg(v, _bool(v, "check", True))
@@ -2252,7 +2363,8 @@ def _step_arg(s: Session, v: Any, monitor: int, clicked: bool) -> dict[str, Any]
         if any(e.get("k") == "sas" for e in events):
             raise ToolError("ctrl+alt+del is not taken in a step: use support_keys")
         return {"do": do, "keys": raw, "events": events}
-    return {"do": do, "ms": _int(v, "ms", None, 1, 5000)}
+    window = _window_arg(v)
+    return {"do": do, "ms": _int(v, "ms", None, 1, STEPS_WAIT_MS if window else STEP_WAIT_MS), "window": window}
 
 
 def _steps_arg(c: Ctx, s: Session, a: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -2278,14 +2390,23 @@ def _steps_arg(c: Ctx, s: Session, a: dict[str, Any]) -> tuple[list[dict[str, An
 
 async def _run_step(c: Ctx, s: Session, step: dict[str, Any], tail: str, until: float) -> dict[str, Any]:
     """Run one checked step: the result fields of its answer. Raises when nothing of it was sent."""
-    do = step["do"]
-    need = step["ms"] / 1000 if do == "wait" else CHECK_NEED_S if do == "type" and step["field"] is not None else STEP_NEED_S
+    do, window = step["do"], step.get("window", "")
+    if do == "wait":
+        need = step["ms"] / 1000 + (CHECK_NEED_S if window else 0)
+    else:
+        need = CHECK_NEED_S if window or (do == "type" and step["field"] is not None) else STEP_NEED_S
     if until - time.monotonic() < need:
         raise ToolError("out_of_time: no time left in this call for this step, which was not started: send the remaining steps in a new call")
     if do == "click":
+        if window:
+            await _window_there(c, s, window, until, tail, point=(step["monitor"], step["x"], step["y"]))
         await _send_click(c, s, step["monitor"], step["x"], step["y"], None, step["button"], step["double"], tail)
     elif do == "keys":
         await _send_keys(c, s, step["keys"], step["events"], tail)
+    elif do == "wait" and window:
+        c.log(s, "AI_WAIT", f"ms={step['ms']} window={quote_value(window)}{tail}")
+        await _window_there(c, s, window, until, tail, wait_ms=step["ms"])
+        return {"result": "done"}
     elif do == "wait":
         c.log(s, "AI_WAIT", f"ms={step['ms']}{tail}")
         await asyncio.sleep(step["ms"] / 1000)

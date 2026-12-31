@@ -445,6 +445,8 @@ async def _serve_attached(relay: Any, ws: WebSocket, ip: str, s: Session, p: Par
         if s.screen_error:  # after the snapshot: it is an old picture, and a picture clears the page's banner
             viewer.send_json({"t": "screen_error", **s.screen_report()})
         s.tell_late(viewer)
+        if s.prompt_open and s.tunnel.input_guard:
+            viewer.send_json({"t": "pc_prompt", "open": True})
         if first_viewer:
             await s.push_screen_config(keyframe=True)
         else:

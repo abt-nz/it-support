@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/abt-nz/it-support/daemon/brand"
+	"github.com/abt-nz/it-support/daemon/core/link"
 )
 
 // Run connects to the service's §E pipe and serves one support session
@@ -172,6 +173,11 @@ type runner struct {
 	// clipboard work; set by run() before anything is dispatched. nil (a runner a test drives without run()) means
 	// "run the job inline on the caller's goroutine".
 	desk *deskWorker
+
+	// gate stops remote input while a consent prompt is up (inputgate.go).
+	gate inputGate
+	// refusals reports what was dropped (refusals.go); set by run() before anything is dispatched.
+	refusals *refusals
 }
 
 // errDeskStopped is what a desktop job reports when the worker has already been stopped (the run is ending).
@@ -227,6 +233,11 @@ func (r *runner) run(ctx context.Context) error {
 	follower, _ := r.backend.(DesktopFollower)
 	r.desk = newDeskWorker(follower, desktop, r.sendDesktop, deskPollEvery)
 	defer r.desk.Stop()
+
+	r.refusals = newRefusals(func(m InputRefusedMsg) { _ = r.conn.WriteJSON(m) })
+	go r.refusals.run(ctx)
+	hookRefusals.Store(r.refusals)
+	defer hookRefusals.CompareAndSwap(r.refusals, nil)
 
 	go r.watchAbort(ctx, cancel)
 	go r.watchIndicator(ctx)
@@ -479,13 +490,28 @@ func monitorsEqual(a, b []Monitor) bool {
 	return true
 }
 
+// handleConsentRequest shows the prompt. No remote input is sent from before it is shown until it is gone.
 func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg) {
+	if release := r.gate.pause(); len(release) > 0 {
+		// the desktop worker is attached to the input desktop; a full queue must not hold the prompt
+		go r.deskPost(func() {
+			for _, ev := range release { // one by one: a release that fails must not stop the others
+				_ = r.backend.SendInputEvents([]ResolvedInputEvent{ev})
+			}
+		})
+	}
 	countdown := NewConsentCountdown()
 	r.backend.ShowConsentDialog(msg, countdown)
 	timeout := ConsentWait(msg.TimeoutS)
 	result := countdown.Wait(ctx, timeout)
-	r.backend.CloseConsentDialog()
+	gone := r.backend.CloseConsentDialog()
+	// the answer is not held up by a prompt that is still on the screen
 	_ = r.conn.WriteJSON(ConsentResultMsg{T: "consent_result", Result: string(result)})
+	select {
+	case <-gone:
+		r.gate.resume()
+	case <-ctx.Done():
+	}
 }
 
 func (r *runner) handleInput(msg InputMsg) {
@@ -493,7 +519,27 @@ func (r *runner) handleInput(msg InputMsg) {
 	if err != nil {
 		return
 	}
-	r.deskPost(func() { _ = r.backend.SendInputEvents(resolved) })
+	for i := range resolved {
+		resolved[i].Viewer = msg.Viewer
+	}
+	r.deskPost(func() { r.sendInput(resolved) })
+}
+
+// sendInput sends a batch one event at a time through the gate (on the desktop worker thread). An error ends the
+// batch; what a prompt held back is reported.
+func (r *runner) sendInput(evs []ResolvedInputEvent) {
+	one := func(ev ResolvedInputEvent) error { return r.backend.SendInputEvents([]ResolvedInputEvent{ev}) }
+	refused, viewer := 0, false
+	for _, ev := range byCharacter(evs) {
+		paused, err := r.gate.send(ev, one)
+		if err != nil {
+			break
+		}
+		if paused && countsAsRefused(ev) {
+			refused, viewer = refused+1, ev.Viewer // one batch is one sender's
+		}
+	}
+	r.refusals.note(link.RefusedWindowPrompt, viewer, refused)
 }
 
 // sendDesktop tells the service the input desktop changed (called on the desktop worker thread).

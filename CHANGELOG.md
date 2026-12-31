@@ -4,6 +4,22 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Remote input no longer presses anything on the consent prompt or the session indicator.** Clicks, the wheel, keys and
+  text that come through a remote session (the web viewer or an AI agent) do nothing in these windows of the program on
+  the PC, Abort included, and a remote click does not bring them to the front: only the person at the PC presses there.
+  The one exception: an operator can still drag the indicator by its title bar in the web viewer; an AI agent cannot
+  drag it. While a consent prompt is on screen the PC takes no remote input at all. During a join prompt the agent's
+  input tools answer `prompt_open` and the viewer says that the PC user is being asked. `support_session_status` has the
+  new `input_refused`, and the journal gets `INPUT_REFUSED` lines. The quick-support window and its prompt follow the
+  same rules; because of this, from its first session on Windows no longer gives that window the keyboard on its own,
+  and a drag or resize of it by the person ends by itself after 10 seconds (sooner when a join prompt waits). This is
+  not protection from a compromised relay, which in an allowed session can run a command as SYSTEM. Known limits:
+  remote keys Win+arrows can still snap or resize the indicator and the quick-support window; keys of the PC's
+  on-screen keyboard, clicked remotely, are not dropped and can press Abort; closing the quick-support window from the
+  taskbar or Alt+Tab ends the session; in quick support a command run as the user or `support_ui_act` can press the
+  buttons; that a drag comes from the viewer is the relay's word. This needs a relay and an agent built from a version
+  that includes this support; with an older agent remote clicks and keys act on these windows as before (the agent's
+  input tools answer `prompt_open` during a join prompt with it too).
 - **A click can be tied to a window.** `support_click` and the `click` step of `support_steps` take an optional `window`,
   a part of the window's title. The PC looks which window is at the point, and the click is sent only when it is that one,
   or a dialog or menu of it. Otherwise nothing is clicked: `window_not_there` names the program that is there,
@@ -32,8 +48,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   back to it. On the prompt Esc then refuses, and Tab then Space presses Allow; Space or Enter alone presses nothing.
   A click or a drag on the indicator leaves the keyboard with your program, so Esc no longer cancels a drag; one
   click on Abort, Allow or Deny works as before. Both windows stay on the taskbar and in Alt+Tab; Tab then moves to
-  the buttons. This needs an agent built from a version that includes this support. The quick-support window is not
-  changed.
+  the buttons. This needs an agent built from a version that includes this support. For the quick-support window see the
+  entry on remote input above.
 - **`support_ui_find` answers in a shorter form.** With `window`, the controls no longer come as the list `elements` but as
   `rows`: one numbered line for each control in one untrusted block, with `count` beside it. A line has the type, the name,
   `id=`, `can=` (the actions of `support_ui_act`), the states, `box=` and `click=`; every text from the PC in it is a JSON

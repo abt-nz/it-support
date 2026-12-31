@@ -266,6 +266,53 @@ func setFullDrag(on bool) error {
 	return nil
 }
 
+// sender is who the input of a rig is from: the person at the PC, or what the program sends for a viewer or an agent.
+type sender int
+
+const (
+	senderPerson sender = iota // no mark
+	senderViewer
+	senderAgent
+)
+
+func (s sender) String() string { return [...]string{"person", "viewer", "agent"}[s] }
+
+// emit sends one event as p.as: the person's without a mark, a viewer's or an agent's the way the program sends it.
+func (p *placeRig) emit(ev ResolvedInputEvent) error {
+	if p.as != senderPerson {
+		ev.Viewer = p.as == senderViewer
+		return p.b.SendInputEvents([]ResolvedInputEvent{ev})
+	}
+	switch ev.Kind {
+	case "move":
+		return sendMouseMove(ev.AbsX, ev.AbsY, 0)
+	case "down", "up":
+		return sendMouseButton(ev.Button, ev.Kind == "down", 0)
+	case "key":
+		return sendKey(ev.VK, ev.KeyDown, 0)
+	}
+	return fmt.Errorf("the person of a rig sends no %q", ev.Kind)
+}
+
+func (p *placeRig) mouseButton(button string, down bool) error {
+	kind := "up"
+	if down {
+		kind = "down"
+	}
+	return p.emit(ResolvedInputEvent{Kind: kind, Button: button})
+}
+
+func (p *placeRig) vkey(vk uint16, down bool) error {
+	return p.emit(ResolvedInputEvent{Kind: "key", VK: vk, KeyDown: down})
+}
+
+// by runs f with the input of the rig sent as who.
+func (p *placeRig) by(who sender, f func()) {
+	defer func(was sender) { p.as = was }(p.as)
+	p.as = who
+	f()
+}
+
 // placeRig drives the service backend's windows from off their thread.
 type placeRig struct {
 	b    *windowsBackend
@@ -274,6 +321,7 @@ type placeRig struct {
 	h    win.HWND // the indicator; 0: none
 	dpi  int
 
+	as       sender
 	posted   bool // the runner takes no injected input: posted mouse messages instead
 	down     bool // the left button is held by the test
 	released time.Time
@@ -424,7 +472,7 @@ func (p *placeRig) cursorTo(t *testing.T, x, y int) {
 	vx, vy := int(win.GetSystemMetrics(win.SM_XVIRTUALSCREEN)), int(win.GetSystemMetrics(win.SM_YVIRTUALSCREEN))
 	vw, vh := int(win.GetSystemMetrics(win.SM_CXVIRTUALSCREEN)), int(win.GetSystemMetrics(win.SM_CYVIRTUALSCREEN))
 	norm := func(v, size int) uint16 { return uint16(min(65535, max(0, (v*65536+size-1)/size))) }
-	if err := sendMouseMove(norm(x-vx, vw), norm(y-vy, vh)); err != nil {
+	if err := p.emit(ResolvedInputEvent{Kind: "move", AbsX: norm(x-vx, vw), AbsY: norm(y-vy, vh)}); err != nil {
 		t.Logf("injected move to %d,%d: %v (error %d)", x, y, err, win.GetLastError())
 	}
 }
@@ -444,7 +492,7 @@ func (p *placeRig) press(t *testing.T, x, y int, hit uintptr) {
 		win.PostMessage(p.h, win.WM_NCLBUTTONDOWN, hit, lparam(x, y))
 		return
 	}
-	if err := sendMouseButton("left", true); err != nil {
+	if err := p.mouseButton("left", true); err != nil {
 		t.Logf("injected press: %v (error %d)", err, win.GetLastError())
 	}
 }
@@ -460,7 +508,7 @@ func (p *placeRig) release(t *testing.T) {
 		win.PostMessage(p.h, win.WM_LBUTTONUP, 0, p.client(int(c.X), int(c.Y)))
 		return
 	}
-	if err := sendMouseButton("left", false); err != nil {
+	if err := p.mouseButton("left", false); err != nil {
 		t.Logf("injected release: %v (error %d)", err, win.GetLastError())
 	}
 }
@@ -1447,7 +1495,7 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 			p.cursorTo(t, x, y)
 			time.Sleep(50 * time.Millisecond)
 			for _, down := range []bool{true, false} {
-				if err := sendMouseButton("right", down); err != nil {
+				if err := p.mouseButton("right", down); err != nil {
 					t.Logf("injected right button down=%v: %v (error %d)", down, err, win.GetLastError())
 				}
 				time.Sleep(50 * time.Millisecond)

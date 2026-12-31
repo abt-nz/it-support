@@ -512,7 +512,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX|win.WS_SYSMENU)
 		// The person can drag the window, inside the work area. Where it is dropped is its place from then on; the
 		// fit also undoes a resize by the frame.
-		watchHold(mw, &watchedWindow{clamp: true, dropped: func(at pxRect, moved bool) {
+		watchHold(mw, &watchedWindow{clamp: true, viewerDrag: true, dropped: func(at pxRect, moved bool) {
 			if moved && helperWins.ind == mw {
 				helperWins.place = personPlacement(workAreaNear(at), at)
 			}
@@ -692,12 +692,20 @@ type consentDialog struct {
 	mu      sync.Mutex
 	mw      *walk.MainWindow
 	stop    chan struct{} // non-nil from show() to close(), closed by close()
+	gone    chan struct{} // of the latest close() that had a window: closed once that is off the screen
 }
 
-func newConsentDialog() *consentDialog { return &consentDialog{compact: true} }
+// noPrompt is what close() gives when there was never a prompt to wait for.
+var noPrompt = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+func newConsentDialog() *consentDialog { return &consentDialog{compact: true, gone: noPrompt} }
 
 // newQuickConsentDialog is the quick exe's in-process helper prompt: the original size and placement.
-func newQuickConsentDialog() *consentDialog { return &consentDialog{} }
+func newQuickConsentDialog() *consentDialog { return &consentDialog{gone: noPrompt} }
 
 func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *ConsentCountdown) {
 	cd.mu.Lock()
@@ -792,9 +800,12 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		}
 		win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0,
 			win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
+		own.prompt = true // before it is on the screen: from here on the hooks take no remote input
 		mw.SetVisible(true)
 		cd.mw = mw
-		if look != nil {
+		if look == nil {
+			watchQuick(mw, false) // after the first show, which stays as it is
+		} else {
 			look.fit() // the DPI may differ from the creation-time layout
 			go keepVisible(mw, stop, guard{after: func(restored, _ bool) {
 				if restored || viewStateOf(mw) != look.state {
@@ -1018,7 +1029,9 @@ func (l *consentLook) setCountdown(text string) {
 	l.wrap(3)
 }
 
-func (cd *consentDialog) close(u *uiThread) {
+// close takes the prompt away. The channel is closed once it is off the screen; while the window thread hangs it is
+// not.
+func (cd *consentDialog) close(u *uiThread) <-chan struct{} {
 	cd.mu.Lock()
 	mw, stop := cd.mw, cd.stop
 	cd.mw, cd.stop = nil, nil
@@ -1026,9 +1039,13 @@ func (cd *consentDialog) close(u *uiThread) {
 	if stop != nil {
 		close(stop)
 	}
+	if mw != nil {
+		cd.gone = make(chan struct{})
+	}
+	gone := cd.gone
 	cd.mu.Unlock()
 	if mw == nil {
-		return
+		return gone // no prompt, or one that an earlier close() is still taking away
 	}
 	compact := cd.compact
 	u.root.Synchronize(func() {
@@ -1036,11 +1053,14 @@ func (cd *consentDialog) close(u *uiThread) {
 			helperWins.consent = nil
 		}
 		retire(mw)
+		own.prompt = false
+		close(gone)
 		if compact {
 			helperWins.layout()
 			helperWins.fitRows() // the action rows that made way for the prompt come back
 		}
 	})
+	return gone
 }
 
 // consentHeadline is the first line of the prompt: a request for access, or to join the running session.

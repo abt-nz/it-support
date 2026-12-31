@@ -55,6 +55,8 @@ type request struct {
 	Index    int `json:"index"`
 	// AI actions (feature "ai_actions"): raw, so that a malformed one is dropped and the request still served.
 	AIAction json.RawMessage `json:"ai_action"`
+	// input of the web viewer (feature "input_guard"): raw, so that a malformed one does not drop the input.
+	Viewer json.RawMessage `json:"viewer"`
 }
 
 // OnConnected implements link.Handler: it notes whether this tunnel's relay serves the AI actions. A session lives
@@ -251,11 +253,21 @@ func (m *Manager) input(req request) {
 		return
 	}
 	m.noteAction(s, req.AIAction)
+	viewer := string(req.Viewer) == "true"
 	if m.logonOK() && bytes.Contains(req.Ev, []byte(`"sas"`)) {
-		m.inputWithSAS(s, hc, req.Ev)
+		m.inputWithSAS(s, hc, req.Ev, viewer)
 		return
 	}
-	_ = hc.send(map[string]any{"t": "input", "ev": req.Ev})
+	_ = hc.send(inputMsg(req.Ev, viewer))
+}
+
+// inputMsg is the S→H input message; viewer marks the input of the web viewer and is left out otherwise.
+func inputMsg(ev json.RawMessage, viewer bool) map[string]any {
+	msg := map[string]any{"t": "input", "ev": ev}
+	if viewer {
+		msg["viewer"] = true
+	}
+	return msg
 }
 
 // inputWithSAS forwards the events of an input message except {k:"sas"}, which the helper cannot perform (SendInput
@@ -263,10 +275,10 @@ func (m *Manager) input(req request) {
 // are sent to the helper first, but the helper injects them on its own thread, so the order of the sequence relative
 // to the keys sent just before it is best effort (a caller that needs a key to land first sends it in an earlier
 // message). An event that does not parse goes on to the helper, which skips what it does not know.
-func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage) {
+func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage, viewer bool) {
 	var evs []json.RawMessage
 	if json.Unmarshal(ev, &evs) != nil {
-		_ = hc.send(map[string]any{"t": "input", "ev": ev})
+		_ = hc.send(inputMsg(ev, viewer))
 		return
 	}
 	var keep []json.RawMessage
@@ -275,7 +287,7 @@ func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage) {
 			return
 		}
 		if b, err := json.Marshal(keep); err == nil {
-			_ = hc.send(map[string]any{"t": "input", "ev": json.RawMessage(b)})
+			_ = hc.send(inputMsg(b, viewer))
 		}
 		keep = nil
 	}

@@ -74,6 +74,8 @@ def test_the_arguments_of_support_type():
     assert ("focus=not_checked: the app does not report its fields. A keyboard layout switcher on the PC can change typed text: "
             "use check=true when it matters. value=no: look, clear, type again. ") in tool["description"]
     for t in mcp_tools.TOOLS:
+        if t["name"] in ("support_click", "support_keys", "support_scroll"):
+            assert len(t["description"]) < 2048, t["name"]
         if t["name"] in ("support_type", "support_steps"):
             assert "salted hash of the text reaches a command line" in t["description"] and "pass check=false" in t["description"]
             for said in ("not_a_text_field: ", "click the text field itself", "web grid cell", "note with why=changed"):

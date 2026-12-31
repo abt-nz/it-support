@@ -109,7 +109,7 @@ def test_one_action_for_each_call_and_nothing_of_the_arguments_in_it(env):
         assert act == {"code": "run_command", "by": pid}
         _r, kill = await one_action(env, d, "", "support_job_kill", {"job_id": r["data"]["job_id"]}, "job_kill")
         assert kill == {"code": "stop_command", "by": pid}
-        text = json.dumps(seen + [act, kill])
+        text = json.dumps(seen + [act, kill]).replace(pid, "")  # a random id may hold "f9"
         assert "SECRET" not in text and "f9" not in text, text
         await d.close()
     run(go())

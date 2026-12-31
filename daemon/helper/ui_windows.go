@@ -499,6 +499,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			result <- fmt.Errorf("helper: indicator window: %w", err)
 			return
 		}
+		notByItself(mw.Handle())
 		look.abort = abort
 		noFocusOnShow(mw, abort)
 		_ = walk.InitWrapperWindow(buttonStrip{strip})

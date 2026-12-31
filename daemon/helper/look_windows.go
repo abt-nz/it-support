@@ -203,6 +203,13 @@ func noFocusOnShow(mw *walk.MainWindow, buttons ...*walk.PushButton) {
 	_ = mw.ShortcutActions().Add(tab)
 }
 
+// notByItself keeps Windows from giving the window h the keyboard on its own: when the active program ends or is
+// minimized Windows passes over a WS_EX_NOACTIVATE window, and a click does not activate it. WS_EX_APPWINDOW keeps
+// it on the taskbar and in Alt+Tab, where the person can still switch to it. Both bits are set in one call.
+func notByItself(h win.HWND) {
+	win.SetWindowLong(h, win.GWL_EXSTYLE, win.GetWindowLong(h, win.GWL_EXSTYLE)|win.WS_EX_NOACTIVATE|win.WS_EX_APPWINDOW)
+}
+
 // buttonStrip is a composite that paints what a button leaves free around itself (its margin and rounded
 // corners) with the background behind it, not with the system's button colour.
 type buttonStrip struct{ *walk.Composite }

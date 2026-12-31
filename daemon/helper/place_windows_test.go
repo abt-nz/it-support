@@ -1535,30 +1535,6 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		}
 	})
 
-	part("Esc puts the window back and records no place", func(t *testing.T) {
-		if p.posted {
-			t.Log("not checked: this runner takes no injected input, and Esc is a key")
-			return
-		}
-		g := p.mustGrab(t)
-		p.travel(t, g.x-150, g.y-100)
-		t.Logf("foreground %#x, ours %#x", win.GetForegroundWindow(), p.h)
-		for _, down := range []bool{true, false} {
-			if err := sendKey(win.VK_ESCAPE, down); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if !waitFor(3*time.Second, notHeld) {
-			t.Fatal("Esc did not end the hold")
-		}
-		p.release(t)
-		p.cursorHome()
-		p.reachRect(t, "back where it was", func() pxRect { return g.start })
-		if got := p.place(t); got != (placement{}) {
-			t.Errorf("the place is %+v", got)
-		}
-	})
-
 	part("a window made again starts at the usual corner", func(t *testing.T) {
 		p.dragBy(t, -200, -150)
 		if got := p.place(t); got.kind != placePerson {

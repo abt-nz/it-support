@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -184,12 +185,38 @@ namespace Sup {
   public static class Dpi {
     public static long Front = 0;
     public static bool Aware = false;  // whether the process can become per-monitor aware
-    public static IntPtr GetForegroundWindow() { return new IntPtr(Front); }
+    public static List<long> Fronts = new List<long>();  // what is in front at each look, one on each time; the last one stays
+    public static IntPtr GetForegroundWindow() {
+      if (Fronts.Count == 0) return new IntPtr(Front);
+      long h = Fronts[0]; if (Fronts.Count > 1) Fronts.RemoveAt(0);
+      Console.Out.WriteLine("FRONT " + h); Console.Out.Flush(); return new IntPtr(h);
+    }
+    // the window check: the windows in Z order (the topmost first), their titles and processes
+    public static List<long> Order = new List<long>();
+    public static Dictionary<long, string> Titles = new Dictionary<long, string>();
+    public static Dictionary<long, long> Pids = new Dictionary<long, long>();
+    public static List<long> Invisible = new List<long>();
+    public static List<long> Throwing = new List<long>();  // GetWindowText of these fails
+    public static long Shell = 0;
+    public static IntPtr GetShellWindow() { return new IntPtr(Shell); }
+    public static bool IsWindowVisible(IntPtr h) { return !Invisible.Contains(h.ToInt64()); }
+    public static uint GetWindowThreadProcessId(IntPtr h, out uint p) {
+      long v; p = Pids.TryGetValue(h.ToInt64(), out v) ? (uint)v : 0; return 1;
+    }
+    public static int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n) {
+      if (Throwing.Contains(h.ToInt64())) throw new InvalidOperationException("SECRET-EXCEPTION");
+      string t; if (!Titles.TryGetValue(h.ToInt64(), out t)) return 0;
+      if (t.Length > n - 1) t = t.Substring(0, n - 1);
+      s.Length = 0; s.Append(t); return t.Length;
+    }
     public static IntPtr SetThreadDpiAwarenessContext(IntPtr c) { return new IntPtr(Aware ? 1 : 0); }  // 0: as without the class
     public static Dictionary<long, long> Roots = new Dictionary<long, long>();   // GA_ROOT of a handle, else the handle itself
     public static Dictionary<long, long> Owners = new Dictionary<long, long>();  // GA_ROOTOWNER, likewise
     public static Dictionary<long, long> Owned = new Dictionary<long, long>();   // GW_OWNER: the window that owns it, else none
     public static IntPtr GetWindow(IntPtr h, uint c) {
+      if (c == 2) {  // GW_HWNDNEXT: the window below in the Z order
+        int i = Order.IndexOf(h.ToInt64()); return i >= 0 && i + 1 < Order.Count ? new IntPtr(Order[i + 1]) : IntPtr.Zero;
+      }
       if (c != 4) throw new ArgumentException("command");
       long v; return Owned.TryGetValue(h.ToInt64(), out v) ? new IntPtr(v) : IntPtr.Zero;
     }
@@ -257,6 +284,20 @@ if($scr){
     Remove-Item Alias:sleep -Force -ErrorAction SilentlyContinue
     function sleep{ param([int]$m) if($m -eq 200){ [Sup.Dpi]::Front=[long]$scr.back }; [Threading.Thread]::Sleep($m) }
   }
+}
+$win=$fake.w
+if($win){
+  foreach($q in $win.windows){
+    $key=[long]$q.h; [Sup.Dpi]::Order.Add($key); [Sup.Dpi]::Titles[$key]=[string]$q.title; [Sup.Dpi]::Pids[$key]=[long]$q.pid
+    if($q.owner){ [Sup.Dpi]::Owned[$key]=[long]$q.owner }
+    if($q.hidden){ [Sup.Dpi]::Invisible.Add($key) }
+    if($q.broken){ [Sup.Dpi]::Throwing.Add($key) }
+  }
+  foreach($q in $win.roots){ $key=[long]$q[0]; [Sup.Dpi]::Roots[$key]=[long]$q[1] }
+  foreach($q in $win.spots){ [Sup.Dpi]::Spots.Add([long[]]$q) }
+  foreach($q in $win.fronts){ [Sup.Dpi]::Fronts.Add([long]$q) }
+  [Sup.Dpi]::Shell=[long]$win.shell
+  [Sup.Dpi]::Aware=[bool]$win.aware
 }
 function CheckEl($o){
   $e=New-Object System.Windows.Automation.AutomationElement
@@ -1510,3 +1551,178 @@ def test_a_later_walk_cut_because_the_list_is_full_is_kept(tmp_path):
     mostly_hidden = window(web(*(off(button(f"h{i}")) for i in range(5))))
     r = Run(tmp_path, "find", [ASLEEP, mostly_hidden, AWAKE], window="fake", control_type="Button", limit=4)
     assert r.names == FRAME + ["Save"] and r.out["hidden"] == 0 and r.out["truncated"] is True and r.out["page"] == "woken"
+
+
+# -- the window check: whether the window at a point, or the one in front, has the title
+
+MAIN, POP, DLG, MID, LOW, KID, DESK = 100, 101, 102, 103, 104, 105, 106
+NO_ID, THIRD_ID, SHELL_ID = 111111111, 222222222, 333333333  # process ids that no process has
+FAR = [[-65535, -65535, 131070, 131070]]
+
+
+def win(h, title="", pid=NO_ID, owner=0, **more):
+    return {"h": h, "title": title, "pid": pid, "owner": owner, **more}
+
+
+class WindowRun:
+    """One run of the window check: ``got`` = (code, process, title) as the relay reads them, ``looks`` = how often the script asked for
+    the window in front, ``points`` = where it asked for a window, ``seconds`` = how long the process ran. ``windows``: what the fake
+    user32 knows, the topmost first; ``at``: the window at every point (0: none); ``fronts``: the window in front at each look."""
+
+    def __init__(self, tmp_path, windows, *, at=0, spots=None, fronts=(), roots=(), shell=DESK, aware=True, when=None, window="report",
+                 x=10, y=20, wait=0.0, own="it-support", prelude=""):
+        when = when or ("front" if fronts else "point")
+        if spots is None:
+            spots = [[*FAR[0], at]] if at else []
+        fake = {"f": [], "o": [], "w": {"windows": list(windows), "spots": spots, "fronts": list(fronts), "roots": list(roots),
+                                        "shell": shell, "aware": aware}}
+        data = base64.b64encode(json.dumps(fake).encode()).decode()
+        place = {"x": x, "y": y} if when == "point" else {"wait": wait}
+        path = tmp_path / "window.ps1"
+        command = uia.window_command({"when": when, "window": window, "own": own, **place})
+        path.write_text(FAKE.replace("FRAMES", data) + prelude + command, encoding="ascii")
+        env = {**os.environ, "TERM": "dumb", "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
+        start = time.monotonic()
+        p = subprocess.run([SHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                           capture_output=True, timeout=120, env=env)
+        self.seconds = time.monotonic() - start
+        not_crashed(p)
+        text = p.stdout.decode("utf-8", "replace")
+        errors = p.stderr.decode("utf-8", "replace")
+        assert text.count(uia.MARKER) == 1, (p.returncode, text[-2000:], errors[-2000:])
+        assert p.returncode == 0, (p.returncode, text[-2000:], errors[-2000:])
+        assert "SECRET" not in text, text[-2000:]  # no exception text
+        self.got = uia.parse_window(text, errors)
+        self.code = self.got[0]
+        self.looks = len(re.findall(r"^FRONT \d+\s*$", text, re.M))
+        self.points = [(int(a), int(b)) for a, b in re.findall(r"^POINT (-?\d+) (-?\d+)\s*$", text, re.M)]
+
+
+@pytest.mark.parametrize("title, window", [
+    ("Monthly report - Editor", "report"), ("MONTHLY REPORT", "Monthly Report"), ("Mon&thly report", "monthly"),
+    ("R&D plan", "R&D"), (EDGE_TITLE, "Microsoft Edge"), ("\u041e\u0442\u0447\u0451\u0442", "\u043e\u0442\u0447\u0435\u0442"),
+], ids=["part", "other_case", "ampersand_in_the_title", "ampersand_in_both", "zero_width_space", "yo"])
+def test_window_at_the_point_with_the_text_in_its_title(tmp_path, title, window):
+    assert WindowRun(tmp_path, [win(MAIN, title)], at=MAIN, window=window).got == ("yes", "", "")
+
+
+def test_window_another_one_at_the_point_is_no_with_its_process_and_title(tmp_path, pid_of):
+    r = WindowRun(tmp_path, [win(MAIN, "Other window", pid_of("notepad")), win(LOW, "Report")], at=MAIN)
+    assert r.got == ("no", "notepad", "Other window")
+
+
+def test_window_a_child_at_the_point_stands_for_its_top_window(tmp_path):
+    windows = [win(MAIN, "Report"), win(KID, "OK button")]
+    assert WindowRun(tmp_path, windows, at=KID, roots=[[KID, MAIN]]).code == "yes"
+
+
+@pytest.mark.parametrize("windows", [
+    [win(POP, owner=MAIN), win(MAIN, "Report")],
+    [win(POP, owner=DLG), win(DLG, owner=MAIN), win(MAIN, "Report")],
+    [win(POP, "Save as", owner=MAIN), win(MAIN, "Report")],
+    [win(POP, "Confirm", owner=DLG), win(DLG, "Save as", owner=MAIN), win(MAIN, "Report")],
+], ids=["untitled_popup", "owner_of_the_owner", "titled_dialog", "dialog_of_a_dialog"])
+def test_window_a_window_owned_by_it_is_it(tmp_path, windows):
+    assert WindowRun(tmp_path, windows, at=POP).code == "yes"
+
+
+def test_window_a_titled_window_of_the_same_program_is_judged_by_its_own_title(tmp_path):
+    r = WindowRun(tmp_path, [win(MAIN, "Other document"), win(LOW, "Report")], at=MAIN)
+    assert (r.code, r.got[2]) == ("no", "Other document")
+
+
+@pytest.mark.parametrize("windows, code", [
+    ([win(POP), win(MAIN, "Report")], "yes"),
+    ([win(POP), win(MID, "Other document"), win(MAIN, "Report")], "no"),
+    ([win(POP), win(MID), win(MAIN, "Report")], "yes"),
+    ([win(POP), win(MID, "  "), win(MAIN, "Report")], "yes"),
+    ([win(POP), win(MID, "Tool tip", hidden=True), win(MAIN, "Report")], "yes"),
+    ([win(POP), win(MID, "Foreign", THIRD_ID), win(MAIN, "Report")], "yes"),
+    ([win(POP), win(MAIN, "Report", THIRD_ID)], "no"),
+    ([win(MAIN, "Report"), win(POP)], "no"),
+], ids=["first_below", "only_a_later_one", "untitled_between", "blank_title_between", "invisible_between", "another_program_between",
+        "another_program", "above_it"])
+def test_window_an_untitled_popup_without_owner_belongs_to_the_first_titled_window_below(tmp_path, windows, code):
+    r = WindowRun(tmp_path, windows, at=POP)
+    assert r.code == code
+    if code == "no":
+        assert r.got[2] == ""  # the popup's own title
+
+
+def test_window_the_desktop_and_the_taskbar_take_no_folder_window(tmp_path):
+    windows = [win(POP, pid=SHELL_ID), win(MAIN, "Report", SHELL_ID), win(DESK, "Program Manager", SHELL_ID)]
+    assert WindowRun(tmp_path, windows, at=POP).code == "no"
+    # a menu of a folder window passes through its owner
+    owned = [win(POP, pid=SHELL_ID, owner=MAIN), *windows[1:]]
+    assert WindowRun(tmp_path, owned, at=POP).code == "yes"
+
+
+@pytest.mark.parametrize("process", ["it-support", "it-support-quick-1"])
+@pytest.mark.parametrize("title", ["Report", ""], ids=["matching_title", "untitled"])
+def test_window_a_window_of_this_program_is_own_whatever_its_title(tmp_path, pid_of, process, title):
+    r = WindowRun(tmp_path, [win(MAIN, title, pid_of(process))], at=MAIN)
+    assert r.got == ("own", "", "")
+
+
+def test_window_a_program_with_a_like_name_is_not_this_program(tmp_path, pid_of):
+    assert WindowRun(tmp_path, [win(MAIN, "Report", pid_of("it-supporter"))], at=MAIN).code == "yes"
+
+
+def test_window_no_window_at_the_point_is_none(tmp_path):
+    assert WindowRun(tmp_path, [win(MAIN, "Report")]).got == ("none", "", "")
+
+
+def test_window_a_point_needs_the_exact_scale(tmp_path):
+    r = WindowRun(tmp_path, [win(MAIN, "Report")], at=MAIN, aware=False)
+    assert r.code == "no_scale" and r.points == []
+
+
+def test_window_a_call_of_windows_that_fails_is_failed_without_its_text(tmp_path):
+    assert WindowRun(tmp_path, [win(MAIN, "Report", broken=True)], at=MAIN).got == ("failed", "", "")
+
+
+@pytest.mark.parametrize("when", ["point", "front"])
+def test_window_without_the_calls_of_windows_is_unavailable(tmp_path, when):
+    r = WindowRun(tmp_path, [win(MAIN, "Report")], at=MAIN, when=when, prelude="function Add-Type{throw 'SECRET-EXCEPTION'}\n")
+    assert (r.got, r.looks, r.points) == (("unavailable", "", ""), 0, [])
+
+
+@pytest.mark.parametrize("x, y", [(-950, -30), (-1, 500), (500, -1), (65535, 65535)])
+def test_window_the_point_arrives_as_it_is(tmp_path, x, y):
+    r = WindowRun(tmp_path, [win(MAIN, "Report")], spots=[[x, y, 1, 1, MAIN]], x=x, y=y)
+    assert (r.code, r.points) == ("yes", [(x, y)])
+
+
+FRONT = [win(MAIN, "Report"), win(MID, "First other"), win(LOW, "Second other"), win(DLG, "Broken", broken=True)]
+
+
+@pytest.mark.parametrize("fronts, looks", [([MAIN], 1), ([MID, MID, MAIN], 3), ([0, MAIN], 2), ([DLG, MAIN], 2)],
+                         ids=["at_once", "at_the_third_look", "nothing_first", "a_failed_look_first"])
+def test_window_front_waits_until_the_window_is_in_front(tmp_path, fronts, looks):
+    r = WindowRun(tmp_path, FRONT, fronts=fronts, wait=20)
+    assert (r.got, r.looks) == (("yes", "", ""), looks)
+
+
+def test_window_front_that_never_comes_is_no_with_the_last_one(tmp_path, pid_of):
+    windows = [win(MAIN, "Report"), win(MID, "First other"), win(LOW, "Second other", pid_of("notepad"))]
+    r = WindowRun(tmp_path, windows, fronts=[MID, LOW], wait=1.5)
+    assert r.got == ("no", "notepad", "Second other")
+    assert r.looks >= 2 and r.seconds >= 1.5
+
+
+@pytest.mark.parametrize("fronts, code", [([0], "none"), ([DLG], "failed")], ids=["no_window", "every_look_fails"])
+def test_window_front_that_cannot_be_told(tmp_path, fronts, code):
+    r = WindowRun(tmp_path, FRONT, fronts=fronts, wait=0.5)
+    assert r.got == (code, "", "")
+
+
+def test_window_front_needs_no_scale(tmp_path):
+    assert WindowRun(tmp_path, FRONT, fronts=[MAIN], aware=False).code == "yes"
+
+
+@pytest.mark.parametrize("windows", [
+    [win(MAIN, "Other", owner=MID), win(MID, "Other still", owner=MAIN)],
+    [win(MAIN, owner=MID), win(MID, owner=MAIN)],
+], ids=["titled", "untitled"])
+def test_window_a_loop_of_owners_ends(tmp_path, windows):
+    assert WindowRun(tmp_path, windows, at=MAIN).code == "no"

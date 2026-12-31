@@ -10,9 +10,12 @@ Then find and act of the same script against a second, WPF window: each run prin
 also an invoke that opens a modal dialog, which answers pending. A hidden control of that window is counted by find, and listed with
 hidden=true or by its name.
 
-Last, against a third, WinForms window and windows of a second process over it: its buttons come as buttons and its own Close stays the only
+Then, against a third, WinForms window and windows of a second process over it: its buttons come as buttons and its own Close stays the only
 one; a control under another program's window is said to be covered and is still invoked by name; activate brings the window from behind
-another one and out of the taskbar."""
+another one and out of the taskbar.
+
+Last the window check against a fourth, WinForms window over a window of a second process: which window is at a point (also under a window
+of another program, a dialog it owns and an untitled form of its process, and when it is minimised) and in front, also after a wait."""
 import base64
 import ctypes
 import json
@@ -20,7 +23,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
@@ -176,6 +181,57 @@ $form.Location=New-Object Drawing.Point(LEFT,TOP); $form.Size=New-Object Drawing
 $form.Add_Shown({
   $form.TopMost=$true; $form.TopMost=$TOPMOST
   [IO.File]::WriteAllText($Out+'.tmp','true'); [IO.File]::Move($Out+'.tmp',$Out)
+})
+[Windows.Forms.Application]::Run($form)
+"""
+
+
+# the window of the window check: a button Middle, whose screen point goes to $Out, and at its left edge, which the window behind it
+# leaves free, two buttons that show and hide what lies over Middle: a dialog the form owns, and a form without a frame, a title and an owner
+TOP_FORM = r"""param([string]$Out)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$form=New-Object Windows.Forms.Form
+$form.Text='window check'; $form.StartPosition='Manual'
+$form.Location=New-Object Drawing.Point(40,40); $form.ClientSize=New-Object Drawing.Size(420,300)
+function New-Button($text,$x,$y){
+  $b=New-Object Windows.Forms.Button; $b.Text=$text; $b.Location=New-Object Drawing.Point($x,$y); $b.Width=100; $form.Controls.Add($b); $b
+}
+$middle=New-Button 'Middle' 240 100
+$dialogButton=New-Button 'Dialog' 10 40
+$popupButton=New-Button 'Popup' 10 90
+function New-Over($title,$border){
+  $f=New-Object Windows.Forms.Form
+  $f.Text=$title; $f.StartPosition='Manual'; $f.FormBorderStyle=$border; $f.ShowInTaskbar=$false
+  $p=$middle.PointToScreen((New-Object Drawing.Point([int]($middle.Width/2),[int]($middle.Height/2))))
+  $f.Size=New-Object Drawing.Size(160,100); $f.Location=New-Object Drawing.Point(($p.X-80),($p.Y-50))
+  $f
+}
+$script:dialog=$null; $script:popup=$null
+$dialogButton.Add_Click({
+  if($script:dialog){ $script:dialog.Close(); $script:dialog=$null; return }
+  $script:dialog=New-Over 'detail box' 'FixedDialog'
+  $script:dialog.Add_Shown({ [IO.File]::WriteAllText($Out+'.dialog.tmp','true'); [IO.File]::Move($Out+'.dialog.tmp',$Out+'.dialog') })
+  $script:dialog.Show($form)
+})
+$popupButton.Add_Click({
+  if($script:popup){ $script:popup.Close(); $script:popup=$null; return }
+  $script:popup=New-Over '' 'None'
+  $script:popup.TopMost=$true
+  $script:popup.Add_Shown({ [IO.File]::WriteAllText($Out+'.popup.tmp','true'); [IO.File]::Move($Out+'.popup.tmp',$Out+'.popup') })
+  $script:popup.Show()
+})
+$form.Add_Shown({
+  # above the windows the machine already has; not topmost in the end
+  $form.TopMost=$true; $form.TopMost=$false
+  $form.Activate()
+  $at=@{}
+  foreach($n in 'middle','dialogButton','popupButton'){
+    $c=Get-Variable -Name $n -ValueOnly
+    $p=$c.PointToScreen((New-Object Drawing.Point([int]($c.Width/2),[int]($c.Height/2))))
+    $at[$n]=@($p.X,$p.Y)
+  }
+  [IO.File]::WriteAllText($Out+'.tmp',(ConvertTo-Json -InputObject $at -Compress)); [IO.File]::Move($Out+'.tmp',$Out)
 })
 [Windows.Forms.Application]::Run($form)
 """
@@ -427,6 +483,84 @@ def run_window_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
     assert not user32.IsIconic(main_window) and in_front("ui check"), "the window is not back"
 
 
+def window_run(folder: Path, when: str, title: str, **args) -> tuple[str, str, str]:
+    """One run of the window check as uia.py sends and reads it."""
+    path = folder / "window.ps1"
+    path.write_text(uia.window_command({"when": when, "window": title, "own": "it-support", **args}), encoding="ascii")
+    p = subprocess.run([*SHELL, "-File", str(path)], capture_output=True, timeout=90, stdin=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    out, errors = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    got = uia.parse_window(out, errors)
+    print(f"window {when} {title!r}: {got}", flush=True)
+    if p.returncode != 0 or out.count(uia.MARKER) != 1 or got[0] == "failed":
+        print(out[-2000:], errors[-2000:], sep="\n", flush=True)
+    assert p.returncode == 0 and out.count(uia.MARKER) == 1, f"window: exit code {p.returncode}"
+    return got
+
+
+def top_at(point) -> int:
+    """The top window at a screen point."""
+    user32 = ctypes.windll.user32
+    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], ctypes.c_void_p
+    user32.GetAncestor.argtypes, user32.GetAncestor.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+    return user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(*point)), 2)
+
+
+def run_top_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
+    x, y = at["middle"]
+    behind_at, form_at = (640, 400), (60, 300)  # a point of the window behind only, and one of the form only
+
+    def point(title: str) -> tuple[str, str, str]:
+        return window_run(folder, "point", title, x=x, y=y)
+
+    def front(title: str, wait: float = 0.0) -> tuple[str, str, str]:
+        return window_run(folder, "front", title, wait=wait)
+
+    def bring(where, title: str) -> None:
+        click(where)
+        wait_for(lambda: in_front(title), f"{title} did not come to the front")
+
+    bring(form_at, "window check")
+    main_window = handle("window check")
+    expect(point("Window Check")[0], "yes", "a point on the form")
+    assert point("no such title") == ("no", "powershell", "window check"), "another title at a point of the form"
+
+    def under_a_cover(_folder, _points, _cover) -> None:
+        got = point("window check")
+        assert got == ("no", "powershell", "cover window"), f"a window of another process over the point: {got}"
+
+    with_window(over_form("cover window", x - 80, y - 25, 160, 50, True), "cover", under_a_cover)
+
+    for button, mark in (("dialogButton", "dialog"), ("popupButton", "popup")):
+        click(at[button])
+        read_points(folder / f"points.json.{mark}", host)
+        assert top_at((x, y)) != main_window, f"the {mark} is not over the point"
+        expect(point("window check")[0], "yes", f"the {mark} of the form over the point")
+        click(at[button])
+        wait_for(lambda: top_at((x, y)) == main_window, f"the {mark} did not close")
+
+    bring(form_at, "window check")
+    expect(front("window check")[0], "yes", "the form in front")
+    assert front("behind check") == ("no", "powershell", "window check"), "the form in front, another title asked"
+    bring(behind_at, "behind check")
+    assert front("window check") == ("no", "powershell", "behind check"), "another window in front"
+    expect(front("behind check")[0], "yes", "that window in front")
+
+    later = threading.Timer(4.0, click, (form_at,))
+    later.start()
+    try:
+        got = front("window check", wait=30.0)
+    finally:
+        later.join()
+    expect(got[0], "yes", "the form that comes to the front during the wait")
+
+    user32 = ctypes.windll.user32
+    user32.ShowWindow(ctypes.c_void_p(main_window), 6)  # SW_MINIMIZE
+    wait_for(lambda: user32.IsIconic(ctypes.c_void_p(main_window)), "the window was not minimized")
+    time.sleep(1.0)
+    assert point("window check") == ("no", "powershell", "behind check"), "a minimised window at its former point"
+
+
 def with_window(source: str, name: str, run) -> None:
     """The form of ``source`` in a process and a folder of its own; ``run`` gets the folder, what the form wrote and the process."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -451,6 +585,12 @@ def main() -> None:
     print("find and act hold against a real window")
     with_window(UI_FORM, "ui", run_window_checks)
     print("covered and activate hold against real windows")
+
+    def over_another(*_behind) -> None:  # the window behind is there first, so the form comes above it
+        with_window(TOP_FORM, "points", run_top_checks)
+
+    with_window(over_form("behind check", 200, 40, 500, 420, False), "behind", over_another)
+    print("the window check holds against real windows")
 
 
 if __name__ == "__main__":

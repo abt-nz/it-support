@@ -20,6 +20,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   buttons; that a drag comes from the viewer is the relay's word. This needs a relay and an agent built from a version
   that includes this support; with an older agent remote clicks and keys act on these windows as before (the agent's
   input tools answer `prompt_open` during a join prompt with it too).
+- **A click can be tied to a window.** `support_click` and the `click` step of `support_steps` take an optional `window`,
+  a part of the window's title. The PC looks which window is at the point, and the click is sent only when it is that one,
+  or a dialog or menu of it. Otherwise nothing is clicked: `window_not_there` names the program that is there,
+  `window_unknown` means that it cannot be told, for example on the lock screen. A `wait` step with `window` waits until
+  that window is in front, up to 20 seconds. Each check takes about one to two seconds. Without `window` nothing changes.
+  It needs no new agent on the PC.
 - **An agent can see the idle limit and why its place is gone.** `support_session_open` and `support_session_status` now
   answer `idle_limit_s`, the seconds without a call after which a place leaves. `support_session_status` also has
   `you_idle` (for each of your places the seconds since its last activity, and `held_by_job` when a running background

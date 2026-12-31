@@ -10,7 +10,8 @@ support_click (undoing the DPI virtualisation of a DPI-unaware powershell.exe wh
 ``script(op, action)`` is the part of the script that this op, and for act this action, needs.
 
 The same script's ``check`` part is the field check of support_type (check=true) and support_steps: ``check_command``, ``parse_check`` and
-``slow_hash``, by which the PC compares a field with a text it does not get."""
+``slow_hash``, by which the PC compares a field with a text it does not get. Its ``window`` part is the window check of support_click and
+support_steps (``window``): ``window_command`` and ``parse_window``."""
 from __future__ import annotations
 
 import base64
@@ -25,7 +26,8 @@ from . import pcjson
 from .surrogates import replace_surrogates
 
 MARKER = "@@UIA@@"
-OPS = ("find", "act", "check")  # find: the windows (no `window`) or the controls of one; check: the field check, with its own command
+# find: the windows (no `window`) or the controls of one; check: the field check, and window: the window check, each with its own command
+OPS = ("find", "act", "check", "window")
 ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus", "activate")  # activate: the window itself, not a control
 STATES = ("on", "off")
 CONTROL_TYPE_MAX = 32  # an ASCII word (mcp_tools); cut here too, so that the longest command is a known one
@@ -70,6 +72,11 @@ CHECK_CODES = {
     "after": frozenset("yes no changed password password_unknown no_value elsewhere no_info unavailable failed".split()),
 }
 _CHECK_WITH_ID = frozenset(("field", "password", "password_unknown"))
+
+# -- the window check
+WINDOW_ARG_KEYS = ("when", "x", "y", "window", "own", "wait")
+WINDOW_WHEN = ("point", "front")  # the window at a point of the screen; the window in front, waited for
+WINDOW_CODES = frozenset("yes no own none no_scale unavailable failed".split())  # what the script may answer
 
 _B64_RE = re.compile(r"^[A-Za-z0-9+/=]+$")
 
@@ -204,6 +211,24 @@ def check_command(when: str, args: dict[str, Any]) -> str:
     return _encode("check", payload)
 
 
+def window_command(args: dict[str, Any]) -> str:
+    """The exec command of one window check. As build_command, with keys of its own and no cut."""
+    if args.get("when") not in WINDOW_WHEN:
+        raise UiaError("bad_args", f"unknown when {args.get('when')!r}")
+    payload: dict[str, Any] = {"op": "window"}
+    for k, v in args.items():
+        if k not in WINDOW_ARG_KEYS:
+            raise UiaError("bad_args", f"unknown argument {k!r}")
+        if v is not None and v != "":
+            payload[k] = v
+    return _encode("window", payload)
+
+
+def normal_title(text: str) -> str:
+    """What of a part of a window title is left to compare (the script drops ``&`` and U+200B): empty = no usable title."""
+    return re.sub("[&\u200b]", "", text).strip()
+
+
 def has_text(text: str) -> bool:
     """Something is left of ``text`` without white space: else there is nothing to compare."""
     return bool(re.sub(CHECK_SPACES, "", text))
@@ -313,6 +338,26 @@ def parse_check(stdout: str, stderr: str, when: str) -> tuple[str, str]:
     if not isinstance(ident, str) or not CHECK_ID_RE.fullmatch(ident):
         return "failed", ""
     return code, ident
+
+
+def parse_window(stdout: str, stderr: str) -> tuple[str, str, str]:
+    """(code, process, title) of one window check: the last marker line, only a code of WINDOW_CODES; process and title only with ``no``,
+    the one answer that names another window. Anything else is ("failed", "", ""); Constrained Language Mode, where the script never
+    starts, is "unavailable"."""
+    line = _marker_line(stdout)
+    if line is None:
+        return ("unavailable" if clm_blocked(stdout, stderr) else "failed"), "", ""
+    try:
+        obj = pcjson.read(line)
+    except pcjson.Refused:
+        return "failed", "", ""
+    code = obj.get("code") if isinstance(obj, dict) else None
+    if not isinstance(code, str) or code not in WINDOW_CODES:
+        return "failed", "", ""
+    if code != "no":
+        return code, "", ""
+    process, title = (replace_surrogates(v)[:CAP_STRING] if isinstance(v, str) else "" for v in (obj.get("process"), obj.get("title")))
+    return code, process, title
 
 
 # -- the rows of an answer

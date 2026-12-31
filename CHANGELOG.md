@@ -13,6 +13,29 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   the command runs all the same and the answer has `note_not_shown`. The journal line of the command holds the note. The
   agent can find these lines in its own screenshots and text reading. This needs a relay and an agent built from a
   version that includes this support; otherwise the window is as before. The quick-support window is not changed.
+- **An early refusal is no longer lost while the client is still sending.** When the relay answered before the whole request
+  had arrived and closed the connection, for example with `408`, `413` or `507` to an upload, the client could see a
+  connection reset in place of the answer. Now the relay stops sending, ignores the rest of the request, and ends the
+  connection 2 seconds after the client has received the answer (up to 5 seconds later for a slow client).
+- **Uploads by a one-time link now have a ceiling for each caller.** The uploaded files of one operator, or of one agent,
+  that the relay still keeps, with its uploads under way, can be at most 100 files and 10 times
+  `IT_SUPPORT_FILE_MAX_BYTES` together (1000 MiB by default). Past that, `support_file_link` or the upload itself answers
+  `upload_limit` and says when the oldest file is deleted; the link is not spent and nothing is deleted to make room.
+- **`support_file_pull` now keeps the disk reserve that uploads keep.** It refuses with `low_disk` when the relay's
+  storage is short of free space, and keeps nothing of that file.
+- **Files can now leave the relay by a one-time link. To switch this off, set `IT_SUPPORT_FILE_LINKS=false`.** The new
+  tool `support_file_link` gives an agent a link to download a file that a support tool saved for it (a pulled file, a
+  screenshot, a journal export), and a link to upload a file of its own for `support_file_push`. A link starts one
+  transfer within 10 minutes and works for whoever has it; `IT_SUPPORT_MCP_ALLOWED_NETWORKS` does not limit it. It stops
+  working when the operator's access ends. Both directions are in the relay's audit log. The relay deletes an uploaded
+  file within 24 hours. Without `IT_SUPPORT_PUBLIC_URL` there are no links. It works with the agents already installed.
+- **If your own reverse proxy limits the size of a request body, raise that limit for `/dist/upload`** (nginx allows
+  1 MiB by default). `deploy/Caddyfile.example` needs no change.
+- **Fewer doubled letters in screen reading.** `support_read_text` could give a lone `x` as `xX` though one of its two
+  readings of the screen had it right. This happens less often now. A lone letter or digit can still be missing or read
+  twice, a backslash can still be read twice, and the side of a button can still show as `|` beside its label. A whole
+  line that is plain to see, mostly a long path, can be missing without notice too, and a short text beside others can be
+  read inside their row or misread. The tool text now says so.
 - **The screen picture stays fresh on a slow connection, and you are told when it is late.** The viewer and the
   recording could run a minute or more behind the PC, and nothing said so. Now the program on the PC takes the next
   picture only when the one before has left it, so on a slow line frames in between are skipped, in the recording too.
@@ -65,6 +88,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 - **The same for every other file transfer.** An agent's `support_file_push` and `support_file_pull` and a download
   through the web viewer now always end with one result line, also after a relay disk error, a cancelled call, or when
   the operator leaves or the session ends. A download not finished by then is dropped with an error.
+- **A job's status shows the end of its output.** `support_job_status` now has `tail`: the last 2 KiB of stdout and of
+  stderr, each with the offset to go on from with `support_job_output`.
+- **The tool texts say what an agent can reach.** An agent's own machine has no way into the relay's storage and cannot
+  fetch an `executor_path`; the texts name what works, advise `run_as=user` for what does not need SYSTEM, and advise to
+  take a region of the screen.
 
 ## [0.1.1]
 

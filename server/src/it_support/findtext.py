@@ -61,6 +61,11 @@ LINE_MIN_H = 20  # the same for a vertical run (the side of an input or of a but
 # Putting the words of two readings together.
 SHORT_WORD = 5  # letters. Without context eng+rus reads a short Latin word in Cyrillic look-alikes (`me` as `те`); longer words hold
 CYRILLIC_PENALTY = 25.0  # confidence points such a short Cyrillic word loses in a line that is not mostly Cyrillic (see _rank)
+# A letter that one reading gives twice in two forms (`xX`) takes the reading of another that has it once at that place, at
+# most this many confidence points less sure: _rank would keep the longer word. Measured with the real Tesseract on a test page
+# rendered by Edge (451 pictures): a lone `x` came out as `xX` in 14 of them instead of 44, and no `x` was missing that the
+# answer had without the rule. No count changed on the sets of drawn pictures of the screen.
+DOUBLED_CONF_MARGIN = 25.0
 ROW_GAP_HEIGHTS = 4.0  # words of one row further apart than this many word heights are two lines (two panels, far buttons)
 # The same for two words that a reading put into different Tesseract lines (and no reading into one): near buttons stay two
 # lines with a click point each. Wider than a space between words, so a phrase that Tesseract split is one line again.
@@ -567,6 +572,36 @@ def _rank(w: Word, mostly_cyrillic: bool) -> float:
     return conf * max(1, min(4, letters))
 
 
+def _doubled(text: str) -> bool:
+    """One letter read twice in two forms: `xX`, `Xx`. The two stand together (not `A/a`), and `ё` beside `е` is no second form
+    (`её` is a word)."""
+    raw = [ch for ch in text if ch.isalnum()]
+    core = normalize(text)
+    if len(raw) != 2 or len(core) != 2 or core[0] != core[1] or raw[0] == raw[1]:
+        return False
+    return "".join(raw) in text and sum(ch in "\u0451\u0401" for ch in raw) != 1
+
+
+def _undoubled(placed: list[_Placed]) -> list[_Placed]:
+    """A letter read twice (``_doubled``) takes the text and the confidence of the same letter (after ``normalize``) read once by
+    another reading at its place, at most DOUBLED_CONF_MARGIN less sure. It keeps its own box, rank and row, so it holds its
+    place against every other word as before and the letter cannot drop out of the answer. Any other such word stays as read."""
+    singles = _Places()
+    for p in placed:
+        if _letters(p.word) == 1 and len(normalize(p.word.text)) == 1:
+            singles.add(_union([p.word]), p.reading, p)
+    out = []
+    for p in placed:
+        if _doubled(p.word.text):
+            letter = normalize(p.word.text)[0]
+            there = next((q for q in singles.overlapping(_union([p.word]), p.reading)
+                          if normalize(q.word.text) == letter and q.word.conf >= p.word.conf - DOUBLED_CONF_MARGIN), None)
+            if there is not None:
+                p = replace(p, word=replace(p.word, text=there.word.text, conf=there.word.conf))
+        out.append(p)
+    return out
+
+
 def _place(ws: list[Word], reading: int) -> list[_Placed]:
     """The words of one Tesseract line. They take the row of its longest word, so that a dash or a comma stays with its text; a
     word that is not at that height (a tall border read as `|`) keeps its own."""
@@ -771,14 +806,15 @@ def _rows(placed: list[_Placed], scale: int, picture=None) -> list[Line]:
 
 def merge_lines(*readings: list[Word], scale: int = 1, picture=None) -> list[Line]:
     """The words of one or more readings of one picture as lines in reading order (at most READ_MAX_LINES). Each reading loses
-    its noise lines (``confident_lines``). Where words of different readings overlap, the better one stays (``_rank``; equal: of
-    the earlier reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
+    its noise lines (``confident_lines``), and a letter it read twice is given as another read it once
+    (``_undoubled``). Where words of different readings overlap, the better one stays (``_rank``; equal: of the earlier
+    reading), so a right word is not lost together with a line of junk; words of one reading never drop each other.
     The rows are then built anew by place and cut at wide gaps (narrower ones between words that were read apart) and at the
     edges of controls that ``picture`` shows (the prepared picture as it is, a grayscale PIL image). The first reading is that
     of this picture; a row of specks that it does not show is left out (``scale``: prepared pixels per monitor pixel)."""
     placed = [p for i, words in enumerate(readings) for ws in confident_lines(words) for p in _place(ws, i)]
     places, kept = _Places(), []
-    for p in sorted(placed, key=lambda p: (-p.rank, p.reading)):
+    for p in sorted(_undoubled(placed), key=lambda p: (-p.rank, p.reading)):
         box = _union([p.word])
         there = next(places.overlapping(box, p.reading), None)
         if there is None:

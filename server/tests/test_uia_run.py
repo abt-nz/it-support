@@ -1359,7 +1359,8 @@ def test_hidden_controls_do_not_count_for_the_limit(tmp_path, limit, hidden, tru
 
 
 def test_hidden_and_removed_by_type_are_counted_apart(tmp_path):
-    r = Run(tmp_path, "find", [form(*LABELS, off(send("Button")))], window="fake", name="send", control_type="Button")
+    # no name: it would switch the hidden filter off. Not form(): its caption buttons and LABELS[3] are visible Buttons
+    r = Run(tmp_path, "find", [mine(*LABELS[:3], off(send("Button")))], window="fake", control_type="Button")
     assert not r.code and r.names == [] and r.out["hidden"] == 1
     assert (r.out["removed"], r.out["removed_hidden"]) == ({"Text": 2, "Pane": 1}, 1)
 

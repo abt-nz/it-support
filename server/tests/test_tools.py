@@ -2542,7 +2542,9 @@ def test_ui_find_says_hidden_and_filtered_together(env):
         d, _, sid = await session(env)
         data = await _find(env, d, sid, args={"control_type": "Button"}, hidden=4, removed={"Pane": 2}, removed_hidden=1)
         assert data["hidden"] == {"count": 4} and data["hidden_note"] == HIDDEN_NOTE
-        assert data["filtered"] == {"removed": {"Pane": 2}, "hidden": 1} and data["filter_note"]
+        assert data["filtered"] == {"removed": {"Pane": 2}, "hidden": 1}
+        # controls of the wanted type are there, only hidden: the note must not tell to change the filter
+        assert "keep the filter" in data["filter_note"] and "leave it out" not in data["filter_note"]
         await d.close()
     run(go())
 

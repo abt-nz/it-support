@@ -512,7 +512,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX|win.WS_SYSMENU)
 		// The person can drag the window, inside the work area. Where it is dropped is its place from then on; the
 		// fit also undoes a resize by the frame.
-		watchHold(mw, true, func(at pxRect, moved bool) {
+		watchHold(mw, &watchedWindow{clamp: true, dropped: func(at pxRect, moved bool) {
 			if moved && helperWins.ind == mw {
 				helperWins.place = personPlacement(workAreaNear(at), at)
 			}
@@ -521,7 +521,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 					look.fit()
 				}
 			})
-		})
+		}})
 		if icon, err := badgeIcon(); err == nil {
 			_ = mw.SetIcon(icon)
 		}
@@ -782,7 +782,8 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 			noFocusOnShow(mw, look.allow, look.deny)
 			dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX)
 			// A held prompt keeps the thread as a held indicator does. Its place is neither clamped nor kept.
-			watchHold(mw, false, func(pxRect, bool) {})
+			// Unlike the indicator it is activated by a press on it.
+			watchHold(mw, &watchedWindow{pressActivates: true, dropped: func(pxRect, bool) {}})
 			if icon, err := badgeIcon(); err == nil {
 				_ = mw.SetIcon(icon)
 			}
@@ -941,6 +942,7 @@ func createCompactConsent(req ConsentRequestMsg, deadline time.Time) (*consentLo
 	if err != nil {
 		return nil, err
 	}
+	notByItself(l.mw.Handle()) // a press by the person still activates it: show() sets pressActivates
 	return l, nil
 }
 

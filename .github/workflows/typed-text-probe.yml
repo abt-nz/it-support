@@ -11,7 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         # R0 no recorder, R1 low-level keyboard hook in its own process, R2 the hook and the recorder inside the form's process
-        rec: [R0, R1, R2]
+        # B-*: part B, one thing changed at a time
+        rec: [R0, R1, R2, B-en, B-ru, B-content, B-warm, B-busy, B-rate]
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -31,11 +32,13 @@ jobs:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
       - run: python -m pip install --require-hashes -r server/requirements-test.lock.txt
-      - name: Layouts en-US and ru
+      - name: Layouts en-US and ru (B-en, en-US only)
         shell: powershell
+        env:
+          GROUP: ${{ matrix.rec }}
         run: |
           $l = New-WinUserLanguageList en-US
-          $l.Add('ru-RU')
+          if ($env:GROUP -ne 'B-en') { $l.Add('ru-RU') }
           Set-WinUserLanguageList $l -Force
       - name: Build the recorder
         shell: powershell
@@ -43,6 +46,8 @@ jobs:
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\rec", "$env:RUNNER_TEMP\out" | Out-Null
           $csc = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /nologo /target:exe "/out:$env:RUNNER_TEMP\rec\recorder.exe" .github\probe\recorder.cs
+          if ($LASTEXITCODE) { exit 1 }
+          & $csc /nologo /target:exe "/out:$env:RUNNER_TEMP\rec\form.exe" .github\probe\form.cs
           if ($LASTEXITCODE) { exit 1 }
           & $csc /nologo /target:library "/out:$env:RUNNER_TEMP\rec\recorder.dll" .github\probe\recorder.cs
           if ($LASTEXITCODE) { exit 1 }

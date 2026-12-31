@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +52,10 @@ var (
 	tpLayout           = tpUser32.NewProc("GetKeyboardLayout")
 	tpLayoutList       = tpUser32.NewProc("GetKeyboardLayoutList")
 	tpLoadLayout       = tpUser32.NewProc("LoadKeyboardLayoutW")
+	tpPost             = tpUser32.NewProc("PostMessageW")
+	tpSend             = tpUser32.NewProc("SendMessageW")
+	tpWantTop          = "WindowsForms10.Window"
+	tpWantChild        = ".EDIT."
 	tpMapKey           = tpUser32.NewProc("MapVirtualKeyExW")
 	tpToUnicode        = tpUser32.NewProc("ToUnicodeEx")
 	tpCounter          = tpKernel32.NewProc("QueryPerformanceCounter")
@@ -69,7 +74,7 @@ func tpClass(h uintptr) string {
 }
 
 func tpChild(h, _ uintptr) uintptr {
-	if strings.Contains(tpClass(h), ".EDIT.") {
+	if strings.Contains(tpClass(h), tpWantChild) {
 		tpFoundTop, tpFoundEdit = tpCurrentTop, h
 		return 0
 	}
@@ -77,7 +82,7 @@ func tpChild(h, _ uintptr) uintptr {
 }
 
 func tpTop(h, _ uintptr) uintptr {
-	if v, _, _ := tpVisible.Call(h); v != 0 && strings.HasPrefix(tpClass(h), "WindowsForms10.Window") {
+	if v, _, _ := tpVisible.Call(h); v != 0 && strings.HasPrefix(tpClass(h), tpWantTop) {
 		tpCurrentTop = h
 		tpEnumChildren.Call(h, tpChildCallback, 0)
 	}
@@ -121,6 +126,16 @@ type tpCell struct {
 	check, corrupt bool
 	sends, second  string // the first text as sent, the second text ("" none)
 	expect         string // the first text as it should be
+
+	// Part B: one thing changed at a time. All zero in part A.
+	short     bool          // the form closes sooner and the click comes sooner
+	timer     int           // of the form, ms (with short)
+	extra     string        // PowerShell put in after the box is added
+	receiver  string        // "" the one-liner, "exe" the prebuilt form, "notepad"
+	layout    uintptr       // asked of the box before the click
+	wait      time.Duration // between the click and the first text
+	pause     time.Duration // before the second text, 500 ms when 0
+	secondBox bool          // the second text goes into a second box, clicked first
 }
 
 type tpEvent struct {
@@ -245,7 +260,7 @@ func (p *tpProbe) check(command, when string) (code, ident string) {
 		return "exec_error", ""
 	}
 	code, ident, _ = strings.Cut(p.python(res.Stdout, "parse", when), "\n")
-	return code, ident
+	return strings.TrimSpace(code), strings.TrimSpace(ident)
 }
 
 func (p *tpProbe) run(c tpCell, n int) tpRun {
@@ -269,29 +284,66 @@ func (p *tpProbe) run(c tpCell, n int) tpRun {
 		}
 	}
 	command := tpForm
+	if c.short {
+		command = strings.Replace(command, "$t.Interval=20000", fmt.Sprintf("$t.Interval=%d", c.timer), 1)
+	}
+	if c.secondBox {
+		command = strings.Replace(command, "'text='+$b.Text", "'text='+$b.Text+$c.Text", 1)
+	}
+	if c.extra != "" {
+		command = strings.Replace(command, tpHook, tpHook+c.extra, 1)
+	}
 	if p.rec == "R2" {
 		attach := fmt.Sprintf("Add-Type -Path '%s'; [Rec]::Attach($f,$b,'%s',$%t); ", filepath.Join(p.recDir, "recorder.dll"), base+".p", c.corrupt)
-		command = strings.Replace(tpForm, tpHook, tpHook+attach, 1)
+		command = strings.Replace(command, tpHook, tpHook+attach, 1)
 	}
 	type done struct {
 		res ops.ExecResult
 		err error
 	}
 	form := make(chan done, 1)
-	go func() {
-		res, err := p.exec(command, 60)
-		form <- done{res, err}
-	}()
+	var notepad *exec.Cmd
+	tpWantTop, tpWantChild = "WindowsForms10.Window", ".EDIT."
+	switch c.receiver {
+	case "":
+		go func() {
+			res, err := p.exec(command, 60)
+			form <- done{res, err}
+		}()
+	case "exe":
+		go func() {
+			out, err := exec.Command(filepath.Join(p.recDir, "form.exe"), strconv.Itoa(c.timer)).Output()
+			form <- done{ops.ExecResult{Stdout: string(out)}, err}
+		}()
+	case "notepad":
+		tpWantTop, tpWantChild = "Notepad", "Edit"
+		notepad = exec.Command("notepad.exe")
+		if err := notepad.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = notepad.Process.Kill(); _ = notepad.Wait() }() // our own child
+	}
 
 	var top, edit uintptr
 	for end := time.Now().Add(15 * time.Second); edit == 0 && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		top, edit = tpFindForm()
 	}
 	if edit == 0 {
+		if c.receiver == "notepad" {
+			run.Invalid = "no notepad window with an Edit"
+			return run
+		}
 		d := <-form
 		t.Fatalf("%s %d: no form; error %v, stderr %.600s", c.name, n, d.err, d.res.Stderr)
 	}
-	time.Sleep(2 * time.Second) // the live click came some seconds after the job had started
+	preWait := 2 * time.Second
+	if c.short {
+		preWait = time.Second
+	}
+	if c.layout != 0 {
+		tpPost.Call(edit, 0x50, 0, c.layout) // WM_INPUTLANGCHANGEREQUEST
+	}
+	time.Sleep(preWait) // the live click came some seconds after the job had started
 	var rc [4]int32
 	tpWindowRect.Call(edit, uintptr(unsafe.Pointer(&rc[0])))
 	x, y := int(rc[0])+200, int(rc[1]+rc[3])/2
@@ -307,6 +359,7 @@ func (p *tpProbe) run(c tpCell, n int) tpRun {
 		vw, _, _ := tpMetrics.Call(78)
 		run.Before, ident = p.check(p.python("", "before", strconv.Itoa(x), strconv.Itoa(y), strconv.Itoa(int(vw))), "before")
 	}
+	time.Sleep(c.wait)
 	// without the check the text follows the click at once, as the steps of one call do
 	mark("first")
 	p.input(InputEvent{K: "text", S: c.sends})
@@ -321,18 +374,32 @@ func (p *tpProbe) run(c tpCell, n int) tpRun {
 		run.After, _ = p.check(p.python(c.sends, "after", ident), "after")
 	}
 	if c.second != "" {
-		time.Sleep(500 * time.Millisecond)
+		if c.pause == 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		time.Sleep(c.pause)
+		if c.secondBox {
+			p.input(InputEvent{K: "move", X: x - p.monitor.X, Y: y + 60 - p.monitor.Y}, InputEvent{K: "down", B: "left"}, InputEvent{K: "up", B: "left"})
+		}
 		mark("second")
 		p.input(InputEvent{K: "text", S: c.second})
 		p.flush()
 		mark("second sent")
-		if after, _ := tpState(top, edit); after != layout {
+		if after, _ := tpState(top, edit); after != layout && !c.secondBox {
 			run.Layout += ">" + after
 		}
 	}
 
-	d := <-form
+	var d done
 	printed, found := "", false
+	if c.receiver == "notepad" {
+		time.Sleep(time.Second)
+		var buf [2048]uint16
+		got, _, _ := tpSend.Call(edit, 0x0D, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0]))) // WM_GETTEXT
+		printed, found = windows.UTF16ToString(buf[:got]), true
+	} else {
+		d = <-form
+	}
 	for _, line := range strings.Split(d.res.Stdout, "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "text="); ok {
 			printed, found = rest, true
@@ -340,6 +407,9 @@ func (p *tpProbe) run(c tpCell, n int) tpRun {
 	}
 	if !found {
 		run.Invalid = fmt.Sprintf("the form printed nothing: %v %.300s", d.err, d.res.Stderr)
+	}
+	if c.layout != 0 && !strings.HasPrefix(run.Layout, fmt.Sprintf("%08x", uint32(c.layout))) {
+		run.Invalid = "the box has another layout: " + run.Layout
 	}
 	cut := min(len(c.expect), len(printed))
 	run.Got1, run.Got2 = printed[:cut], printed[cut:]
@@ -414,8 +484,8 @@ func (p *tpProbe) run(c tpCell, n int) tpRun {
 }
 
 // tpFacts records the machine and loads the two layouts; false when they are not both there.
-func (p *tpProbe) facts() (map[string]any, bool) {
-	for _, id := range []string{"00000409", "00000419"} {
+func (p *tpProbe) facts(want []string) (map[string]any, bool) {
+	for _, id := range want {
 		w, _ := windows.UTF16PtrFromString(id)
 		tpLoadLayout.Call(uintptr(unsafe.Pointer(w)), 0x82) // KLF_NOTELLSHELL | KLF_SUBSTITUTE_OK, not activated
 	}
@@ -450,7 +520,7 @@ func (p *tpProbe) facts() (map[string]any, bool) {
 	var freq int64
 	tpFrequency.Call(uintptr(unsafe.Pointer(&freq)))
 	machine := strings.Split(strings.TrimSpace(strings.ReplaceAll(res.Stdout, "\r", "")), "\n")
-	return map[string]any{"machine": machine, "layouts": layouts, "scan_codes": keys, "qpc_hz": freq}, have[0x409] && have[0x419]
+	return map[string]any{"machine": machine, "layouts": layouts, "scan_codes": keys, "qpc_hz": freq}, have[0x409] && have[0x419] == (len(want) == 2)
 }
 
 func TestTypedTextProbe(t *testing.T) {
@@ -471,14 +541,18 @@ func TestTypedTextProbe(t *testing.T) {
 	r.setMonitors(monitors)
 	p := &tpProbe{t: t, r: r, rec: rec, recDir: os.Getenv("PROBE_REC_DIR"), out: os.Getenv("PROBE_OUT"), monitor: monitors[0]}
 
-	facts, both := p.facts()
+	want := []string{"00000409", "00000419"}
+	if rec == "B-en" {
+		want = want[:1]
+	}
+	facts, both := p.facts(want)
 	raw, _ := json.Marshal(facts)
 	t.Logf("PROBE_FACTS %s", raw)
 	if err := os.WriteFile(filepath.Join(p.out, "facts.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if !both {
-		t.Fatal("INVALID: en-US and ru are not both loaded")
+		t.Fatal("INVALID: the wanted layouts are not the loaded ones")
 	}
 	file, err := os.Create(filepath.Join(p.out, "runs.jsonl"))
 	if err != nil {
@@ -511,6 +585,11 @@ func TestTypedTextProbe(t *testing.T) {
 			t.Fatalf("control C2 failed: %q, first bad %q, invalid %q", c2.Got1, c2.FirstBad, c2.Invalid)
 		}
 	}
+	if strings.HasPrefix(rec, "B-") {
+		p.partB(rec, do)
+		tpSummary(t, rec, all)
+		return
+	}
 	for n := 1; n <= 10; n++ {
 		do(tpCell{name: "A1-check", check: true, sends: tpText, expect: tpText}, n)
 		second := tpAZ
@@ -524,13 +603,18 @@ func TestTypedTextProbe(t *testing.T) {
 		}
 	}
 
+	tpSummary(t, rec, all)
+}
+
+func tpSummary(t *testing.T, group string, all []tpRun) {
 	type sum struct{ Runs, Valid, FirstOK, SecondOK, Seconds int }
 	sums := map[string]*sum{}
 	for _, run := range all {
-		s := sums[run.Cell]
+		key := run.Cell + " " + run.Rec
+		s := sums[key]
 		if s == nil {
 			s = &sum{}
-			sums[run.Cell] = s
+			sums[key] = s
 		}
 		s.Runs++
 		if run.Invalid != "" {
@@ -548,5 +632,119 @@ func TestTypedTextProbe(t *testing.T) {
 		}
 	}
 	line, _ := json.Marshal(sums)
-	t.Logf("PROBE_SUMMARY %s %s", rec, line)
+	t.Logf("PROBE_SUMMARY %s %s", group, line)
+}
+
+// partB changes one thing at a time. A cell that shows a wrong text without a recorder is run again with both recorders.
+func (p *tpProbe) partB(group string, do func(tpCell, int) tpRun) {
+	const en, ru = uintptr(0x04090409), uintptr(0x04190419)
+	// the A2 steps: no check, the text at once after the click, then a second text
+	base := func(name, first, second string) tpCell {
+		return tpCell{name: name, sends: first, expect: first, second: second, short: true, timer: 5000, layout: en}
+	}
+	marker := tpText + " "
+	cell := func(c tpCell, runs int) {
+		recorded := false
+		for n := 1; n <= runs; n++ {
+			p.rec = "R0"
+			second := c.second
+			if second == tpAZ && n%2 == 0 {
+				c.second = tpText
+			}
+			run := do(c, n)
+			c.second = second
+			if run.Invalid == "" && !(run.OK1 && run.OK2) && !recorded {
+				recorded = true
+				p.rec = "R2"
+				for k := 1; k <= 10; k++ {
+					do(c, 100+k)
+				}
+			}
+		}
+	}
+	// recorded runs the cell with both recorders too: they show when the box really got the text
+	recorded := func(c tpCell, runs int) {
+		cell(c, runs)
+		p.rec = "R2"
+		for n := 1; n <= 3; n++ {
+			do(c, 200+n)
+		}
+	}
+	checked := func(c tpCell) tpCell {
+		c.check, c.second, c.timer = true, "", 12000
+		return c
+	}
+	switch group {
+	case "B-en":
+		cell(base("en-only", marker, tpAZ), 20)
+		cell(checked(base("en-only-check", tpText, "")), 10)
+	case "B-ru":
+		for _, c := range []tpCell{
+			base("ru-active", marker, tpAZ),
+			checked(base("ru-active-check", tpText, "")),
+			base("ru-active-symbols", "abcdefghijkl.,/012!# -", tpText),
+			base("ru-active-cyrillic", "набранный-текст-42 ", tpText),
+		} {
+			c.layout = ru
+			cell(c, 10)
+		}
+	case "B-content":
+		cell(base("moved-by-3", "ab "+marker, tpText), 10)
+		cell(base("hyphens-30", strings.Repeat("-", 30), tpText), 10)
+		cell(base("a-z", tpAZ, tpText), 10)
+		cell(base("symbols", "abcdefghijkl.,/012!# -", tpText), 10)
+		cell(base("cyrillic", "набранный-текст-42 ", tpText), 10)
+		cell(base("one-char", "-", tpText), 10)
+		long := base("chars-200", strings.Repeat(marker, 13), tpText)
+		long.timer = 7000
+		cell(long, 10)
+	case "B-warm":
+		late := base("wait-10s", marker, tpText)
+		late.wait, late.timer = 10*time.Second, 15000
+		cell(late, 10)
+		key := base("one-key-first", "a", marker)
+		key.pause = time.Second
+		cell(key, 10)
+		boxes := base("second-box", marker, tpText)
+		boxes.secondBox = true
+		boxes.extra = "$c=New-Object Windows.Forms.TextBox; $c.Location='20,100'; $c.Size='460,30'; $f.Controls.Add($c); "
+		cell(boxes, 10)
+		prebuilt := base("prebuilt-exe", marker, tpAZ)
+		prebuilt.receiver = "exe"
+		cell(prebuilt, 20)
+		pad := base("notepad", marker, tpAZ)
+		pad.receiver = "notepad"
+		cell(pad, 10)
+	case "B-busy":
+		// the box's thread is busy while the keys arrive, so they wait in its queue
+		click := base("busy-700ms-at-click", marker, tpText)
+		click.extra = "$b.Add_MouseUp({Start-Sleep -Milliseconds 700}); "
+		click.timer = 6000
+		recorded(click, 20)
+		mid := base("busy-500ms-at-char-11", marker, tpText)
+		mid.extra = "$b.Add_TextChanged({ if($b.TextLength -eq 11){Start-Sleep -Milliseconds 500} }); "
+		mid.timer = 6000
+		recorded(mid, 20)
+		var load []*exec.Cmd
+		defer func() {
+			for _, l := range load {
+				_ = l.Process.Kill() // our own children
+				_ = l.Wait()
+			}
+		}()
+		for range runtime.NumCPU() {
+			l := exec.Command("powershell.exe", "-NoProfile", "-Command", "while($true){}")
+			if err := l.Start(); err != nil {
+				p.t.Fatal(err)
+			}
+			load = append(load, l)
+		}
+		busy := base("cpu-load", marker, tpText)
+		busy.timer = 9000
+		recorded(busy, 20)
+	case "B-rate":
+		cell(base("rate", marker, tpAZ), 200)
+	default:
+		p.t.Fatalf("unknown group %q", group)
+	}
 }

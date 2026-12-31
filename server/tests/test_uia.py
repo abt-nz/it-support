@@ -561,7 +561,8 @@ def test_clm_blocked_handles_hostile_stderr_fast(frag):
 
 # -- the field check (`check`): a part of its own, its own command and its own answer
 
-BEFORE_CODES = ("field", "password", "password_unknown", "elsewhere", "wrong_field", "read_only", "no_info", "unavailable", "failed")
+BEFORE_CODES = ("field", "password", "password_unknown", "elsewhere", "wrong_field", "read_only", "not_a_text_field", "no_info",
+                "unavailable", "failed")
 AFTER_CODES = ("yes", "no", "changed", "password", "password_unknown", "no_value", "elsewhere", "no_info", "unavailable", "failed")
 CODES_WITH_ID = ("field", "password", "password_unknown")
 IDENT = "42.197.7/4321"
@@ -619,6 +620,12 @@ def test_parse_check_takes_no_id_with_another_code():
     assert uia.parse_check(_line({"ok": True, "code": "elsewhere", "id": "SECRET"}), "", "before") == ("elsewhere", "")
 
 
+@pytest.mark.parametrize("ident", [IDENT, "SECRET"], ids=["a_runtime_id", "a_text"])
+def test_parse_check_drops_the_id_of_a_control_that_is_not_a_text_field(ident):
+    out = _line({"ok": True, "code": "not_a_text_field", "id": ident})
+    assert uia.parse_check(out, "", "before") == ("not_a_text_field", "")
+
+
 def test_parse_check_reads_the_last_marker_line():
     out = _line({"ok": True, "code": "field", "id": IDENT}) + "\n" + _line({"ok": True, "code": "elsewhere", "id": ""}) + "\n"
     assert uia.parse_check(out, "", "before") == ("elsewhere", "")
@@ -669,6 +676,13 @@ def test_the_check_script_reads_one_value_and_only_of_a_field():
     reads = [m.start() for m in re.finditer(r"\.Current\.Value\b", src)]
     assert len(reads) == 1, src
     assert '-eq "field"' in src and src.index('-eq "field"') < reads[0]
+
+
+def test_the_check_script_asks_the_text_pattern_for_no_text():
+    src = uia.script("check")
+    assert "IsReadOnlyAttribute" in src  # the flag is all it asks of the Text pattern
+    for method in ("GetText", "GetSelection", "GetVisibleRanges"):
+        assert method not in src, method
 
 
 def test_the_check_script_says_codes_and_nothing_of_the_element():

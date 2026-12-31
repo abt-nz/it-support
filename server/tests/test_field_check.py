@@ -74,6 +74,9 @@ def test_the_arguments_of_support_type():
     for t in mcp_tools.TOOLS:
         if t["name"] in ("support_type", "support_steps"):
             assert "salted hash of the text reaches a command line" in t["description"] and "pass check=false" in t["description"]
+            for said in ("not_a_text_field: ", "click the text field itself", "web grid cell", "note with why=changed"):
+                assert said in t["description"], (t["name"], said)
+            assert len(t["description"]) < 2048, t["name"]  # some clients cut a longer text
             assert "read_only: the control reports read-only text, nothing typed" in t["description"]
             assert "grid cell use check=false" in t["description"]
 
@@ -199,7 +202,8 @@ def test_the_text_and_the_value_are_nowhere(env, caplog, capsys):
 
 # ------------------------------------------------------------------ before typing: refused, nothing typed
 
-@pytest.mark.parametrize("code, said", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), ("read_only", "read_only")])
+@pytest.mark.parametrize("code, said", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), ("read_only", "read_only"),
+                                        ("not_a_text_field", "not_a_text_field")])
 def test_a_focus_that_is_not_the_field_types_nothing(env, code, said):
     async def go():
         d, _, sid, pc = await opened(env)
@@ -211,6 +215,9 @@ def test_a_focus_that_is_not_the_field_types_nothing(env, code, said):
             assert "empty spot" in r["text"]  # Firefox, first time after its start
         if code == "read_only":
             assert "type without check (check=false)" in r["text"], r["text"]  # the way out
+        if code == "not_a_text_field":
+            # the focus is at the clicked point, so the same click again cannot help
+            assert "the text field itself" in r["text"] and "check=false" in r["text"] and "again" not in r["text"], r["text"]
         assert [a["when"] for a in pc.runs] == ["before"] and "hash" not in pc.runs[0]
         assert details(env, "AI_TYPE") == []
         assert details(env, "AI_UI")[-1] == f"phase=end op=check when=before result={code} exit_code=0"
@@ -388,7 +395,11 @@ def test_a_field_that_cannot_be_compared(env, code, why):
         await click(env, d, sid)
         r = await checked(env, sid)
         assert not r["isError"], r["text"]
-        assert r["data"] == {"ok": True, "length": len(TEXT), "sent": True, "focus": "checked", "value": "not_readable", "why": why}
+        expected = {"ok": True, "length": len(TEXT), "sent": True, "focus": "checked", "value": "not_readable", "why": why}
+        if why == "changed":  # the focus left the field: the answer says that a part of the text may be elsewhere
+            expected["note"] = mcp_tools._FOCUS_LEFT
+            assert "a part of it may be elsewhere" in r["data"]["note"] and "Look at the screen" in r["data"]["note"], r["data"]
+        assert r["data"] == expected
         await arrived(d, [TEXT])
         await d.close()
     run(go())
@@ -406,6 +417,7 @@ def test_a_second_run_that_fails_is_no_error_of_the_typing(env, monkeypatch, pla
         res = await raw(env, "support_type", {"session_id": sid, "text": TEXT, "check": True})
         data = payload(res)
         assert (data["sent"], data["focus"], data["value"], data["why"]) == (True, "checked", "not_readable", why), data
+        assert "note" not in data, data
         assert "SECRET" not in json.dumps(res)
         await arrived(d, [TEXT])
         await d.close()

@@ -831,7 +831,7 @@ def test_no_cv_when_it_cannot_be_told(tmp_path):
     screen = {"spots": [[0, 0, 200, 30, 8888], [0, 30, 800, 570, APP]]}
     hidden = at("Button", "Hidden", (10, 70, 100, 20), off=True)
     nowhere = at("Button", "Nowhere", (0, 0, -1, -1))
-    r = Run(tmp_path, "find", [mine(SEND, OPEN, hidden, nowhere)], window="fake", screen=screen)
+    r = Run(tmp_path, "find", [mine(SEND, OPEN, hidden, nowhere)], window="fake", hidden=True, screen=screen)
     assert cvs(r) == {"Send": None, "Open": False, "Hidden": None, "Nowhere": None}
     assert (60, 80) not in r.points
     r = Run(tmp_path, "find", [mine(SEND)], window="fake", screen={"spots": []})  # no window at the point

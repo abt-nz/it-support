@@ -30,7 +30,7 @@ ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus", "activat
 STATES = ("on", "off")
 CONTROL_TYPE_MAX = 32  # an ASCII word (mcp_tools); cut here too, so that the longest command is a known one
 ARG_STRING_MAX = 100  # window / name / automation_id (a Cyrillic char is 2 bytes of the JSON, 4/3 of that in base64)
-ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index")
+ARG_KEYS = ("window", "name", "control_type", "automation_id", "limit", "timeout_s", "action", "state", "index", "hidden")
 
 # powershell.exe gets the whole wrapper (the daemon's psWrap: prelude + try/catch around the command as one single-quoted literal)
 # as UTF-16LE base64 on its command line; Windows takes 32767 characters. WRAP_OVERHEAD is deliberately below the
@@ -312,6 +312,58 @@ def parse_check(stdout: str, stderr: str, when: str) -> tuple[str, str]:
     if not isinstance(ident, str) or not CHECK_ID_RE.fullmatch(ident):
         return "failed", ""
     return code, ident
+
+
+# -- the rows of an answer
+
+_CAN = (("Invoke", "invoke"), ("Toggle", "toggle"), ("SelectionItem", "select"), ("ExpandCollapse", "expand"))  # pattern -> action of act
+# What json.dumps leaves in a string and a row must not hold: the other line separators and control characters, the characters that turn the
+# direction of the text, a lone surrogate (UTF-8 has none), and the start of an untrusted marker
+_ROW_ESCAPE = re.compile(r"[\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]|<(?=/?untrusted)", re.IGNORECASE)
+
+
+def _quoted(text: str) -> str:
+    """``text`` as a JSON string on one line, plain where it can be; json.loads gives it back exactly."""
+    return _ROW_ESCAPE.sub(lambda m: f"\\u{ord(m.group()):04x}", json.dumps(text, ensure_ascii=False))
+
+
+def _row(n: int, e: dict[str, Any], own_monitor: bool) -> str:
+    out = [str(n), e["type"], _quoted(e["name"])]
+    if e["automation_id"]:
+        out.append("id=" + _quoted(e["automation_id"]))
+    can = [action for pattern, action in _CAN if pattern in e["patterns"]]
+    if can:
+        out.append("can=" + ",".join(can))
+    if "toggle" in e:
+        out.append("toggle=" + e["toggle"])
+    if e.get("selected"):
+        out.append("selected")
+    if "selection" in e:
+        out.append("selection=" + ("null" if e["selection"] is None else _quoted(e["selection"])))
+    if not e["enabled"]:
+        out.append("disabled")
+    if e["offscreen"]:
+        out.append("hidden")
+    if e.get("covered"):
+        out.append("covered")
+    elif "click" in e and "covered" not in e:
+        out.append("cover=?")
+    if "box" in e:
+        out.append("box=" + ",".join(str(e["box"][k]) for k in ("x", "y", "w", "h")))
+        if own_monitor:
+            out.append(f"monitor={e['monitor']}")
+    if "click" in e:
+        out.append(f"click={e['click']['x']},{e['click']['y']}")
+    return " ".join(out)
+
+
+def rows(elements: list[dict[str, Any]]) -> tuple[str, int | None]:
+    """(one line for each control, numbered from 1; the monitor when it is one for all that have a place, else None and each row says its
+    own). ``elements``: as mcp_tools._uia_el gives them with plain texts, so every word outside the quotes is the relay's. No text of the
+    PC can end a line or its quotes."""
+    monitors = {e["monitor"] for e in elements if "box" in e}
+    text = "\n".join(_row(n, e, len(monitors) > 1) for n, e in enumerate(elements, 1))
+    return text, monitors.pop() if len(monitors) == 1 else None
 
 
 # -- geometry

@@ -1,0 +1,30 @@
+# Temporary probe, never merged
+name: uia-probe
+on:
+  push:
+    branches: [it-support_wt3/uia-fast-exit-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r server/requirements-test.lock.txt
+      - id: check
+        name: The permanent check
+        continue-on-error: true
+        run: python tools/ci/check-uia-field.py
+      - name: Measure
+        env:
+          CHECK_OUTCOME: ${{ steps.check.outcome }}
+        run: python .github/probe/measure.py

@@ -1,0 +1,302 @@
+# UIA helper of support_ui_find/act and of the field check of support_type/steps (check). In: $uiaArgs=base64(UTF-8 JSON). Out: one line
+# @@UIA@@<json>. find and act never read Value; check reads it only to compare it, and never prints it.
+$Dpi="unaware"; $LM=[string]$ExecutionContext.SessionState.LanguageMode
+function Emit($o){ $j="@@UIA@@"+(ConvertTo-Json -InputObject $o -Compress -Depth 7); if($LM -ne "FullLanguage"){Write-Output $j; exit 0}; try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; [Environment]::Exit(0) }
+function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]$r.Width;h=[int]$r.Height} }
+function Fin($h){
+  $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}
+  try{$h["desktop"]=Rc ($AE::RootElement.Current.BoundingRectangle)}catch{}
+  Emit $h
+}
+function Fail($code,$h){ if(-not $h){$h=@{}}; $h["ok"]=$false; $h["error"]=$code; Fin $h }
+#[check
+# check prints one fixed code and a runtime id: never an exception text, a name or a value (this Fail replaces the one above). It ends
+# with exit 0: [Environment]::Exit costs about 2 s more
+function Say($c,$i){ $j="@@UIA@@"+(ConvertTo-Json -Compress -InputObject @{ok=$true;code=$c;id=[string]$i}); try{[Console]::Out.WriteLine($j);[Console]::Out.Flush()}catch{Write-Output $j}; exit 0 }
+function Fail($code,$h){ if($code -eq "uia_unavailable"){Say "unavailable"}; Say "failed" }
+#]
+try{
+  if($LM -ne "FullLanguage"){ Fail "uia_unavailable" @{detail="language mode "+$LM} }
+  $T0=[Diagnostics.Stopwatch]::StartNew()
+  $a=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($uiaArgs))|ConvertFrom-Json
+  Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+  $AE=[Windows.Automation.AutomationElement]; $null=$AE::RootElement; $DL=[double]$a.timeout_s-3
+}catch{ Fail "uia_unavailable" @{detail=$_.Exception.Message} }
+#[check
+# client-side providers: native controls (WinForms, Notepad) are only Panes without them. Registered after the first AutomationElement access
+try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)}catch{}
+#]
+try{
+  #[find act
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
+  #]
+  #[check
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+  #]
+  if([Sup.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4)) -ne [IntPtr]::Zero){$Dpi="per_monitor_v2"}
+}catch{}
+$TW=[Windows.Automation.TreeWalker]::ControlViewWalker; $NR=@{}
+# never @(NL): Windows PowerShell 5.1 throws on @() of a List[object] made by New-Object
+function NL{ ,(New-Object Collections.Generic.List[object]) }
+function N($s){ if($null -eq $s){return ""}; ([string]$s).ToLowerInvariant().Replace([string][char]0x451,[string][char]0x435).Replace("&","") }
+function Tn($e){ ([string]$e.Current.ControlType.ProgrammaticName) -replace "^ControlType\.","" }
+function Pat($e,$n){ try{$y=[type]("System.Windows.Automation."+$n+"Pattern"); return $e.GetCurrentPattern($y::Pattern)}catch{} }
+#[check
+function Idt($e){ ($e.GetRuntimeId() -join ".")+"/"+$e.Current.ProcessId }
+# whether the click point lies outside the rectangle
+function Miss($r){ $x=$a.x*$sf; $y=$a.y*$sf; $x -lt $r.X -or $y -lt $r.Y -or $x -ge $r.X+$r.Width -or $y -ge $r.Y+$r.Height }
+# "field", "password", "password_unknown", "read_only" (before typing), or why the focused element is not taken. Taken: in the foreground window, of a field's type, not a
+# page, and before typing holding the click point (and named as asked), after it the same element as before. Reads no Value
+function Foc($e){
+  if(-not $e){return "no_info"}
+  $c=$e.Current; $t=Tn $e
+  # the foreground window is the element or any ancestor of it, not only the top one: UI Automation shows an owned window (a dialog, Save As)
+  # as a child of its owner. Without a foreground window nothing is taken: most elements have the window handle 0
+  $f=[Sup.Dpi]::GetForegroundWindow(); if($f -eq [IntPtr]::Zero){return "elsewhere"}
+  $w=$e; $n=0; while($w -and $w -ne $AE::RootElement -and $n -lt 200 -and [IntPtr]$w.Current.NativeWindowHandle -ne $f){$w=$RV.GetParent($w);$n++}
+  if(-not $w -or $w -eq $AE::RootElement -or $n -ge 200){return "elsewhere"}
+  if($t -in "Window","Pane" -or ($t -eq "Document" -and -not (Pat $e "Value") -and -not (Pat $e "Text"))){
+    # no field to check, but before typing a click outside both the foreground window and the focused element (it may be in a popup the window
+    # owns) is known to be elsewhere. Not known for a window without a size, nor on a PC without per-monitor awareness (the scale is a guess)
+    if($a.when -eq "before" -and $Dpi -eq "per_monitor_v2"){ $r=$w.Current.BoundingRectangle; if($r.Width -gt 0 -and $r.Height -gt 0 -and (Miss $r) -and (Miss $c.BoundingRectangle)){return "elsewhere"} }
+    return "no_info"
+  }
+  if($t -notin "Edit","ComboBox","Spinner","Document","Custom","Group","DataItem"){return "elsewhere"}
+  # a page, not a field: Chromium names it RootWebArea, Firefox gives it a read-only Value
+  if($t -eq "Document"){ if($c.AutomationId -eq "RootWebArea"){return "elsewhere"}; $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "elsewhere"} }
+  if($a.when -eq "before"){
+    $r=$c.BoundingRectangle
+    if($c.IsOffscreen -or $r.IsEmpty -or (Miss $r)){return "elsewhere"}
+    if(($a.name -and -not (N $c.Name).Contains((N $a.name))) -or ($a.automation_id -and $c.AutomationId -cne $a.automation_id)){return "wrong_field"}
+  }elseif($c.IsOffscreen -or (Idt $e) -cne $a.id){return "changed"}
+  $p=$e.GetCurrentPropertyValue($AE::IsPasswordProperty,$true)
+  if($p -isnot [bool]){return "password_unknown"}
+  if($p){return "password"}
+  # typing cannot change it. Asks for the flag only, never the Value
+  if($a.when -eq "before"){ $v=Pat $e "Value"; if($v -and $v.Current.IsReadOnly){return "read_only"} }
+  "field"
+}
+#]
+#[find act
+function St($v){ ([string]$v).ToLowerInvariant() }
+function Tog($e,$t){
+  if($t -eq "RadioButton"){ $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){return "on"}else{return "off"} } }
+  $p=Pat $e "Toggle"; if($p){ return St $p.Current.ToggleState }
+}
+# selected: item IsSelected; selection: Name of the container's selected items (null + note = the PC did not report). No Value
+function Sel($e,$t,$h){
+  $p=Pat $e "SelectionItem"; if($p -and $t -ne "RadioButton" -and $p.Current.IsSelected){$h["selected"]=$true}
+  $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null;$h["selection_note"]="not_reported"} }
+}
+#]
+#[act
+# item state for the act result of select/invoke: radio on|off, item selected|not selected
+function Ss($e,$t){
+  $s=Tog $e $t; if($s){return $s}
+  $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){"selected"}else{"not selected"} }
+}
+# nearest ancestor (<=4 up) with SelectionPattern: its name and selection
+function Cs($e){
+  $p=$TW.GetParent($e)
+  for($i=0;$i -lt 4 -and $p;$i++){ if(Pat $p "Selection"){ $h=@{}; Sel $p "" $h; return @{name=[string]$p.Current.Name;sel=$h["selection"]} }; $p=$TW.GetParent($p) }
+}
+#]
+#[find act
+function EI($e){
+  $c=$e.Current; $t=Tn $e; $pt=@()
+  try{ foreach($x in $e.GetSupportedPatterns()){ $pt+=([string]$x.ProgrammaticName).Replace("PatternIdentifiers.Pattern","") } }catch{}
+  $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=$pt}
+  try{$s=Tog $e $t; if($s){$h.toggle=$s}}catch{}
+  if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
+  $h
+}
+function WI($e){
+  $c=$e.Current; $p=""; try{$p=[Diagnostics.Process]::GetProcessById($c.ProcessId).ProcessName}catch{}
+  $s="normal"; $w=Pat $e "Window"; if($w){ try{$s=St $w.Current.WindowVisualState}catch{} }
+  @{title=[string]$c.Name;process=$p;pid=[int]$c.ProcessId;rect=(Rc $c.BoundingRectangle);offscreen=[bool]$c.IsOffscreen;state=$s}
+}
+function Wins(){
+  $o=NL
+  $all=$AE::RootElement.FindAll("Children",[Windows.Automation.Condition]::TrueCondition)
+  foreach($e in $all){ try{ if((Tn $e) -in "Window","Pane" -and $e.Current.Name){$o.Add($e)} }catch{} }
+  ,$o
+}
+function Elev($e){
+  try{ if($TW.GetFirstChild($e)){return $false} }catch{}
+  try{$null=[Diagnostics.Process]::GetProcessById($e.Current.ProcessId).Handle; $false}catch{$true}
+}
+# DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
+# sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
+# this window (flyout, print dialog: $u) and the window title, or a part of it after " - ", starts with its name (else: side pane, DevTools).
+# A document without a name, or named like either browser, does not count: the title ends with that name (.? = a U+200B as Edge writes it)
+function Walk($root,$max){
+  $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
+  $st=New-Object Collections.Stack; $st.Push(@($root,0,0))
+  $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
+  while($st.Count -gt 0){
+    if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
+    $e,$d,$u=$st.Pop(); $n++
+    if($d -gt 0){
+      try{
+        $nn=[string]$e.Current.Name; $tn=Tn $e
+        if($tn -eq "Window"){$u=1}
+        if($tn -eq "Document" -and $e.Current.AutomationId -eq "RootWebArea" -and $TW.GetFirstChild($e)){
+          $d=0; if($wi.process -notin "msedge","chrome" -or (-not $u -and $nn -notmatch "^(|Microsoft.? Edge|Google Chrome)$" -and (" - "+(N $root.Current.Name)).Contains(" - "+(N $nn)))){$pg=$true}
+        }
+        if($nn -and $seen.Count -lt 40){$seen.Add($nn)}
+        if(-not (($nm -and -not (N $nn).Contains($nm)) -or ($ty -and $tn -ne $ty) -or ($id -and $e.Current.AutomationId -cne $id))){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
+      }catch{continue}
+    }
+    if($d -lt 25){
+      $kids=NL
+      try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{}
+      for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u)) }
+    }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
+  }
+  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg}
+}
+# Chromium / Electron: the first query switches the page's tree on, it comes a little later. While no page has content: wait 0.3 s and walk again
+# (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. An error ends the wait, the last
+# good walk is the answer. Only reads: act acts after this
+function Page($max){
+  $r=Walk $win $max
+  try{
+    if($win.Current.ClassName -like "Chrome_WidgetWin_*"){
+      $q=[Math]::Min($T0.Elapsed.TotalSeconds+6,$DL); $l=0
+      try{ while(-not $r.truncated -and $wi.state -ne "minimized" -and (-not $r.page -or ($l -and $r.n -gt $l)) -and $T0.Elapsed.TotalSeconds -lt $q){
+        $l=$r.n; sleep -m 300
+        $y=Walk ($AE::FromHandle([IntPtr]$win.Current.NativeWindowHandle)) $max
+        if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
+        $r=$y
+      } }catch{}
+      if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"}
+    }
+  }catch{}
+  $r
+}
+#]
+try{
+  #[find
+  $op=[string]$a.op; $lim=[int]$a.limit
+  if($op -eq "find" -and -not $a.window){
+    $ws=Wins; $out=@(); $tr=$false
+    foreach($e in $ws){ if($out.Count -ge $lim){$tr=$true;break}; try{$out+=,(WI $e)}catch{} }
+    Fin @{ok=$true;op=$op;windows=@($out);truncated=$tr}
+  }
+  #]
+  #[find act
+  # title substring; exact wins
+  $nw=N $a.window; $m=@()
+  foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
+  if($m.Count -gt 1){ $x=@($m|?{(N $_.Current.Name) -eq $nw}); if($x.Count -eq 1){$m=$x} }
+  if($m.Count -eq 0){ $t=@(); foreach($e in (Wins)){ if($t.Count -lt 30){$t+=[string]$e.Current.Name} }; Fail "window_not_found" @{titles=$t} }
+  if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=$c} }
+  $win=$m[0]; $wi=WI $win
+  if(Elev $win){ Fail "elevated_window" @{window=$wi} }
+  #]
+  #[find
+  if($op -eq "find"){
+    $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
+    Fin @{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}
+  }
+  #]
+  #[act
+  function Fe($c,$d){ $h=@{window=$wi;element=$ei}; if($d){$h.detail=$d}; Fail $c $h }
+  $r=Page 51
+  if($r.hit.Count -eq 0){
+    Fail "element_not_found" @{window=$wi;near=@($r.seen);truncated=$r.truncated}
+  }
+  $ix=$a.index
+  if($null -eq $ix){
+    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=$c;count=$r.hit.Count} }
+    $ix=0
+  }
+  if([int]$ix -lt 0 -or [int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range";count=$r.hit.Count} }
+  $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=$a.action; $want=$a.state
+  $res=@{ok=$true;op="act";action=$act;window=$wi;element=$ei}
+  if(-not $ei.enabled){ Fe "not_enabled" }
+  $ch=($act -in "select","invoke")
+  # a read of the item / container that throws sets $NR: changed_note not_read (the action ran, its effect was not read)
+  if($ch){ try{$sb=Ss $el $t}catch{$NR.x=1}; try{ if($ei.patterns -contains "SelectionItem"){$cb=Cs $el} }catch{$NR.x=1} }
+  try{
+    switch($act){
+      "invoke"{
+        $p=Pat $el "Invoke"; if(-not $p){ Fe "no_pattern" }
+        # run aside: Invoke blocks on a modal
+        $ps=[powershell]::Create(); $null=$ps.AddScript('param($p) $p.Invoke()').AddArgument($p); $hd=$ps.BeginInvoke()
+        if($hd.AsyncWaitHandle.WaitOne(1500)){ $null=$ps.EndInvoke($hd) }else{ $res.pending=$true }
+      }
+      "toggle"{
+        $b=Tog $el $t; if(-not $b){ Fe "no_pattern" }
+        $res.before=$b; $af=$b
+        if($b -ne $want){
+          $p=Pat $el "Toggle"
+          if($p){ for($i=0;$i -lt 2 -and $af -ne $want -and -not $NR.x;$i++){ $p.Toggle(); sleep -m 120; try{$af=Tog $el $t}catch{$NR.x=1;$af=$null} } }
+          elseif($t -eq "RadioButton" -and $want -eq "on"){ (Pat $el "SelectionItem").Select(); sleep -m 120; try{$af=Tog $el $t}catch{$NR.x=1;$af=$null} }
+          else{ Fe "no_pattern" ("cannot switch this control "+$want) }
+        }
+        $res.after=$af
+        if($af -ne $want -and -not $NR.x){ Fail "toggle_failed" @{window=$wi;element=$ei;before=$b;after=$af} }
+      }
+      "select"{
+        $p=Pat $el "SelectionItem"; if(-not $p){ Fe "no_pattern" }
+        $p.Select(); sleep -m 100; try{$res.after=$(if($p.Current.IsSelected){"on"}else{"off"})}catch{$NR.x=1}
+      }
+      {$_ -in "expand","collapse"}{
+        $p=Pat $el "ExpandCollapse"; if(-not $p){ Fe "no_pattern" }
+        $res.before=St $p.Current.ExpandCollapseState
+        if($act -eq "expand"){$p.Expand()}else{$p.Collapse()}
+        sleep -m 100; try{$res.after=St $p.Current.ExpandCollapseState}catch{$NR.x=1}
+      }
+      "focus"{ try{$el.SetFocus()}catch{ Fe "no_pattern" "not focusable" } }
+    }
+  }catch{
+    if($_.Exception.GetType().Name -eq "ElementNotEnabledException"){ Fe "not_enabled" }
+    Fe "act_failed" $_.Exception.Message
+  }
+  if($ch -and -not $res["pending"]){
+    sleep -m 100
+    try{$res["state"]=@{b=$sb;a=(Ss $el $t)}}catch{$NR.x=1}
+    if($cb){ try{ $ca=Cs $el; if($ca){$res["container"]=@{name=$cb.name;b=$cb.sel;a=$ca.sel}} }catch{$NR.x=1} }
+  }
+  if($NR.x){$res["changed_note"]="not_read"}
+  Fin $res
+  #]
+  #[check
+  $RV=[Windows.Automation.TreeWalker]::RawViewWalker; $TC=[Diagnostics.Stopwatch]::StartNew()
+  # a PC that could not become DPI aware: the click point in the coordinates this script sees
+  $sf=1.0; if($Dpi -ne "per_monitor_v2" -and $a.vw){ $sf=$AE::RootElement.Current.BoundingRectangle.Width/[double]$a.vw }
+  if($a.when -eq "before"){
+    # polled: the focus may arrive a moment after the click. A pass that fails keeps the answer of the pass before it
+    $c="no_info"
+    do{
+      try{ $e=$AE::FocusedElement; $c=Foc $e; if($c -in "field","password","password_unknown"){ Say $c (Idt $e) } }catch{}
+      sleep -m 100
+    }while($TC.Elapsed.TotalSeconds -lt [double]$a.wait)
+    Say $c
+  }
+  # after typing. The only read of a Value: of the same element, after Foc said "field" in the same pass. It is compared as a salted slow
+  # hash, without white space, and polled until it matches
+  $last=$null
+  do{
+    $c="failed"
+    try{
+      $e=$AE::FocusedElement; $c=Foc $e
+      if($c -eq "field"){
+        # a read-only value does not take the text: comparing it would only tell whether it already held that text
+        $p=Pat $e "Value"; if(-not $p -or $p.Current.IsReadOnly -or (Tn $e) -eq "Document"){Say "no_value"}
+        $c="no"; $s=[regex]::Replace([string]$p.Current.Value,$a.spaces,"")
+        if($s -cne $last){
+          $last=$s
+          if($s.Length -and $s.Length -le 8192){
+            $dk=New-Object Security.Cryptography.Rfc2898DeriveBytes([Text.Encoding]::UTF8.GetBytes($s),[Convert]::FromBase64String($a.salt),[int]$a.rounds)
+            if([Convert]::ToBase64String($dk.GetBytes(20)) -ceq $a.hash){Say "yes"}
+          }
+        }
+      }elseif($c -in "password","password_unknown"){Say $c}
+    }catch{$c="failed"}
+    sleep -m 150
+  }while($TC.Elapsed.TotalSeconds -lt [double]$a.wait)
+  Say $c
+  #]
+}catch{ Fail "uia_failed" @{detail=$_.Exception.Message} }

@@ -232,8 +232,8 @@ def test_a_bad_look_is_refused_before_the_first_step(env):
 # ------------------------------------------------------------------ it stops at the first failed step
 
 @pytest.mark.parametrize("before, error", [("elsewhere", "focus_elsewhere"), ("wrong_field", "wrong_field"), ("read_only", "read_only"),
-                                           (SILENT, "check_failed")],
-                         ids=["elsewhere", "wrong_field", "read_only", "silent"])
+                                           ("not_a_text_field", "not_a_text_field"), (SILENT, "check_failed")],
+                         ids=["elsewhere", "wrong_field", "read_only", "not_a_text_field", "silent"])
 def test_a_refused_typing_stops_the_list(env, monkeypatch, before, error):
     monkeypatch.setattr(mcp_tools, "CHECK_CALL_S", 0.5)
 
@@ -247,10 +247,28 @@ def test_a_refused_typing_stops_the_list(env, monkeypatch, before, error):
         assert last["do"] == "type" and last["typed"] is False and "nothing was typed" in last["message"]
         if error == "read_only":
             assert "type without check (check=false)" in last["message"], last
+        if error == "not_a_text_field":
+            assert "the text field itself" in last["message"] and "check=false" in last["message"], last
         assert "AI_KEYS" not in ai_events(env) and "AI_TYPE" not in ai_events(env)
         assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
         await d.wait_for(lambda: presses(d, "F9") == 1, 5)
         assert typed(d) == [] and presses(d, "Enter") == 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("after", ["changed", "elsewhere"])
+def test_a_focus_that_left_during_the_typing_is_noted_and_the_list_goes_on(env, after):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.after = after
+        data = data_of(await steps(env, sid, [click_(), type_("a"), keys_("enter")]))
+        assert data["ok"] is True and data["sent"] == 3, data
+        assert data["steps"][1] == {"n": 2, "do": "type", "result": "sent", "focus": "checked", "value": "not_readable", "why": "changed",
+                                    "note": mcp_tools._FOCUS_LEFT}
+        assert data["steps"][2] == {"n": 3, "do": "keys", "result": "sent"}
+        await d.wait_for(lambda: presses(d, "Enter") == 1, 5)
+        assert typed(d) == ["a"]
         await d.close()
     run(go())
 

@@ -4,6 +4,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **`support_type` warns that a keyboard layout switcher on the PC can change typed text.** The tool description and the
+  `value_differs` message say so; use `check=true` when the text matters. Typing itself is not changed.
 - **Ending a program no longer hands the keyboard to the session indicator or the consent prompt, with one
   exception.** When the program in front closed, Windows could hand the keyboard to one of these two windows of the
   installed agent: what you typed was lost, and Esc on the prompt meant Deny. Now Windows passes over them. The

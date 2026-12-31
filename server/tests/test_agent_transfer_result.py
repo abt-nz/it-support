@@ -5,17 +5,20 @@ result line, whatever ends the transfer; when a place leaves or a session ends, 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
+import shutil
 from types import SimpleNamespace
 
 import pytest
 
 from conftest import MEMBERS, OP_ALICE, OP_BOB, run
-from it_support import mcp_tools, ops, private_files, storage, viewer_ws
+from it_support import file_links, mcp_tools, ops, private_files, recorder, storage, viewer_ws
 from it_support.journal import JournalError, quote_value
 from it_support.sessions import LINE_PC_OFFLINE, LINE_PLACE_LEFT, LINE_SESSION_ENDED, LINE_UNEXPECTED
 from it_support.tunnel import TunnelClosed
+from test_jobs_limits_spec import Usage, fake_disks
 from test_multi_operator import two
 from test_prelogin_raw import until
 from test_tools import session, tmp_slot
@@ -228,6 +231,157 @@ def test_a_pull_that_raises_an_unexpected_exception_has_one_line(env, monkeypatc
             await direct(env, "pull", sid)
         assert one_result(env, sid, "FILE_GET")[4] == failed(PATH, LINE_UNEXPECTED)
         assert UNEXPECTED not in env.journal() and pulled(env) == []
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ agent pull: the reserve of the storage disk
+
+BIG = os.urandom(600_000)  # three chunks
+
+
+def reserve(env) -> int:
+    return recorder.reserve_mb(env.settings.min_free_mb) << 20
+
+
+def asked(d) -> list:
+    """The `file_get` requests that reached the PC."""
+    return [m for m in d.received if m.get("t") == "file_get"]
+
+
+def disk_after_the_first_bytes(env, monkeypatch, then) -> None:
+    """The storage disk has plenty of room until bytes of a pull are on it; from then on `then` (free bytes, or an exception)."""
+    root, real = str(env.root / "storage"), shutil.disk_usage
+
+    def disk_usage(path):
+        if not os.path.abspath(path).startswith(root):
+            return real(path)
+        written = False
+        with contextlib.suppress(FileNotFoundError):
+            written = any(p.stat().st_size for p in (env.root / "storage" / "tmp").rglob("*.part"))
+        free = then if written else 1 << 39
+        if isinstance(free, Exception):
+            raise free
+        return Usage(1 << 40, (1 << 40) - free, free)
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+
+
+def send_big(d, order: str) -> None:
+    """The PC has BIG at PATH. ``chunks-first``: its chunks come before the res, so the stated size is not known in time."""
+    d.files[PATH] = BIG
+    if order == "chunks-first":
+        step = 262144
+        d.file_get_script = {"chunks": [(i, BIG[i:i + step], i + step >= len(BIG)) for i in range(0, len(BIG), step)]}
+
+
+def test_a_pull_on_a_low_disk_does_not_ask_the_pc(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env)
+        fake_disks(monkeypatch, {str(env.root / "storage"): reserve(env) + file_links.SPACE_EVERY - 1})
+        r = await call(env, "pull", sid)
+        assert r["isError"] and r["text"].startswith("Tool Access Error: low_disk: "), r["text"]
+        assert asked(d) == [] and pulled(env) == []
+        line = one_result(env, sid, "FILE_GET")[4]
+        assert line.startswith(f"path={quote_value(PATH)} result=error error=") and "low_disk: " in line, line
+        await d.close()
+    run(go())
+
+
+def test_a_pull_with_just_enough_room_is_made(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env)
+        monkeypatch.setattr(file_links, "MAX_KEPT_FILES", 0)  # the ceiling of uploads is not for pulled files
+        monkeypatch.setattr(file_links, "MAX_KEPT_SIZES", 0)
+        fake_disks(monkeypatch, {str(env.root / "storage"): reserve(env) + file_links.SPACE_EVERY})
+        r = await call(env, "pull", sid)
+        assert not r["isError"], r["text"]
+        assert (env.root / r["data"]["executor_path"]).read_bytes() == BODY
+        assert one_result(env, sid, "FILE_GET")[4] == got_ok()
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("order", ["res-first", "chunks-first"])
+def test_a_pull_that_runs_the_disk_low_leaves_no_part_file(env, monkeypatch, order):
+    async def go():
+        d, _, sid = await session(env)
+        monkeypatch.setattr(file_links, "SPACE_EVERY", 100_000)
+        send_big(d, order)
+        disk_after_the_first_bytes(env, monkeypatch, reserve(env) - 1)
+        r = await call(env, "pull", sid)
+        assert r["isError"] and r["text"].startswith("Tool Access Error: low_disk: "), r["text"]
+        assert asked(d) and pulled(env) == []
+        line = one_result(env, sid, "FILE_GET")[4]
+        assert line.startswith(f"path={quote_value(PATH)} result=error error=") and "low_disk: " in line, line
+        await d.close()
+    run(go())
+
+
+def test_a_pull_whose_stated_size_does_not_fit_is_refused_before_its_bytes(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env)
+        monkeypatch.setattr(file_links, "SPACE_EVERY", 1000)
+        monkeypatch.setattr(ops, "TRANSFER_TIMEOUT_S", 5.0)  # without the look at the stated size the pull would wait for chunks
+        d.files[PATH] = BIG
+        d.file_get_script = {"chunks": []}
+        fake_disks(monkeypatch, {str(env.root / "storage"): reserve(env) + 1000})
+        r = await call(env, "pull", sid)
+        assert r["isError"] and r["text"].startswith("Tool Access Error: low_disk: "), r["text"]
+        assert asked(d) and pulled(env) == []
+        line = one_result(env, sid, "FILE_GET")[4]
+        assert line.startswith(f"path={quote_value(PATH)} result=error error=") and "low_disk: " in line, line
+        await d.close()
+    run(go())
+
+
+def test_the_last_look_of_a_pull_asks_only_for_what_is_still_to_come(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env)
+        monkeypatch.setattr(file_links, "SPACE_EVERY", 500_000)
+        send_big(d, "res-first")
+        real = d._send_chunks
+
+        async def later(transfer_id, data):
+            await asyncio.sleep(0.2)  # so the relay has the stated size before the first chunk
+            await real(transfer_id, data)
+        monkeypatch.setattr(d, "_send_chunks", later)
+        disk_after_the_first_bytes(env, monkeypatch, reserve(env) + 100_000)  # 600000 bytes: the look after 524288 needs 75712
+        r = await call(env, "pull", sid)
+        assert not r["isError"], r["text"]
+        assert (env.root / r["data"]["executor_path"]).read_bytes() == BIG
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("order", ["res-first", "chunks-first"])
+def test_a_large_pull_on_a_disk_with_room_is_not_affected(env, monkeypatch, order):
+    async def go():
+        d, _, sid = await session(env)
+        monkeypatch.setattr(file_links, "SPACE_EVERY", 100_000)
+        send_big(d, order)
+        fake_disks(monkeypatch, {str(env.root / "storage"): reserve(env) + 10_000_000})
+        r = await call(env, "pull", sid)
+        assert not r["isError"], r["text"]
+        assert (env.root / r["data"]["executor_path"]).read_bytes() == BIG
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("when", ["before", "midway"])
+def test_a_pull_whose_free_space_cannot_be_measured_is_a_storage_error(env, monkeypatch, when):
+    async def go():
+        d, _, sid = await session(env)
+        monkeypatch.setattr(file_links, "SPACE_EVERY", 100_000)
+        send_big(d, "res-first")
+        if when == "before":
+            fake_disks(monkeypatch, {str(env.root / "storage"): OSError("gone")})
+        else:
+            disk_after_the_first_bytes(env, monkeypatch, OSError("gone"))
+        r = await call(env, "pull", sid)
+        assert r["isError"] and "cannot measure the free space" in r["text"] and "low_disk" not in r["text"], r["text"]
+        assert bool(asked(d)) == (when == "midway") and pulled(env) == []
+        line = one_result(env, sid, "FILE_GET")[4]
+        assert "result=error" in line and "cannot measure the free space" in line, line
         await d.close()
     run(go())
 

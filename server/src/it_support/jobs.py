@@ -44,6 +44,10 @@ RETENTION_S = 3600.0  # a finished job stays readable this long
 MAX_FINISHED_PER_OPERATOR = 50
 MAX_CAPTURE_BYTES = 2 << 20  # final output kept per stream, in the stream's own (raw) bytes
 PAGE_BYTES = 262144  # one job_output page
+TAIL_BYTES = 2048  # raw bytes of each stream that support_job_status carries
+TAIL_S = 5.0  # both tails are read within this
+TAIL_MIN_S = 0.2  # with less time than this left in the call the PC is not asked
+TAIL_PAGES = 3  # a held page ends where its segment ends: the window may need another one
 RESOURCE_HEAD_BYTES = 16384  # what a resource read carries of each stream: the head ...
 RESOURCE_TAIL_BYTES = 8192  # ... and the tail when the output is longer
 KILL_GRACE_S = 15.0  # a killed job whose PC never reports the end is marked killed after this
@@ -88,6 +92,18 @@ def _cut_end(b: bytes) -> int:
     return len(b)
 
 
+def _tail_error(exc: Exception) -> str:
+    """``<code>: <what>`` for the stream whose tail could not be read; text of the PC stays marked (agent_message)."""
+    if isinstance(exc, TimeoutError) or (isinstance(exc, ops.OpError) and str(exc).startswith("timeout")):
+        return "timeout: the PC did not answer in time; use support_job_output"
+    if isinstance(exc, TunnelClosed) or str(exc) == "PC went offline":
+        return "pc_offline: the PC went offline"
+    if isinstance(exc, SessionError):
+        return f"{exc.code}: {exc.agent_message}"
+    text = exc.agent_message if isinstance(exc, ops.OpError) else "bad job_output from the PC"
+    return text if re.match(r"[a-z0-9_]+(:|$)", text) else f"pc_error: {text}"
+
+
 class Captured:
     """The final output of one stream as the relay fetched it: segments (start offset, bytes) in the PC's absolute byte offsets. A
     stream longer than the PC's cap has a head and a tail with a gap between. A byte that is not UTF-8 arrives as U+FFFD (3 bytes) and
@@ -96,6 +112,7 @@ class Captured:
     def __init__(self) -> None:
         self.segments: list[tuple[int, bytes]] = []
         self.total = 0
+        self.total_known = False  # the PC gave ``total`` (in the job event or a page): without that 0 means unknown
 
     def add(self, start: int, text: str, span: int | None = None) -> None:
         """``span``: the raw length of ``text`` by its offsets. Each replaced byte adds 2 to the encoded length."""
@@ -178,6 +195,7 @@ class Job:
         self.fetch_error: str | None = None  # why the final output is not whole, for the journal
         self.output_error: str | None = None  # the same for agents: what the PC supplied is marked (pcnames)
         self.live_totals = (0, 0)  # the last usable stdout_total, stderr_total a job_status of the running job gave
+        self.live_ok = True  # the last job_status asked of the PC was answered: without it the totals may be old
         self.finalizing = False
         # stall detection (PROTOCOL.md §A job_event stalled / job_report / job_shot)
         self.stall_detection = "job_stall" in s.tunnel.features
@@ -608,6 +626,7 @@ class JobManager:
         """stderr first, then stdout, both within OUTPUT_FETCH_S. What arrived stays in the job when this raises."""
         for stream, cap in (("stdout", job.stdout), ("stderr", job.stderr)):
             cap.total = _int(m.get(f"{stream}_total"), 0, 0, 2 ** 53)  # known even when nothing arrives
+            cap.total_known = _count(m.get(f"{stream}_total"), None) is not None
         try:
             async with asyncio.timeout(OUTPUT_FETCH_S):
                 whole = [await self._fetch_stream(s, job, "stderr", job.stderr), await self._fetch_stream(s, job, "stdout", job.stdout)]
@@ -624,7 +643,7 @@ class JobManager:
             page = _page(await ops.job_output(s, job.job_id, stream, offset, want), want)
             if page["data"] and page["offset"] < offset:
                 raise JobError("bad job_output from the PC")  # it would repeat what is held
-            cap.total = page["total"]
+            cap.total, cap.total_known = page["total"], True
             if page["gap"]:
                 job.truncated = True
             if not page["data"]:
@@ -907,13 +926,14 @@ class JobManager:
             try:
                 res = await asyncio.wait_for(ops.job_status(s, job.job_id), 10)
                 stdout_total, stderr_total = _count(res.get("stdout_total"), stdout_total), _count(res.get("stderr_total"), stderr_total)
+                job.live_ok = True
                 job.live_totals = (stdout_total, stderr_total)
                 duration_ms, truncated = _count(res.get("duration_ms"), None), bool(res.get("truncated"))
                 if isinstance(res.get("idle_s"), int) and not isinstance(res.get("idle_s"), bool):
                     idle_s = res["idle_s"]
                 probe_error = _plain(res.get("probe_error"), 300)
             except (ops.OpError, SessionError, TunnelClosed, asyncio.TimeoutError, ValueError, TypeError):
-                pass
+                job.live_ok = False
         if job.running and duration_ms is None and job.started_at:
             duration_ms = max(0, int((time.time() - job.started_at) * 1000))
         doc: dict[str, Any] = {
@@ -975,6 +995,62 @@ class JobManager:
             return {**_page(res, max_bytes), "eof": False, "state": "running"}
         cap = job.stdout if stream == "stdout" else job.stderr
         return {**cap.read(offset, max_bytes), "state": job.state, "output_available": job.output_available}
+
+    async def tails(self, s: Session | None, job: Job, doc: dict[str, Any], wrap: Any, seconds: float) -> dict[str, Any]:
+        """The last TAIL_BYTES of stdout and of stderr for the status document ``doc``, both read at the same time within ``seconds``.
+        Never raises for a stream that could not be read: that one is {tail_error}."""
+        async def one(stream: str) -> dict[str, Any]:
+            if job.starting:
+                return {"data": "", "offset": 0, "next_offset": 0}
+            try:
+                try:
+                    return await self._tail(s, job, stream, doc[f"{stream}_total"], wrap, seconds)
+                except (ops.OpError, SessionError, TunnelClosed, TimeoutError, ValueError, TypeError):
+                    if job.running:
+                        raise
+                    return await self._tail(s, job, stream, 0, wrap, seconds)  # it ended meanwhile: the relay's copy
+            except (ops.OpError, SessionError, TunnelClosed, TimeoutError, ValueError, TypeError) as exc:
+                return {"tail_error": _tail_error(exc)}
+
+        out, err = await asyncio.gather(one("stdout"), one("stderr"))
+        return {"stdout": out, "stderr": err}
+
+    async def _tail(self, s: Session | None, job: Job, stream: str, total: int, wrap: Any, seconds: float) -> dict[str, Any]:
+        """``total`` is where a running job's stream ends; an ended job's is that of the relay's copy."""
+        if job.running:
+            if s is None or s.state != "active":
+                raise JobError("not_active: the session is not active; the output of a running job is read from the PC")
+            if not job.live_ok:
+                raise JobError("pc_error: the PC gave no live status, so where the output ends is not known; use support_job_output")
+            if total and seconds <= TAIL_MIN_S:
+                raise JobError("timeout: no time left in this call; use support_job_output")
+        else:
+            cap = job.stdout if stream == "stdout" else job.stderr
+            total = cap.total
+            if not job.output_available and not cap.held() and not (cap.total_known and not total):
+                raise JobError("not_available: the relay holds no output of this job")
+        if not total:
+            return {"data": "", "offset": 0, "next_offset": 0}
+        start = at = max(0, total - TAIL_BYTES)
+        parts: list[str] = []
+        left, gap = TAIL_BYTES, False
+        async with asyncio.timeout(max(seconds, TAIL_MIN_S)):
+            for n in range(TAIL_PAGES):
+                page = await self.read_output(s, job, stream, at, left)
+                if not n:
+                    start = page["offset"]
+                parts.append(page["data"])
+                gap = gap or page["gap"]
+                left -= page["next_offset"] - page["offset"]
+                moved, at = page["next_offset"] > at, page["next_offset"]
+                if not moved or left <= 0 or total - at < 4:  # under 4 bytes: a rune cut at the end, not another page
+                    break
+        if not job.running and not job.output_available and not any(parts):  # the fetch stopped before the window
+            raise JobError("not_available: the end of this output was not fetched; use support_job_output from offset 0")
+        out = {"data": wrap("".join(parts)), "offset": start, "next_offset": at}
+        if gap:
+            out["gap"] = True
+        return out
 
     # -- resource provider (mcp_push.ResourceProvider)
     def list(self, op: Operator) -> list[dict[str, Any]]:

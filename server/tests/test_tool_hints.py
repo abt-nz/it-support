@@ -47,6 +47,7 @@ HINTS = {
     "support_responsible_add": ADDITIVE,
     "support_delivery_resend": ADDITIVE,
     "support_quick_link": ADDITIVE,
+    "support_file_link": ADDITIVE,
     "support_exec": DESTRUCTIVE,
     "support_pc_remove": DESTRUCTIVE,
     "support_pc_remove_bulk": DESTRUCTIVE,

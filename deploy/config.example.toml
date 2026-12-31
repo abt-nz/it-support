@@ -177,6 +177,9 @@ recording_max_mb = 16384
 op_timeout_s = 30.0
 # Largest file the relay transfers to or from a PC, in bytes.
 file_max_bytes = 104857600
+# One-time links with which an agent uploads a file of its own into the storage or downloads one that a support tool saved for it (the tool support_file_link).
+# A link rests on its secret alone: mcp_allowed_networks does not apply to it. false = no links, the tool is not offered.
+file_links = true
 # Seconds between the relay's session watchdog sweeps.
 watchdog_s = 2.0
 # Seconds an MCP session (made by `initialize`) lives without a request and without an open `GET /mcp` stream; also the longest an unread push event is kept.

@@ -74,6 +74,8 @@ def test_the_arguments_of_support_type():
     for t in mcp_tools.TOOLS:
         if t["name"] in ("support_type", "support_steps"):
             assert "salted hash of the text reaches a command line" in t["description"] and "pass check=false" in t["description"]
+            assert "read_only: the control reports read-only text, nothing typed" in t["description"]
+            assert "grid cell use check=false" in t["description"]
 
 
 def test_the_limits_of_the_check_fit_the_call():
@@ -207,6 +209,8 @@ def test_a_focus_that_is_not_the_field_types_nothing(env, code, said):
         assert r["isError"] and r["text"].startswith(f"{PREFIX}{said}: ") and "nothing was typed" in r["text"], r["text"]
         if code == "elsewhere":
             assert "empty spot" in r["text"]  # Firefox, first time after its start
+        if code == "read_only":
+            assert "type without check (check=false)" in r["text"], r["text"]  # the way out
         assert [a["when"] for a in pc.runs] == ["before"] and "hash" not in pc.runs[0]
         assert details(env, "AI_TYPE") == []
         assert details(env, "AI_UI")[-1] == f"phase=end op=check when=before result={code} exit_code=0"

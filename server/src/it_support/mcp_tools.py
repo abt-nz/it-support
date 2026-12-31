@@ -335,6 +335,7 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
           "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
+          "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
           "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. " + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "text": _s(desc="Up to 4096 chars"),
            "check": _s("boolean", "true = type only into the field clicked last, and compare afterwards (default false)"),
@@ -345,6 +346,7 @@ TOOLS: list[dict[str, Any]] = [
           "Fill in a form in one call: steps run in order, do=click (x,y), type (text), keys (chords), wait (ms). Every step is checked for access and journaled; it stops at the first failed step: stopped_at, and steps says what was sent. Do not repeat the sent ones. "
           "type checks first that the focus is in the field clicked last (focus_elsewhere: nothing typed) and compares afterwards, spaces ignored: value=no stops with value_differs, the text was typed. result=checked = focus and text are right; sent = only sent, look at the screen. focus=not_checked: the app does not report its fields. check=false: type without it, e.g. after tab. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
+          "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
           "Rich editors are typed but not compared (no_value), a Chromium designMode editor is refused as focus_elsewhere, a Firefox field masked by CSS answers no. "
           "Take points from support_read_text or support_ui_find first; a page that moves needs a new look. look = the effect after the last step that ran (look.ok=false: the steps were sent as the answer says, do not repeat it for a look). kind=ai sessions only.",
           {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
@@ -1677,7 +1679,8 @@ _FOCUS_ELSEWHERE = ("focus_elsewhere: the keyboard focus is not in a field at th
                     "(a popup may be open), click the field again. In Firefox, the first time after its start: click an empty spot of the page, "
                     "then the field again. An app that does not report its fields: type without check.")
 _WRONG_FIELD = "wrong_field: the field at that point is not the one named; nothing was typed"
-_READ_ONLY = "read_only: the field at that point cannot be changed; nothing was typed"
+_READ_ONLY = ("read_only: the control at that point reports that its text cannot be edited; nothing was typed. A list, date field or grid "
+              "cell may still take keys: type without check (check=false) and look at the screen")
 _CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
 _VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
                   "(ctrl+a)")

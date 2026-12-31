@@ -245,6 +245,8 @@ def test_a_refused_typing_stops_the_list(env, monkeypatch, before, error):
         assert data["count"] == 3 and data["sent"] == 1 and data["steps"][0] == {"n": 1, "do": "click", "result": "sent"}
         last = failed_at(data, 2, error)
         assert last["do"] == "type" and last["typed"] is False and "nothing was typed" in last["message"]
+        if error == "read_only":
+            assert "type without check (check=false)" in last["message"], last
         assert "AI_KEYS" not in ai_events(env) and "AI_TYPE" not in ai_events(env)
         assert not (await env.tool("support_keys", {"session_id": sid, "keys": "f9"}))["isError"]
         await d.wait_for(lambda: presses(d, "F9") == 1, 5)

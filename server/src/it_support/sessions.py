@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine
 
 from . import frames
+from . import input_failed
 from . import input_guard
 from . import picture_late
 from . import quick
@@ -764,6 +765,15 @@ def _late_detail(w: WaitingEvent) -> str:
     return f"event_at={w.at} skipped={w.skipped}" + (f" {w.detail}" if w.detail else "")
 
 
+def _sum_rows(rows: list[dict[str, Any]] | None, keys: tuple[str, ...], report: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows of input reports with `report` added: one row for each value of `keys`, the newest first; its `count` is the sum,
+    the other fields and `at` are those of this report."""
+    rows = rows or []
+    same = [r for r in rows if all(r[k] == report[k] for k in keys)]
+    row = {**report, "count": report["count"] + sum(r["count"] for r in same), "at": _iso(time.time())}
+    return [row, *(r for r in rows if r not in same)]
+
+
 class Session:
     def __init__(self, mgr: "SessionManager", pc: dict[str, Any], tunnel: Tunnel, op: Operator, mode: str, kind: str, purpose: str,
                  target: dict[str, Any] | None = None) -> None:
@@ -781,10 +791,14 @@ class Session:
         # Why the PC sends no picture now (D->R `screen_error`): {code, step, errno, at}, of the relay's fixed lists. A field of its own, not
         # last_error: the first accepted picture clears it, a Ctrl+Alt+Del does not.
         self.screen_error: dict[str, Any] | None = None
-        self.reports_refused = 0  # screen_error, picture_late and input_refused reports that were not valid
+        self.reports_refused = 0  # screen_error, picture_late, input_refused and input_failed reports not valid
         # Remote input the PC dropped on its own windows (D->R `input_refused`): [{window, by, count, at}], one row for each pair of
         # window and by, newest first; None = none.
         self.input_refused: list[dict[str, Any]] | None = None
+        # Remote input that Windows did not take (D->R `input_failed`): [{kind, by, count, errno, at}], one row for each pair of kind
+        # and by, newest first; None = none. agent_failures counts the reports with by agent: support_steps stops on a new one.
+        self.input_failed: list[dict[str, Any]] | None = None
+        self.agent_failures = 0
         self._prompt_told = False  # the viewers were told pc_prompt open:true
         # The screen picture waits on the PC (D->R `picture_late`): {since, at, age_s, dropped}, numbers and our own times; None = not late.
         # A tile does not clear it: late tiles keep arriving.
@@ -959,8 +973,8 @@ class Session:
             self._write_line(event, _late_detail(w), name)
 
     def pc_event(self, event: str, detail: str) -> bool:
-        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR, PICTURE_LATE, INPUT_REFUSED), at most PC_EVENT_BURST in a row and
-        then one per PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
+        """Journal line of an event that the PC reports (SAS_FAILED, TARGET_CHANGE, SCREEN_ERROR, PICTURE_LATE, INPUT_REFUSED,
+        INPUT_FAILED), at most PC_EVENT_BURST in a row and then one per PC_EVENT_EVERY_S for each kind. Over that only the newest event waits, with the number of events that got no line.
         True when the line was written now. JournalError as log()."""
         limit = self.event_limits.setdefault(event, PCEventLimit())
         before = self.events_waiting.pop(event, None)
@@ -1027,12 +1041,17 @@ class Session:
 
     def add_refused(self, window: str, by: str, count: int) -> None:
         """Add a report of dropped input. The dropped input of an agent may be its last click: no point of a click is kept."""
-        rows = self.input_refused or []
-        total = count + sum(r["count"] for r in rows if (r["window"], r["by"]) == (window, by))
-        self.input_refused = [{"window": window, "by": by, "count": total, "at": _iso(time.time())},
-                              *(r for r in rows if (r["window"], r["by"]) != (window, by))]
+        self.input_refused = _sum_rows(self.input_refused, ("window", "by"), {"window": window, "by": by, "count": count})
         if by == "agent":
             self.last_click.clear()
+
+    def add_failed(self, kind: str, by: str, count: int, errno: int) -> None:
+        """Add a report of input that Windows did not take. As in add_refused, no point of a click is kept after input of an agent.
+        The reports are counted, not the lost presses: a report with count 0 must be seen too."""
+        self.input_failed = _sum_rows(self.input_failed, ("kind", "by"), {"kind": kind, "by": by, "count": count, "errno": errno})
+        if by == "agent":
+            self.last_click.clear()
+            self.agent_failures += 1
 
     @property
     def prompt_open(self) -> bool:
@@ -1289,6 +1308,7 @@ class Session:
             "screen_error": self.screen_error and dict(self.screen_error), "end_cause": self.end_cause,  # our own words and a number
             "picture_late": self.picture_late and dict(self.picture_late),
             "input_refused": self.input_refused and [dict(r) for r in self.input_refused],
+            "input_failed": self.input_failed and [dict(r) for r in self.input_failed],
         }
 
     def target_public(self, mark: Callable[[Any], Any] | None = None) -> dict[str, Any] | None:
@@ -2111,6 +2131,24 @@ class SessionManager:
         except JournalError:
             return  # the journal write already ended the session (fail closed)
         s.add_refused(**report)
+
+    def on_input_failed(self, t: Tunnel, m: dict[str, Any]) -> None:
+        """D->R `input_failed {session_id, kind, by, count, errno}` (PROTOCOL.md section A): Windows did not take remote input.
+        Journals INPUT_FAILED (a PC event: limited) and keeps it (Session.add_failed). A report that is not valid is counted; one
+        for a session that is unknown, not active or of another connection is dropped."""
+        s = self._tunnel_session(t, m.get("session_id"))
+        if s is None or s.state != "active":
+            return
+        report = input_failed.parse(m)
+        if report is None:
+            self._refuse_report(s)
+            return
+        try:
+            s.pc_event("INPUT_FAILED",
+                       f"kind={report['kind']} by={report['by']} count={report['count']} errno={report['errno']}")
+        except JournalError:
+            return  # the journal write already ended the session (fail closed)
+        s.add_failed(**report)
 
     def _refuse_report(self, s: Session) -> None:
         """Count a report of the PC that is not valid; one warning per session."""

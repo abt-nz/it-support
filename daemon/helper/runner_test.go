@@ -9,11 +9,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"net"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -485,7 +488,7 @@ type promptBackend struct {
 	Backend
 	mu     sync.Mutex
 	got    []ResolvedInputEvent
-	fail   func(ResolvedInputEvent) bool // when set, the send ends at the first event it picks, as SendInput's does
+	fail   func(ResolvedInputEvent) error // when set, the send ends at the first event it gives an error for, as SendInput's does
 	shown  chan *ConsentCountdown
 	closed chan chan struct{}
 }
@@ -494,8 +497,10 @@ func (b *promptBackend) SendInputEvents(evs []ResolvedInputEvent) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, ev := range evs {
-		if b.fail != nil && b.fail(ev) {
-			return errors.New("SendInput failed")
+		if b.fail != nil {
+			if err := b.fail(ev); err != nil {
+				return err
+			}
 		}
 		b.got = append(b.got, ev)
 	}
@@ -743,7 +748,12 @@ func TestAFailedReleaseDoesNotStopTheOthers(t *testing.T) {
 	p.input(false, keyMsg("ShiftLeft", true))
 	p.waitEvents(2)
 	p.b.mu.Lock()
-	p.b.fail = func(ev ResolvedInputEvent) bool { return ev.Kind == "key" && !ev.KeyDown } // the first release
+	p.b.fail = func(ev ResolvedInputEvent) error { // the first release
+		if ev.Kind == "key" && !ev.KeyDown {
+			return errors.New("SendInput failed")
+		}
+		return nil
+	}
 	p.b.mu.Unlock()
 
 	p.ask()
@@ -785,4 +795,302 @@ func TestInputDroppedDuringAPromptIsReported(t *testing.T) {
 	p.input(true, moveMsg, downMsg, upMsg, wheelMsg, keyMsg("KeyA", true), keyMsg("KeyA", false), textMsg)
 	check(8*time.Second, "viewer", 5)
 	close(p.answer(countdown))
+}
+
+// failAt fails the n-th event that reaches the backend, counted from the moment it is set, and no other.
+func failAt(n int, err error) func(ResolvedInputEvent) error {
+	calls := 0
+	return func(ResolvedInputEvent) error {
+		if calls++; calls == n {
+			return err
+		}
+		return nil
+	}
+}
+
+func (p *promptRun) setFail(fail func(ResolvedInputEvent) error) {
+	p.b.mu.Lock()
+	defer p.b.mu.Unlock()
+	p.b.fail = fail
+}
+
+func (p *promptRun) failed(kind, by string, count int, errno uint32) {
+	p.t.Helper()
+	got := p.next("input_failed", 3*time.Second)
+	want := map[string]any{"t": "input_failed", "kind": kind, "by": by, "count": float64(count), "errno": float64(errno)}
+	if !reflect.DeepEqual(got, want) {
+		p.t.Fatalf("report %v, want %v", got, want)
+	}
+}
+
+// briefly names events by what a test looks at.
+func briefly(t *testing.T, evs []ResolvedInputEvent) []string {
+	t.Helper()
+	out := []string{}
+	for _, ev := range evs {
+		switch ev.Kind {
+		case "down", "up":
+			out = append(out, ev.Kind+" "+ev.Button)
+		case "key":
+			dir := " up"
+			if ev.KeyDown {
+				dir = " down"
+			}
+			out = append(out, fmt.Sprintf("key %#x%s", ev.VK, dir))
+		case "text":
+			out = append(out, "text "+ev.Text)
+		default:
+			out = append(out, ev.Kind)
+		}
+	}
+	return out
+}
+
+func keyName(t *testing.T, code string, down bool) string {
+	t.Helper()
+	vk, ok := CodeToVK(code)
+	if !ok {
+		t.Fatalf("no VK for %s", code)
+	}
+	if down {
+		return fmt.Sprintf("key %#x down", vk)
+	}
+	return fmt.Sprintf("key %#x up", vk)
+}
+
+// A failed event ends its batch, except for releases of what remote input holds, and is reported once. One run per
+// case: a second report would wait for the next round.
+func TestInputThatWindowsDoesNotTake(t *testing.T) {
+	denied := error(syscall.Errno(5))
+	rightUp := map[string]any{"k": "up", "b": "right"}
+	shiftDown, shiftUp := keyMsg("ShiftLeft", true), keyMsg("ShiftLeft", false)
+	click := []map[string]any{moveMsg, downMsg, upMsg}
+	type ms = []map[string]any
+	for _, c := range []struct {
+		name   string
+		before ms // taken by the backend, before it starts to fail
+		batch  ms
+		viewer bool
+		at     int // the event of batch that fails
+		err    error
+		sent   []string // of batch
+		kind   string
+		count  int
+		errno  uint32
+	}{
+		{name: "the fourth character of a text", batch: ms{{"k": "text", "s": "ab\u20acd\U0001F600fghij"}}, at: 4, err: denied,
+			sent: []string{"text a", "text b", "text \u20ac"}, kind: "text", count: 7, errno: 5},
+		{name: "the move of a click", batch: click, at: 1, err: denied, sent: []string{}, kind: "move", count: 1, errno: 5},
+		{name: "a move alone", batch: ms{moveMsg}, viewer: true, at: 1, err: denied, sent: []string{}, kind: "move", errno: 5},
+		{name: "the press of a click", batch: click, at: 2, err: denied, sent: []string{"move"}, kind: "button", count: 1, errno: 5},
+		{name: "the release of a click", batch: click, at: 3, err: denied, sent: []string{"move", "down left"}, kind: "button", errno: 5},
+		{name: "the release inside a double click", batch: ms{downMsg, upMsg, downMsg, upMsg}, at: 2, err: denied,
+			sent: []string{"down left", "up left"}, kind: "button", count: 1, errno: 5},
+		{name: "the second key of a combination",
+			batch: ms{keyMsg("ControlLeft", true), keyMsg("KeyC", true), keyMsg("KeyC", false), keyMsg("ControlLeft", false)},
+			at:    2, err: denied, sent: []string{keyName(t, "ControlLeft", true), keyName(t, "ControlLeft", false)},
+			kind: "key", count: 1, errno: 5},
+		{name: "a wheel message, no error number", batch: ms{wheelMsg}, at: 1, err: errors.New("unknown"),
+			sent: []string{}, kind: "wheel", count: 1},
+		{name: "every kind of the rest is counted, no release and no move",
+			batch: ms{wheelMsg, wheelMsg, downMsg, upMsg, keyMsg("KeyA", true), keyMsg("KeyA", false), textMsg, moveMsg},
+			at:    1, err: denied, sent: []string{}, kind: "wheel", count: 6, errno: 5},
+		{name: "a release of what an earlier batch holds is tried", before: ms{shiftDown},
+			batch: ms{wheelMsg, shiftUp, rightUp}, at: 1, err: denied,
+			sent: []string{keyName(t, "ShiftLeft", false)}, kind: "wheel", count: 1, errno: 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := startPromptRun(t)
+			if c.before != nil {
+				p.input(c.viewer, c.before...)
+			}
+			before := len(p.b.events())
+			p.setFail(failAt(c.at, c.err))
+			p.input(c.viewer, c.batch...)
+			if got := briefly(t, p.b.events()[before:]); !reflect.DeepEqual(got, c.sent) {
+				t.Fatalf("sent %v, want %v", got, c.sent)
+			}
+			by := "agent"
+			if c.viewer {
+				by = "viewer"
+			}
+			p.failed(c.kind, by, c.count, c.errno)
+		})
+	}
+}
+
+// One batch gives one report, and the batch behind it is sent in full.
+func TestAFailedTextIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	p := startPromptRun(t)
+	p.setFail(failAt(4, syscall.Errno(5)))
+	p.input(false, map[string]any{"k": "text", "s": "0123456789"})
+	p.failed("text", "agent", 7, 5)
+	p.input(false, textMsg)
+	if got, want := briefly(t, p.b.events()), []string{"text 0", "text 1", "text 2", "text a", "text \u20ac"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+	// longer than the period of a round: a second report of the same batch would be here by now
+	quiet := time.After(6 * time.Second)
+	for waiting := true; waiting; {
+		select {
+		case m := <-p.in:
+			p.kept = append(p.kept, m)
+		case <-quiet:
+			waiting = false
+		}
+	}
+	for _, m := range p.kept {
+		if m["t"] == "input_failed" {
+			t.Fatalf("a second report: %v", m)
+		}
+	}
+}
+
+// A button whose release Windows did not take is still held: the sender's own release goes through.
+func TestAFailedReleaseCanBeSentAgain(t *testing.T) {
+	p := startPromptRun(t)
+	p.setFail(failAt(2, syscall.Errno(5)))
+	p.input(false, downMsg, upMsg)
+	p.failed("button", "agent", 0, 5)
+	p.input(false, upMsg)
+	if got, want := briefly(t, p.b.events()), []string{"down left", "up left"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+}
+
+// Neither a second failure behind the first one changes the report, nor does it forget what is still held.
+func TestASecondFailureInABatchChangesNothing(t *testing.T) {
+	p := startPromptRun(t)
+	p.input(false, keyMsg("ShiftLeft", true))
+	calls := 0
+	p.setFail(func(ResolvedInputEvent) error {
+		calls++
+		return syscall.Errno(4 + calls) // every event fails
+	})
+	p.input(false, wheelMsg, keyMsg("ShiftLeft", false), wheelMsg)
+	p.failed("wheel", "agent", 2, 5)
+	p.setFail(nil)
+	p.ask()
+	got := briefly(t, p.waitEvents(2))
+	if want := []string{keyName(t, "ShiftLeft", true), keyName(t, "ShiftLeft", false)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+}
+
+// A release of a prompt that fails is reported with the mark of its press, the other releases go on, and the next
+// prompt tries it again.
+func TestAFailedReleaseOfAPromptIsReportedAndTriedAgain(t *testing.T) {
+	shiftRelease := keyName(t, "ShiftLeft", false)
+	for _, c := range []struct {
+		name, fails, kind, by string
+		other, again          string // released in spite of it; released by the next prompt
+	}{
+		{name: "the agent's key", fails: "key", kind: "key", by: "agent", other: "up left", again: shiftRelease},
+		{name: "the viewer's button", fails: "up", kind: "button", by: "viewer", other: shiftRelease, again: "up left"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := startPromptRun(t)
+			p.input(true, downMsg)
+			p.input(false, keyMsg("ShiftLeft", true))
+			p.setFail(func(ev ResolvedInputEvent) error {
+				if ev.Kind == c.fails && !ev.KeyDown {
+					return syscall.Errno(5)
+				}
+				return nil
+			})
+			first := p.ask()
+			if got := briefly(t, p.waitEvents(3)[2:]); !reflect.DeepEqual(got, []string{c.other}) {
+				t.Fatalf("released %v, want %v", got, c.other)
+			}
+			p.failed(c.kind, c.by, 0, 5)
+
+			p.setFail(nil)
+			close(p.answer(first))
+			p.resumed()
+			before := len(p.b.events())
+			p.ask()
+			got := p.waitEvents(before + 1)[before:]
+			if names := briefly(t, got); !reflect.DeepEqual(names, []string{c.again}) || got[0].Viewer != (c.by == "viewer") {
+				t.Fatalf("released again %v (%+v), want %v by the %s", names, got, c.again, c.by)
+			}
+		})
+	}
+}
+
+// The reports of a failure do not wait for the period of the reports of a refusal.
+func TestAFailureHasItsOwnClock(t *testing.T) {
+	p := startPromptRun(t)
+	countdown := p.ask()
+	p.input(false, downMsg)
+	p.next("input_refused", 3*time.Second)
+	close(p.answer(countdown))
+	p.resumed()
+	p.setFail(failAt(1, syscall.Errno(5)))
+	p.input(false, wheelMsg)
+	p.failed("wheel", "agent", 1, 5)
+}
+
+// newFailingRunner is a runner without its run: what it would report stays to be taken.
+func newFailingRunner(t *testing.T) (*runner, *promptBackend) {
+	t.Helper()
+	b := &promptBackend{Backend: newBackend()}
+	r, _, _, _ := newTestRunner(t, b)
+	r.refusals = newRefusals(func(InputRefusedMsg) {})
+	r.failures = newInputFailures(func(InputFailedMsg) {})
+	r.indicatorUp.Store(true)
+	return r, b
+}
+
+func wantTaken(t *testing.T, r *runner, failed []InputFailedMsg, refused []InputRefusedMsg) {
+	t.Helper()
+	if got := r.failures.take(); !slices.Equal(got, failed) {
+		t.Fatalf("failed %+v, want %+v", got, failed)
+	}
+	if got := r.refusals.take(); !slices.Equal(got, refused) {
+		t.Fatalf("refused %+v, want %+v", got, refused)
+	}
+}
+
+// With a monitor the helper does not know, nothing of the batch is sent, and it is reported like a failure.
+func TestInputForAnUnknownMonitorIsReported(t *testing.T) {
+	r, b := newFailingRunner(t)
+	move := InputEvent{K: "move", X: 10, Y: 20}
+	down, up := InputEvent{K: "down", B: "left"}, InputEvent{K: "up", B: "left"}
+	r.setCurrentMonitor(9)
+
+	r.handleInput(InputMsg{T: "input", Ev: []InputEvent{move, down, up, {K: "text", S: "ab"}}})
+	if got := b.events(); len(got) != 0 {
+		t.Fatalf("sent %+v", got)
+	}
+	wantTaken(t, r, []InputFailedMsg{failedReport("move", "agent", 3, 0)}, nil)
+
+	// without a move the monitor does not matter
+	r.handleInput(InputMsg{T: "input", Ev: []InputEvent{down}})
+	wantTaken(t, r, nil, nil)
+
+	// the release of the button that is held still goes
+	r.handleInput(InputMsg{T: "input", Ev: []InputEvent{move, up}, Viewer: true})
+	if got, want := briefly(t, b.events()), []string{"down left", "up left"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+	wantTaken(t, r, []InputFailedMsg{failedReport("move", "viewer", 0, 0)}, nil)
+}
+
+// Each press is entered, refused or lost, exactly once.
+func TestAPressIsRefusedOrLostNeverBoth(t *testing.T) {
+	batch := []ResolvedInputEvent{{Kind: "down", Button: "left"}, {Kind: "text", Text: "ab"}}
+	for _, noMonitor := range []bool{false, true} {
+		r, b := newFailingRunner(t)
+		r.gate.pause()
+		r.sendInput(batch, false, noMonitor)
+		if got := b.events(); len(got) != 0 {
+			t.Fatalf("sent during a prompt: %+v", got)
+		}
+		if noMonitor {
+			wantTaken(t, r, []InputFailedMsg{failedReport("move", "agent", 3, 0)}, nil)
+		} else {
+			wantTaken(t, r, nil, []InputRefusedMsg{report("prompt", "agent", 3)})
+		}
+	}
 }

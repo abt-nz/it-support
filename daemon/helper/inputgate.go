@@ -44,12 +44,7 @@ func (g *inputGate) book(ev ResolvedInputEvent) {
 	if !press && !release {
 		return
 	}
-	i := slices.IndexFunc(g.held, func(h ResolvedInputEvent) bool {
-		if ev.Kind == "key" {
-			return h.Kind == "key" && h.VK == ev.VK
-		}
-		return h.Kind == "down" && h.Button == ev.Button
-	})
+	i := g.find(ev)
 	switch {
 	case release && i >= 0:
 		g.held = slices.Delete(g.held, i, i+1)
@@ -57,6 +52,44 @@ func (g *inputGate) book(ev ResolvedInputEvent) {
 		g.held[i] = ev
 	case press:
 		g.held = append(g.held, ev)
+	}
+}
+
+// find is the place in held of the button or key of ev, -1 when it is not held. g.mu is held.
+func (g *inputGate) find(ev ResolvedInputEvent) int {
+	return slices.IndexFunc(g.held, func(h ResolvedInputEvent) bool {
+		if ev.Kind == "key" {
+			return h.Kind == "key" && h.VK == ev.VK
+		}
+		return h.Kind == "down" && h.Button == ev.Button
+	})
+}
+
+// holds says whether ev is the release of a button or key that remote input holds down.
+func (g *inputGate) holds(ev ResolvedInputEvent) bool {
+	if ev.Kind != "up" && (ev.Kind != "key" || ev.KeyDown) {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.find(ev) >= 0
+}
+
+// stillHeld takes back a release of pause that failed: its press is held again, unless it was pressed anew. It goes
+// in front, as it is older than what else is held and the releases come newest first.
+func (g *inputGate) stillHeld(release ResolvedInputEvent) {
+	switch release.Kind {
+	case "up":
+		release.Kind = "down"
+	case "key":
+		release.KeyDown = true
+	default:
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.find(release) < 0 {
+		g.held = slices.Insert(g.held, 0, release)
 	}
 }
 
@@ -107,8 +140,8 @@ func byCharacter(evs []ResolvedInputEvent) []ResolvedInputEvent {
 	return out
 }
 
-// countsAsRefused says whether a dropped event is counted in input_refused: a button or key press, a wheel step or
-// a typed character (one event of byCharacter). Releases and moves are not.
+// countsAsRefused says whether a dropped event is counted, in input_refused and in input_failed: a button or key
+// press, a wheel step or a typed character (one event of byCharacter). Releases and moves are not.
 func countsAsRefused(ev ResolvedInputEvent) bool {
 	switch ev.Kind {
 	case "down", "wheel", "text":

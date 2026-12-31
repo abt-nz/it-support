@@ -14,12 +14,14 @@ import pytest
 pytest.importorskip("PIL")
 
 from conftest import OP_BOB, run  # noqa: E402
+from fake_daemon import DEFAULT_FEATURES  # noqa: E402
 from field_helpers import SILENT, FieldPC, presses, typed, window_answer  # noqa: E402
 from it_support import mcp_tools, uia  # noqa: E402
 from it_support.journal import JournalError  # noqa: E402
 from screen_helpers import payload, raw, revoke_access, rows_tsv, sent  # noqa: E402
 from test_ai_actions import ai_session, carried  # noqa: E402
 from test_journal_format import details, env_lines  # noqa: E402
+from test_screen_errors import barrier, status  # noqa: E402
 from test_target_user_spec import LFEATS, U9, open_ok, tdaemon  # noqa: E402
 from test_tools import _mock_ocr, session  # noqa: E402
 
@@ -694,3 +696,118 @@ def test_the_texts_say_what_the_window_check_does():
     for said in ("window_not_there", "window_unknown", "1-2 s"):
         assert said in texts["support_steps"], said
     assert len(texts["support_steps"]) < 2048  # some clients cut a longer text
+
+
+# ------------------------------------------------------------------ input that Windows did not take (feature input_failed)
+
+FAILED_FEATS = DEFAULT_FEATURES + ["input_failed"]
+
+
+def reports_in_waits(env, d, monkeypatch, plan: dict[int, dict]) -> list[int]:
+    """``plan``: {number of a step: a report}. When that step has run, the PC sends the report and the step ends only after the relay
+    has read it, so the report's place between two steps does not depend on any speed. Returns the steps whose report went out."""
+    real, here, out = mcp_tools._run_step, asyncio.get_running_loop(), []
+
+    async def send(report) -> None:
+        await d.send_input_failed(**report)
+        await barrier(env, d)
+
+    async def run_step(c, s, step, tail, until):
+        got = await real(c, s, step, tail, until)
+        n = int(tail.split("=")[1].split("/")[0])  # " step=2/4"
+        if n in plan:  # the hook runs on the relay's loop; the fake PC belongs to the test's loop
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(send(plan[n]), here))
+            out.append(n)
+        return got
+    monkeypatch.setattr(mcp_tools, "_run_step", run_step)
+    return out
+
+
+def input_frames_since(d, mark) -> int:
+    return sum(1 for m in d.received[mark:] if m["t"] == "input")
+
+
+async def all_read_by_the_pc(env, sid) -> None:
+    """Frames are ordered: input sent before this command is at the PC by the time it is answered."""
+    assert not (await env.tool("support_exec", {"session_id": sid, "command": "whoami"}))["isError"]
+
+
+@pytest.mark.parametrize("last", [keys_("b"), type_("sample"), type_("sample", check=False), click_(100, 90), wait_(1)],
+                         ids=["keys", "type", "type_unchecked", "click", "wait"])
+def test_steps_stop_before_the_step_after_a_report(env, monkeypatch, last):
+    async def go():
+        d, _, sid = await session(env, features=FAILED_FEATS)
+        plain = d.exec_result
+        pc = FieldPC(d)  # answers only the runs of the field and window checks
+        reports_in_waits(env, d, monkeypatch, {2: {"count": 12}})
+        mark = len(d.received)
+        data = data_of(await steps(env, sid, [click_(), wait_(1), last, keys_("c")]))
+        failed = failed_at(data, 3, "input_failed")
+        assert [x["result"] for x in data["steps"]] == ["sent", "done", "failed"] and data["sent"] == 1, data
+        assert failed["message"].startswith("the PC reported that input of an agent was not entered"), failed
+        assert "support_session_status input_failed" in failed["message"], failed
+        assert failed.get("typed") == (False if last["do"] == "type" else None)
+        events = ai_events(env)  # before the command below, which journals its own
+        d.exec_result = plain
+        await all_read_by_the_pc(env, sid)
+        assert input_frames_since(d, mark) == 1 and pc.runs == []  # the step was not started
+        assert events == ["AI_STEPS", "AI_CLICK", "AI_WAIT"]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("report", [{"kind": "move", "count": 0}, {"kind": "button", "count": 0}], ids=["move", "release"])
+def test_a_report_with_nothing_lost_stops_too(env, monkeypatch, report):
+    async def go():
+        d, _, sid = await session(env, features=FAILED_FEATS)
+        reports_in_waits(env, d, monkeypatch, {2: report})
+        data = data_of(await steps(env, sid, [keys_("a"), wait_(1), keys_("b")]))
+        failed_at(data, 3, "input_failed")
+        await all_read_by_the_pc(env, sid)
+        assert presses(d, "KeyB") == 0
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("features, report", [
+    (FAILED_FEATS, {"by": "viewer"}),
+    (FAILED_FEATS, {"kind": "click"}),
+    (FAILED_FEATS, {"session_id": "s_unknown"}),
+    (DEFAULT_FEATURES, {}),
+], ids=["viewer", "bad", "other_session", "old_pc"])
+def test_a_report_that_does_not_stop_the_steps(env, monkeypatch, features, report):
+    async def go():
+        d, _, sid = await session(env, features=features)
+        sent_at = reports_in_waits(env, d, monkeypatch, {2: report})
+        data = data_of(await steps(env, sid, [keys_("a"), wait_(1), keys_("b")]))
+        assert sent_at == [2] and data["ok"] is True and data["sent"] == 2, data
+        await all_read_by_the_pc(env, sid)
+        assert presses(d, "KeyB") == 1
+        await d.close()
+    run(go())
+
+
+def test_a_report_before_the_first_input_of_a_call_is_of_an_earlier_one(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env, features=FAILED_FEATS)
+        s = env.relay.sessions.get(sid)
+        await d.send_input_failed()  # before the call
+        await barrier(env, d)
+        sent_at = reports_in_waits(env, d, monkeypatch, {1: {}})  # during the call, before its first input
+        data = data_of(await steps(env, sid, [wait_(1), keys_("a"), keys_("b")]))
+        assert sent_at == [1] and data["ok"] is True and data["sent"] == 2, data
+        assert (await status(env, s))["input_failed"][0]["count"] == 2  # both were taken
+        await d.close()
+    run(go())
+
+
+def test_a_report_after_the_last_step_leaves_the_answer_and_the_next_call(env, monkeypatch):
+    async def go():
+        d, _, sid = await session(env, features=FAILED_FEATS)
+        sent_at = reports_in_waits(env, d, monkeypatch, {2: {}})
+        data = data_of(await steps(env, sid, [keys_("a"), wait_(1)]))
+        assert sent_at == [2] and data["ok"] is True, data
+        data = data_of(await steps(env, sid, [keys_("b"), keys_("c")]))  # an old report does not stop a new call
+        assert data["ok"] is True and data["sent"] == 2, data
+        await d.close()
+    run(go())

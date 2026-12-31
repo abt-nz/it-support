@@ -27,10 +27,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The indicator and the consent prompt of the installed service never get the keyboard by a choice of Windows: not
+// The indicator and the consent prompt of the installed service do not get the keyboard by a choice of Windows: not
 // when the program in front ends, and not by a press on the indicator; a press on the prompt, and a request of the
-// program in front, still reach them. Real windows and a real program that ends: a child process of the test. Like
-// TestIndicatorPlaceOnWindows it needs the common controls v6 manifest, so CI runs it in the same step (docs/ci.md).
+// program in front, still reach them. One accepted limit: when one of them was the window in front right before the
+// program that ends, Windows returns the keyboard to it in spite of its styles. Real windows and a real program that
+// ends: a child process of the test. Like TestIndicatorPlaceOnWindows it needs the common controls v6 manifest, so CI
+// runs it in the same step (docs/ci.md).
 // No part of it may be skipped with t.Skip: the CI step fails on any skip.
 //
 // Every verdict in the log begins with one of these words:
@@ -38,7 +40,9 @@ import (
 //	DEFECT              our window got the keyboard, a style is missing, or a press or a key does not work
 //	PRECONDITION        the scene could not be set: it says nothing about the defect, and fails all the same
 //	UNEXPECTED          neither our window nor the program before has the keyboard
-//	NOT REPRODUCED HERE the control window was not picked, so the same case of our windows proves nothing
+//	KNOWN LIMIT         Windows returned the keyboard to our window, which was in front right before: not a failure
+//	NOT REPRODUCED HERE the control window was not picked, so the same case of our windows proves nothing; a case
+//	                    where Windows is known to pick it is a PRECONDITION instead
 //	NOT CHECKED         no injected input
 //	PROBE               an observation, never a failure
 //	FOCUS EVIDENCE      the summary of the cases of a program that ends
@@ -394,18 +398,20 @@ type focusCell struct {
 	topmost   bool // the program that ends has a topmost window, as ours are: ours is the next one below it
 	history   bool // ours was in front right before the program that ends
 	clicked   bool // ours was clicked right before the program that ends began
+	picked    bool // Windows is known to pick the control window here: one that is not picked fails the case
 }
 
 var focusCells = [...]focusCell{
 	{name: "killed, the program before is open", killed: true},
 	{name: "closed, the program before is open"},
-	{name: "killed, the program before is minimized", killed: true, minimized: true},
-	{name: "closed, the program before is minimized", minimized: true},
+	{name: "killed, the program before is minimized", killed: true, minimized: true, picked: true},
+	{name: "closed, the program before is minimized", minimized: true, picked: true},
 	{name: "topmost, killed, the program before is open", killed: true, topmost: true},
 	{name: "topmost, closed, the program before is open", topmost: true},
-	{name: "topmost, killed, ours was in front before it", killed: true, topmost: true, history: true},
-	{name: "topmost, closed, ours was in front before it", topmost: true, history: true},
-	{name: "topmost, killed, ours was clicked before it", killed: true, topmost: true, clicked: true},
+	{name: "closed, ours was in front before it", history: true},
+	{name: "topmost, killed, ours was in front before it", killed: true, topmost: true, history: true, picked: true},
+	{name: "topmost, closed, ours was in front before it", topmost: true, history: true, picked: true},
+	{name: "topmost, killed, ours was clicked before it", killed: true, topmost: true, clicked: true, picked: true},
 }
 
 var focusSubjects = []string{"control", "new styles", "indicator", "prompt"}
@@ -784,9 +790,25 @@ func (r *focusRig) restoreBefore(t *testing.T) {
 	}
 }
 
+// frontBefore is the window that was in front right before h came there for the last time, by the readings of a
+// trail; 0: there is no such reading.
+func frontBefore(seen []win.HWND, h win.HWND) (prior win.HWND) {
+	var other win.HWND
+	for _, w := range seen {
+		switch w {
+		case h:
+			prior = other
+		case 0: // between two windows
+		default:
+			other = w
+		}
+	}
+	return prior
+}
+
 // ends lets the active program end while subject is up: taken says that subject was in front at any moment after
-// that, last is what is in front at the end.
-func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool, last win.HWND) {
+// that, prior is the window that was in front right before the active program, last what is in front at the end.
+func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool, prior, last win.HWND) {
 	t.Helper()
 	r.front(t, r.before)
 	if c.history && !r.handOver(t, subject) {
@@ -798,6 +820,8 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool
 		time.Sleep(300 * time.Millisecond)
 		t.Logf("after a click on %s in front is %s", r.describe(subject), r.inFront())
 	}
+	// from here until the active program is in front: it may take the front as soon as it shows its window
+	lead := r.trail(t)
 	active := r.start(t, "active", r.activeAt, c.topmost)
 	defer active.stop(t)
 	s, a, b := rectOfWindow(subject), rectOfWindow(active.h), rectOfWindow(r.before.h)
@@ -805,6 +829,7 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool
 		t.Fatalf("PRECONDITION: the windows overlap: ours %v, active %v, before %v", s, a, b)
 	}
 	r.front(t, active)
+	prior = frontBefore(lead(), active.h)
 	if c.minimized {
 		r.before.send(t, "minimize")
 		defer r.restoreBefore(t)
@@ -831,18 +856,24 @@ func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool
 		t.Fatal("PRECONDITION: the active program does not end")
 	}
 	seen := stop()
-	return slices.Contains(seen, subject), seen[len(seen)-1]
+	return slices.Contains(seen, subject), prior, seen[len(seen)-1]
 }
 
 func (r *focusRig) record(subject string, cell int, taken bool) {
 	r.evidence[subject][cell] = map[bool]string{true: "taken", false: "left"}[taken]
 }
 
-// judge is the verdict of one cell for a window of the service.
-func (r *focusRig) judge(t *testing.T, subject string, cell int, taken bool, last win.HWND) {
+// judge is the verdict of one cell for h, a window of the service; prior was in front right before the program that
+// ended.
+func (r *focusRig) judge(t *testing.T, subject string, h win.HWND, cell int, taken bool, prior, last win.HWND) {
 	t.Helper()
 	r.record(subject, cell, taken)
 	c := focusCells[cell]
+	// The cases that put our window in front right before the program. A click does that to the prompt only.
+	if c.history || (c.clicked && subject == "prompt") {
+		r.judgeReturn(t, subject, h, c, taken, prior, last)
+		return
+	}
 	var pid uint32
 	if last != 0 {
 		win.GetWindowThreadProcessId(last, &pid)
@@ -860,6 +891,28 @@ func (r *focusRig) judge(t *testing.T, subject string, cell int, taken bool, las
 			t.Logf("NOT REPRODUCED HERE: the control window was not picked in this case (%s), so it proves nothing about the %s",
 				c.name, subject)
 		}
+	}
+}
+
+// judgeReturn is the verdict where h was to be in front right before the program that ended. Windows then returns
+// the keyboard to it in spite of the styles: the accepted limit. It may get the keyboard only if it was there.
+func (r *focusRig) judgeReturn(t *testing.T, subject string, h win.HWND, c focusCell, taken bool, prior, last win.HWND) {
+	t.Helper()
+	switch {
+	case prior == 0:
+		t.Errorf("PRECONDITION: no reading of the window in front right before the program that ended (%s)", c.name)
+	case prior != h && taken:
+		t.Errorf("DEFECT: the %s got the keyboard when the program ended (%s), and in front right before that program was %s",
+			subject, c.name, r.describe(prior))
+	case prior != h:
+		t.Errorf("PRECONDITION: the %s was not in front right before the program that ended (%s), but %s",
+			subject, c.name, r.describe(prior))
+	case taken:
+		t.Logf("KNOWN LIMIT: Windows returned the keyboard to the %s, which was in front right before the program that ended (%s); in front: %s",
+			subject, c.name, r.describe(last))
+	default:
+		t.Logf("the %s was in front right before the program that ended (%s) and did not get the keyboard back; in front: %s",
+			subject, c.name, r.describe(last))
 	}
 }
 
@@ -1235,11 +1288,15 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
 			// A new one for every case: a window that was active before is not what is on screen in a session.
 			w := r.plain(t, "control", style, ex, spot, false)
-			taken, last := r.ends(t, w.h, c)
+			taken, _, last := r.ends(t, w.h, c)
 			r.record("control", i, taken)
-			if taken {
+			switch {
+			case taken:
 				t.Logf("REPRODUCED: the control window got the keyboard when the program ended (%s)", c.name)
-			} else {
+			case c.picked:
+				t.Errorf("PRECONDITION: the control window was not picked where Windows is known to pick it (%s), so this case proves nothing; in front: %s",
+					c.name, r.describe(last))
+			default:
 				t.Logf("NOT REPRODUCED HERE: the control window was not picked (%s); in front: %s", c.name, r.describe(last))
 			}
 		})
@@ -1252,7 +1309,7 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 			return r.plain(t, "probe", style, ex|win.WS_EX_NOACTIVATE|win.WS_EX_APPWINDOW, spot, true)
 		}
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
-			taken, last := r.ends(t, probe(t).h, c)
+			taken, _, last := r.ends(t, probe(t).h, c)
 			r.record("new styles", i, taken)
 			t.Logf("PROBE a program ends (%s): the probe window was taken: %v; in front: %s", c.name, taken, r.describe(last))
 		})
@@ -1295,8 +1352,8 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
 			h := r.indicator(t)
 			r.stillBefore(t, "the indicator was shown")
-			taken, last := r.ends(t, h, c)
-			r.judge(t, "indicator", i, taken, last)
+			taken, prior, last := r.ends(t, h, c)
+			r.judge(t, "indicator", h, i, taken, prior, last)
 		})
 	})
 
@@ -1304,8 +1361,8 @@ func TestHelperWindowsLeaveTheKeyboard(t *testing.T) {
 		r.cells(t, func(t *testing.T, i int, c focusCell) {
 			_, h := r.openPrompt(t, focusRequest())
 			r.stillBefore(t, "the prompt was shown")
-			taken, last := r.ends(t, h, c)
-			r.judge(t, "prompt", i, taken, last)
+			taken, prior, last := r.ends(t, h, c)
+			r.judge(t, "prompt", h, i, taken, prior, last)
 		})
 	})
 

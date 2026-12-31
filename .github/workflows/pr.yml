@@ -220,7 +220,6 @@ jobs:
             -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows)$' -count=1 -v -timeout 8m 2>&1 | tee "$log"
           rm helper/zz-winres.json helper/rsrc_windows_amd64.syso
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
-          if grep -q 'NOT REPRODUCED HERE' "$log"; then echo "::warning::the control window was not picked in every case: see the FOCUS EVIDENCE lines"; fi
           if grep -q 'NOT CHECKED' "$log"; then echo "::warning::a part of the keyboard test was not checked: see the NOT CHECKED lines"; fi
           for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows; do
             grep -q -- "--- PASS: $t " "$log" || { echo "::error::$t did not run"; exit 1; }

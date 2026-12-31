@@ -41,7 +41,7 @@ ACTIONS = {
 ALL = pytest.mark.parametrize("name", list(ACTIONS))
 ACT_OK = {"ok": True, "done": True, "action": "invoke", "element": UIA_EL}
 ACT_KEYS = ["done", "action", "window", "element", "coords"]
-LOOK_TOOLS = [a[0] for a in ACTIONS.values()]
+LOOK_TOOLS = [a[0] for a in ACTIONS.values()] + ["support_steps"]  # its answer has another shape: test_steps.py
 TEXT = {"mode": "text", "delay_ms": 0}
 IMAGE = {"mode": "image", "delay_ms": 0}
 FAILED_KEYS = ["ok", "mode", "monitor", "error", "message", "note"]
@@ -83,7 +83,7 @@ def reached(d, name):
 
 # ------------------------------------------------------------------ the schema and the texts
 
-def test_the_look_argument_is_the_same_object_in_the_five_tools():
+def test_the_look_argument_is_the_same_object_in_every_tool_that_has_it():
     with_look = {t["name"]: t["inputSchema"]["properties"]["look"] for t in mcp_tools.TOOLS if "look" in t["inputSchema"]["properties"]}
     assert sorted(with_look) == sorted(LOOK_TOOLS)
     look = with_look["support_click"]

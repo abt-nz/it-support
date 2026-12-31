@@ -8,6 +8,7 @@ untrusted data."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import difflib
 import hashlib
@@ -70,6 +71,16 @@ LOOK_TOTAL_S = 20.0  # one look: the delay, the screenshot, the wait for an OCR 
 LOOK_MIN_S = 2.0  # a look is not started with less than its delay and this left
 LOOK_DELAY_MS = 500
 LOOK_DELAY_MAX_MS = 5000
+# the field check (support_type check=true, the type steps of support_steps)
+CHECK_EXEC_S = 15  # the PC's timeout of one run of the check
+CHECK_CALL_S = 12.0  # the relay waits this long for it
+CHECK_BEFORE_S = 2.0  # the script waits for the focus to arrive in the field
+CHECK_AFTER_S = 2.5  # ... and for the text to arrive there
+CHECK_NEED_S = 3.0  # a checked type step is not started with less than this left (both runs, measured: 2 s)
+STEP_NEED_S = 0.5  # any other step but a wait
+STEPS_MAX = 20  # of one support_steps call
+STEPS_WAIT_MS = 20000  # the waits of one call together
+STEPS_LOOK_S = 8.0  # kept for the look after the steps, beside its delay
 READ_MARGIN_S = 1.0  # OCR stops this long before the deadline: the answer is still made in time
 READ_LIMIT = 100
 READ_LIMIT_MAX = 300
@@ -124,6 +135,19 @@ _LOOK = _s("object", "Also show the effect in this answer, after delay_ms", addi
     "monitor": _s("integer", "Monitor index (default: the one clicked, else the streamed one)", minimum=0),
     "region": _region("Look only here, monitor pixels")})
 _LOOK_HELP = "look = see the effect in this answer (look.ok=false: the action was sent all the same, do not repeat it). "
+_STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double"), "type": ("text", "check", "name", "automation_id"), "keys": ("keys",),
+                "wait": ("ms",)}
+_STEP = _s("object", additionalProperties=False, required=["do"], properties={
+    "do": _s(enum=list(_STEP_FIELDS)),
+    "x": _s("integer", "click: monitor pixels"), "y": _s("integer", "click: monitor pixels"),
+    "monitor": _s("integer", "click: monitor index (default: that of the click step before, else the streamed one)", minimum=0),
+    "button": _s(enum=["left", "right", "middle"], desc="click"), "double": _s("boolean", "click"),
+    "text": _s(desc="type: the text", minLength=1, maxLength=4096),
+    "check": _s("boolean", "type: check the focus first and compare afterwards (default true)"),
+    "name": _s(desc="type with check: part of the field's label", maxLength=uia.ARG_STRING_MAX),
+    "automation_id": _s(desc="type with check: exact AutomationId", maxLength=uia.ARG_STRING_MAX),
+    "keys": _s(["string", "array"], "keys: chords as for support_keys", items={"type": "string"}),
+    "ms": _s("integer", "wait: milliseconds", minimum=1, maximum=5000)})
 
 TOOLS: list[dict[str, Any]] = [
     _tool("support_list_pcs", "List enrolled PCs with online state, active session, connected operators and free places (slots_free). "
@@ -316,8 +340,25 @@ TOOLS: list[dict[str, Any]] = [
           {"session_id": _SID, "x": _s("integer"), "y": _s("integer"), "cell": _s(desc="Grid cell, e.g. C7"),
            "button": _s(enum=["left", "right", "middle"]), "double": _s("boolean"), "monitor": _MON, "look": _LOOK},
           ["session_id"], rw="write", tier="medium"),
-    _tool("support_type", "Type text on the PC (also a password the operator gave you, on the logon/lock screen; only its length is journaled). " + _LOOK_HELP + "kind=ai sessions only.",
-          {"session_id": _SID, "text": _s(desc="Up to 4096 chars"), "look": _LOOK}, ["session_id", "text"], rw="write", tier="medium"),
+    _tool("support_type", "Type text into whatever has the keyboard focus (also a password the operator gave you, on the logon/lock screen; only its length is journaled). "
+          "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
+          "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
+          "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
+          "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. " + _LOOK_HELP + "kind=ai sessions only.",
+          {"session_id": _SID, "text": _s(desc="Up to 4096 chars"),
+           "check": _s("boolean", "true = type only into the field clicked last, and compare afterwards (default false)"),
+           "name": _s(desc="With check: part of the field's label", maxLength=uia.ARG_STRING_MAX),
+           "automation_id": _s(desc="With check: exact AutomationId", maxLength=uia.ARG_STRING_MAX), "look": _LOOK},
+          ["session_id", "text"], rw="write", tier="medium"),
+    _tool("support_steps",
+          "Fill in a form in one call: steps run in order, do=click (x,y), type (text), keys (chords), wait (ms). Every step is checked for access and journaled; it stops at the first failed step: stopped_at, and steps says what was sent. Do not repeat the sent ones. "
+          "type checks first that the focus is in the field clicked last (focus_elsewhere: nothing typed) and compares afterwards, spaces ignored: value=no stops with value_differs, the text was typed. result=checked = focus and text are right; sent = only sent, look at the screen. focus=not_checked: the app does not report its fields. check=false: type without it, e.g. after tab. "
+          "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
+          "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
+          "Rich editors are typed but not compared (no_value), a Chromium designMode editor is refused as focus_elsewhere, a Firefox field masked by CSS answers no. "
+          "Take points from support_read_text or support_ui_find first; a page that moves needs a new look. look = the effect after the last step that ran (look.ok=false: the steps were sent as the answer says, do not repeat it for a look). kind=ai sessions only.",
+          {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
+          ["session_id", "steps"], rw="write", tier="medium"),
     _tool("support_keys", "Press key chords: 'ctrl+c', 'win+r enter' (space-separated). "
           "Signs , . / ; ' [ ] - = \\ ` work alone and in chords ('ctrl+,') and mean US key positions; plus = shift+equal. Prefer keys to clicks: tab/shift+tab move focus, space toggles focused checkbox, enter = default button, alt+<letter> = menu. "
           "ctrl+alt+del (the Windows secure attention sequence, for the lock screen) is sent as one event where the PC's program supports it, else unsupported. A failed Ctrl+Alt+Del (policy, not the console session) is reported in support_session_status last_error. Never type a password with keys: use support_type. " + _LOOK_HELP + "kind=ai sessions only.",
@@ -1350,7 +1391,7 @@ async def _look_picture(s: Session, monitor: int, region: dict[str, Any] | None)
 
 
 def _look_error(c: Ctx, exc: Exception) -> tuple[str, str]:
-    """(error code, message) of a failed look. Call it inside the ``except`` block."""
+    """(error code, message) of a failed look, field check or step. Call it inside the ``except`` block."""
     if isinstance(exc, SessionError):
         return exc.code, exc.agent_message
     if isinstance(exc, ToolError):
@@ -1660,6 +1701,121 @@ async def t_support_ui_act(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return await _with_look(c, s, look, res)
 
 
+# -- the field check (uia.py `check`): the focus before typing, the text after it
+_NO_CLICK = "no_click: click the field first (support_click), then type; nothing was typed"
+_FOCUS_ELSEWHERE = ("focus_elsewhere: the keyboard focus is not in a field at the point you clicked; nothing was typed. Look at the screen "
+                    "(a popup may be open), click the field again. In Firefox, the first time after its start: click an empty spot of the page, "
+                    "then the field again. An app that does not report its fields: type without check.")
+_WRONG_FIELD = "wrong_field: the field at that point is not the one named; nothing was typed"
+_READ_ONLY = ("read_only: the control at that point reports that its text cannot be edited; nothing was typed. A list, date field or grid "
+              "cell may still take keys: type without check (check=false) and look at the screen")
+_CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
+_VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
+                  "(ctrl+a)")
+
+
+def _field_arg(a: dict[str, Any], check: bool) -> tuple[str, str] | None:
+    """What a checked typing asks of the field: (part of its label, its AutomationId); None without a check."""
+    name, automation_id = _uia_str_arg(a, "name"), _uia_str_arg(a, "automation_id")
+    if check:
+        return name, automation_id
+    if name or automation_id:
+        raise ToolError("bad_request: name and automation_id need check=true")
+    return None
+
+
+async def _field_run(c: Ctx, s: Session, when: str, args: dict[str, Any], where: str, until: float, tail: str) -> tuple[str, str]:
+    """One run of the field check on the PC, journaled: (code, runtime id). No `ai_action`: the request that types names the action, so
+    the PC user reads that one line. Raises what stops it; the relay waits CHECK_CALL_S for it, less near ``until``."""
+    command = uia.check_command(when, args)
+    c.log(s, "AI_UI", f"phase=start op=check when={when}{where} script_sha256={uia.script_sha256('check')}{tail}")
+    try:
+        _recheck(c, s)
+        left = min(CHECK_CALL_S, until - time.monotonic())
+        if left <= 0:
+            raise TimeoutError
+        async with asyncio.timeout(left):
+            res = await ops.run_exec(s, command, "powershell", "user", CHECK_EXEC_S)
+        code, ident = uia.parse_check(str(res.get("stdout") or ""), str(res.get("stderr") or ""), when)  # stderr is not used further
+        if code == "failed" and res.get("timed_out"):  # the PC had to kill it
+            raise TimeoutError
+    except Exception as exc:
+        _quiet_log(c, s, "AI_UI", f"phase=end op=check when={when} error={_look_error(c, exc)[0]}{tail}")
+        raise
+    _quiet_log(c, s, "AI_UI", f"phase=end op=check when={when} result={code} exit_code={res.get('exit_code')}{tail}")
+    return code, ident
+
+
+async def _compare_field(c: Ctx, s: Session, text: str, ident: str, until: float, tail: str) -> tuple[str, str]:
+    """(value, why) of the field after ``text`` was typed into it: only a salted slow hash of the text goes to the PC. Never raises for
+    a failure: the text was sent, so every failure is a field of the answer."""
+    try:
+        salt = secrets.token_bytes(16)
+        digest = await asyncio.to_thread(uia.slow_hash, text, salt, uia.CHECK_ROUNDS)
+        args = {"id": ident, "salt": base64.b64encode(salt).decode("ascii"), "rounds": uia.CHECK_ROUNDS, "hash": digest,
+                "spaces": uia.CHECK_SPACES, "wait": CHECK_AFTER_S}
+        code, _ = await _field_run(c, s, "after", args, "", until, tail)
+        _recheck(c, s)  # the answer says something about the screen
+    except Exception as exc:  # noqa: BLE001
+        return "not_readable", _look_error(c, exc)[0]
+    if code in ("yes", "no"):
+        return code, ""
+    return "not_readable", "changed" if code == "elsewhere" else code  # elsewhere now: the focus has moved on
+
+
+async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | None, until: float, *, note: str = "",
+                     step: str = "") -> dict[str, Any]:
+    """Type ``text``, for support_type and a type step; ``field`` (``_field_arg``) asks for the check: the answer is then
+    {focus, value, why?}, else {}. ``note`` ends the AI_TYPE line, ``step`` every line. Raises only while nothing has been typed."""
+    # Typed text may be a password, so only its length is journaled.
+    line = f"length={len(text)}"
+    if field is None:
+        c.log(s, "AI_TYPE", line + note + step)
+        await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
+        return {}
+    click = s.last_click.get(c.who.pid)
+    if click is None:
+        raise ToolError(_NO_CLICK)
+    monitor, x, y = click
+    name, automation_id = field
+    point = uia.desktop_point(s.monitors, monitor, x, y)
+    code = ident = ""
+    if s.screen != "desktop":
+        why = "logon_screen"
+    elif point is None:
+        why = "no_info"
+    else:
+        vx, vy, vw = point
+        args = {"x": vx, "y": vy, "vw": vw, "name": name, "automation_id": automation_id, "wait": CHECK_BEFORE_S}
+        where = f" monitor={monitor} x={x} y={y} name={quote_value(name)} automation_id={quote_value(automation_id)}"
+        try:
+            code, ident = await _field_run(c, s, "before", args, where, until, step)
+        except (TimeoutError, ops.OpError) as exc:
+            if _look_error(c, exc)[0] == "pc_offline":
+                raise
+            raise ToolError(_CHECK_FAILED) from None
+        if code == "elsewhere":
+            raise ToolError(_FOCUS_ELSEWHERE)
+        if code == "wrong_field":
+            raise ToolError(_WRONG_FIELD)
+        if code == "read_only":
+            raise ToolError(_READ_ONLY)
+        why = code
+    focus, value = "checked", ""  # "": compared after typing
+    if code not in ("field", "password", "password_unknown"):
+        focus, value = "not_checked", "not_compared"
+    elif code != "field":
+        value = "not_readable"  # a password field, or one that may be: never read, and no hash of the text leaves
+    elif not uia.has_text(text):
+        value, why = "not_compared", "empty_text"
+    _recheck(c, s)  # right before typing: the check may have taken long
+    c.log(s, "AI_TYPE", f"{line} focus={focus}" + (f" value={value}" if value else "") + note + step)
+    await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
+    if not value:
+        value, why = await _compare_field(c, s, text, ident, until, step)
+    return {"focus": focus, "value": value, **({"why": why} if why else {})}
+
+
 def _check_monitor(s: Session, monitor: int) -> None:
     """Refuse a switch to an unknown monitor, or to one that cannot be recorded (the session stays on its monitor)."""
     if monitor == s.monitor:
@@ -1685,6 +1841,20 @@ def _check_xy(s: Session, monitor: int, x: int, y: int) -> None:
         raise ToolError(f"({x},{y}) is outside monitor {monitor} ({m['w']}x{m['h']})")
 
 
+async def _send_click(c: Ctx, s: Session, monitor: int, x: int, y: int, cell: Any, button: str, double: bool, tail: str) -> None:
+    """Journal and send a click, for support_click and a click step. A left click is the place's last one: the field check looks there."""
+    c.log(s, "AI_CLICK", f"monitor={monitor} x={x} y={y} cell={cell} button={button} double={double}{tail}")
+    await _switch_monitor(s, monitor)
+    _recheck(c, s)  # the switch waits for the PC's socket: access or the place may have ended meanwhile
+    ev: list[dict[str, Any]] = [{"k": "move", "x": x, "y": y}]
+    for _ in range(2 if double else 1):
+        ev += [{"k": "down", "b": button}, {"k": "up", "b": button}]
+    s.last_click.pop(c.who.pid, None)  # a click that fails, or a right or middle one, leaves no point
+    await ops.send_input(s, ev, **_act(c, s, "click"))
+    if button == "left":
+        s.last_click[c.who.pid] = (monitor, x, y)
+
+
 async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_click")
@@ -1708,12 +1878,7 @@ async def t_support_click(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     _check_xy(s, monitor, x, y)
     _check_monitor(s, monitor)  # before the journal line: nothing is logged for a click that will not happen
     look = _look_arg(s, a, monitor)
-    c.log(s, "AI_CLICK", f"monitor={monitor} x={x} y={y} cell={cell} button={button} double={double}{_look_note(look)}")
-    await _switch_monitor(s, monitor)
-    ev: list[dict[str, Any]] = [{"k": "move", "x": x, "y": y}]
-    for _ in range(2 if double else 1):
-        ev += [{"k": "down", "b": button}, {"k": "up", "b": button}]
-    await ops.send_input(s, ev, **_act(c, s, "click"))
+    await _send_click(c, s, monitor, x, y, cell, button, double, _look_note(look))
     res: dict[str, Any] = {"ok": True, "x": x, "y": y}
     if look:
         res["sent"] = True
@@ -1724,39 +1889,162 @@ async def t_support_type(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_type")
     text = _str(a, "text", max_len=4096)
+    field = _field_arg(a, _bool(a, "check"))
     look = _look_arg(s, a, s.monitor)
     s.require_active(c.who)
-    # Typed text may be a password, so only its length is journaled.
-    c.log(s, "AI_TYPE", f"length={len(text)}{_look_note(look)}")
-    await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
+    checked = await _type_text(c, s, text, field, c.started + CALL_MAX_S, note=_look_note(look))
     res: dict[str, Any] = {"ok": True, "length": len(text)}
-    if look:
+    if look or field:
         res["sent"] = True
+    res.update(checked)
     return await _with_look(c, s, look, res)
+
+
+def _chords(s: Session, raw: Any) -> list[dict[str, Any]]:
+    """The checked input events of a `keys` argument."""
+    if not isinstance(raw, (str, list)) or (isinstance(raw, list) and not all(isinstance(x, str) for x in raw)):
+        raise ToolError("keys must be a string of chords such as 'ctrl+c enter'")
+    if any(has_surrogate(x) for x in ([raw] if isinstance(raw, str) else raw)):
+        raise ToolError("keys must not hold surrogate code points")
+    try:
+        return keysmod.chords_to_events(raw, sas=s.tunnel.logon_screen)
+    except keysmod.KeyError_ as exc:
+        raise ToolError(str(exc)) from None
+
+
+async def _send_keys(c: Ctx, s: Session, raw: str | list[str], events: list[dict[str, Any]], tail: str) -> None:
+    """Journal and send key chords, for support_keys and a keys step."""
+    c.log(s, "AI_KEYS", f"keys={quote_value(raw if isinstance(raw, str) else ' '.join(raw))}{tail}")
+    await ops.send_input(s, events, **_act(c, s, "press_keys"))
 
 
 async def t_support_keys(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64))
     _ai_only(c.who, "support_keys")
     raw = a.get("keys")
-    if not isinstance(raw, (str, list)) or (isinstance(raw, list) and not all(isinstance(x, str) for x in raw)):
-        raise ToolError("keys must be a string of chords such as 'ctrl+c enter'")
-    if any(has_surrogate(x) for x in ([raw] if isinstance(raw, str) else raw)):
-        raise ToolError("keys must not hold surrogate code points")
-    try:
-        events = keysmod.chords_to_events(raw, sas=s.tunnel.logon_screen)
-    except keysmod.KeyError_ as exc:
-        raise ToolError(str(exc)) from None
+    events = _chords(s, raw)
     look = _look_arg(s, a, s.monitor)
     s.require_active(c.who)
-    c.log(s, "AI_KEYS", f"keys={quote_value(raw if isinstance(raw, str) else ' '.join(raw))}{_look_note(look)}")
-    await ops.send_input(s, events, **_act(c, s, "press_keys"))
+    await _send_keys(c, s, raw, events, _look_note(look))
     out: dict[str, Any] = {"ok": True, "events": len(events)}
     if any(e.get("k") == "sas" for e in events):
         # The PC answers a failed Ctrl+Alt+Del asynchronously (sas_failed): the result is in support_session_status `last_error`.
         out["sas"] = "sent: if the PC refuses it (policy, not the console session) support_session_status shows last_error; check the screen"
     if look:
         out["sent"] = True
+    return await _with_look(c, s, look, out)
+
+
+def _step_arg(s: Session, v: Any, monitor: int, clicked: bool) -> dict[str, Any]:
+    """One checked step. ``monitor``: of a click without one; ``clicked``: a left click of this place comes before it."""
+    if not isinstance(v, dict):
+        raise ToolError("a step is an object")
+    do = _enum(v, "do", tuple(_STEP_FIELDS), "")
+    extra = sorted(set(v) - {"do", *_STEP_FIELDS[do]})
+    if extra:
+        raise ToolError(f"do={do} does not take {', '.join(extra)}")
+    if do == "click":
+        monitor = _int(v, "monitor", monitor, 0, 64)
+        button = _enum(v, "button", ("left", "right", "middle"), "left")
+        double = _bool(v, "double")
+        x, y = _int(v, "x"), _int(v, "y")
+        _check_xy(s, monitor, x, y)
+        _check_monitor(s, monitor)
+        return {"do": do, "monitor": monitor, "x": x, "y": y, "button": button, "double": double}
+    if do == "type":
+        text = _str(v, "text", max_len=4096)
+        field = _field_arg(v, _bool(v, "check", True))
+        if field is not None and not clicked:
+            raise ToolError("check needs a click step before it or an earlier left click of your place (check=false: type without it)")
+        return {"do": do, "text": text, "field": field}
+    if do == "keys":
+        raw = v.get("keys")
+        events = _chords(s, raw)
+        if any(e.get("k") == "sas" for e in events):
+            raise ToolError("ctrl+alt+del is not taken in a step: use support_keys")
+        return {"do": do, "keys": raw, "events": events}
+    return {"do": do, "ms": _int(v, "ms", None, 1, 5000)}
+
+
+def _steps_arg(c: Ctx, s: Session, a: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """All steps, checked before anything is journaled or sent; and the monitor the last click step leaves the session on."""
+    raw = a.get("steps")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= STEPS_MAX:
+        raise ToolError(f"steps must be a list of 1..{STEPS_MAX} steps")
+    steps: list[dict[str, Any]] = []
+    monitor, clicked, waits = s.monitor, c.who.pid in s.last_click, 0
+    for n, v in enumerate(raw, 1):
+        try:
+            step = _step_arg(s, v, monitor, clicked)
+            waits += step.get("ms", 0)
+            if waits > STEPS_WAIT_MS:
+                raise ToolError(f"the waits of one call are at most {STEPS_WAIT_MS} ms together")
+        except ToolError as exc:
+            raise ToolError(f"bad_step: step {n}: {exc}") from None
+        if step["do"] == "click":
+            monitor, clicked = step["monitor"], step["button"] == "left"
+        steps.append(step)
+    return steps, monitor
+
+
+async def _run_step(c: Ctx, s: Session, step: dict[str, Any], tail: str, until: float) -> dict[str, Any]:
+    """Run one checked step: the result fields of its answer. Raises when nothing of it was sent."""
+    do = step["do"]
+    need = step["ms"] / 1000 if do == "wait" else CHECK_NEED_S if do == "type" and step["field"] is not None else STEP_NEED_S
+    if until - time.monotonic() < need:
+        raise ToolError("out_of_time: no time left in this call for this step, which was not started: send the remaining steps in a new call")
+    if do == "click":
+        await _send_click(c, s, step["monitor"], step["x"], step["y"], None, step["button"], step["double"], tail)
+    elif do == "keys":
+        await _send_keys(c, s, step["keys"], step["events"], tail)
+    elif do == "wait":
+        c.log(s, "AI_WAIT", f"ms={step['ms']}{tail}")
+        await asyncio.sleep(step["ms"] / 1000)
+        _recheck(c, s)
+        return {"result": "done"}
+    else:
+        checked = await _type_text(c, s, step["text"], step["field"], until, step=tail)
+        if checked.get("value") == "no":
+            return {"result": "failed", "error": "value_differs", "message": _VALUE_DIFFERS, "typed": True, **checked}
+        return {"result": "checked" if checked.get("value") == "yes" else "sent", **checked}
+    return {"result": "sent"}
+
+
+async def t_support_steps(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
+    s = c.session(_str(a, "session_id", max_len=64))
+    _ai_only(c.who, "support_steps")
+    s.require_active(c.who)
+    steps, monitor = _steps_arg(c, s, a)
+    look = _look_arg(s, a, monitor)
+    c.log(s, "AI_STEPS", f"count={len(steps)}{_look_note(look)}")
+    until = c.started + CALL_MAX_S - (look.delay_ms / 1000 + STEPS_LOOK_S if look else 0)
+    done: list[dict[str, Any]] = []
+    sent, stopped_at = 0, 0
+    for n, step in enumerate(steps, 1):
+        res: dict[str, Any] = {"n": n, "do": step["do"]}
+        try:
+            _recheck(c, s)  # session, place and access, before every step: Abort stops the rest
+            res.update(await _run_step(c, s, step, f" step={n}/{len(steps)}", until))
+        except Exception as exc:  # noqa: BLE001 — a failure is a field of the answer: earlier steps were sent
+            code, message = ("timeout", "the PC did not finish in time") if isinstance(exc, TimeoutError) else _look_error(c, exc)
+            res.update(result="failed", error=code, message=message)
+            if step["do"] == "type":
+                res["typed"] = False
+        done.append(res)
+        if step["do"] != "wait" and (res["result"] != "failed" or res.get("typed")):
+            sent += 1
+        if res["result"] == "failed":
+            stopped_at = n
+            break
+    out = {"ok": not stopped_at, "count": len(steps), "sent": sent, **({"stopped_at": stopped_at} if stopped_at else {}), "steps": done}
+    if look is None:
+        return out
+    try:
+        _recheck(c, s)  # no look once the session or the access has ended
+    except (ToolError, SessionError):
+        return out
+    if a["look"].get("monitor") is None and look.region is None:
+        look = Look(look.mode, s.monitor, None, look.delay_ms)  # where the last click that ran left the session
     return await _with_look(c, s, look, out)
 
 

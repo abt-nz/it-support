@@ -192,6 +192,8 @@ def test_every_tool_accepts_its_minimal_valid_arguments(env, spy):
             p = {**p, "type": p["type"][0]}
         if "enum" in p:
             return p["enum"][0]
+        if p.get("type") == "array" and p.get("minItems"):  # support_steps: the smallest list
+            return [value(p["items"]) for _ in range(p["minItems"])]
         if p.get("type") == "object" and p.get("required"):
             return {k: value(p["properties"][k]) for k in p["required"]}
         v = samples[p["type"]]

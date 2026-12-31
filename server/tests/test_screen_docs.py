@@ -37,7 +37,7 @@ def test_section_h_describes_the_picture_the_reading_and_the_look():
         assert "image" in _row(tool), tool
     for word in ("region", "limit", "rows", "texts", "truncated"):
         assert word in _row("support_read_text"), word
-    for tool in ("support_click", "support_type", "support_keys", "support_scroll", "support_ui_act"):
+    for tool in ("support_click", "support_type", "support_keys", "support_scroll", "support_ui_act", "support_steps"):
         assert "look" in _row(tool), tool
     assert "bracketleft" in _row("support_keys") and "bracketright" in _row("support_keys")
     assert "A look after an action" in _section_h()

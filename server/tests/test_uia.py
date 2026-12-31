@@ -224,9 +224,9 @@ def test_script_ships_without_whole_line_comments():
 def test_script_marks_selection_null_when_the_pattern_reports_nothing():
     src = uia.script()
     sel = src[src.index("function Sel("):src.index("function Ss(")]
-    # SelectionPattern present but GetSelection() empty or throwing (own try) -> selection null + note, never omitted
+    # SelectionPattern present but GetSelection() empty or throwing (own try) -> selection null, never omitted; the relay adds the note
     assert 'try{foreach($x in $p.Current.GetSelection())' in sel and "}catch{}" in sel
-    assert '$h["selection"]=$null;$h["selection_note"]="not_reported"' in sel
+    assert '$h["selection"]=$null' in sel
 
 
 def test_script_act_reads_state_before_and_after_the_action():

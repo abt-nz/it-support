@@ -348,10 +348,11 @@ def desktop_point(monitors: list[dict[str, Any]], monitor: int, x: int, y: int) 
 
 
 def to_monitor(rect: Any, monitors: list[dict[str, Any]], scale: float = 1.0) -> dict[str, Any] | None:
-    """{x,y,w,h, monitor, click {x,y}} in monitor pixels for a UI Automation rectangle {x,y,w,h} (``scale`` undoes DPI
+    """{x,y,w,h, monitor, click {x,y}, middle} in monitor pixels for a UI Automation rectangle {x,y,w,h} (``scale`` undoes DPI
     virtualisation). The monitor is the one the rectangle overlaps most; x,y,w,h is the visible part there, relative to the
-    monitor's origin (so it is also a valid support_find_text region), and ``click`` its centre. None when the rectangle is
-    empty or on no monitor (minimised)."""
+    monitor's origin (so it is also a valid support_find_text region), and ``click`` its centre. ``middle``: that is the very point
+    whose window uia.ps1 looks up (Pc: the middle of the whole rectangle); false over the edge of a monitor and on a scaled one. None when
+    the rectangle is empty or on no monitor (minimised)."""
     r = _rect(rect)
     if r is None:
         return None
@@ -374,4 +375,5 @@ def to_monitor(rect: Any, monitors: list[dict[str, Any]], scale: float = 1.0) ->
     bx, by = round(ix0) - mx, round(iy0) - my
     bw, bh = max(1, round(ix1) - round(ix0)), max(1, round(iy1) - round(iy0))
     cx, cy = min(max(bx + bw // 2, 0), mw - 1), min(max(by + bh // 2, 0), mh - 1)
-    return {"x": bx, "y": by, "w": bw, "h": bh, "monitor": i, "click": {"x": cx, "y": cy}}
+    middle = scale == 1.0 and (mx + cx, my + cy) == (r[0] + r[2] // 2, r[1] + r[3] // 2)
+    return {"x": bx, "y": by, "w": bw, "h": bh, "monitor": i, "click": {"x": cx, "y": cy}, "middle": middle}

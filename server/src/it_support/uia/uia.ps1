@@ -9,6 +9,10 @@ function Rc($r){ if($r.IsEmpty){return $null}; @{x=[int]$r.X;y=[int]$r.Y;w=[int]
 function Fin($h){
   $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}
   try{$h["desktop"]=Rc ($AE::RootElement.Current.BoundingRectangle)}catch{}
+  #[find act
+  # the windows of other programs that lie over a click point (Pc)
+  if($OV.Count){$h["over"]=@($OV.Values|?{$_})}
+  #]
   Emit $h
 }
 function Fail($code,$h){ if(-not $h){$h=@{}}; $h["ok"]=$false; $h["error"]=$code; Fin $h }
@@ -35,7 +39,8 @@ try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.C
 #]
 try{
   #[find act
-  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p);'
+  $W32=[Sup.Dpi]
   #]
   #[check
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
@@ -86,14 +91,17 @@ function Foc($e){
 #]
 #[find act
 function St($v){ ([string]$v).ToLowerInvariant() }
+# the owner at the top of a window (GA_ROOTOWNER): a dialog counts as the window it belongs to
+function Ro($h){ $W32::GetAncestor([IntPtr]$h,3) }
+function Fg{ $RW -ne [IntPtr]::Zero -and (Ro ($W32::GetForegroundWindow())) -eq $RW }
 function Tog($e,$t){
   if($t -eq "RadioButton"){ $p=Pat $e "SelectionItem"; if($p){ if($p.Current.IsSelected){return "on"}else{return "off"} } }
   $p=Pat $e "Toggle"; if($p){ return St $p.Current.ToggleState }
 }
-# selected: item IsSelected; selection: Name of the container's selected items (null + note = the PC did not report). No Value
+# selected: item IsSelected; selection: Name of the container's selected items (null = the PC did not report). No Value
 function Sel($e,$t,$h){
   $p=Pat $e "SelectionItem"; if($p -and $t -ne "RadioButton" -and $p.Current.IsSelected){$h["selected"]=$true}
-  $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null;$h["selection_note"]="not_reported"} }
+  $p=Pat $e "Selection"; if($p){ $n=@(); try{ foreach($x in $p.Current.GetSelection()){ if($x.Current.Name){$n+=[string]$x.Current.Name}; if($n.Count -ge 5){break} } }catch{}; if($n.Count){$h["selection"]=($n -join "; ")}else{$h["selection"]=$null} }
 }
 #]
 #[select invoke
@@ -115,8 +123,17 @@ function EI($e){
   $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=$pt}
   try{$s=Tog $e $t; if($s){$h.toggle=$s}}catch{}
   if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
-  $h
+  Pc $h; $h
 }
+# cv: whether the window at the point the relay offers as click (the middle of the rectangle) is another program's. None when that cannot be
+# told, and for a hidden element: its rectangle is not on the screen. $OV: by top window (GA_ROOT), what WI says of another program's, or null
+# for this window (found by its handle: the frame of a Store app is a process they all share) and for the other windows of its program.
+# POINT is 8 bytes by value: one long, x in the low half. The relay drops cv without per-monitor awareness and for a minimized window
+function Pc($h){ try{ $r=$h.rect; if($r -and -not $h.offscreen){
+  $w=$W32::GetAncestor($W32::WindowFromPoint(([long]($r.y+($r.h -shr 1)) -shl 32) -bor ([long]($r.x+($r.w -shr 1)) -band 0xffffffffL)),2); $k=[string]$w
+  if(-not $OV.ContainsKey($k)){ $o=WI ($AE::FromHandle($w)); if($o.pid -eq $wi.pid -and $o.process -ne "ApplicationFrameHost"){$o=$null}; $OV[$k]=$o }
+  $h.cv=[bool]$OV[$k]
+} }catch{} }
 function WI($e){
   $c=$e.Current; $p=""; try{$p=[Diagnostics.Process]::GetProcessById($c.ProcessId).ProcessName}catch{}
   $s="normal"; $w=Pat $e "Window"; if($w){ try{$s=St $w.Current.WindowVisualState}catch{} }
@@ -127,10 +144,6 @@ function Wins(){
   $all=$AE::RootElement.FindAll("Children",[Windows.Automation.Condition]::TrueCondition)
   foreach($e in $all){ try{ if((Tn $e) -in "Window","Pane" -and $e.Current.Name){$o.Add($e)} }catch{} }
   ,$o
-}
-function Elev($e){
-  try{ if($TW.GetFirstChild($e)){return $false} }catch{}
-  try{$null=[Diagnostics.Process]::GetProcessById($e.Current.ProcessId).Handle; $false}catch{$true}
 }
 # DFS, ControlView: depth<=25, nodes<=3000, until $DL (timeout_s-3). A web document (RootWebArea) with content counts its depth from 0 and
 # sets page. In Edge and Chrome popups and panes are such documents too: there it is the page only when it is not in a Window control inside
@@ -208,10 +221,12 @@ try{
   $nw=N $a.window; $m=@()
   foreach($e in (Wins)){ try{ if((N $e.Current.Name).Contains($nw)){$m+=$e} }catch{} }
   if($m.Count -gt 1){ $x=@($m|?{(N $_.Current.Name) -eq $nw}); if($x.Count -eq 1){$m=$x} }
-  if($m.Count -eq 0){ $t=@(); foreach($e in (Wins)){ if($t.Count -lt 30){$t+=[string]$e.Current.Name} }; Fail "window_not_found" @{titles=$t} }
-  if($m.Count -gt 1){ $c=@(); foreach($e in $m){ if($c.Count -lt 10){$c+=,(WI $e)} }; Fail "window_ambiguous" @{candidates=$c} }
-  $win=$m[0]; $wi=WI $win
-  if(Elev $win){ Fail "elevated_window" @{window=$wi} }
+  if($m.Count -eq 0){ Fail "window_not_found" @{titles=@(foreach($e in (Wins)){[string]$e.Current.Name})} }
+  if($m.Count -gt 1){ Fail "window_ambiguous" @{candidates=@($m|select -First 10|%{WI $_})} }
+  $win=$m[0]; $wi=WI $win; $OV=@{}; $x=$win.Current.NativeWindowHandle; $OV["$x"]=$null
+  try{ $RW=Ro $x; $wi.foreground=Fg }catch{}; Pc $wi
+  $x=$null; try{$x=$TW.GetFirstChild($win)}catch{}
+  if(-not $x){ try{$null=[Diagnostics.Process]::GetProcessById($wi.pid).Handle}catch{ Fail "elevated_window" @{window=$wi} } }
   #]
   #[find
   if($op -eq "find"){
@@ -227,12 +242,12 @@ try{
   }
   $ix=$a.index
   if($null -eq $ix){
-    if($r.hit.Count -gt 1){ $c=@(); for($i=0;$i -lt [Math]::Min(10,$r.hit.Count);$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $c+=,$h }catch{} }; Fail "element_ambiguous" @{window=$wi;candidates=$c;count=$r.hit.Count} }
+    if($r.hit.Count -gt 1){ Fail "element_ambiguous" @{window=$wi;candidates=@(for($i=0;$i -lt 10 -and $i -lt $r.hit.Count;$i++){ try{ $h=EI $r.hit[$i]; $h.index=$i; $h }catch{} })} }
     $ix=0
   }
-  if([int]$ix -lt 0 -or [int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range";count=$r.hit.Count} }
+  if([int]$ix -ge $r.hit.Count){ Fail "element_not_found" @{window=$wi;detail="index out of range"} }
   $el=$r.hit[[int]$ix]; $ei=EI $el; $t=$ei.type; $act=$a.action; $want=$a.state
-  $res=@{ok=$true;op="act";action=$act;window=$wi;element=$ei}
+  $res=@{ok=$true;window=$wi;element=$ei}
   if(-not $ei.enabled){ Fe "not_enabled" }
   #]
   #[select invoke

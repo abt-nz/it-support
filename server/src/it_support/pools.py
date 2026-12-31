@@ -90,8 +90,12 @@ class PoolManager:
     async def close(self, agent_id: str, reason: str) -> dict[str, Any]:
         """Tombstone the agent id: key revoked, tickets void, responsibles dropped (one transaction), live things end, every PC becomes an
         orphan (its journal, recordings and request history stay with it). The webhook hears `pool_closed` and one `pc_orphaned` per PC.
-        Events still queued for the operator bot are NOT touched: they go out with ``agent_id: null`` (stamped at send time)."""
+        Events still queued for the operator bot are NOT changed here: its worker is woken and, the pool having no responsibles, announces the waiting
+        user messages to the agents with ``agent_id: null`` (stamped at send time) and drops the waiting reply echoes."""
         pool, _changed = self.store.pool_set_state(agent_id, POOL_CLOSED, reason)
+        # the responsibles are gone with the state change: the events that wait for a retry go to the agents now, not at the worker's next tick,
+        # and do not wait for the sessions to end
+        self.relay.requests.bot.kick()
         ended = await self._end_live(pool, "pool_closed")
         orphaned = self._finish_close(pool["pool_id"], agent_id)
         for f in list(self.relay.msi.dir.glob("*.msi")):  # the cached installers carry the revoked key

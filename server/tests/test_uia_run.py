@@ -99,7 +99,7 @@ namespace System.Windows.Automation {
     public static AutomationElement RootElement = new AutomationElement();
     public static List<AutomationElement> Frames = new List<AutomationElement>(); static int frame = 0;
     public static List<AutomationElement> Others = new List<AutomationElement>();  // further top-level windows
-    public string Pats = ""; public bool Selected = false, Expanded = false;
+    public string Pats = ""; public bool Selected = false, Expanded = false, Broken = false;  // Broken: its children cannot be listed
     public Info Current = new Info(); public string State = ""; public AutomationElement Parent; public List<AutomationElement> Kids = new List<AutomationElement>();
     public void Add(AutomationElement k) { k.Parent = this; Kids.Add(k); }
     public AutomationElement[] FindAll(TreeScope s, Condition c) { List<AutomationElement> l = new List<AutomationElement>(); l.Add(Frames[0]); l.AddRange(Others); return l.ToArray(); }
@@ -151,7 +151,7 @@ namespace System.Windows.Automation {
   public class TreeWalker {
     public static readonly TreeWalker ControlViewWalker = new TreeWalker();
     public static readonly TreeWalker RawViewWalker = new TreeWalker();
-    public AutomationElement GetFirstChild(AutomationElement e) { return e.Kids.Count > 0 ? e.Kids[0] : null; }
+    public AutomationElement GetFirstChild(AutomationElement e) { if (e.Broken) throw new InvalidOperationException("gone"); return e.Kids.Count > 0 ? e.Kids[0] : null; }
     public AutomationElement GetNextSibling(AutomationElement e) { int i = e.Parent.Kids.IndexOf(e) + 1; return i < e.Parent.Kids.Count ? e.Parent.Kids[i] : null; }
     public AutomationElement GetParent(AutomationElement e) { return e.Parent; }
   }
@@ -164,6 +164,11 @@ namespace Sup {
     public static IntPtr SetThreadDpiAwarenessContext(IntPtr c) { return new IntPtr(Aware ? 1 : 0); }  // 0: as without the class
     public static Dictionary<long, long> Roots = new Dictionary<long, long>();   // GA_ROOT of a handle, else the handle itself
     public static Dictionary<long, long> Owners = new Dictionary<long, long>();  // GA_ROOTOWNER, likewise
+    public static Dictionary<long, long> Owned = new Dictionary<long, long>();   // GW_OWNER: the window that owns it, else none
+    public static IntPtr GetWindow(IntPtr h, uint c) {
+      if (c != 4) throw new ArgumentException("command");
+      long v; return Owned.TryGetValue(h.ToInt64(), out v) ? new IntPtr(v) : IntPtr.Zero;
+    }
     public static List<long[]> Spots = new List<long[]>();  // {x, y, w, h, handle} on the screen, the topmost first; elsewhere: no window
     public static IntPtr GetAncestor(IntPtr h, uint f) {
       if (f != 2 && f != 3) throw new ArgumentException("flag");
@@ -208,6 +213,7 @@ function FakeEl($o){
   if($o.rect){ $e.Current.BoundingRectangle=[System.Windows.Automation.Box]::Make($o.rect[0],$o.rect[1],$o.rect[2],$o.rect[3]) }
   $e.Current.IsOffscreen=[bool]$o.off; $e.Current.IsEnabled=-not $o.dis; $e.Current.IsKeyboardFocusable=[bool]$o.kf
   $e.Pats=[string]$o.p; $e.Expanded=$e.Pats.Contains('open'); if($o.pid){ $e.Current.ProcessId=[int]$o.pid }
+  $e.Broken=[bool]$o.broken
   foreach($k in $o.k){ if($k){ $e.Add((FakeEl $k)) } }
   $e
 }
@@ -219,6 +225,7 @@ if($scr){
   [Sup.Dpi]::Front=[long]$scr.front; [Sup.Dpi]::Popup=[long]$scr.popup; [Sup.Dpi]::Iconic=[bool]$scr.iconic; [Sup.Dpi]::Stuck=[bool]$scr.stuck
   foreach($q in $scr.roots){ $key=[long]$q[0]; [Sup.Dpi]::Roots[$key]=[long]$q[1] }
   foreach($q in $scr.owners){ $key=[long]$q[0]; [Sup.Dpi]::Owners[$key]=[long]$q[1] }
+  foreach($q in $scr.owned){ $key=[long]$q[0]; [Sup.Dpi]::Owned[$key]=[long]$q[1] }
   foreach($q in $scr.spots){ [Sup.Dpi]::Spots.Add([long[]]$q) }
   foreach($q in $scr.answers){ [Sup.Dpi]::Answers.Add([bool]$q) }
   foreach($q in $scr.windows){ if($q){ $key=[long]$q.h; [System.Windows.Automation.AutomationElement]::Windows[$key]=(FakeEl $q) } }
@@ -281,7 +288,7 @@ ASLEEP, EMPTY, AWAKE = window(), window(web()), window(web(button("Save"), butto
 class Run:
     """The parsed answer (``out``) or the error (``code``, ``out`` = its data), how often the window was taken again and what was invoked.
     ``screen``: what the fake user32 knows (``front``, ``spots``, ``windows``, ``roots``, ``owners`` and, for activate, ``iconic``,
-    ``stuck``, ``popup``, ``answers``); without it no window is in front and none at any point. ``points``: where the script asked for a
+    ``owned``, ``stuck``, ``popup``, ``answers``); without it no window is in front and none at any point. ``points``: where the script asked for a
     window, ``looked``: the handles of the further windows it took, ``setfg`` / ``shown``: its calls that move windows."""
 
     def __init__(self, tmp_path, op, frames, others=(), screen=None, **args):
@@ -738,6 +745,7 @@ def test_a_failing_action_is_act_failed_with_its_message(tmp_path):
 # -- covered windows: the window at the point the relay offers as click, the window in front
 
 APP, DIALOG, OTHER, CHILD = 4242, 5151, 7000, 4300  # window handles; APP is the window of the call
+SIBLING, HIDDEN = 4400, 6000  # another window of the program, and the hidden one that owns them all
 OURS, THEIRS = 111111111, 222222222  # process ids that no process has
 
 
@@ -766,20 +774,26 @@ def cvs(r):
     return {e["name"]: e.get("cv") for e in r.out["elements"]}
 
 
+def over(r):
+    """The windows of other programs that the script listed."""
+    return [w for w in (r.out.get("over") or {}).values() if w]
+
+
 def test_a_window_of_another_program_over_controls_is_said_and_taken_once(tmp_path, pid_of):
     screen = {**OVERLAID, "windows": [other(pid=pid_of("notepad"))]}
     r = Run(tmp_path, "find", [mine(SEND, OPEN, HELP)], window="fake", screen=screen)
     assert cvs(r) == {"Send": True, "Open": True, "Help": False}
     assert r.out["window"]["cv"] is False  # its middle is free
-    (over,) = r.out["over"]
-    assert (over["title"], over["process"], over["pid"]) == ("Other program", "notepad", pid_of("notepad"))
+    (w,) = over(r)
+    assert (w["title"], w["process"], w["pid"]) == ("Other program", "notepad", pid_of("notepad"))
+    assert {e["name"]: r.out["over"][e["by"]] for e in r.out["elements"] if e["cv"]} == {"Send": w, "Open": w}
     assert r.looked == [OTHER]  # once for the two controls under it
     assert set(r.points) == {(400, 300), (60, 20), (60, 50), (550, 410)}
 
 
 def test_another_window_of_the_same_program_covers_nothing(tmp_path):
     r = Run(tmp_path, "find", [mine(SEND)], window="fake", screen={**OVERLAID, "windows": [other(pid=OURS)]})
-    assert cvs(r) == {"Send": False} and not r.out.get("over")
+    assert cvs(r) == {"Send": False} and not over(r)
 
 
 def test_the_frame_of_a_store_app_is_not_covered_by_itself_but_by_another_one(tmp_path, pid_of):
@@ -789,7 +803,15 @@ def test_the_frame_of_a_store_app_is_not_covered_by_itself_but_by_another_one(tm
               "windows": [other(pid=pid)]}
     r = Run(tmp_path, "find", [mine(SEND, OPEN, HELP, pid=pid)], window="fake", screen=screen)
     assert cvs(r) == {"Send": False, "Open": False, "Help": True}
-    assert [w["process"] for w in r.out["over"]] == ["ApplicationFrameHost"] and r.looked == [OTHER]
+    assert [w["process"] for w in over(r)] == ["ApplicationFrameHost"] and r.looked == [OTHER]
+
+
+def test_a_control_in_a_popup_of_its_own_process_is_not_covered_by_it(tmp_path):
+    """A WebView2 menu, a popup of a Store app, a file picker: the control and the popup over it are of one process, not the window's."""
+    third = 333333333
+    controls = [{**SEND, "pid": THEIRS}, {**OPEN, "pid": third}, at("Button", "Own", (10, 70, 100, 20), pid=OURS)]
+    r = Run(tmp_path, "find", [mine(*controls)], window="fake", screen=OVERLAID)
+    assert cvs(r) == {"Send": False, "Open": True, "Own": True}
 
 
 @pytest.mark.parametrize("ours, theirs", [(True, False), (False, True)], ids=["our_window_disabled", "covering_window_disabled"])
@@ -809,7 +831,7 @@ def test_no_cv_when_it_cannot_be_told(tmp_path):
     assert cvs(r) == {"Send": None, "Open": False, "Hidden": None, "Nowhere": None}
     assert (60, 80) not in r.points
     r = Run(tmp_path, "find", [mine(SEND)], window="fake", screen={"spots": []})  # no window at the point
-    assert cvs(r) == {"Send": None} and "cv" not in r.out["window"] and not r.out.get("over")
+    assert cvs(r) == {"Send": None} and "cv" not in r.out["window"] and not over(r)
 
 
 def test_a_point_left_of_and_above_the_first_monitor_arrives_as_it_is(tmp_path):
@@ -821,14 +843,14 @@ def test_a_point_left_of_and_above_the_first_monitor_arrives_as_it_is(tmp_path):
 def test_act_works_on_a_covered_control_and_says_that_it_is(tmp_path):
     r = Run(tmp_path, "act", [mine(SEND, OPEN)], window="fake", name="Send", screen=OVERLAID)
     assert not r.code and r.invoked == ["Send"] and r.out["element"]["cv"] is True
-    assert [w["title"] for w in r.out["over"]] == ["Other program"]
+    assert [w["title"] for w in over(r)] == ["Other program"]
 
 
 def test_an_error_of_act_says_the_same_about_the_window_and_the_candidates(tmp_path):
     r = Run(tmp_path, "act", [mine(SEND, SEND)], window="fake", name="Send", screen={**OVERLAID, "front": APP})
     assert r.code == "element_ambiguous" and [c["cv"] for c in r.out["candidates"]] == [True, True]
     assert r.out["window"]["foreground"] is True and r.out["window"]["cv"] is False
-    assert [w["title"] for w in r.out["over"]] == ["Other program"]
+    assert [w["title"] for w in over(r)] == ["Other program"]
 
 
 def test_the_window_list_says_nothing_about_the_front_or_a_cover(tmp_path):
@@ -854,13 +876,18 @@ def activate(tmp_path, screen, state="Normal"):
 
 @pytest.mark.parametrize("screen, state, how, setfg, shown", [
     ({"front": APP}, "Normal", "already", [], []),
-    ({"front": DIALOG, "owners": [[DIALOG, APP]]}, "Normal", "already", [], []),
+    ({"front": DIALOG, "popup": DIALOG, "owners": [[DIALOG, APP]]}, "Normal", "already", [], []),
+    ({"front": DIALOG, "owners": [[DIALOG, HIDDEN], [APP, HIDDEN]], "owned": [[DIALOG, APP]]}, "Normal", "already", [], []),
+    ({"front": SIBLING, "owners": [[SIBLING, HIDDEN], [APP, HIDDEN]], "answers": [True]}, "Normal", "raised", [APP], []),
+    ({"front": SIBLING, "owners": [[SIBLING, HIDDEN], [APP, HIDDEN]], "answers": [False, True]}, "Normal", "minimized_and_restored",
+     [APP, APP], [(APP, 6), (APP, 9)]),
     ({"front": OTHER, "answers": [True]}, "Normal", "raised", [APP], []),
     ({"front": OTHER, "answers": [True], "popup": DIALOG, "owners": [[DIALOG, APP]]}, "Normal", "raised", [DIALOG], []),
     ({"front": OTHER, "answers": [True], "iconic": True}, "Minimized", "restored", [APP], [(APP, 9)]),
     ({"front": APP, "iconic": True}, "Minimized", "restored", [], [(APP, 9)]),
     ({"front": OTHER, "answers": [False, True]}, "Normal", "minimized_and_restored", [APP, APP], [(APP, 6), (APP, 9)]),
-], ids=["already", "its_dialog_in_front", "raised", "its_popup_is_asked_for", "restored", "restored_is_in_front", "second_way"])
+], ids=["already", "its_dialog_in_front", "its_dialog_with_a_hidden_owner", "another_of_the_same_owner", "the_same_owner_second_way",
+        "raised", "its_popup_is_asked_for", "restored", "restored_is_in_front", "second_way"])
 def test_activate_brings_the_window_to_the_front(tmp_path, screen, state, how, setfg, shown):
     r = activate(tmp_path, screen, state)
     assert not r.code, (r.code, r.out)
@@ -875,7 +902,13 @@ def test_activate_that_windows_refuses_is_an_error(tmp_path):
     assert r.code == "activate_failed" and "how" not in r.out
     assert r.setfg == [APP, APP] and r.shown == [(APP, 6), (APP, 9)]
     assert r.out["window"]["foreground"] is False and r.out["window"]["cv"] is True
-    assert [w["title"] for w in r.out["over"]] == ["Other program"]
+    assert [w["title"] for w in over(r)] == ["Other program"]
+
+
+def test_activate_is_not_done_while_another_window_of_the_same_owner_stays_in_front(tmp_path):
+    screen = {"front": SIBLING, "owners": [[SIBLING, HIDDEN], [APP, HIDDEN]], "answers": [False, False]}
+    r = activate(tmp_path, screen)
+    assert r.code == "activate_failed" and r.setfg == [APP, APP] and r.out["window"]["foreground"] is False
 
 
 def test_activate_of_a_window_that_stays_minimized_is_an_error(tmp_path):
@@ -887,7 +920,7 @@ def test_activate_of_a_window_that_stays_minimized_is_an_error(tmp_path):
 def test_activate_says_that_a_window_in_front_is_still_covered(tmp_path):
     r = activate(tmp_path, {"front": APP, "spots": [[0, 0, 800, 600, OTHER]], "windows": [other()]})
     assert not r.code and r.out["how"] == "already" and r.out["window"]["cv"] is True
-    assert [w["title"] for w in r.out["over"]] == ["Other program"]
+    assert [w["title"] for w in over(r)] == ["Other program"]
 
 
 def test_activate_of_an_elevated_window_moves_nothing(tmp_path):
@@ -948,6 +981,21 @@ def test_matches_that_do_not_point_at_one_control_stay_ambiguous(tmp_path, actio
 def test_a_given_index_is_taken_as_it_is(tmp_path, index, code, invoked):
     r = Run(tmp_path, "act", [form(send("Button", send("Text")))], window="fake", name="send", index=index)
     assert (r.code, r.invoked) == (code, invoked) and r.out["element"].get("picked") is None
+
+
+@pytest.mark.parametrize("controls", [
+    (send("Button", send("Text")), el("Pane", broken=True)), (send("Button", send("Text", broken=True)),),
+], ids=["beside_the_matches", "inside_a_match"])
+def test_nothing_is_picked_when_a_part_of_the_window_could_not_be_read(tmp_path, controls):
+    r = Run(tmp_path, "act", [form(*controls)], window="fake", name="send")
+    assert r.code == "element_ambiguous" and r.invoked == []
+
+
+def test_nothing_is_picked_while_the_page_is_not_visible(tmp_path):
+    """The page may hold another match."""
+    frame = {"n": "Fake app", "t": "Window", "c": "Chrome_WidgetWin_1", "k": [send("Button", send("Text"))]}
+    r = Run(tmp_path, "act", [frame], window="fake", name="send", timeout_s=6)
+    assert r.code == "element_ambiguous" and r.out["page"] == "not_visible" and r.invoked == []
 
 
 def test_a_single_match_is_not_said_to_be_one_of_several(tmp_path):

@@ -10,8 +10,8 @@ function Fin($h){
   $h["dpi"]=$Dpi; if($NR.page){$h["page"]=$NR.page}
   try{$h["desktop"]=Rc ($AE::RootElement.Current.BoundingRectangle)}catch{}
   #[find act activate
-  # the windows of other programs that lie over a click point (Pc)
-  if($OV.Count){$h["over"]=@($OV.Values|?{$_})}
+  # by window handle, the windows found at the click points (Pc): null for this program's own. The relay names those its covered parts point at
+  if($OV.Count){$h["over"]=$OV}
   #]
   Emit $h
 }
@@ -43,7 +43,7 @@ try{
   $W32=[Sup.Dpi]
   #]
   #[activate
-  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h);'
+  Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h); [DllImport("user32")] public static extern IntPtr GetWindow(IntPtr h,uint c);'
   $W32=[Sup.Dpi]
   #]
   #[check
@@ -129,18 +129,20 @@ function EI($e){
   $h=@{name=[string]$c.Name;type=$t;automation_id=[string]$c.AutomationId;"class"=[string]$c.ClassName;enabled=[bool]$c.IsEnabled;offscreen=[bool]$c.IsOffscreen;rect=(Rc $c.BoundingRectangle);patterns=$pt}
   try{$s=Tog $e $t; if($s){$h.toggle=$s}}catch{}
   if($pt -match "Selection"){ try{Sel $e $t $h}catch{} }
-  Pc $h; $h
+  Pc $h $c.ProcessId; $h
 }
 #]
 #[find act activate
 # cv: whether the window at the point the relay offers as click (the middle of the rectangle) is another program's. None when that cannot be
 # told, and for a hidden element: its rectangle is not on the screen. $OV: by top window (GA_ROOT), what WI says of another program's, or null
 # for this window (found by its handle: the frame of a Store app is a process they all share) and for the other windows of its program.
+# by: the key of that window in $OV. $p: the process of the control (none for the window itself). A control of another process than its window
+# under a window of that same process is in a popup of its own (a WebView2 menu, a Store app, a file picker), not covered
 # POINT is 8 bytes by value: one long, x in the low half. The relay drops cv without per-monitor awareness and for a minimized window
-function Pc($h){ try{ $r=$h.rect; if($r -and -not $h.offscreen){
+function Pc($h,$p){ try{ $r=$h.rect; if($r -and -not $h.offscreen){
   $w=$W32::GetAncestor($W32::WindowFromPoint(([long]($r.y+($r.h -shr 1)) -shl 32) -bor ([long]($r.x+($r.w -shr 1)) -band 0xffffffffL)),2); $k="$w"
   if(-not $OV.ContainsKey($k)){ $o=WI ($AE::FromHandle($w)); if($o.pid -eq $wi.pid -and $o.process -ne "ApplicationFrameHost"){$o=$null}; $OV[$k]=$o }
-  $h.cv=[bool]$OV[$k]
+  $h.cv=$OV[$k] -and ($p -eq $wi.pid -or $OV[$k].pid -ne $p); $h.by=$k
 } }catch{} }
 function WI($e){
   $c=$e.Current; $p=""; try{$p=[Diagnostics.Process]::GetProcessById($c.ProcessId).ProcessName}catch{}
@@ -167,7 +169,7 @@ function Walk($root,$max){
   $rm=@{}; $rh=0
   #]
   #[act
-  $ol=$true
+  $ol=1
   #]
   #[find act
   $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
@@ -189,16 +191,17 @@ function Walk($root,$max){
         if($y -and -not $x -and -not $hit.Count){ $rm[$tn]++; if($e.Current.IsOffscreen){$rh++} }
   #]
   #[act
-        # $an: how many hits are parents of this one; $ol: every hit so far lies below all the hits before it, on one line of parents
-        if($x){ if($an -ne $hit.Count){$ol=$false}; $an++ }
+        # $an: how many hits are parents of this one; $ol: every hit so far lies below all the hits before it, on one line of parents, and
+        # no part of the tree was left out by an error
+        if($x){ if($an -ne $hit.Count){$ol=0}; $an++ }
   #]
   #[find act
         if($x){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
-      }catch{continue}
+      }catch{$ol=0; continue}
     }
     if($d -lt 25){
       $kids=NL
-      try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{}
+      try{ $k=$TW.GetFirstChild($e); while($k -and $kids.Count -lt 500){ $kids.Add($k); $k=$TW.GetNextSibling($k) }; if($k){$tr=$true} }catch{$ol=0}
       for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u,$an)) }
     }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
   }
@@ -225,7 +228,7 @@ function Page($max){
         if($y.truncated -and (-not $y.page -or $y.hit.Count -lt $r.hit.Count)){break}
         $r=$y
       } }catch{}
-      if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"}
+      if($r.page){ if($l){$NR.page="woken"} }elseif(-not $r.truncated){$NR.page="not_visible"; $r.line=0}
     }
   }catch{}
   $r
@@ -360,17 +363,20 @@ try{
   #]
   #[activate
   # the window to the front: restored only when it is minimized, then asked for the foreground; only when that did not help it is minimized and
-  # restored. Each time the foreground window is read back by its root owner (Fg). ShowWindowAsync: a window that hangs does not block it.
-  # $hw is the window itself, not its owner: some programs have a hidden one
+  # restored. Each time the foreground window is read back. ShowWindowAsync: a window that hangs does not block it.
+  # $hw is the window itself, not its owner: some programs have a hidden one that all their windows share, so another window of the same
+  # root owner (Fg) may be in front. Own: the window itself, its active popup or a dialog it owns is
   function Wt($c){ for($i=0;$i -lt 20;$i++){ if(& $c){return $true}; sleep -m 50 }; $false }
-  function Up{ $null=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); Wt {Fg} }
+  function Own{ $f=$W32::GetForegroundWindow(); $f -eq $hw -or $f -eq $W32::GetLastActivePopup($hw) -or $W32::GetWindow($f,4) -eq $hw }
+  # the root owner is enough only when nothing of it was in front before the call
+  function Up{ $was=Fg; $null=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); Wt {(Own) -or (-not $was -and (Fg))} }
   function Back{ $null=$W32::ShowWindowAsync($hw,9); $null=Wt {-not $W32::IsIconic($hw)} }
   $hw=[IntPtr]$win.Current.NativeWindowHandle; $how="already"
-  if($W32::IsIconic($hw)){ $how="restored"; Back }elseif(-not $wi.foreground){$how="raised"}
-  $up=Fg; if(-not $up){$up=Up}
+  if($W32::IsIconic($hw)){ $how="restored"; Back }
+  $up=Own; if(-not $up){ if($how -eq "already"){$how="raised"}; $up=Up }
   if(-not $up){ $how="minimized_and_restored"; $null=$W32::ShowWindowAsync($hw,6); $null=Wt {$W32::IsIconic($hw)}; Back; $up=Up }
   # read once more after a moment: the foreground, the state and the place as they stay
-  sleep -m 200; $up=(Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
+  sleep -m 200; $up=($up -or (Own)) -and (Fg) -and -not $W32::IsIconic($hw); try{$wi=WI $win}catch{}; $wi.foreground=$up; $OV=@{"$hw"=$null}; Pc $wi
   if(-not $up){ Fail "activate_failed" @{window=$wi} }
   Fin @{ok=$true;window=$wi;how=$how}
   #]

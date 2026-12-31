@@ -165,7 +165,7 @@ def test_the_word_lists_hold_every_documented_word(name, words):
 
 def test_script_is_small_and_checks_language_mode_before_touching_any_type():
     for run in SENT:
-        assert len(uia.script(*run).encode("utf-8")) <= 9300, run
+        assert len(uia.script(*run).encode("utf-8")) <= 9400, run
     src = uia.script()
     # constrained language mode blocks static calls on non-core types: the check comes before Stopwatch / Add-Type / [Windows.Automation...]
     first_try = src.index("try{\nif($LM -ne \"FullLanguage\")")
@@ -359,7 +359,7 @@ CAN = {"invoke": 'Pat $e "Invoke"', "toggle": "Tog $e (Tn $e)", "select": 'Pat $
        "collapse": 'Pat $e "ExpandCollapse"', "focus": "$e.Current.IsKeyboardFocusable"}
 ARM = {"invoke": '"invoke"{', "toggle": '"toggle"{', "select": '"select"{', "expand": '{$_ -in "expand","collapse"}{',
        "collapse": '{$_ -in "expand","collapse"}{', "focus": '"focus"{'}
-WINDOW_CALLS = ("SetForegroundWindow", "ShowWindowAsync", "IsIconic", "GetLastActivePopup")
+WINDOW_CALLS = ("SetForegroundWindow", "ShowWindowAsync", "IsIconic", "GetLastActivePopup", "GetWindow(")
 
 
 def test_every_action_on_a_control_is_listed_here():

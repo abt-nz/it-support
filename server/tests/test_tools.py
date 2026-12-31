@@ -1261,11 +1261,12 @@ def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
     async def go():
         d, _, sid = await session(env)
         win = {**UI_WINDOW, "state": state, "offscreen": False}
-        scrolled = dict(UIA_EL, name="Below", automation_id="chk2", offscreen=True)  # scrolled out of view: left as the PC said it
+        scrolled = dict(UIA_EL, name="Below", automation_id="chk2", offscreen=True)  # scrolled out of view: a box and no click point
         el_keys = {"name", "type", "automation_id", "class", "enabled", "offscreen", "patterns", "toggle", *GEO}
 
         def same(part, offscreen):
-            assert {k: part[k] for k in GEO} == GEO and part["offscreen"] is offscreen, part
+            want = {k: v for k, v in GEO.items() if not (offscreen and k == "click")}
+            assert {k: part[k] for k in GEO if k in part} == want and part["offscreen"] is offscreen, part
 
         d.exec_result = _uia_out({"ok": True, "window": win, "elements": [MIN_EL, scrolled]})
         r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
@@ -1274,7 +1275,7 @@ def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
         same(r["data"]["window"], False)
         for part, offscreen in zip(r["data"]["elements"], (False, True), strict=True):
             same(part, offscreen)
-            assert set(part) == el_keys
+            assert set(part) == el_keys - ({"click"} if offscreen else set())
 
         d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "window": win, "element": scrolled})
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
@@ -1286,7 +1287,8 @@ def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
         d.exec_result = _uia_out({"ok": False, "error": "no_pattern", "window": win, "element": scrolled})
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], "no_pattern")
-        assert set(extra) == {"window", "element", "click"} and extra["click"] == {**GEO["click"], "monitor": 0}
+        assert set(extra) == {"window", "element"}  # not the window's click either: it is not the control
+        assert extra["window"]["click"] == GEO["click"]
         same(extra["element"], True)
         await d.close()
     run(go())
@@ -1831,6 +1833,8 @@ def test_the_control_type_argument_is_not_held_to_the_list(env):
 AWARE = "per_monitor_v2"
 BOX = {"monitor": 0, "box": R}
 OVER = {"title": "HOSTILE-TITLE close me", "process": "HOSTILE-PROCESS", "pid": 9, "rect": R, "state": "normal"}
+HIT = {"cv": True, "by": "9"}  # what the script says of a part under the window `by` of `over`
+OVERS = {"9": OVER, "4242": None}  # by window handle; null: the window of the call itself
 
 
 def _aware(**out) -> dict:
@@ -1853,9 +1857,9 @@ def test_ui_a_covered_control_keeps_its_box_and_gets_no_click(env):
     async def go():
         d, _, sid = await session(env)
         win = {**UI_WINDOW, "state": "normal", "foreground": False, "cv": False}
-        hit, free = {**UIA_EL, "cv": True}, {**UIA_EL, "name": "Free", "cv": False}
+        hit, free = {**UIA_EL, **HIT}, {**UIA_EL, "name": "Free", "cv": False}
 
-        d.exec_result = _aware(ok=True, window=win, elements=[hit, free], over=[OVER])
+        d.exec_result = _aware(ok=True, window=win, elements=[hit, free], over=OVERS)
         r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
         assert not r["isError"], r["text"]
         _covered(r["data"]["elements"][0])
@@ -1866,20 +1870,20 @@ def test_ui_a_covered_control_keeps_its_box_and_gets_no_click(env):
         assert set(over) == {"process", "title"} and _from_the_pc(over["process"]) and _from_the_pc(over["title"])
         assert "HOSTILE-TITLE" in over["title"] and "HOSTILE" not in r["data"]["cover_note"]
 
-        d.exec_result = _aware(ok=True, done=True, action="invoke", window=win, element=hit, over=[OVER])
+        d.exec_result = _aware(ok=True, done=True, action="invoke", window=win, element=hit, over=OVERS)
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         assert not r["isError"], r["text"]
         _covered(r["data"]["element"])
         assert r["data"]["window"]["foreground"] is False and len(r["data"]["covered_by"]) == 1 and r["data"]["cover_note"]
 
-        d.exec_result = _aware(ok=False, error="element_ambiguous", window=win, candidates=[hit, free], over=[OVER])
+        d.exec_result = _aware(ok=False, error="element_ambiguous", window=win, candidates=[hit, free], over=OVERS)
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], "element_ambiguous")
         _covered(extra["candidates"][0])
         _free(extra["candidates"][1])
         assert len(extra["covered_by"]) == 1 and extra["cover_note"]
 
-        d.exec_result = _aware(ok=False, error="no_pattern", window=win, element=hit, over=[OVER])
+        d.exec_result = _aware(ok=False, error="no_pattern", window=win, element=hit, over=OVERS)
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], "no_pattern")
         _covered(extra["element"])
@@ -1893,7 +1897,7 @@ def test_ui_a_covered_control_keeps_its_box_and_gets_no_click(env):
 def test_ui_error_offers_no_click_of_a_covered_window(env, element):
     async def go():
         d, _, sid = await session(env)
-        d.exec_result = _aware(ok=False, error="no_pattern", window={**UI_WINDOW, "cv": True}, over=[OVER],
+        d.exec_result = _aware(ok=False, error="no_pattern", window={**UI_WINDOW, **HIT}, over=OVERS,
                                **({"element": element} if element else {}))
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], "no_pattern")
@@ -1914,7 +1918,7 @@ def test_ui_the_word_covered_is_taken_only_when_it_is_about_the_click(env, dpi, 
     async def go():
         d, _, sid = await session(env)
         win = {**UI_WINDOW, "rect": rect, "cv": cv}
-        d.exec_result = _uia_out({"ok": True, "window": win, "elements": [{**UIA_EL, "rect": rect, "cv": cv}], "over": [OVER],
+        d.exec_result = _uia_out({"ok": True, "window": win, "elements": [{**UIA_EL, "rect": rect, "cv": cv}], "over": OVERS,
                                   **({"dpi": dpi} if dpi else {})})
         r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
         assert not r["isError"], r["text"]
@@ -1928,7 +1932,7 @@ def test_ui_the_word_covered_is_taken_only_when_it_is_about_the_click(env, dpi, 
 def test_ui_a_minimized_window_is_never_said_to_be_covered(env):
     async def go():
         d, _, sid = await session(env)
-        d.exec_result = _aware(ok=True, window={**MIN_WINDOW, "cv": True}, elements=[{**MIN_EL, "cv": True}], over=[OVER])
+        d.exec_result = _aware(ok=True, window={**MIN_WINDOW, "cv": True}, elements=[{**MIN_EL, "cv": True}], over=OVERS)
         r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
         assert not r["isError"], r["text"]
         for part in (r["data"]["window"], *r["data"]["elements"]):
@@ -1942,7 +1946,7 @@ def test_ui_a_minimized_window_is_never_said_to_be_covered(env):
 def test_ui_covered_by_needs_a_covered_part(env):
     async def go():
         d, _, sid = await session(env)
-        d.exec_result = _aware(ok=True, window={**UI_WINDOW, "cv": False}, elements=[{**UIA_EL, "cv": False}], over=[OVER])
+        d.exec_result = _aware(ok=True, window={**UI_WINDOW, "cv": False}, elements=[{**UIA_EL, "cv": False}], over=OVERS)
         r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
         assert not r["isError"], r["text"]
         assert "covered_by" not in r["data"] and "cover_note" not in r["data"] and "HOSTILE" not in r["text"]
@@ -1952,23 +1956,55 @@ def test_ui_covered_by_needs_a_covered_part(env):
 
 async def _find_covered(env, d, sid, window=None, over=None) -> dict:
     """The answer of a find with one covered control."""
-    d.exec_result = _aware(ok=True, window={**UI_WINDOW, **(window or {})}, elements=[{**UIA_EL, "cv": True}],
-                           over=[OVER] if over is None else over)
+    d.exec_result = _aware(ok=True, window={**UI_WINDOW, **(window or {})}, elements=[{**UIA_EL, **HIT}],
+                           over=OVERS if over is None else over)
     r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
     assert not r["isError"], r["text"]
     return r["data"]
 
 
+def _titles(data) -> list:
+    return [w["title"].split("\n")[1] for w in data["covered_by"]]
+
+
 def test_ui_covered_by_names_at_most_three_windows(env):
     async def go():
         d, _, sid = await session(env)
-        wins = [{"title": f"t{i}", "process": f"p{i}"} for i in range(5)]
-        data = await _find_covered(env, d, sid, over=[None, "junk", 5, ["x"], *wins])
-        assert [w["title"].split("\n")[1] for w in data["covered_by"]] == ["t0", "t1", "t2"]
-        assert all(_from_the_pc(w["title"]) and _from_the_pc(w["process"]) for w in data["covered_by"])
-        for junk in ("junk", {"title": "t"}, 0, 7):
+        over = {str(i): {"title": f"t{i}", "process": f"p{i}"} for i in range(5)}
+        d.exec_result = _aware(ok=True, window=UI_WINDOW, elements=[{**UIA_EL, "cv": True, "by": str(i)} for i in (0, 0, 1, 2, 3, 4)],
+                               over=over)
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        assert _titles(r["data"]) == ["t0", "t1", "t2"]
+        assert all(_from_the_pc(w["title"]) and _from_the_pc(w["process"]) for w in r["data"]["covered_by"])
+        for junk in ("junk", [OVER], {"9": "junk"}, {"9": None}, {}, 0, 7):
             data = await _find_covered(env, d, sid, over=junk)
             assert "covered_by" not in data and data["cover_note"], junk
+        for by in (None, 9, ["9"], {"9": 1}, "8"):
+            d.exec_result = _aware(ok=True, window=UI_WINDOW, elements=[{**UIA_EL, "cv": True, "by": by}], over=OVERS)
+            r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+            assert not r["isError"] and "covered_by" not in r["data"] and r["data"]["cover_note"], by
+        await d.close()
+    run(go())
+
+
+def test_ui_covered_by_names_only_the_windows_over_the_covered_parts_of_the_answer(env):
+    """The script also lists windows that cover nothing shown: a popup of the program's own in another process, a window at a point that
+    is not the click."""
+    async def go():
+        d, _, sid = await session(env)
+        over = {str(i): {"title": f"t{i}", "process": f"p{i}"} for i in range(1, 7)}
+        free = [{**UIA_EL, "cv": False, "by": str(i)} for i in (1, 2, 3)]
+        edge = {**UIA_EL, "rect": OVER_THE_EDGE, "cv": True, "by": "4"}
+        hits = [{**UIA_EL, "cv": True, "by": "6"}, {**UIA_EL, "cv": True, "by": "5"}]
+        d.exec_result = _aware(ok=True, window={**UI_WINDOW, "cv": False, "by": "1"}, elements=[*free, edge, *hits], over=over)
+        r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
+        assert not r["isError"], r["text"]
+        assert _titles(r["data"]) == ["t6", "t5"]
+        d.exec_result = _aware(ok=False, error="element_ambiguous", window={**UI_WINDOW, "cv": False, "by": "1"},
+                               candidates=[free[0], hits[1]], over=over)
+        r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
+        assert _titles(_error_extra(r["text"], "element_ambiguous")) == ["t5"]
         await d.close()
     run(go())
 
@@ -1980,7 +2016,7 @@ def test_ui_covered_by_names_at_most_three_windows(env):
 def test_ui_covered_by_marks_a_window_of_the_support_program(env, process, ours):
     async def go():
         d, _, sid = await session(env)
-        data = await _find_covered(env, d, sid, over=[{**OVER, "process": process, "program": "it_support"}])
+        data = await _find_covered(env, d, sid, over={"9": {**OVER, "process": process, "program": "it_support"}})
         (entry,) = data["covered_by"]
         assert entry.get("program") == ("it_support" if ours else None)  # the relay's own word, never the PC's
         assert set(entry) == {"process", "title", *(["program"] if ours else [])}
@@ -2010,7 +2046,7 @@ def test_ui_the_cover_note_depends_on_whether_the_window_is_in_front(env, window
 def test_ui_errors_on_a_covered_window_say_what_helps(env, code):
     async def go():
         d, _, sid = await session(env)
-        d.exec_result = _aware(ok=False, error=code, window={**UI_WINDOW, "foreground": False, "cv": True}, over=[OVER])
+        d.exec_result = _aware(ok=False, error=code, window={**UI_WINDOW, "foreground": False, **HIT}, over=OVERS)
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], code)
         assert "click" not in extra and "click" not in extra["window"] and len(extra["covered_by"]) == 1
@@ -2032,14 +2068,14 @@ def test_ui_window_lists_say_nothing_about_the_front_or_a_cover(env):
         def plain(part):
             assert {k: part[k] for k in GEO} == GEO and not {"covered", "foreground", "cv"} & set(part), part
 
-        d.exec_result = _aware(ok=True, windows=wins, over=[OVER])
+        d.exec_result = _aware(ok=True, windows=wins, over=OVERS)
         r = await env.tool("support_ui_find", {"session_id": sid})
         assert not r["isError"], r["text"]
         for part in r["data"]["windows"]:
             plain(part)
         assert "covered_by" not in r["data"] and "cover_note" not in r["data"]
 
-        d.exec_result = _aware(ok=False, error="window_ambiguous", candidates=wins, over=[OVER])
+        d.exec_result = _aware(ok=False, error="window_ambiguous", candidates=wins, over=OVERS)
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], "window_ambiguous")
         for part in extra["candidates"]:
@@ -2120,7 +2156,7 @@ def test_ui_activate_how_is_one_of_the_relays_words(env, how, shown):
 def test_ui_activate_says_that_the_window_in_front_is_covered(env):
     async def go():
         d, _, sid = await session(env)
-        d.exec_result = _aware(ok=True, window={**FRONT, "cv": True}, how="already", over=[OVER])
+        d.exec_result = _aware(ok=True, window={**FRONT, **HIT}, how="already", over=OVERS)
         r = await env.tool("support_ui_act", {"session_id": sid, **ACTIVATE})
         assert not r["isError"], r["text"]
         _covered(r["data"]["window"])
@@ -2134,8 +2170,8 @@ def test_ui_activate_says_that_the_window_in_front_is_covered(env):
 def test_ui_activate_failed_offers_no_click(env, cv, state):
     async def go():
         d, _, sid = await session(env)
-        win = {**UI_WINDOW, "state": state, "foreground": False, "cv": cv}
-        d.exec_result = _aware(ok=False, error="activate_failed", window=win, click={"x": 140, "y": 212}, **({"over": [OVER]} if cv else {}))
+        win = {**UI_WINDOW, "state": state, "foreground": False, "cv": cv, "by": "9"}
+        d.exec_result = _aware(ok=False, error="activate_failed", window=win, click={"x": 140, "y": 212}, **({"over": OVERS} if cv else {}))
         r = await env.tool("support_ui_act", {"session_id": sid, **ACTIVATE})
         assert r["isError"] and "taskbar" in r["text"], r["text"]
         extra = _error_extra(r["text"], "activate_failed")

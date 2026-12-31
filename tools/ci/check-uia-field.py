@@ -337,8 +337,9 @@ def run_window_checks(folder: Path, at: dict, host: subprocess.Popen) -> None:
         got = find(control_type="Button")
         assert covered(got, control(got, "Send")), "the covered button is not said to be covered"
         assert not covered(got, control(got, "Close")) and not covered(got, got["window"]), "covered where nothing lies over it"
-        over = [(w["pid"], w["process"], w["title"]) for w in got["over"]]
+        over = [(w["pid"], w["process"], w["title"]) for w in got["over"].values() if w]
         assert over == [(cover.pid, "powershell", "cover check")], f"the covering window: {over}"
+        assert got["over"][control(got, "Send")["by"]]["pid"] == cover.pid, "the covered button does not point at the covering window"
         invoke("Send", "send")
 
     with_window(over_form("cover check", x - 80, y - 25, 160, 50, True), "cover", under_a_cover)

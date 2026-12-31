@@ -3,7 +3,7 @@
 """One-off measurement for a CI runner with an interactive desktop, never merged: support_ui_find's script as it is (A) and with the
 client-side providers registered in it (B), against WPF, WinForms, plain Win32 and Edge windows; then two facts about WindowFromPoint and
 one about SetForegroundWindow. Every result line starts with ``P|``."""
-import ctypes
+import base64
 import json
 import os
 import statistics
@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 from it_support import uia  # noqa: E402
 
 SHELL = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
-LABELS = ("Send", "Plain", "Pick", "Tick")
+LABELS = ("Send", "Plain", "Pick", "Tick", "Close", "File")
 RUNS = 7
 
 # -- the variants
@@ -26,14 +26,17 @@ RUNS = 7
 SCRIPT_A = uia.script
 _raw = (Path(uia.__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf-8")
 _MARK = "#[check\n# client-side providers"
-assert _raw.count(_MARK) == 1, "the marker line of the providers is not where it was"
-_b = uia.minify(uia._part(_raw.replace(_MARK, "#[check find\n# client-side providers"), "find"))
-assert "RegisterClientSideProviders" not in SCRIPT_A("find") and "RegisterClientSideProviders" in _b
-assert len(_b.splitlines()) == len(SCRIPT_A("find").splitlines()) + 1
+_TABLE = "([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)"
+assert _raw.count(_MARK) == 1 and _raw.count(_TABLE) == 1
+FILTERED = '(([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable|?{$_.ClassName -notlike "#nonclient*"}))'
+_wide = _raw.replace(_MARK, "#[check find\n# client-side providers")
+_SCRIPTS = {"A": SCRIPT_A("find"), "B": uia.minify(uia._part(_wide, "find")),
+            "C": uia.minify(uia._part(_wide.replace(_TABLE, FILTERED), "find"))}
+assert "RegisterClientSideProviders" not in _SCRIPTS["A"] and "#nonclient" in _SCRIPTS["C"]
 
 
 def command(variant: str, **args) -> str:
-    uia.script = SCRIPT_A if variant == "A" else (lambda op="": _b)
+    uia.script = lambda op="": _SCRIPTS[variant]
     try:
         return uia.build_command("find", {"limit": 100, "timeout_s": 20, **args})
     finally:
@@ -75,6 +78,7 @@ $c=Add-Control 'TextBox' 'plain'; [Windows.Automation.AutomationProperties]::Set
 $c=Add-Control 'Button' 'send'; $c.Content='Send'
 $c=Add-Control 'Button' 'send2'; $t=New-Object Windows.Controls.TextBlock; $t.Text='Send'; $c.Content=$t
 $c=Add-Control 'Button' 'open'; $c.Content='Open'
+$c=Add-Control 'Button' 'ownclose'; $c.Content='Close'
 $c=Add-Control 'CheckBox' 'tick'; $c.Content='Tick'
 $c=Add-Control 'Label' 'picklabel'; $c.Content='Pick'
 $c=Add-Control 'ComboBox' 'pick'; [Windows.Automation.AutomationProperties]::SetName($c,'Pick'); $null=$c.Items.Add('Alpha'); $null=$c.Items.Add('Beta'); $c.SelectedIndex=0
@@ -92,6 +96,8 @@ function New-Control($type,$id,$y,$text,$parent){ if(-not $parent){$parent=$form
 $null=New-Control 'Label' 'plainlabel' 10 'Plain'
 $null=New-Control 'TextBox' 'plain' 35
 $null=New-Control 'Button' 'send' 70 'Send'
+$null=New-Control 'Button' 'ownclose' 400 'Close'
+$menu=New-Object Windows.Forms.MainMenu; $mi=$menu.MenuItems.Add('File'); $null=$mi.MenuItems.Add('Exit'); $form.Menu=$menu
 $null=New-Control 'CheckBox' 'tick' 105 'Tick'
 $null=New-Control 'RadioButton' 'pickradio' 135 'Pick'
 $null=New-Control 'Label' 'picklabel' 170 'Pick'
@@ -124,6 +130,10 @@ public static class Plain32 {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern void PostQuitMessage(int c);
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string n);
+  [DllImport("user32.dll")] static extern IntPtr CreateMenu();
+  [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool AppendMenu(IntPtr m, uint f, IntPtr id, string text);
+  [DllImport("user32.dll")] static extern bool SetMenu(IntPtr h, IntPtr m);
   static WndProc keep = Proc;
   static IntPtr Proc(IntPtr h, uint m, IntPtr w, IntPtr l) { if (m == 2) { PostQuitMessage(0); return IntPtr.Zero; } return DefWindowProc(h, m, w, l); }
   static int id = 100;
@@ -145,6 +155,9 @@ public static class Plain32 {
     Child("BUTTON", "Tick", 0x00010003u, 105, 24);
     Child("BUTTON", "Pick", 0x00010009u, 135, 24);
     Child("STATIC", "Pick", 0, 170, 20);
+    Child("BUTTON", "Close", 0x00010000u, 400, 28);
+    IntPtr bar = CreateMenu(), sub = CreatePopupMenu();
+    AppendMenu(sub, 0, (IntPtr)1, "Exit"); AppendMenu(bar, 0x10, sub, "File"); SetMenu(top, bar);
     IntPtr combo = Child("COMBOBOX", "", 0x00210003u, 195, 120);
     SendMessage(combo, 0x143, IntPtr.Zero, "Alpha"); SendMessage(combo, 0x143, IntPtr.Zero, "Beta"); SendMessage(combo, 0x14E, IntPtr.Zero, null);
     IntPtr list = Child("LISTBOX", "", 0x00A10001u, 235, 70);
@@ -168,9 +181,9 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>probe edge</ti
 
 
 def measure(folder: Path, kind: str, title: str) -> None:
-    for v in "AB":  # warm-up, thrown away
+    for v in "ABC":  # warm-up, thrown away
         find(folder, v, window=title)
-    for v in "AB":
+    for v in "ABC":
         got, _ = find(folder, v, window=title)
         head = {k: got.get(k) for k in ("error", "detail", "truncated", "page", "dpi") if got.get(k) is not None}
         head["count"] = len(got.get("elements") or [])
@@ -181,16 +194,13 @@ def measure(folder: Path, kind: str, title: str) -> None:
             got, _ = find(folder, v, window=title, name=label)
             say("name", kind, v, label, got.get("error") or [[e.get("name"), e.get("type"), e.get("automation_id"), e.get("patterns")]
                                                              for e in got.get("elements") or []])
-    times = {"A": [], "B": []}
-    counts = {"A": set(), "B": set()}
-    for v in ("ABBA" * RUNS)[:2 * RUNS]:
+    times, counts = {v: [] for v in "ABC"}, {v: set() for v in "ABC"}
+    for v in ("ABCCBA" * RUNS)[:3 * RUNS]:
         got, took = find(folder, v, window=title)
         times[v].append(round(took, 3))
         counts[v].add(got.get("error") or len(got.get("elements") or []))
-    med = {v: statistics.median(t) for v, t in times.items()}
-    for v in "AB":
-        say("time", kind, v, {"median": med[v], "all": times[v], "counts": sorted(map(str, counts[v]))})
-    say("diff", kind, {"B_minus_A": round(med["B"] - med["A"], 3)})
+    for v in "ABC":
+        say("time", kind, v, {"median": statistics.median(times[v]), "all": times[v], "counts": sorted(map(str, counts[v]))})
 
 
 def wait_file(path: Path, host: subprocess.Popen) -> str:
@@ -245,123 +255,138 @@ def edge(folder: Path) -> None:
         stop(host)
 
 
-# -- WindowFromPoint and SetForegroundWindow
+# -- the provider table and the draft of the design
 
-NATIVE = r"""Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint f); [DllImport("user32")] public static extern IntPtr WindowFromPoint(long p); [DllImport("user32")] public static extern IntPtr GetLastActivePopup(IntPtr h); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr h,int c); [DllImport("user32")] public static extern bool IsIconic(IntPtr h); [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr h); [DllImport("user32")] public static extern bool EnableWindow(IntPtr h,bool b); [DllImport("user32")] public static extern bool SystemParametersInfo(uint a,uint b,ref uint v,uint f);'
-$W32=[Sup.Dpi]; $null=$W32::SetThreadDpiAwarenessContext([IntPtr](-4))
+TABLE = r"""Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,UIAutomationClientsideProviders
+$i=0
+foreach($d in [UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable){
+  "P|table|$i|class=$($d.ClassName)|image=$($d.ImageName)|flags=$($d.Flags)|$($d.ClientSideProviderFactoryCallback.Method.DeclaringType.Name).$($d.ClientSideProviderFactoryCallback.Method.Name)"; $i++ }
+"P|ps|$($PSVersionTable.PSVersion)|0xffffffffL=$(0xffffffffL)|and=$(([long]-5) -band 0xffffffffL)"
 """
-# a form that writes "<handle> <middle x> <middle y>"; it enables itself when $Out.enable appears
-FORM = r"""param([string]$Out)
-$ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-""" + NATIVE + r"""
-$form=New-Object Windows.Forms.Form
-$form.Text='@TITLE@'; $form.StartPosition='Manual'; $form.TopMost=@TOPMOST@
-$form.Location=New-Object Drawing.Point(@LEFT@,@TOP@); $form.Size=New-Object Drawing.Size(360,260)
-function Say($path,$text){ [IO.File]::WriteAllText($path+'.tmp',$text); [IO.File]::Move($path+'.tmp',$path) }
-$timer=New-Object Windows.Forms.Timer; $timer.Interval=200
-$timer.Add_Tick({ if(-not $W32::IsWindowEnabled($form.Handle) -and [IO.File]::Exists($Out+'.enable')){ $null=$W32::EnableWindow($form.Handle,$true); Say ($Out+'.enabled') 'true' } })
-$dialog=New-Object Windows.Forms.Form
-$dialog.Text='@TITLE@ dialog'; $dialog.StartPosition='Manual'; $dialog.Location=New-Object Drawing.Point(600,400); $dialog.Size=New-Object Drawing.Size(300,120)
-$shown={ $b=$form.Bounds; Say $Out ([string]$form.Handle+' '+($b.X+($b.Width -shr 1))+' '+($b.Y+($b.Height -shr 1))+' '+[string]$dialog.Handle) }
-$dialog.Add_Shown($shown)
-$form.Add_Shown({ $form.Activate(); if(-not @ENABLED@){ $null=$W32::EnableWindow($form.Handle,$false) }; $timer.Start(); if(@MODAL@){ $null=$dialog.ShowDialog($form) }else{ & $shown } })
-[Windows.Forms.Application]::Run($form)
+PARSE = r"""param([string]$Dir)
+foreach($f in Get-ChildItem $Dir -Filter *.ps1){
+  $t=$null; $e=$null; $null=[Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$t,[ref]$e)
+  "P|parse|$($f.BaseName)|errors=$($e.Count)"
+  foreach($x in $e|Select-Object -First 5){ "P|parseerr|$($f.BaseName)|line $($x.Extent.StartLineNumber) col $($x.Extent.StartColumnNumber)|$($x.Message)|$($x.Extent.StartScriptPosition.Line)" }
+}
 """
-AT = r"""param([long]$x,[long]$y,[long]$a,[long]$b)
-$ErrorActionPreference='Stop'
-""" + NATIVE + r"""
-$h=$W32::GetAncestor($W32::WindowFromPoint(($y -shl 32) -bor ($x -band 0xffffffffL)),2)
-$pr=""; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-try{$pr=[Diagnostics.Process]::GetProcessById([Windows.Automation.AutomationElement]::FromHandle($h).Current.ProcessId).ProcessName}catch{}
-$is=if([long]$h -eq $a){"first"}elseif([long]$h -eq $b){"second"}else{"other"}
-"is=$is process=$pr first_enabled=$($W32::IsWindowEnabled([IntPtr]$a)) second_enabled=$($W32::IsWindowEnabled([IntPtr]$b))"
-"""
-# the order of the design's activate, read back by root owner
-RAISE = r"""param([long]$t,[int]$min)
-$ErrorActionPreference='Stop'
-""" + NATIVE + r"""
-$hw=[IntPtr]$t
-function Ro($h){ $W32::GetAncestor([IntPtr]$h,3) }
-function Fg{ (Ro ($W32::GetForegroundWindow())) -eq (Ro $hw) }
-function Back(){ $s=[Diagnostics.Stopwatch]::StartNew(); do{ if(Fg){return $true}; sleep -m 50 }while($s.ElapsedMilliseconds -lt 1000); $false }
-$lock=[uint32]0; $null=$W32::SystemParametersInfo(0x2000,0,[ref]$lock,0)
-if($min){ $null=$W32::ShowWindowAsync($hw,6); sleep -m 800 }
-$before=Fg; $icon=$W32::IsIconic($hw)
-if($icon){ $null=$W32::ShowWindowAsync($hw,9); sleep -m 300 }
-$r1=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); $ok1=Back
-$ok2="not_tried"; $r2="not_tried"
-if(-not $ok1){ $null=$W32::ShowWindowAsync($hw,6); sleep -m 300; $null=$W32::ShowWindowAsync($hw,9); sleep -m 300; $r2=$W32::SetForegroundWindow($W32::GetLastActivePopup($hw)); $ok2=Back }
-"lock_timeout_ms=$lock in_front_before=$before was_minimized=$icon first_returned=$r1 first_in_front=$ok1 second_returned=$r2 second_in_front=$ok2"
-"""
+DRAFT = (Path(__file__).with_name("uia-draft.ps1")).read_text(encoding="utf-8").replace(_TABLE, FILTERED)
+ACTIONS = ("invoke", "toggle", "select", "expand", "collapse", "focus", "activate")
 
 
-def form(title: str, left: int = 100, top: int = 100, topmost: bool = True, enabled: bool = True, modal: bool = False) -> str:
-    out = FORM
-    for k, v in (("@TITLE@", title), ("@LEFT@", str(left)), ("@TOP@", str(top)), ("@TOPMOST@", f"${topmost}"),
-                 ("@ENABLED@", f"${enabled}"), ("@MODAL@", f"${modal}")):
-        out = out.replace(k, v)
+def draft_names(op: str, action: str = "") -> set:
+    if op != "act":
+        return {op}
+    if action == "activate":
+        return {"activate"}
+    return {"act", "expand" if action == "collapse" else action}
+
+
+def draft_script(op: str, action: str = "") -> str:
+    names, out, skip = draft_names(op, action), [], False
+    for ln in DRAFT.splitlines():
+        t = ln.strip()
+        if t.startswith("#["):
+            skip = not names & set(t[2:].split())
+        elif t == "#]":
+            skip = False
+        elif not skip:
+            out.append(ln)
+    return uia.minify("\n".join(out))
+
+
+def draft_run(folder: Path, args: dict) -> dict:
+    payload = base64.b64encode(json.dumps(args, ensure_ascii=False, separators=(",", ":")).encode()).decode("ascii")
+    path = folder / "draft-run.ps1"
+    path.write_text(f"$uiaArgs='{payload}'\n" + draft_script(args["op"], args.get("action", "")), encoding="ascii")
+    p = powershell(path)
+    try:
+        return uia.parse_output(p.stdout.decode("utf-8", "replace"))
+    except uia.UiaError as e:
+        return {"error": e.code, "detail": str(e.data.get("detail", e))[:300], "stderr": p.stderr.decode("utf-8", "replace")[:300]}
+
+
+def short(got: dict) -> dict:
+    out = {k: got[k] for k in ("error", "detail", "stderr", "how", "after", "state", "pending", "removed", "removed_hidden", "changed_note") if got.get(k)}
+    if got.get("window"):
+        out["fg"], out["cv"] = got["window"].get("foreground"), got["window"].get("cv")
+    el = got.get("element")
+    if el:
+        out["element"] = [el.get("name"), el.get("type"), el.get("picked"), el.get("cv")]
+    if "elements" in got:
+        out["count"] = len(got["elements"])
+        out["covered"] = [e.get("name") for e in got["elements"] if e.get("cv")]
+        out["cv_false"] = sum(e.get("cv") is False for e in got["elements"])
+    if got.get("over"):
+        out["over"] = [[w.get("process"), w.get("title")] for w in got["over"]]
+    if got.get("candidates"):
+        out["candidates"] = [[c.get("name"), c.get("type")] for c in got["candidates"]]
     return out
 
 
-def run_ps(folder: Path, source: str, *args) -> str:
-    path = folder / "one.ps1"
-    path.write_text(source, encoding="ascii")
-    p = powershell(path, *map(str, args))
-    text = p.stdout.decode("utf-8", "replace").strip()
-    return text.splitlines()[-1] if text else "no output: " + p.stderr.decode("utf-8", "replace")[-300:]
+def table(folder: Path) -> None:
+    path = folder / "table.ps1"
+    path.write_text(TABLE, encoding="ascii")
+    print(powershell(path).stdout.decode("utf-8", "replace"), flush=True)
 
 
-def facts(folder: Path) -> None:
-    # (i) first = the disabled owner of a modal dialog (the dialog lies elsewhere), second = the dialog
-    host, got = start_window(folder, "owner", form("probe owner", modal=True))
-    try:
-        hwnd, x, y, dialog = map(int, got.split())
-        say("i", "owner of a modal dialog, at its middle", run_ps(folder, AT, x, y, hwnd, dialog))
-    finally:
-        stop(host)
-    # (ii) first = the disabled window on top (another process), second = the enabled window under it
-    under, got = start_window(folder, "under", form("probe under"))
-    over = None
-    try:
-        low = int(got.split()[0])
-        over, got = start_window(folder, "over", form("probe over", enabled=False))
-        high, x, y, _ = map(int, got.split())
-        say("ii", "disabled window of another process on top", run_ps(folder, AT, x, y, high, low))
-        (folder / "over.ready.enable").write_text("x", encoding="ascii")
-        wait_file(folder / "over.ready.enabled", over)
-        say("ii", "control: the same window enabled", run_ps(folder, AT, x, y, high, low))
-    finally:
-        for h in (over, under):
-            if h:
-                stop(h)
-    # (iii) a target behind another program's window that got the last click; the caller is a powershell.exe without a window
-    target, got = start_window(folder, "target", form("probe target", topmost=False))
-    other = None
-    try:
-        hwnd = int(got.split()[0])
-        other, got = start_window(folder, "other", form("probe other", left=200, top=160, topmost=False))
-        front, x, y, _ = map(int, got.split())
-        clicker = folder / "click.py"
-        clicker.write_text("import ctypes,sys,time\nu=ctypes.windll.user32\nu.SetCursorPos(int(sys.argv[1]),int(sys.argv[2]))\n"
-                           "u.mouse_event(2,0,0,0,0)\nu.mouse_event(4,0,0,0,0)\ntime.sleep(0.5)\n", encoding="ascii")
-        for n, minimized in enumerate((0, 0, 1, 1)):
-            subprocess.run([sys.executable, str(clicker), str(x + 100), str(y + 50)], check=True, timeout=30)
-            fg = ctypes.windll.user32.GetForegroundWindow()
-            say("iii", {"run": n, "minimize": minimized, "other_in_front": fg == front}, run_ps(folder, RAISE, hwnd, minimized))
-    finally:
-        for h in (other, target):
-            if h:
-                stop(h)
+def parse_draft(folder: Path) -> None:
+    out = folder / "draft"
+    out.mkdir()
+    for op, action in (("find", ""), ("check", ""), *(("act", a) for a in ACTIONS), ("all", "")):
+        text = uia.minify(DRAFT) if op == "all" else draft_script(op, action)
+        name = action or op
+        (out / f"{name}.ps1").write_text(text, encoding="ascii")
+        if op != "all":
+            cmd = "$uiaArgs='" + "A" * 1000 + "'\n" + text
+            say("draftsize", name, uia.encoded_length(cmd) - uia.encoded_length("$uiaArgs='" + "A" * 1000 + "'\n"))
+    path = folder / "parse.ps1"
+    path.write_text(PARSE, encoding="ascii")
+    print(powershell(path, str(out)).stdout.decode("utf-8", "replace"), flush=True)
+
+
+COVER = r"""param([string]$Out)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$form=New-Object Windows.Forms.Form
+$form.Text='probe cover'; $form.StartPosition='Manual'; $form.TopMost=$true; $form.Location=New-Object Drawing.Point(30,90); $form.Size=New-Object Drawing.Size(420,120)
+$form.Add_Shown({ $form.Activate(); [IO.File]::WriteAllText($Out,'true') })
+[Windows.Forms.Application]::Run($form)
+"""
+
+
+def draft(folder: Path) -> None:
+    for kind, source in (("wpf", WPF), ("winforms", WINFORMS), ("win32", WIN32)):
+        title = f"probe {kind}"
+        host, _ = start_window(folder, kind, source)
+        cover = None
+        try:
+            time.sleep(2)
+            run = lambda label, **a: say("draft", kind, label, short(draft_run(folder, {"window": title, "timeout_s": 20, **a})))
+            run("find", op="find", limit=100)
+            run("find_empty_type", op="find", limit=100, control_type="Slider")
+            run("invoke Send", op="act", action="invoke", name="Send")
+            run("toggle Tick", op="act", action="toggle", name="Tick", control_type="CheckBox")
+            run("select Pick one", op="act", action="select", name="Pick one")
+            run("expand pick", op="act", action="expand", automation_id="pick")
+            run("collapse pick", op="act", action="collapse", automation_id="pick")
+            run("focus Plain", op="act", action="focus", name="Plain")
+            cover, _ = start_window(folder, "cover", COVER)
+            run("find covered", op="find", limit=100)
+            run("activate covered", op="act", action="activate")
+            run("find after", op="find", limit=100)
+        finally:
+            for h in (cover, host):
+                if h:
+                    stop(h)
 
 
 def main() -> int:
     failed = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
-        say("sizes", {"A": uia.encoded_length(command("A", window="probe winforms")),
-                      "B": uia.encoded_length(command("B", window="probe winforms"))})
-        for part in (windows, edge, facts):
+        say("sizes", {v: uia.encoded_length(command(v, window="probe winforms")) for v in "ABC"})
+        for part in (table, parse_draft, windows, edge, draft):
             try:
                 part(folder)
             except Exception as e:  # the other parts still give their numbers

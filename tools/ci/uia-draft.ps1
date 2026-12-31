@@ -127,7 +127,7 @@ function EI($e){
 }
 # cv: the window at the point the relay offers as click (the middle of the rectangle) is another program's. No answer (no cv) when nothing can
 # be told, as for a disabled window, which WindowFromPoint passes over. The relay drops cv without per-monitor awareness and for a minimized window
-function Pc($h){ try{ $r=$h.rect; if($EN -and $r){
+function Pc($h){ try{ $r=$h.rect; if($r -and -not $h.offscreen){
   $w=$W32::GetAncestor($W32::WindowFromPoint(([long]($r.y+($r.h -shr 1)) -shl 32) -bor ([long]($r.x+($r.w -shr 1)) -band 0xffffffffL)),2); $k=[string]$w
   if(-not $OV.ContainsKey($k)){ $o=WI ($AE::FromHandle($w)); if($o.pid -eq $wi.pid -and $o.process -ne "ApplicationFrameHost"){$o=$null}; $OV[$k]=$o }
   $h.cv=[bool]$OV[$k]

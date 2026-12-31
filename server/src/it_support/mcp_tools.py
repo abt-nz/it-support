@@ -1462,6 +1462,28 @@ _UIA_PAGE_NOTE = ("the web page in this window may not have been read: the contr
 _UIA_MINIMIZED_NOTE = ("the window is minimized: its controls are not on the screen, so there are no click points. Restore it by its taskbar "
                        "button (support_screenshot, then support_click), then call support_ui_find again")
 
+_UIA_FILTER_NOTE = ("control_type removed these controls; leave it out or use one of these types. The PC may report another type than you see.")
+
+
+def _uia_count(v: Any) -> bool:
+    """A number of controls: not a bool, not negative, and no more than one walk can see."""
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= uia.WALK_NODES
+
+
+def _uia_filtered(out: dict[str, Any]) -> dict[str, Any]:
+    """For an empty answer: which types of controls only the ``control_type`` filter took away, and how many of them were hidden. Nothing
+    when it took none away."""
+    raw = out.get("removed")
+    removed: dict[str, int] = {}
+    for word, n in raw.items() if isinstance(raw, dict) else ():
+        if _uia_count(n) and n:
+            kind = _tok(word, uia.CONTROL_TYPES)
+            removed[kind] = removed.get(kind, 0) + n
+    if not removed:
+        return {}
+    hidden = out.get("removed_hidden")
+    return {"filtered": {"removed": removed, **({"hidden": hidden} if _uia_count(hidden) else {})}, "filter_note": _UIA_FILTER_NOTE}
+
 
 def _uia_page(out: dict[str, Any]) -> str:
     """The script's word about the web page of a Chromium window, "" when it said none or the word is not the relay's own."""
@@ -1678,6 +1700,8 @@ async def t_support_ui_find(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         res["window"] = _uia_win(c, out.get("window"), mons, scale)
         minimized = _uia_minimized(out.get("window"))
         res["elements"] = [_uia_el(c, e, mons, scale, minimized) for e in (out.get("elements") or [])]
+        if ctype and not res["elements"]:
+            res.update(_uia_filtered(out))
         res.update(_uia_window_note(out))
         res.update(_uia_page_note(out))
     return res

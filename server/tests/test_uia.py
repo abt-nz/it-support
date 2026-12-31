@@ -606,12 +606,13 @@ def test_the_check_script_says_codes_and_nothing_of_the_element():
     assert "Say " in fail and not re.search(r"Fin |\$h\[|Exception|\$_", fail), fail
 
 
-def test_the_check_script_registers_the_client_side_providers_after_its_first_element():
-    src = uia.script("check")
+def test_the_scripts_register_the_client_side_providers_after_their_first_element():
     # `$null=` : the first real access (a function above also names RootElement). Registered before it, the check was `unavailable`
-    assert src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders")
-    for op in ("find", "act"):
-        assert "RegisterClientSideProviders" not in uia.script(op) and "GetForegroundWindow" not in uia.script(op)
+    for op in ("check", "find", "act"):
+        src = uia.script(op)
+        assert src.count("RegisterClientSideProviders") == 1 and src.index("$null=$AE::RootElement") < src.index("RegisterClientSideProviders"), op
+        # find and act leave out the provider of the window frame (it adds a title bar with a second Close), the check takes them all
+        assert ('?{$_.ClassName -ne "#nonclient"}' in src) is (op != "check"), op
 
 
 def test_the_check_command_at_every_maximum_fits_and_keeps_the_id_whole():

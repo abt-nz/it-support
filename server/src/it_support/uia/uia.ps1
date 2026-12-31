@@ -29,6 +29,10 @@ try{
 # client-side providers: native controls (WinForms, Notepad) are only Panes without them. Registered after the first AutomationElement access
 try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)}catch{}
 #]
+#[find act
+# the same for find and act, without the provider of the window frame (#nonclient): it adds a title bar with a second Close to every window
+try{Add-Type -AssemblyName UIAutomationClientsideProviders;[Windows.Automation.ClientSettings]::RegisterClientSideProviders(([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable|?{$_.ClassName -ne "#nonclient"}))}catch{}
+#]
 try{
   #[find act
   Add-Type -Namespace Sup -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'
@@ -135,6 +139,11 @@ function Elev($e){
 function Walk($root,$max){
   $nm=N $a.name; $ty=$a.control_type; $id=$a.automation_id
   $st=New-Object Collections.Stack; $st.Push(@($root,0,0))
+  #]
+  #[find
+  $rm=@{}; $rh=0
+  #]
+  #[find act
   $hit=NL; $seen=New-Object Collections.Generic.List[string]; $n=0; $tr=$false; $pg=$false
   while($st.Count -gt 0){
     if($n -ge 3000 -or $T0.Elapsed.TotalSeconds -gt $DL){$tr=$true;break}
@@ -147,7 +156,14 @@ function Walk($root,$max){
           $d=0; if($wi.process -notin "msedge","chrome" -or (-not $u -and $nn -notmatch "^(|Microsoft.? Edge|Google Chrome)$" -and (" - "+(N $root.Current.Name)).Contains(" - "+(N $nn)))){$pg=$true}
         }
         if($nn -and $seen.Count -lt 40){$seen.Add($nn)}
-        if(-not (($nm -and -not (N $nn).Contains($nm)) -or ($ty -and $tn -ne $ty) -or ($id -and $e.Current.AutomationId -cne $id))){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
+        $y=-not (($nm -and -not (N $nn).Contains($nm)) -or ($id -and $e.Current.AutomationId -cne $id)); $x=$y -and (-not $ty -or $tn -eq $ty)
+  #]
+  #[find
+        # for an empty answer: the controls that only control_type took away, by type, and how many of them are hidden
+        if($y -and -not $x -and -not $hit.Count){ $rm[$tn]++; if($e.Current.IsOffscreen){$rh++} }
+  #]
+  #[find act
+        if($x){ $hit.Add($e); if($hit.Count -ge $max){ $tr=($st.Count -gt 0) -or $tr; break } }
       }catch{continue}
     }
     if($d -lt 25){
@@ -156,7 +172,7 @@ function Walk($root,$max){
       for($i=$kids.Count-1;$i -ge 0;$i--){ $st.Push(@($kids[$i],($d+1),$u)) }
     }else{ try{ if($TW.GetFirstChild($e)){$tr=$true} }catch{} }
   }
-  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg}
+  @{hit=$hit;seen=$seen;truncated=$tr;n=$n;page=$pg;rm=$rm;rh=$rh}
 }
 # Chromium / Electron: the first query switches the page's tree on, it comes a little later. While no page has content: wait 0.3 s and walk again
 # (a new element of the window, at most 6 s, within $DL); then until a walk sees no more than the one before. An error ends the wait, the last
@@ -200,7 +216,7 @@ try{
   #[find
   if($op -eq "find"){
     $r=Page $lim; $els=@(); foreach($e in $r.hit){ if($T0.Elapsed.TotalSeconds -gt $DL+9){$r.truncated=$true;break}; try{$els+=,(EI $e)}catch{} }
-    Fin @{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}
+    $h=@{ok=$true;op=$op;window=$wi;elements=@($els);truncated=$r.truncated}; if(-not $r.hit.Count){$h.removed=$r.rm;$h.removed_hidden=$r.rh}; Fin $h
   }
   #]
   #[act

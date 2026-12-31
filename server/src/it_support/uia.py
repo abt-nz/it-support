@@ -41,6 +41,7 @@ CAP_WINDOWS = 50
 CAP_ELEMENTS = 100
 CAP_LIST = 50  # any other list (titles, candidates, near, patterns)
 CAP_STRING = 256
+WALK_NODES = 3000  # of one walk in uia.ps1: no count of controls can be larger
 
 # The words of System.Windows.Automation that uia.ps1 can print: an agent gets these as they are, any other word as "?".
 CONTROL_TYPES = frozenset((

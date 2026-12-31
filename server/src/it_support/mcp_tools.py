@@ -369,6 +369,8 @@ TOOLS: list[dict[str, Any]] = [
           "check=true: types only when the focus is in the field you clicked last, else focus_elsewhere and nothing is typed; then value says whether the field holds exactly this text (spaces ignored): yes, no, not_readable (a password field is never read), not_compared. The field's text is never returned. focus=not_checked: the app does not report its fields. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
+          "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
+          "note with why=changed: the focus left the field while typing, part of the text may be elsewhere. "
           "Rich editors: typed, not compared (no_value); a Chromium designMode editor is refused as focus_elsewhere; a Firefox field masked by CSS answers no although right. Clear a filled field first (ctrl+a). Several fields: support_steps. " + _LOOK_HELP + "kind=ai sessions only.",
           {"session_id": _SID, "text": _s(desc="Up to 4096 chars"),
            "check": _s("boolean", "true = type only into the field clicked last, and compare afterwards (default false)"),
@@ -380,6 +382,8 @@ TOOLS: list[dict[str, Any]] = [
           "type checks first that the focus is in the field clicked last (focus_elsewhere: nothing typed) and compares afterwards, spaces ignored: value=no stops with value_differs, the text was typed. result=checked = focus and text are right; sent = only sent, look at the screen. focus=not_checked: the app does not report its fields. check=false: type without it, e.g. after tab. "
           "With check a salted hash of the text reaches a command line on the PC: for a secret typed into a field that is not a password field (card number, code, revealed password) pass check=false. "
           "read_only: the control reports read-only text, nothing typed; for a list, date field or grid cell use check=false. "
+          "not_a_text_field: the clicked control (a message, card or row, a read-only document) shows no sign that its text can be edited, nothing typed; click the text field itself. A web grid cell that opens an input on the first key is refused so too: use check=false and look at the screen. "
+          "note with why=changed: the focus left the field while typing, part of the text may be elsewhere. "
           "Rich editors are typed but not compared (no_value), a Chromium designMode editor is refused as focus_elsewhere, a Firefox field masked by CSS answers no. "
           "Take points from support_read_text or support_ui_find first; a page that moves needs a new look. look = the effect after the last step that ran (look.ok=false: the steps were sent as the answer says, do not repeat it for a look). " + _UNDER_WINDOW + "kind=ai sessions only.",
           {"session_id": _SID, "steps": _s("array", f"1..{STEPS_MAX} steps, run in order", items=_STEP, minItems=1, maxItems=STEPS_MAX), "look": _LOOK},
@@ -1905,6 +1909,13 @@ _FOCUS_ELSEWHERE = ("focus_elsewhere: the keyboard focus is not in a field at th
 _WRONG_FIELD = "wrong_field: the field at that point is not the one named; nothing was typed"
 _READ_ONLY = ("read_only: the control at that point reports that its text cannot be edited; nothing was typed. A list, date field or grid "
               "cell may still take keys: type without check (check=false) and look at the screen")
+# no advice to click the same point again: the focus is there, another click changes nothing
+_NOT_A_TEXT_FIELD = ("not_a_text_field: the control at the point you clicked shows no sign that its text can be edited (a message, a card, a "
+                     "row, a read-only document); nothing was typed. Click the text field itself. If the program does take keys there, such "
+                     "as a web grid cell that opens its input on the first key: type with check=false and look at the screen")
+# a note, not a failure: the steps of support_steps go on, since a form may move on by itself when a field is full
+_FOCUS_LEFT = ("the focus left the field, or the field was replaced, while the text was typed: a part of it may be elsewhere. Look at the "
+               "screen before you go on. A form that moves on when a field is full and a grid cell that opens its editor do this too")
 _CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
 _VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
                   "(ctrl+a)")
@@ -1962,7 +1973,7 @@ async def _compare_field(c: Ctx, s: Session, text: str, ident: str, until: float
 async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | None, until: float, *, note: str = "",
                      step: str = "") -> dict[str, Any]:
     """Type ``text``, for support_type and a type step; ``field`` (``_field_arg``) asks for the check: the answer is then
-    {focus, value, why?}, else {}. ``note`` ends the AI_TYPE line, ``step`` every line. Raises only while nothing has been typed."""
+    {focus, value, why?, note?}, else {}. ``note`` ends the AI_TYPE line, ``step`` every line. Raises only while nothing has been typed."""
     # Typed text may be a password, so only its length is journaled.
     line = f"length={len(text)}"
     if field is None:
@@ -1996,6 +2007,8 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
             raise ToolError(_WRONG_FIELD)
         if code == "read_only":
             raise ToolError(_READ_ONLY)
+        if code == "not_a_text_field":
+            raise ToolError(_NOT_A_TEXT_FIELD)
         why = code
     focus, value = "checked", ""  # "": compared after typing
     if code not in ("field", "password", "password_unknown"):
@@ -2009,7 +2022,7 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
     await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
     if not value:
         value, why = await _compare_field(c, s, text, ident, until, step)
-    return {"focus": focus, "value": value, **({"why": why} if why else {})}
+    return {"focus": focus, "value": value, **({"why": why} if why else {}), **({"note": _FOCUS_LEFT} if why == "changed" else {})}
 
 
 def _check_monitor(s: Session, monitor: int) -> None:

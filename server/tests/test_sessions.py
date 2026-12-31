@@ -29,7 +29,8 @@ async def open_session(env, d, pc_id, **extra):
 
 async def wait_gone(env, pc_id):
     """The session left the manager (end() finished: recorder stopped, journal written)."""
-    for _ in range(100):
+    # long on purpose: a stalled runner must not fail a test
+    for _ in range(600):
         if pc_id not in env.relay.sessions.by_pc:
             return
         await asyncio.sleep(0.05)

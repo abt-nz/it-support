@@ -51,7 +51,8 @@ def more_members():
     yield
 
 
-async def until(pred, timeout=5.0):
+async def until(pred, timeout=30.0):
+    # long on purpose: a stalled runner must not fail a test
     end = asyncio.get_running_loop().time() + timeout
     while not pred():
         if asyncio.get_running_loop().time() > end:

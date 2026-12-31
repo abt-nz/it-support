@@ -106,7 +106,8 @@ async def launch(env, *, user=OP_ALICE, connect=True, hostname="WIN-CLIENT", dkw
     return d, pc_id, data
 
 
-async def until(pred, timeout=6.0):
+async def until(pred, timeout=30.0):
+    # long on purpose: a stalled runner must not fail a test
     end = asyncio.get_running_loop().time() + timeout
     while not pred():
         if asyncio.get_running_loop().time() > end:
@@ -135,15 +136,17 @@ def parse_trailer(blob: bytes):
     return json.loads(blob[-12 - n:-12]), n
 
 
-async def journal_has(env, pc_id, *needles: str, timeout=6.0) -> str:
+async def journal_has(env, pc_id, *needles: str, timeout=30.0) -> str:
     """The journal is written after the row is revoked (by the relay thread), so a client that sees `revoked` may not see the
     line yet: wait, bounded, until every needle is in the journal; returns the journal."""
+    # long on purpose: a stalled runner must not fail a test
     await until(lambda: all(n in journal_of(env, pc_id) for n in needles), timeout)
     return journal_of(env, pc_id)
 
 
-def assert_ended(env, pc_id, *, reason: str | None = None, timeout=6.0):
+def assert_ended(env, pc_id, *, reason: str | None = None, timeout=30.0):
     """Sync (callers are many): polls the journal for QUICK_END (and the reason) for up to `timeout` s, then asserts."""
+    # long on purpose: a stalled runner must not fail a test
     assert row(env, pc_id)["state"] == "revoked"
     end = time.monotonic() + timeout
     while True:

@@ -1261,12 +1261,11 @@ def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
     async def go():
         d, _, sid = await session(env)
         win = {**UI_WINDOW, "state": state, "offscreen": False}
-        scrolled = dict(UIA_EL, name="Below", automation_id="chk2", offscreen=True)  # scrolled out of view: a box and no click point
+        scrolled = dict(UIA_EL, name="Below", automation_id="chk2", offscreen=True)  # scrolled out of view: left as the PC said it
         el_keys = {"name", "type", "automation_id", "class", "enabled", "offscreen", "patterns", "toggle", *GEO}
 
         def same(part, offscreen):
-            want = {k: v for k, v in GEO.items() if not (offscreen and k == "click")}
-            assert {k: part[k] for k in GEO if k in part} == want and part["offscreen"] is offscreen, part
+            assert {k: part[k] for k in GEO} == GEO and part["offscreen"] is offscreen, part
 
         d.exec_result = _uia_out({"ok": True, "window": win, "elements": [MIN_EL, scrolled]})
         r = await env.tool("support_ui_find", {"session_id": sid, "window": "Setup"})
@@ -1275,7 +1274,7 @@ def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
         same(r["data"]["window"], False)
         for part, offscreen in zip(r["data"]["elements"], (False, True), strict=True):
             same(part, offscreen)
-            assert set(part) == el_keys - ({"click"} if offscreen else set())
+            assert set(part) == el_keys
 
         d.exec_result = _uia_out({"ok": True, "done": True, "action": "invoke", "window": win, "element": scrolled})
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
@@ -1287,8 +1286,7 @@ def test_ui_window_that_is_not_minimized_keeps_its_click_points(env, state):
         d.exec_result = _uia_out({"ok": False, "error": "no_pattern", "window": win, "element": scrolled})
         r = await env.tool("support_ui_act", {"session_id": sid, **ACT_ARGS})
         extra = _error_extra(r["text"], "no_pattern")
-        assert set(extra) == {"window", "element"}  # not the window's click either: it is not the control
-        assert extra["window"]["click"] == GEO["click"]
+        assert set(extra) == {"window", "element", "click"} and extra["click"] == {**GEO["click"], "monitor": 0}
         same(extra["element"], True)
         await d.close()
     run(go())

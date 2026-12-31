@@ -8,9 +8,6 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   `support_ui_act` now say when another program's window covers the click point of a control: `covered` is true, there is no `click`, and
   `covered_by` and `cover_note` name the covering window and say what to do. `window.foreground` says whether the window is
   in front. When it cannot be told, `covered` is left out; a dialog or menu of the same program is not seen.
-- **A hidden control gets no click point.** A control that is `offscreen` (scrolled out of view, an item of a closed list)
-  keeps its `box`, but `support_ui_find` and `support_ui_act` no longer offer a `click` for it: it could land in another
-  window.
 - **`support_ui_act` can bring a window to the front.** The new `action=activate` takes only `window`: it restores a
   minimized window and brings it forward, or answers `activate_failed`. No other tool does this by itself. The call is in
   the journal, and the PC user sees "Uses a control in a window" as for the other actions.

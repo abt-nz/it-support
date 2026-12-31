@@ -340,7 +340,7 @@ TOOLS: list[dict[str, Any]] = [
            "limit": _s("integer", f"Lines returned, 1..{READ_LIMIT_MAX} (default {READ_LIMIT})", minimum=1, maximum=READ_LIMIT_MAX)},
           ["session_id"], rw="read", tier="medium"),
     _tool("support_ui_find",
-          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page may not have been read: maybe only the window frame or a popup, dialog or side pane (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. covered=true: another program's window lies over the click point, so there is no `click` (covered_by names it; a dialog or menu of the same program is not seen; covered absent = not known). A hidden (offscreen) or disabled control has no `click` either. window.foreground=false: support_ui_act action=activate brings it to the front. Minimized window (no click points): activate it, then call support_ui_find again. No control of that control_type: `filtered` counts the types it left out. kind=ai sessions only.",
+          "List the user's windows (omit `window`) or one window's controls via UI Automation: name, type, toggle on/off, `click`. Filter by `name` (part of label), `control_type`, `automation_id`. Call before support_ui_act. selection = name of the selected option (ComboBox, list, tab), null = the PC did not report it (not read); selected:true on a selected item; field text is not read. Browser/Electron window: the page's controls are listed too; page=not_visible = the page may not have been read: maybe only the window frame or a popup, dialog or side pane (see page_note). truncated=true on a long page: a filter does not help, use support_read_text. covered=true: another program's window lies over the click point, so there is no `click` (covered_by names it; a dialog or menu of the same program is not seen; covered absent = not known). window.foreground=false: support_ui_act action=activate brings it to the front. Minimized window (no click points): activate it, then call support_ui_find again. No control of that control_type: `filtered` counts the types it left out. kind=ai sessions only.",
           {"session_id": _SID, "window": _s(desc="Part of the window title; omit to list windows", maxLength=uia.ARG_STRING_MAX),
            "name": _s(desc="Part of the control label", maxLength=uia.ARG_STRING_MAX),
            "control_type": _s(desc="Button, CheckBox, RadioButton, Edit, ComboBox, ListItem, MenuItem, TabItem, TreeItem, Hyperlink, ...", maxLength=uia.CONTROL_TYPE_MAX),
@@ -1669,8 +1669,7 @@ def _uia_covered(c: Ctx, out: dict[str, Any], window: Any, parts: Iterable[tuple
 
 
 def _uia_el(c: Ctx, e: Any, geo: _UiaGeo, minimized: bool = False) -> dict[str, Any]:
-    """One control; ``minimized``: its window is, so it gets no monitor, box or click and is offscreen whatever the PC said. An offscreen
-    one keeps its box and gets no click: it is not shown there, so the click would land in something else."""
+    """One control; ``minimized``: its window is, so it gets no monitor, box or click and is offscreen whatever the PC said."""
     e = e if isinstance(e, dict) else {}
     pats = e.get("patterns")
     v: dict[str, Any] = {"name": _wrap(str(e.get("name") or ""), c.mid), "type": _tok(e.get("type"), uia.CONTROL_TYPES),
@@ -1691,8 +1690,8 @@ def _uia_el(c: Ctx, e: Any, geo: _UiaGeo, minimized: bool = False) -> dict[str, 
     if isinstance(picked, dict) and _uia_count(picked.get("index")) and _uia_count(picked.get("of")) and picked["index"] < picked["of"] > 1:
         v["picked"] = {"index": picked["index"], "of": picked["of"]}
     at = {} if minimized else _uia_geo_of(e.get("rect"), geo, e.get("cv"))
-    if not v["enabled"] or v["offscreen"]:
-        at.pop("click", None)  # a disabled control ignores a click and a hidden one is not there: keep the box, offer no click point
+    if not v["enabled"]:
+        at.pop("click", None)  # a disabled control ignores a click too: keep the box, offer no click point
     v.update(at)
     return v
 
@@ -1710,8 +1709,7 @@ def _uia_error(c: Ctx, out: dict[str, Any], geo: _UiaGeo, wanted: str) -> ToolEr
         point = extra.get(part)
         if point and point.get("click"):
             extra["click"] = {**point["click"], "monitor": point["monitor"]}
-        # of a covered or hidden control not even the window's: it is not the control
-        if point and (point.get("click") or point.get("covered") or (part == "element" and point["offscreen"])):
+        if point and (point.get("click") or point.get("covered")):  # of a covered control not even the window's: it is not the control
             break
     if code in ("not_enabled", "activate_failed"):  # no click point anywhere, the box stays: a click on a disabled control does nothing, and
         # one in the middle of a window that stayed behind probably lands in another window

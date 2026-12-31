@@ -384,6 +384,7 @@ type focusCell struct {
 	killed    bool
 	minimized bool // the program before is minimized: no ordinary window is left to pick
 	topmost   bool // the program that ends has a topmost window, as ours are: ours is the next one below it
+	history   bool // ours was in front right before the program that ends
 }
 
 var focusCells = [...]focusCell{
@@ -393,6 +394,8 @@ var focusCells = [...]focusCell{
 	{name: "closed, the program before is minimized", minimized: true},
 	{name: "topmost, killed, the program before is open", killed: true, topmost: true},
 	{name: "topmost, closed, the program before is open", topmost: true},
+	{name: "topmost, killed, ours was in front before it", killed: true, topmost: true, history: true},
+	{name: "topmost, closed, ours was in front before it", topmost: true, history: true},
 }
 
 var focusSubjects = []string{"control", "new styles", "indicator", "prompt"}
@@ -448,8 +451,8 @@ func onDesk() (out []win.HWND) {
 }
 
 // clearDesk minimizes the ordinary windows of other programs, such as the runner's console: Windows would pick them
-// when a program ends, and they cover the programs of the test. The shell's own windows stay. The end of the test
-// restores them.
+// when a program ends, and they cover the programs of the test. The shell's own windows stay, and so does a window
+// with an owner on screen: it goes with its owner. The end of the test restores them.
 func (r *focusRig) clearDesk(t *testing.T) {
 	t.Helper()
 	for _, h := range onDesk() {
@@ -458,7 +461,7 @@ func (r *focusRig) clearDesk(t *testing.T) {
 		var name [64]uint16
 		win.GetClassName(h, &name[0], len(name))
 		class, ex := windows.UTF16ToString(name[:]), uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))
-		if _, ours := r.names[h]; ours || pid == uint32(os.Getpid()) || win.GetWindow(h, win.GW_OWNER) != 0 ||
+		if _, ours := r.names[h]; ours || pid == uint32(os.Getpid()) || win.IsWindowVisible(win.GetWindow(h, win.GW_OWNER)) ||
 			ex&(win.WS_EX_TOOLWINDOW|win.WS_EX_NOACTIVATE) != 0 ||
 			slices.Contains([]string{"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"}, class) {
 			continue
@@ -776,6 +779,9 @@ func (r *focusRig) restoreBefore(t *testing.T) {
 func (r *focusRig) ends(t *testing.T, subject win.HWND, c focusCell) (taken bool, last win.HWND) {
 	t.Helper()
 	r.front(t, r.before)
+	if c.history && !r.handOver(t, subject) {
+		t.Fatalf("PRECONDITION: %s cannot be made active; in front: %s", r.describe(subject), r.inFront())
+	}
 	active := r.start(t, "active", r.activeAt, c.topmost)
 	defer active.stop(t)
 	s, a, b := rectOfWindow(subject), rectOfWindow(active.h), rectOfWindow(r.before.h)

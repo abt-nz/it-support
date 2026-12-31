@@ -5,6 +5,7 @@ a close while the PC user is being asked, the 24 h cap, and what support_session
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
@@ -507,7 +508,9 @@ def test_closing_a_place_that_has_left_kills_its_links_and_says_nothing_else(env
         again = await close(env, sid, OP_BOB)
         stranger = await close(env, sid, OP_CAROL)
         assert again["isError"] and "not_a_participant" in again["text"], again["text"]
-        assert again["text"] == stranger["text"]
+        assert "place left" not in stranger["text"], stranger["text"]  # only the owner of the place is told
+        assert re.fullmatch(re.escape(stranger["text"]) + r"; your manual place left at \S+ \(operator_close\)",
+                            again["text"]), again["text"]
         await d.close()
     run(go())
 

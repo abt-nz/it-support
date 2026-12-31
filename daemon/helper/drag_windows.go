@@ -16,9 +16,10 @@ import (
 	"github.com/lxn/win"
 )
 
-// While the person holds a helper window, its thread runs the move loop of Windows: nothing queued for that thread
-// runs (walk's Synchronize, the guard, a re-label, a prompt), only window messages. So the move loop of the two
-// helper windows is watched here, and no hold lasts for ever.
+// While the person holds a helper window (a move or a resize, also the press on its title bar or frame before
+// Windows says so; its open menu), its thread runs a modal loop of Windows: nothing queued for that thread runs
+// (walk's Synchronize, the guard, a re-label, a prompt), only window messages. So these loops of the two helper
+// windows are watched here, and no hold lasts for ever.
 
 var procMonitorFromRect = modUser32.NewProc("MonitorFromRect")
 
@@ -40,16 +41,17 @@ const (
 	dragStop  = time.Second      // how long the end of a hold may take
 )
 
-// watchedWindow is a helper window whose move loop is watched. UI thread only.
+// watchedWindow is a helper window whose modal loops are watched. UI thread only.
 type watchedWindow struct {
 	old         uintptr
 	start, last pxRect // the window at the start of the hold; the last rectangle of a move (zero: none)
 	timer       *time.Timer
+	menu        bool // the hold that runs was begun for its menu
 	clamp       bool
 	dropped     func(at pxRect, moved bool)
 }
 
-// drag is the state of the one move loop that can run on the window thread.
+// drag is the state of the one hold that can run on the window thread.
 var drag struct {
 	held    atomic.Uintptr // the window that is held; 0: none
 	refuse  atomic.Int32   // > 0: no new hold begins
@@ -84,6 +86,33 @@ func yieldHold() (resume func()) {
 	return sync.OnceFunc(func() { drag.refuse.Add(-1) })
 }
 
+// begin starts a hold of the window, h, or goes on with the one that runs; true: it started one. A hold of the
+// other window is forgotten: WM_CANCELMODE is for the innermost loop. A hold lasts dragMax, and only dragYield more
+// once show() waits for the thread or the program has tried to end it.
+func (w *watchedWindow) begin(h uintptr) (began bool) {
+	if began = drag.held.Load() != h; began {
+		w.start, w.last = rectOfWindow(win.HWND(h)), pxRect{}
+		drag.ended.Store(false)
+		drag.held.Store(h) // before refuse is read: yieldHold adds to it and then reads held
+		w.arm(dragMax)
+	}
+	if drag.refuse.Load() > 0 || drag.ended.Load() {
+		w.arm(dragYield)
+	}
+	return began
+}
+
+func (w *watchedWindow) arm(d time.Duration) {
+	w.stopTimer()
+	w.timer = time.AfterFunc(d, endHold)
+}
+
+// release ends the hold of the window, h; while another window is held that hold stays.
+func (w *watchedWindow) release(h uintptr) {
+	w.stopTimer()
+	drag.held.CompareAndSwap(h, 0)
+}
+
 func rectOfWindow(h win.HWND) pxRect {
 	var r win.RECT
 	win.GetWindowRect(h, &r)
@@ -100,15 +129,35 @@ var dragProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintp
 	}
 	switch uint32(msg) {
 	case win.WM_SYSCOMMAND:
-		if c := wParam & 0xFFF0; (c == win.SC_MOVE || c == win.SC_SIZE) && drag.refuse.Load() > 0 {
+		if c := wParam & 0xFFF0; c != win.SC_MOVE && c != win.SC_SIZE {
+			break
+		}
+		// The thread is in the loop of Windows from here on: also before WM_ENTERSIZEMOVE, and when that never
+		// comes (a press on the title bar without a move).
+		began := w.begin(hwnd)
+		if drag.refuse.Load() > 0 {
+			if began {
+				w.release(hwnd)
+			}
 			return 0
 		}
+		if began {
+			out := win.CallWindowProc(w.old, h, uint32(msg), wParam, lParam)
+			w.release(hwnd) // WM_EXITSIZEMOVE has done it, if the loop got that far
+			return out
+		}
 	case win.WM_ENTERSIZEMOVE:
+		w.begin(hwnd)
 		w.start, w.last = rectOfWindow(h), pxRect{}
-		drag.ended.Store(false)
-		drag.held.Store(hwnd)
-		w.stopTimer()
-		w.timer = time.AfterFunc(dragMax, endHold)
+	case win.WM_ENTERMENULOOP:
+		if w.begin(hwnd) {
+			w.menu = true
+		}
+	case win.WM_EXITMENULOOP:
+		if w.menu {
+			w.menu = false
+			w.release(hwnd)
+		}
 	case win.WM_MOVING:
 		if !w.clamp || lParam == 0 {
 			break
@@ -138,7 +187,7 @@ var dragProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintp
 		}
 		// A move by the person: the window was moved, not only resized, and is elsewhere than at the start.
 		moved := w.last != (pxRect{}) && (at.L != w.start.L || at.T != w.start.T)
-		drag.held.Store(0)
+		w.release(hwnd)
 		w.dropped(at, moved)
 		return out
 	}
@@ -151,8 +200,8 @@ func (w *watchedWindow) stopTimer() {
 	}
 }
 
-// watchHold watches the move loop of mw. With clamp the window cannot be dragged out of a work area; dropped is told
-// at the end of every hold where the window is and whether the person moved it. UI thread only.
+// watchHold watches the modal loops of mw. With clamp the window cannot be dragged out of a work area; dropped is
+// told at the end of every move loop where the window is and whether the person moved it. UI thread only.
 func watchHold(mw *walk.MainWindow, clamp bool, dropped func(at pxRect, moved bool)) {
 	if drag.windows == nil {
 		drag.windows = map[win.HWND]*watchedWindow{}
@@ -171,7 +220,6 @@ func unwatchHold(h win.HWND) {
 		return
 	}
 	win.SetWindowLongPtr(h, win.GWLP_WNDPROC, w.old)
-	w.stopTimer()
-	drag.held.CompareAndSwap(uintptr(h), 0)
+	w.release(uintptr(h))
 	delete(drag.windows, h)
 }

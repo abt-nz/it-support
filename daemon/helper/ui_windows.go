@@ -375,8 +375,8 @@ func dropLost(ch chan error) {
 
 // indicatorShowTimeout bounds how long show() waits for the window to be
 // there and complete. A wedged message loop must not look like "shown".
-// A window that the person holds keeps the thread too: show() first waits
-// for the hold to end (yieldHold, at most 3 s more).
+// A window that the person holds (drag_windows.go) keeps the thread too:
+// show() first waits for the hold to end (yieldHold, at most 3 s more).
 const indicatorShowTimeout = 5 * time.Second
 
 // show creates (or re-labels) the indicator and returns nil only when the

@@ -154,7 +154,7 @@ _UNDER_WINDOW = "A point under the it-support window lands in that window and ma
 # why the window was not moved: the code of the refusal -> the rest of its text
 PLACE_WHY = {
     "person_placed": "the PC user dragged the window to where it is and it stays there: work around it",
-    "being_dragged": "the PC user is dragging the window right now",
+    "being_dragged": "the PC user is holding the window (or a join prompt) with the mouse right now",
     "prompt_open": "a join prompt is up on the PC",
     "pointer_near": "the mouse is over it, close to it or where it would go (also after your own click): click or scroll elsewhere first",
     "too_soon": "the window moves once in 30 s for all AI places",

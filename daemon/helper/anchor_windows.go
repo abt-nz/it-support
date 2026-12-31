@@ -135,10 +135,11 @@ func (s *helperWindows) move(corner string, waitS int) (result, reason string) {
 	size, dpi := pxSize{b.Width, b.Height}, l.mw.DPI()
 	to := placement{kind: placeAgent, corner: corner}
 	at, next := s.place.rect(sc, size, dpi), to.rect(sc, size, dpi)
+	drawn, _ := s.want() // not at its place while a prompt without room has sent it home
 	result, reason = moveFacts{
 		locked:  currentDesktopName() != "default",
 		held:    drag.held.Load() != 0,
-		same:    at == next,
+		same:    at == next && drawn == at,
 		person:  s.place.kind == placePerson,
 		prompt:  s.consent != nil && retiredWindows.live(s.consent),
 		pointer: pointerNear(dpi, rectOfWindow(l.mw.Handle()), next),

@@ -42,7 +42,7 @@ const (
 	holdReleaseMsg = win.WM_APP + 77
 )
 
-// holdMsg is one message of a move loop, as it reached the window.
+// holdMsg is one message of a modal loop, as it reached the window.
 type holdMsg struct {
 	at      time.Duration
 	msg     uint32
@@ -56,7 +56,9 @@ var holdNames = map[uint32]string{
 	win.WM_EXITSIZEMOVE: "WM_EXITSIZEMOVE", win.WM_SYSCOMMAND: "WM_SYSCOMMAND", win.WM_CANCELMODE: "WM_CANCELMODE",
 	win.WM_NCLBUTTONDOWN: "WM_NCLBUTTONDOWN", win.WM_NCLBUTTONUP: "WM_NCLBUTTONUP", win.WM_LBUTTONUP: "WM_LBUTTONUP",
 	win.WM_CAPTURECHANGED: "WM_CAPTURECHANGED", win.WM_ACTIVATE: "WM_ACTIVATE", win.WM_KEYDOWN: "WM_KEYDOWN",
-	win.WM_WINDOWPOSCHANGED: "WM_WINDOWPOSCHANGED",
+	win.WM_WINDOWPOSCHANGED: "WM_WINDOWPOSCHANGED", win.WM_ENTERMENULOOP: "WM_ENTERMENULOOP",
+	win.WM_EXITMENULOOP: "WM_EXITMENULOOP", win.WM_NCRBUTTONDOWN: "WM_NCRBUTTONDOWN",
+	win.WM_NCRBUTTONUP: "WM_NCRBUTTONUP", win.WM_CONTEXTMENU: "WM_CONTEXTMENU",
 }
 
 func (m holdMsg) String() string {
@@ -104,6 +106,27 @@ var holdSpyProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 	}
 	return out
 })
+
+// spyOn puts holdSpy on top of a window's procedure, spyOff takes it off. UI thread only.
+func spyOn(h win.HWND) {
+	holdSpy.Lock()
+	defer holdSpy.Unlock()
+	holdSpy.old[h] = win.SetWindowLongPtr(h, win.GWLP_WNDPROC, holdSpyProc)
+}
+
+func spyOff(h win.HWND) {
+	holdSpy.Lock()
+	old := holdSpy.old[h]
+	holdSpy.Unlock()
+	win.SetWindowLongPtr(h, win.GWLP_WNDPROC, old)
+}
+
+// holdClock is the time that holdSpy stamps the messages with.
+func holdClock() int64 {
+	holdSpy.Lock()
+	defer holdSpy.Unlock()
+	return time.Since(holdSpy.start).Milliseconds()
+}
 
 func holdMark() int {
 	holdSpy.Lock()
@@ -338,9 +361,7 @@ func (p *placeRig) show(t *testing.T, ops []IndicatorOperator) {
 	if h := look.mw.Handle(); h != p.h {
 		p.h = h
 		p.onUI(t, func() {
-			holdSpy.Lock()
-			defer holdSpy.Unlock()
-			holdSpy.old[h] = win.SetWindowLongPtr(h, win.GWLP_WNDPROC, holdSpyProc)
+			spyOn(h)
 			p.dpi = look.mw.DPI()
 		})
 	}
@@ -353,12 +374,7 @@ func (p *placeRig) hide(t *testing.T) {
 		return
 	}
 	h := p.h
-	p.onUI(t, func() {
-		holdSpy.Lock()
-		old := holdSpy.old[h]
-		holdSpy.Unlock()
-		win.SetWindowLongPtr(h, win.GWLP_WNDPROC, old)
-	})
+	p.onUI(t, func() { spyOff(h) })
 	p.b.HideIndicator()
 	p.h = 0
 }
@@ -464,7 +480,12 @@ func (p *placeRig) letGo(t *testing.T) {
 // hitPoint is a point of the window where Windows answers hit to WM_NCHITTEST.
 func (p *placeRig) hitPoint(t *testing.T, hit uintptr) (int, int) {
 	t.Helper()
-	r := p.rect()
+	return hitPointOf(t, p.h, hit)
+}
+
+func hitPointOf(t *testing.T, h win.HWND, hit uintptr) (int, int) {
+	t.Helper()
+	r := rectOfWindow(h)
 	var found [][2]int
 	var said []uintptr
 	for i := 0; i < 60; i++ {
@@ -472,7 +493,7 @@ func (p *placeRig) hitPoint(t *testing.T, hit uintptr) (int, int) {
 		if hit == win.HTLEFT {
 			x, y = r.L+i, (r.T+r.B)/2
 		}
-		got := win.SendMessage(p.h, win.WM_NCHITTEST, 0, lparam(x, y))
+		got := win.SendMessage(h, win.WM_NCHITTEST, 0, lparam(x, y))
 		said = append(said, got)
 		if got == hit {
 			found = append(found, [2]int{x, y})
@@ -491,17 +512,19 @@ type grabbed struct {
 	start pxRect
 }
 
-// grab presses on the title bar and moves past the drag threshold; true once the program's hook knows of a hold.
+// grab presses on the title bar and moves past the drag threshold; true once the move loop runs and the program's
+// hook holds the window.
 func (p *placeRig) grab(t *testing.T) (grabbed, bool) {
 	t.Helper()
 	x, y := p.hitPoint(t, win.HTCAPTION)
 	g := grabbed{x, y, p.rect()}
+	mark := holdMark()
 	p.press(t, x, y, win.HTCAPTION)
 	for i := 1; i <= 4; i++ {
 		p.cursorTo(t, x-3*i, y)
 		time.Sleep(30 * time.Millisecond)
 	}
-	ok := waitFor(3*time.Second, func() bool { return !notHeld() })
+	ok := waitFor(3*time.Second, func() bool { return !notHeld() && len(holdFind(mark, win.WM_ENTERSIZEMOVE)) > 0 })
 	t.Logf("grab of %v: held %#x, cursor %v, window now %v", g.start, drag.held.Load(), cursorNow(), p.rect())
 	return g, ok
 }
@@ -515,6 +538,69 @@ func (p *placeRig) mustGrab(t *testing.T) grabbed {
 		t.Fatalf("no move loop began (posted=%v)", p.posted)
 	}
 	return g
+}
+
+// mustHold waits for a hold of h.
+func (p *placeRig) mustHold(t *testing.T, mark int, h win.HWND) {
+	t.Helper()
+	if !waitFor(3*time.Second, func() bool { return drag.held.Load() == uintptr(h) }) {
+		holdDump(t, mark)
+		t.Fatalf("no hold of %#x began (held %#x, posted=%v)", h, drag.held.Load(), p.posted)
+	}
+	t.Logf("%d ms: held %#x", holdClock(), h)
+}
+
+// mustEnd wants the hold that was just ended to be over soon; where it is not, the log says what would end it, so
+// that one run is enough to choose.
+func (p *placeRig) mustEnd(t *testing.T, mark int) {
+	t.Helper()
+	if waitFor(dragStop+500*time.Millisecond, notHeld) {
+		return
+	}
+	c := cursorNow()
+	win.PostMessage(p.h, win.WM_LBUTTONUP, 0, p.client(int(c.X), int(c.Y)))
+	t.Logf("a posted WM_LBUTTONUP ends it: %v", waitFor(time.Second, notHeld))
+	if !notHeld() {
+		win.PostMessage(p.h, holdReleaseMsg, 0, 0)
+		t.Logf("ReleaseCapture on the window thread ends it: %v", waitFor(time.Second, notHeld))
+	}
+	holdDump(t, mark)
+	t.Fatal("WM_CANCELMODE does not end the hold")
+}
+
+// relabel shows three operators, off the test's goroutine as the window thread may be held.
+func (p *placeRig) relabel(t *testing.T) (shown <-chan error, start time.Time) {
+	t.Helper()
+	done := make(chan error, 1)
+	t.Logf("%d ms: ShowIndicator, held %#x", holdClock(), drag.held.Load())
+	start = time.Now()
+	go func() { done <- p.b.ShowIndicator(p.three) }()
+	return done, start
+}
+
+// relabelled wants that relabel to succeed in under 8 s, with no hold left and the window complete.
+func (p *placeRig) relabelled(t *testing.T, mark int, shown <-chan error, start time.Time) (took time.Duration) {
+	t.Helper()
+	select {
+	case err := <-shown:
+		took = time.Since(start)
+		t.Logf("%d ms: show returned %v after %v, held %#x", holdClock(), err, took, drag.held.Load())
+		if err != nil || took >= 8*time.Second {
+			t.Errorf("show during a hold: %v after %v", err, took)
+		}
+	case <-time.After(15 * time.Second):
+		holdDump(t, mark)
+		t.Fatal("show does not return")
+	}
+	if !notHeld() {
+		t.Errorf("still held %#x after show", drag.held.Load())
+	}
+	var err error
+	p.onUI(t, func() { err = p.look.check(false) })
+	if err != nil {
+		t.Errorf("the guard's check: %v", err)
+	}
+	return took
 }
 
 // settle waits until the window has not moved for 200 ms.
@@ -1023,6 +1109,8 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		if got := p.place(t); got.kind != placeAgent || got.corner != "top_left" {
 			t.Errorf("the place was not kept: %+v", got)
 		}
+		// the stored corner is not where the window is drawn now
+		p.wantAsk(t, "top_left", 0, "refused/prompt_open")
 		p.closePrompt(t)
 		p.reachRect(t, "back after the prompt", func() pxRect { return p.corner("top_left") })
 	})
@@ -1238,18 +1326,7 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		p.travel(t, g.x-150, g.y-100)
 		at, mark, start := p.rect(), holdMark(), time.Now()
 		endHold() // posts WM_CANCELMODE, the button still down
-		if !waitFor(dragStop+500*time.Millisecond, notHeld) {
-			// say what would end it, so that one run is enough to choose
-			c := cursorNow()
-			win.PostMessage(p.h, win.WM_LBUTTONUP, 0, p.client(int(c.X), int(c.Y)))
-			t.Logf("a posted WM_LBUTTONUP ends it: %v", waitFor(time.Second, notHeld))
-			if !notHeld() {
-				win.PostMessage(p.h, holdReleaseMsg, 0, 0)
-				t.Logf("ReleaseCapture on the window thread ends it: %v", waitFor(time.Second, notHeld))
-			}
-			holdDump(t, mark)
-			t.Fatal("WM_CANCELMODE does not end the move loop")
-		}
+		p.mustEnd(t, mark)
 		t.Logf("ended after %v", time.Since(start))
 		if !waitFor(time.Second, func() bool { return len(holdFind(mark, win.WM_EXITSIZEMOVE)) > 0 }) {
 			t.Error("no WM_EXITSIZEMOVE after WM_CANCELMODE")
@@ -1296,35 +1373,99 @@ func TestIndicatorPlaceOnWindows(t *testing.T) {
 		mark := holdMark()
 		g := p.mustGrab(t)
 		p.travel(t, g.x-150, g.y-80)
-		start := time.Now()
-		shown := make(chan error, 1)
-		go func() { shown <- b.ShowIndicator(p.three) }()
-		select {
-		case err := <-shown:
-			took := time.Since(start)
-			t.Logf("show returned %v after %v, held %#x", err, took, drag.held.Load())
-			if err != nil || took >= 8*time.Second {
-				t.Errorf("show during a hold: %v after %v", err, took)
-			}
-			if took < 1500*time.Millisecond {
-				t.Errorf("show returned after %v: the hold was to get %v more", took, dragYield)
-			}
-		case <-time.After(15 * time.Second):
-			holdDump(t, mark)
-			t.Fatal("show does not return")
-		}
-		if !notHeld() {
-			t.Error("still held after show")
+		shown, start := p.relabel(t)
+		if took := p.relabelled(t, mark, shown, start); took < 1500*time.Millisecond {
+			t.Errorf("show returned after %v: the hold was to get %v more", took, dragYield)
 		}
 		if n := len(holdFind(mark, win.WM_CANCELMODE)); n == 0 {
 			t.Error("the hold was not ended by WM_CANCELMODE")
 		}
 		p.release(t)
-		var err error
-		p.onUI(t, func() { err = p.look.check(false) })
-		if err != nil {
-			t.Errorf("the guard's check: %v", err)
+	})
+
+	// Windows says WM_ENTERSIZEMOVE only once the mouse moves; the thread is in its loop from the press on.
+	part("a relabel gets through a press on the title bar that moves only later", func(t *testing.T) {
+		mark := holdMark()
+		x, y := p.hitPoint(t, win.HTCAPTION)
+		p.press(t, x, y, win.HTCAPTION)
+		p.mustHold(t, mark, p.h)
+		t.Logf("%d WM_ENTERSIZEMOVE before the relabel", len(holdFind(mark, win.WM_ENTERSIZEMOVE)))
+		shown, start := p.relabel(t)
+		if !waitFor(time.Second, func() bool { return drag.refuse.Load() > 0 }) {
+			t.Fatal("show has not asked for the window thread")
 		}
+		p.travel(t, x-100, y-80) // the button still down
+		p.relabelled(t, mark, shown, start)
+		p.release(t)
+	})
+
+	part("WM_CANCELMODE ends a press on the title bar before WM_ENTERSIZEMOVE", func(t *testing.T) {
+		at, mark := p.rect(), holdMark()
+		x, y := p.hitPoint(t, win.HTCAPTION)
+		p.press(t, x, y, win.HTCAPTION)
+		p.mustHold(t, mark, p.h)
+		if n := len(holdFind(mark, win.WM_ENTERSIZEMOVE)); n != 0 {
+			holdDump(t, mark)
+			t.Fatalf("%d WM_ENTERSIZEMOVE with no move: the part proves nothing", n)
+		}
+		posted, start := holdClock(), time.Now()
+		endHold() // the button still down, the mouse at rest
+		p.mustEnd(t, mark)
+		t.Logf("WM_CANCELMODE posted at %d ms ended the press after %v; %d WM_ENTERSIZEMOVE",
+			posted, time.Since(start), len(holdFind(mark, win.WM_ENTERSIZEMOVE)))
+		if h := p.captured(t); h != 0 {
+			t.Errorf("%#x has the capture", h)
+		}
+		p.travel(t, x-80, y)
+		p.release(t)
+		p.onUI(t, func() {})
+		p.cursorHome()
+		p.stays(t, at)
+		if got := p.place(t); got != (placement{}) {
+			t.Errorf("the place is %+v", got)
+		}
+	})
+
+	part("an open system menu of the prompt does not hold a relabel", func(t *testing.T) {
+		p.askPrompt(t)
+		var h win.HWND
+		p.onUI(t, func() {
+			h = helperWins.consent.Handle()
+			spyOn(h)
+		})
+		// off before the prompt is retired, or the program's procedure stays on it
+		off := sync.OnceFunc(func() { p.onUI(t, func() { spyOff(h) }) })
+		t.Cleanup(func() {
+			p.letGo(t)
+			off()
+		})
+		mark := holdMark()
+		if p.posted {
+			win.PostMessage(h, win.WM_SYSCOMMAND, win.SC_KEYMENU, ' ')
+		} else {
+			x, y := hitPointOf(t, h, win.HTCAPTION)
+			p.cursorTo(t, x, y)
+			time.Sleep(50 * time.Millisecond)
+			for _, down := range []bool{true, false} {
+				if err := sendMouseButton("right", down); err != nil {
+					t.Logf("injected right button down=%v: %v (error %d)", down, err, win.GetLastError())
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		p.mustHold(t, mark, h)
+		t.Logf("a queued call runs while the menu is open: %v", p.tryUI(func() {}, 500*time.Millisecond))
+		shown, start := p.relabel(t)
+		p.relabelled(t, mark, shown, start)
+		enter, exit := len(holdFind(mark, win.WM_ENTERMENULOOP)), len(holdFind(mark, win.WM_EXITMENULOOP))
+		if enter != 1 || exit != 1 {
+			t.Errorf("%d WM_ENTERMENULOOP, %d WM_EXITMENULOOP", enter, exit)
+		}
+		if now, ok := p.prompt(time.Second); !ok || !now.open {
+			t.Errorf("the prompt is gone: %+v, answered %v", now, ok)
+		}
+		off()
+		p.closePrompt(t)
 	})
 
 	part("a held window delays a join prompt by a few seconds at most", func(t *testing.T) {

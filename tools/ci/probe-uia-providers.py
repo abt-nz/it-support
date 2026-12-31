@@ -28,7 +28,7 @@ _raw = (Path(uia.__file__).with_name("uia") / "uia.ps1").read_text(encoding="utf
 _MARK = "#[check\n# client-side providers"
 _TABLE = "([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)"
 assert _raw.count(_MARK) == 1 and _raw.count(_TABLE) == 1
-FILTERED = '(([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable|?{$_.ClassName -notlike "#nonclient*"}))'
+FILTERED = '(([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable|?{$_.ClassName-ne"#nonclient"}))'
 _wide = _raw.replace(_MARK, "#[check find\n# client-side providers")
 _SCRIPTS = {"A": SCRIPT_A("find"), "B": uia.minify(uia._part(_wide, "find")),
             "C": uia.minify(uia._part(_wide.replace(_TABLE, FILTERED), "find"))}
@@ -97,6 +97,7 @@ $null=New-Control 'Label' 'plainlabel' 10 'Plain'
 $null=New-Control 'TextBox' 'plain' 35
 $null=New-Control 'Button' 'send' 70 'Send'
 $null=New-Control 'Button' 'ownclose' 400 'Close'
+$c=New-Control 'TextBox' 'multi' 435; $c.Multiline=$true; $c.ScrollBars='Vertical'; $c.Height=60; $c.Text="1`r`n2`r`n3`r`n4`r`n5`r`n6`r`n7`r`n8"
 $menu=New-Object Windows.Forms.MainMenu; $mi=$menu.MenuItems.Add('File'); $null=$mi.MenuItems.Add('Exit'); $form.Menu=$menu
 $null=New-Control 'CheckBox' 'tick' 105 'Tick'
 $null=New-Control 'RadioButton' 'pickradio' 135 'Pick'
@@ -156,6 +157,8 @@ public static class Plain32 {
     Child("BUTTON", "Pick", 0x00010009u, 135, 24);
     Child("STATIC", "Pick", 0, 170, 20);
     Child("BUTTON", "Close", 0x00010000u, 400, 28);
+    IntPtr multi = Child("EDIT", "", 0x00A10004u, 435, 60);
+    SendMessage(multi, 0x0C, IntPtr.Zero, "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
     IntPtr bar = CreateMenu(), sub = CreatePopupMenu();
     AppendMenu(sub, 0, (IntPtr)1, "Exit"); AppendMenu(bar, 0x10, sub, "File"); SetMenu(top, bar);
     IntPtr combo = Child("COMBOBOX", "", 0x00210003u, 195, 120);
@@ -282,8 +285,8 @@ def draft_names(op: str, action: str = "") -> set:
     return {"act", "expand" if action == "collapse" else action}
 
 
-def draft_script(op: str, action: str = "") -> str:
-    names, out, skip = draft_names(op, action), [], False
+def _keep(names: set) -> list:
+    out, skip = [], False
     for ln in DRAFT.splitlines():
         t = ln.strip()
         if t.startswith("#["):
@@ -292,7 +295,11 @@ def draft_script(op: str, action: str = "") -> str:
             skip = False
         elif not skip:
             out.append(ln)
-    return uia.minify("\n".join(out))
+    return out
+
+
+def draft_script(op: str, action: str = "") -> str:
+    return uia.minify("\n".join(_keep(draft_names(op, action))))
 
 
 def draft_run(folder: Path, args: dict) -> dict:
@@ -317,6 +324,10 @@ def short(got: dict) -> dict:
         out["count"] = len(got["elements"])
         out["covered"] = [e.get("name") for e in got["elements"] if e.get("cv")]
         out["cv_false"] = sum(e.get("cv") is False for e in got["elements"])
+    if "elements" in got:
+        out["cv_true"] = [[e.get("name"), e.get("type"), e.get("automation_id"), e.get("rect"), e.get("offscreen")]
+                          for e in got["elements"] if e.get("cv")]
+        out["win_rect"] = (got.get("window") or {}).get("rect")
     if got.get("over"):
         out["over"] = [[w.get("process"), w.get("title")] for w in got["over"]]
     if got.get("candidates"):
@@ -340,6 +351,9 @@ def parse_draft(folder: Path) -> None:
         if op != "all":
             cmd = "$uiaArgs='" + "A" * 1000 + "'\n" + text
             say("draftsize", name, uia.encoded_length(cmd) - uia.encoded_length("$uiaArgs='" + "A" * 1000 + "'\n"))
+    (out / "all_today.ps1").write_text(uia.script(), encoding="ascii")
+    (out / "act_all.ps1").write_text(uia.minify("\n".join(_keep({"act", *ACTIONS}))), encoding="ascii")
+    (out / "act_today.ps1").write_text(uia.script("act"), encoding="ascii")
     path = folder / "parse.ps1"
     path.write_text(PARSE, encoding="ascii")
     print(powershell(path, str(out)).stdout.decode("utf-8", "replace"), flush=True)
@@ -366,7 +380,7 @@ def draft(folder: Path) -> None:
             run("find", op="find", limit=100)
             run("find_empty_type", op="find", limit=100, control_type="Slider")
             run("invoke Send", op="act", action="invoke", name="Send")
-            run("toggle Tick", op="act", action="toggle", name="Tick", control_type="CheckBox")
+            run("toggle Tick", op="act", action="toggle", name="Tick", control_type="CheckBox", state="on")
             run("select Pick one", op="act", action="select", name="Pick one")
             run("expand pick", op="act", action="expand", automation_id="pick")
             run("collapse pick", op="act", action="collapse", automation_id="pick")
@@ -386,7 +400,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
         say("sizes", {v: uia.encoded_length(command(v, window="probe winforms")) for v in "ABC"})
-        for part in (table, parse_draft, windows, edge, draft):
+        for part in (parse_draft, windows, edge, draft):
             try:
                 part(folder)
             except Exception as e:  # the other parts still give their numbers

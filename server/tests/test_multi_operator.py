@@ -769,7 +769,7 @@ def test_cancelled_join_tells_the_pc_to_drop_the_operator(env):
             except asyncio.CancelledError:
                 pass
         await env.on_relay_loop(cancelled_open)
-        assert [p.left_reason for p in sess(env, sid).participants.values() if p.operator.user_id == OP_BOB] == ["join_failed"]  # the cancel, no revocation
+        assert [p.left_reason for p in sess(env, sid).participants.values() if p.operator.user_id == OP_BOB] == ["cancelled"]  # the cancel, no revocation
         await d.wait_for(lambda: d.leaves)  # not left on the PC holding one of its three places
         assert d.leaves[0]["participant_id"] == d.joins[0]["participant_id"]
         assert len(sess(env, sid).live_participants()) == 1 and sess(env, sid).slots_free() == 2

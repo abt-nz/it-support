@@ -96,7 +96,7 @@ func (m *Manager) onTile(s *sess, hc *helperConn, frame []byte) {
 func (m *Manager) pictureTarget(s *sess) (*helperConn, *streamCfg, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ok := s.state == stActive && s.indicatorOK && m.sessions[s.id] == s && s.hc != nil
+	ok := s.servingLocked() && m.sessions[s.id] == s
 	return s.hc, s.cfg, ok
 }
 

@@ -235,7 +235,7 @@ type pastAction struct {
 func (m *Manager) actionsSnapshot(s *sess) (*helperConn, actionsMsg, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s.state != stActive || !s.indicatorOK || s.hc == nil || !s.hasAILocked() {
+	if !s.servingLocked() || !s.hasAILocked() {
 		return nil, actionsMsg{}, false
 	}
 	s.actions.mu.Lock()

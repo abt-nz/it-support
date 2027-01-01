@@ -145,6 +145,9 @@ type script struct {
 	place map[string]any
 	// paste (paste_test.go): answered with paste_result and these fields; nil = never
 	paste map[string]any
+	// helper loss (helper_lost_gap_test.go): when set, indicator_show is answered by it, on the sender's
+	// goroutine, instead of `indicator`
+	onShow func(*fakeHelper)
 }
 
 type fakeHelper struct {
@@ -195,6 +198,10 @@ func (h *fakeHelper) Send(v any) error {
 			go h.push(map[string]any{"t": "consent_result", "result": h.sc.consent})
 		}
 	case "indicator_show":
+		if h.sc.onShow != nil {
+			h.sc.onShow(h)
+			return nil
+		}
 		switch h.sc.indicator {
 		case "yes":
 			go h.push(map[string]any{"t": "indicator_state", "shown": true})

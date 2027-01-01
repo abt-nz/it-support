@@ -573,6 +573,36 @@ type helperConn struct {
 
 	restoring   string // req of the paste whose restore waits, "" = none; guarded by Manager.mu
 	restoreLeft bool   // the text_left of its paste_result; guarded by Manager.mu
+
+	notShown bool // it reported its indicator as not shown while its session was not active; guarded by Manager.mu
+}
+
+// gone reports whether the helper's pipe has closed.
+func (hc *helperConn) gone() bool {
+	select {
+	case <-hc.lost:
+		return true
+	default:
+		return false
+	}
+}
+
+// upLocked is the last look at a helper before its session is marked active: upActive when it is still there and has
+// not reported its indicator as not shown. The caller holds Manager.mu and marks the session under the same hold.
+func (hc *helperConn) upLocked() upResult {
+	switch {
+	case hc.notShown: // looked at first: a helper ends its run right after that report
+		return upHidden
+	case hc.gone():
+		return upLost
+	}
+	return upActive
+}
+
+// servingLocked reports whether s may serve a request or send to its helper: active, the indicator confirmed and the
+// helper's pipe open (helperGone may not have run yet for a closed one). The caller holds Manager.mu.
+func (s *sess) servingLocked() bool {
+	return s.state == stActive && s.indicatorOK && s.hc != nil && !s.hc.gone()
 }
 
 func newHelperConn(h Helper, gen int) *helperConn {

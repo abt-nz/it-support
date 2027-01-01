@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A lost indicator ends the session before a waiting join is answered.** Once the helper reports that the indicator is
+  gone, the session ends first, and the refused join no longer updates the PC's indicator. This needs an agent or
+  quick-support program built from a version that includes this support.
 - **A replaced helper leaves nothing behind and gets the newest settings and names.** This is about a helper restart and
   a move to another Windows session. A helper that failed to start is closed before the next one is launched. Screen
   settings sent meanwhile are the ones used. The indicator does not keep the name of an operator who left, or whose

@@ -914,10 +914,12 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		offer(hc.consent, env.Result)
 	case "indicator_state":
 		shown := env.Shown != nil && *env.Shown
-		offer(hc.indicator, shown)
+		// A lost indicator is handled before the waiter is answered: a waiter woken first would still find the
+		// session active and could show the indicator again.
 		if !shown {
 			m.indicatorLost(s, hc, env.Error)
 		}
+		offer(hc.indicator, shown)
 	case "desktop":
 		m.onDesktop(s, hc, env.Desktop)
 	case "abort":

@@ -76,6 +76,7 @@ var (
 	procPTCountFormats     = modUser32.NewProc("CountClipboardFormats")
 	procPTSequenceNumber   = modUser32.NewProc("GetClipboardSequenceNumber")
 	procPTRemoveListener   = modUser32.NewProc("RemoveClipboardFormatListener")
+	procPTIsWindow         = modUser32.NewProc("IsWindow")
 	procPTGlobalSize       = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalSize")
 )
 
@@ -1244,13 +1245,20 @@ func TestPasteOnWindows(t *testing.T) {
 			}
 		}
 		live := func() *winPaste {
+			t.Helper()
 			var found []*winPaste
-			pasteWindows.Range(func(_, v any) bool {
-				found = append(found, v.(*winPaste))
+			var states []string
+			pasteWindows.Range(func(k, v any) bool {
+				p := v.(*winPaste)
+				found = append(found, p)
+				exists, _, _ := procPTIsWindow.Call(uintptr(k.(win.HWND)))
+				states = append(states, fmt.Sprintf("key=%#x hwnd=%#x isWindow=%d ended=%v done=%v read=%v serving=%v sending=%v unverified=%v units=%d",
+					k, p.hwnd, exists, signalled(p.end), signalled(p.done), signalled(p.read),
+					p.serving.Load(), p.sending.Load(), p.unverified.Load(), len(p.text)))
 				return true
 			})
 			if len(found) != 1 {
-				t.Fatalf("PRECONDITION: %d paste windows", len(found))
+				t.Fatalf("PRECONDITION: %d paste windows: %s", len(found), strings.Join(states, "; "))
 			}
 			return found[0]
 		}

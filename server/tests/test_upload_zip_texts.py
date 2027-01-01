@@ -45,6 +45,7 @@ def test_the_push_says_how_to_bring_several_files_and_to_push_again(which):
     for sentence in ("same file_path again", KEPT, "7 days", "one zip", "without dest_path", "as SYSTEM", "pushed there", "file by file",
                      "do not move or copy files", "ASCII names", "removes that folder"):
         assert sentence in text, sentence
+    assert len(text) < 2048  # Claude Code cuts a longer description
     assert f"\n{pf.UNPACK_COMMAND}\n" in text  # on a line of its own: where it ends is seen
     assert ("zip on your own machine" in text) == (which in LISTS_WITH_LINKS)
 

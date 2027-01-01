@@ -118,11 +118,12 @@ jobs:
       # The action log and its sender run beside the requests of the link, and the limiter beside the UI thread; a move
       # of the indicator waits beside both, the pause of remote input and the counting of what it dropped run beside
       # the desktop worker, and a paste waits beside it for its read. The access notices are told under the session manager's lock and sent from a
-      # timer and the tray's goroutines. The race detector needs cgo. The test names are read from the files, so a test added to them runs here too.
-      - name: go test -race (the AI action rows, the place of the indicator, the pause of remote input, paste and the access notices)
+      # timer and the tray's goroutines. A helper's end runs beside the step that marks its session active.
+      # The race detector needs cgo. The test names are read from the files, so a test added to them runs here too.
+      - name: go test -race (the AI action rows, the place of the indicator, the pause of remote input, paste, the access notices and a lost helper)
         run: |
           names() { grep -ohP '^func \KTest\w+' "$@" | paste -sd '|'; }
-          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go core/session/clipboard_test.go core/session/access_test.go)"
+          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go core/session/clipboard_test.go core/session/access_test.go core/session/helper_lost_gap_test.go)"
           helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go helper/paste_runner_test.go helper/clipboard_runner_test.go helper/tray_notice_test.go)"
           svchost="$(names core/svchost/access_test.go core/svchost/access_agent_test.go)"
           CGO_ENABLED=1 go test -race -count=1 -run "^($session)\$" ./core/session

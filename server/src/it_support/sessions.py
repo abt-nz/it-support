@@ -1643,12 +1643,14 @@ class SessionManager:
         if reserved is not None:
             reserved(s, p)
         need_leave = False  # session_join was sent and the daemon may still add (or have added) this operator
+        join_logged = False  # PARTICIPANT_JOIN is written: the journal is due an outcome
         try:
             try:
                 self.relay.journal.check_writable(s.pc_name, s.pc_id)
                 s.log("PARTICIPANT_JOIN", f"pid={p.pid} mode={mode} kind={kind} purpose={quote_value(purpose)}" + (f" via={via}" if via else "") + self._target_detail(s.target), who=p)
             except JournalError as exc:
                 raise SessionError("journal_unavailable", f"{exc}: join refused (fail closed)") from None
+            join_logged = True
             self.relay.store.participant_insert(s.id, {"pid": p.pid, "operator_id": op.user_id, "operator_name": op.name, "kind": kind,
                                                        "mode": mode, "state": p.state, "joined_at": p.joined_at})
             need_leave = True
@@ -1665,6 +1667,7 @@ class SessionManager:
                     s.tell_prompt()
             except asyncio.TimeoutError:
                 failed = self._fail_request(s, p, SessionError("timeout", "no answer from the PC (consent or helper did not respond)"))
+                self._join_gave_up(s, p, "timeout")  # before the await: a cancel there does not change the outcome
                 await self._notify_leave(s, p, "timeout")
                 need_leave = False
                 raise failed from None
@@ -1695,6 +1698,7 @@ class SessionManager:
                     s.log("CONSENT", f"result=denied reason=no_explicit_grant daemon_answered={_plain_value(consent)} pid={p.pid}", who=p)
                 except JournalError:
                     pass
+                self._drop_participant(s, p, "denied")  # as above: the CONSENT line is the outcome, a cancel there adds none
                 await self._notify_leave(s, p, "denied")
                 need_leave = False
                 raise failed
@@ -1717,12 +1721,23 @@ class SessionManager:
         except BaseException as exc:
             # a failed join frees its place and never touches the session (a journal failure already ended it via s.log)
             self._request_raised(s, p, exc, "journal not writable (fail closed)")
-            self._drop_participant(s, p, "join_failed" if not isinstance(exc, SessionError) else exc.code)
+            if join_logged and not isinstance(exc, (SessionError, JournalError)):  # those have their line, or none can be written
+                self._join_gave_up(s, p, "cancelled" if isinstance(exc, asyncio.CancelledError) else "join_failed")
+            else:
+                self._drop_participant(s, p, "join_failed" if not isinstance(exc, SessionError) else exc.code)
             if need_leave:  # cancelled (the MCP client gave up) or failed after the daemon may have admitted it: undo it there too
                 self.spawn(self._notify_leave(s, p, "join_failed"))
             if isinstance(exc, JournalError):
                 raise SessionError("journal_unavailable", "journal not writable (fail closed)") from None
             raise
+
+    def _join_gave_up(self, s: Session, p: Participant, reason: str) -> None:
+        """The relay gave up on a join: the journal line of its outcome, then the place goes. No line when the place has left
+        already, or when the session ends (a closed tunnel ends it too): that is told by its own line."""
+        if p.state != "left" and s.state != "ended" and not s.tunnel.closed:
+            with contextlib.suppress(JournalError):  # s.log already ended the session (fail closed): no retry
+                s.log("PARTICIPANT_LEAVE", f"pid={p.pid} by=relay reason={reason}", who=p)
+        self._drop_participant(s, p, reason)
 
     def _drop_participant(self, s: Session, p: Participant, reason: str) -> None:
         """Synchronous part of a participant leaving: state, DB row, tokens, downloads, its viewers."""

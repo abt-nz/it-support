@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The journal tells how an abandoned join ended.** When the relay itself gives up on an operator's join of a running
+  session, it now writes `PARTICIPANT_LEAVE by=relay` with `reason=timeout` (no answer from the PC), `join_failed` (a
+  failure inside the relay) or `cancelled` (the join was cancelled). The relay's record of a cancelled join also says
+  `cancelled`, no longer `join_failed`.
 - **An agent learns of a job's end without polling, also when it subscribes late.** `resources/subscribe` to a job that
   has already ended, or is stalled at a window, sends that MCP session the update at once, instead of leaving it to
   wait. `support_job_status` takes `tail: false` to leave the output tail out of a repeated check; no output is then

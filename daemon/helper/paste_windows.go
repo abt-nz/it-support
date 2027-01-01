@@ -113,6 +113,11 @@ type winPaste struct {
 
 	emptied bool // PutBack has emptied the clipboard; its jobs' own
 
+	// msg is the window thread's, for its loop. A field, not a variable of the loop: GetMessage keeps its address
+	// while it runs the window procedure, and a procedure that grows the stack moves what is on it. The message would
+	// be written to the old place and lost, and with it the one that ends the window.
+	msg win.MSG
+
 	serving    atomic.Bool  // the paste has begun: a reader with a window of a target's process is given the text
 	sending    atomic.Bool  // ctrl+v is being sent or is out: before it, no reader without a window is given the text
 	unverified atomic.Bool  // the text was handed to a reader that could not be told
@@ -282,9 +287,8 @@ func (p *winPaste) window(ready chan<- win.HWND) {
 	}
 	ready <- hwnd
 	if hwnd != 0 {
-		var msg win.MSG
-		for win.GetMessage(&msg, 0, 0, 0) > 0 {
-			win.DispatchMessage(&msg)
+		for win.GetMessage(&p.msg, 0, 0, 0) > 0 {
+			win.DispatchMessage(&p.msg)
 		}
 		pasteWindows.CompareAndDelete(hwnd, p)
 	}

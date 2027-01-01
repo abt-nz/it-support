@@ -609,6 +609,10 @@ func (m *Manager) confirmIndicator(s *sess, hc *helperConn, timeout time.Duratio
 	// stale answer to an earlier show cannot satisfy this wait.
 	s.indMu.Lock()
 	defer s.indMu.Unlock()
+	// The session may have ended while this waited for its turn: its helper is not shown another list.
+	if s.ctx.Err() != nil {
+		return errors.New("session ended")
+	}
 	drain(hc.indicator)
 	if err := hc.send(m.indicatorShow(s, hc)); err != nil {
 		return err

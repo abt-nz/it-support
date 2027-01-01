@@ -1312,6 +1312,10 @@
         addTransfer(T.downloadNotLocal, 'error') // answers one request: never folded into the line before
         return
       }
+      if (m.ref === 'clip_send') {
+        addTransfer(T.errorLine(reason), 'error') // answers one request: never folded into the line before
+        return
+      }
       const line = (t) => (reason === 'sas_failed' ? t.sasFailed(m.detail) : t.errorLine(reason))
       const key = line(TEXTS.en) // the same in every UI language
       if (key === lastErr) return // a refused input repeats per batch: one line, not a flood

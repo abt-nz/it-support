@@ -54,6 +54,9 @@ var (
 // the text: it was handed over, and may not be in the field.
 const PasteReaderUnverified = "unverified"
 
+// ClipNotDone is the word of a clip_set or clip_get that the helper did not carry out: nothing was done.
+const ClipNotDone = "not_done"
+
 // PasteMaxChars is the longest text of a paste in characters, the limit of typing.
 const PasteMaxChars = 4096
 

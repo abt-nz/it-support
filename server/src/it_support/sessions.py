@@ -563,6 +563,8 @@ class Viewer:
         self.key_requested_at = 0.0
         self.closed = False
         self.close_code = 1000
+        self.clip_turn = asyncio.Lock()  # the clipboard actions of this viewer run one after another
+        self.clips = 0  # of them: under way or waiting for their turn
         # trace (PROTOCOL.md-independent; logged and exposed by stats())
         self.attached_at = time.monotonic()
         self.first_tile_ms: int | None = None

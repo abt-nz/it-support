@@ -20,6 +20,9 @@
 //	                       pending = entered, <code>:pending = not entered, both with clipboard not_restored and
 //	                       clipboard_retry pending (pending alone with text_left). The next clip_set then sends
 //	                       paste_restore {result: replaced} for that paste, once
+//	CONFHELPER_CLIP        answers of clip_set and clip_get, comma separated, one per request in the order of arrival,
+//	                       the last one repeats: ok (default) | an error word | silent = no answer. Only ok replaces
+//	                       the text and ends a waiting restore; its paste_restore goes before clip_set_result
 //	CONFHELPER_REFUSE      prompt | indicator: answer `input` with `input_refused` for that window, by the viewer when
 //	                       the message says `viewer`, else by the agent; a batch of moves and releases gets no report
 package main
@@ -103,6 +106,14 @@ func main() {
 	var stop chan struct{}
 	var waiting any // the req of the paste whose restore waits, nil = none
 	pastes := strings.Split(env("CONFHELPER_PASTE", "restored"), ",")
+	clips := strings.Split(env("CONFHELPER_CLIP", "ok"), ",")
+	nextClip := func() string {
+		answer := clips[0]
+		if len(clips) > 1 {
+			clips = clips[1:]
+		}
+		return answer
+	}
 	for {
 		fr, err := conn.rd.Recv()
 		if err != nil {
@@ -199,18 +210,35 @@ func main() {
 				stop = nil
 			}
 		case "clip_set":
-			mu.Lock()
-			clip, _ = m["text"].(string)
-			mu.Unlock()
-			if waiting != nil {
-				_ = conn.Send(map[string]any{"t": "paste_restore", "req": waiting, "result": link.PasteRestoreReplaced})
-				waiting = nil
+			res := map[string]any{"t": "clip_set_result", "req": m["req"]}
+			switch answer := nextClip(); answer {
+			case "silent":
+				continue
+			case "ok":
+				mu.Lock()
+				clip, _ = m["text"].(string)
+				mu.Unlock()
+				if waiting != nil {
+					_ = conn.Send(map[string]any{"t": "paste_restore", "req": waiting, "result": link.PasteRestoreReplaced})
+					waiting = nil
+				}
+			default:
+				res["error"] = answer
 			}
+			_ = conn.Send(res)
 		case "clip_get":
-			mu.Lock()
-			t := clip
-			mu.Unlock()
-			_ = conn.Send(map[string]any{"t": "clip", "text": t})
+			res := map[string]any{"t": "clip", "req": m["req"], "text": ""}
+			switch answer := nextClip(); answer {
+			case "silent":
+				continue
+			case "ok":
+				mu.Lock()
+				res["text"] = clip
+				mu.Unlock()
+			default:
+				res["error"] = answer
+			}
+			_ = conn.Send(res)
 		}
 	}
 }

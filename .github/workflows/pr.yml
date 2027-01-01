@@ -122,8 +122,8 @@ jobs:
       - name: go test -race (the AI action rows, the place of the indicator, the pause of remote input and paste)
         run: |
           names() { grep -ohP '^func \KTest\w+' "$@" | paste -sd '|'; }
-          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go)"
-          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go helper/paste_runner_test.go)"
+          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go core/session/clipboard_test.go)"
+          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go helper/paste_runner_test.go helper/clipboard_runner_test.go)"
           CGO_ENABLED=1 go test -race -count=1 -run "^($session)\$" ./core/session
           CGO_ENABLED=1 go test -race -count=1 -run "^($helper)\$" ./helper
       - name: go test contracttest (the agent against the real relay)

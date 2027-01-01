@@ -316,7 +316,7 @@ func TestClipGetTooLargeSendsError(t *testing.T) {
 	g.Backend.SetClipboardText(string(make([]byte, MaxClipBytes+1)))
 	r, peer, _, _ := newTestRunner(t, g)
 	frames := readFrames(peer, 1)
-	go r.handleClipGet()
+	go r.handleClipGet("r1")
 	m := nextFrame(t, frames)
 	if m["t"] != "clip" || m["error"] != "too_large" || m["text"] != "" {
 		t.Fatalf("want clip too_large, got %v", m)

@@ -49,6 +49,7 @@ MAX_CUT_OFFS = 5  # such attachments of a place in a row, after which an automat
 MAX_DOWNLOADS_PER_SESSION = 8  # of one place: under way and ready together
 MAX_OPEN_UPLOADS = 8  # of one connection: uploads whose data has not all arrived
 MAX_WAITING_UPLOADS = 256  # of one place: uploads not confirmed by the PC yet, the open ones included
+MAX_WAITING_CLIPS = 4  # of one connection: clipboard actions under way or waiting for their turn
 VIEWER_ABORT_S = 5.0  # from a viewer's close to the abort of its connection
 READER_LAST_RESORT_S = 35.0  # longer than the timeouts of one action
 ERROR_TEXT_MAX = 300  # of an error text sent to a viewer; the journal keeps the whole text
@@ -64,6 +65,16 @@ def _err(v: Viewer, reason: str, ref: str | None = None, **extra: Any) -> None:
         msg["ref"] = ref
     msg.update(extra)
     v.send_json(msg)
+
+
+def _refused(v: Viewer, exc: ops.OpError | SessionError | JournalError, ref: str) -> None:
+    """An action of a viewer that was refused or failed, told to that viewer."""
+    if isinstance(exc, SessionError):
+        _err(v, exc.message, ref=ref)
+    elif isinstance(exc, JournalError):
+        _err(v, f"journal_failed: {exc}", ref=ref)
+    else:
+        _err(v, str(exc), ref=ref)
 
 
 def _age_cap(reason: str) -> dict[str, int]:
@@ -615,17 +626,16 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
             s.quality = min(100, max(10, int(q))) if isinstance(q, (int, float)) and not isinstance(q, bool) else s.quality
             s.set_monitor(mon)
             await s.push_screen_config(keyframe=True)
-        elif t == "clip_send":
-            text = m.get("text")
-            if not isinstance(text, str) or len(text.encode("utf-8")) > ops.CLIP_MAX_BYTES:
-                raise ops.OpError("clipboard text must be a string up to 1 MiB")
-            s.log("CLIP_SET", f"length={len(text)}", who=p)
-            await ops.clip_set(s, text)
-        elif t == "clip_fetch":
-            s.log("CLIP_GET", "viewer", who=p)
-            text = await ops.clip_get(s)
-            s.log("CLIP_GET", f"length={len(text)}", who=p)
-            v.send_json({"t": "clip", "text": text})
+        elif t in ("clip_send", "clip_fetch"):  # beside the reader: input and End go on while the PC's answer is awaited
+            text = None
+            if t == "clip_send":
+                text = m.get("text")
+                if not isinstance(text, str) or len(text.encode("utf-8")) > ops.CLIP_MAX_BYTES:
+                    raise ops.OpError("clipboard text must be a string up to 1 MiB")
+            if v.clips >= MAX_WAITING_CLIPS:
+                raise ops.OpError("too many clipboard actions at once: wait for the PC's answer")
+            v.clips += 1  # no await since the check; _clip gives it back
+            _spawn_action(relay, s, v, _clip(s, v, t, text))
         elif t == "file_put":
             await _file_put(relay, s, v, uploads, m)
         elif t == "file_get":
@@ -643,12 +653,33 @@ async def _on_message(relay: Any, s: Session, v: Viewer, uploads: dict[bytes, op
             except asyncio.CancelledError:
                 ending.add_done_callback(_log_end_failure)  # nobody awaits it any more
                 raise
-    except ops.OpError as exc:
-        _err(v, str(exc), ref=str(t))
-    except SessionError as exc:
-        _err(v, exc.message, ref=str(t))
-    except JournalError as exc:
-        _err(v, f"journal_failed: {exc}", ref=str(t))
+    except (ops.OpError, SessionError, JournalError) as exc:
+        _refused(v, exc, str(t))
+
+
+async def _clip(s: Session, v: Viewer, ref: str, text: str | None) -> None:
+    """``clip_send`` (``text``) or ``clip_fetch`` (None). Those of one viewer run in the order sent: the PC serves requests side by
+    side, and a fetch after a send must get the new text."""
+    p = v.participant
+    try:
+        async with v.clip_turn:
+            if s.state == "ended" or not p.live or v.closed:  # gone while it waited for its turn: nothing is journaled or sent
+                return
+            try:
+                if text is not None:
+                    s.log("CLIP_SET", f"length={len(text)}", who=p)
+                    await ops.clip_set(s, text)
+                    return
+                s.log("CLIP_GET", "viewer", who=p)
+                got = await ops.clip_get(s)
+                if s.state == "ended" or not p.live:
+                    return
+                s.log("CLIP_GET", f"length={len(got)}", who=p)
+                v.send_json({"t": "clip", "text": got})
+            except (ops.OpError, SessionError, JournalError) as exc:
+                _refused(v, exc, ref)
+    finally:
+        v.clips -= 1
 
 
 async def _end_places(relay: Any, s: Session, p: Participant) -> None:

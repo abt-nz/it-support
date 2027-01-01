@@ -85,7 +85,9 @@ func (h *parHelper) Send(v any) error {
 	case "indicator_show":
 		go h.push(map[string]any{"t": "indicator_state", "shown": true})
 	case "clip_get":
-		go h.push(map[string]any{"t": "clip", "text": "clip-of-" + h.sid})
+		go h.push(map[string]any{"t": "clip", "req": m["req"], "text": "clip-of-" + h.sid})
+	case "clip_set":
+		go h.push(map[string]any{"t": "clip_set_result", "req": m["req"]})
 	}
 	return nil
 }

@@ -431,9 +431,9 @@ ACTION_TEXT = "text-of-the-action-error"
 @pytest.mark.parametrize("error, code, count", [(RuntimeError(ACTION_TEXT), 1011, 1), (KeyError(ACTION_TEXT), 1011, 1), (TunnelClosed(ACTION_TEXT), 1000, 0)],
                          ids=["a_runtime_error", "a_key_error", "the_pc_went_offline"])
 def test_an_error_of_an_action_closes_that_viewer_alone(env, monkeypatch, caplog, server_log, error, code, count):  # noqa: F811
-    async def broken(s):
+    async def broken(s, p, events):  # an action of the reader; those beside it: test_clipboard.py
         raise error
-    monkeypatch.setattr(ops, "clip_get", broken)
+    monkeypatch.setattr(ops, "send_viewer_input", broken)
     server_log()
     caplog.set_level(logging.INFO, logger="support")
 
@@ -441,7 +441,7 @@ def test_an_error_of_an_action_closes_that_viewer_alone(env, monkeypatch, caplog
         d, data, v, _p = await watching(env)
         s = session_of(env, data)
         (link,) = env.relay.sessions.links.values()
-        await v.send({"t": "clip_fetch"})
+        await v.send({"t": "input", "ev": [{"k": "move", "x": 1, "y": 1}]})
         await closed_with(v, code)
         await until(lambda: link.viewers == 0)  # the relay is done with the connection
         w = await resumed(env, v)  # the session goes on

@@ -435,20 +435,50 @@ class Upload:
         self.s.tunnel.drop_request(self.rid)
 
 
+# The relay's own texts for the words of a clipboard the PC could not use (PROTOCOL.md §A "Clipboard").
+_CLIP_NOT_OPENED = "the PC's clipboard could not be opened: the screen is locked or another program holds it"
+CLIP_SET_WHY = {
+    "clipboard_busy": f"{_CLIP_NOT_OPENED}. Nothing was changed, the old content is still there",
+    "clipboard_failed": "Windows refused the new text. It is not on the PC's clipboard, and the old text may be gone",
+}
+CLIP_GET_WHY = {
+    "clipboard_busy": f"{_CLIP_NOT_OPENED}. This does not say that it is empty",
+    "clipboard_failed": "Windows refused to give the text of the PC's clipboard. This does not say that it is empty",
+}
+CLIP_UNCONFIRMED = ("the program on this PC is an older one and does not confirm that the text was replaced: the old text may still be "
+                    "on the clipboard. Check with support_clipboard_get: only the new text in its answer proves it")
+
+
+def _clip_fail(res: dict[str, Any], why: dict[str, str], default: str) -> OpError:
+    """A refused clipboard request: the relay's text for a bare word of ``why``, else as ``_fail``."""
+    error = res.get("error")
+    if isinstance(error, str) and error in why:  # a list or another type from the PC is not looked up
+        return OpError(f"{error}: {why[error]}")
+    return _fail(res, default)
+
+
 async def clip_get(s: Session, *, ai_action: dict[str, str] | None = None) -> str:
     res = await _req(s, "clip_get", OP_TIMEOUT_S, **_ai(ai_action))
     if not res.get("ok"):
-        raise _fail(res, "clip_get failed")
+        raise _clip_fail(res, CLIP_GET_WHY, "clip_get failed")
     text = str(res.get("text") or "")
     if len(text.encode("utf-8", "replace")) > CLIP_MAX_BYTES:
         raise OpError("too_large: clipboard text is over the 1 MiB limit")
     return text
 
 
-async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> None:
-    res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
+async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> bool:
+    """True: the PC confirmed that Windows took the text. False: an older program, which does not say. ``text`` may be a password:
+    it goes into the request only."""
+    try:
+        res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
+    except OpError as exc:
+        if pc_lost(exc):
+            raise
+        raise _unanswered("timeout: the PC did not answer; it is not known whether the text was replaced") from None
     if not res.get("ok"):
-        raise _fail(res, "clip_set failed")
+        raise _clip_fail(res, CLIP_SET_WHY, "clip_set failed")
+    return res.get("confirmed") is True
 
 
 PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (12 s) after the up to 2 s for its clipboard

@@ -156,8 +156,9 @@ type runner struct {
 
 	// indicatorUp is true only between a successful ShowIndicator and the
 	// next indicator_hide. Fail closed: while it is false, stream_start,
-	// input, screenshot and clipboard messages are ignored, so nothing is
-	// captured, injected or read without the on-screen indicator.
+	// input and screenshot messages are ignored and clipboard messages are
+	// refused, so nothing is captured, injected or read without the on-screen
+	// indicator.
 	indicatorUp atomic.Bool
 	// actionRows: the last indicator_show kept rows for an AI agent's actions.
 	actionRows atomic.Bool
@@ -351,18 +352,18 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 			go r.handleScreenshot(ScreenshotMsg{T: "screenshot", Monitor: msg.Monitor, TransferID: msg.TransferID})
 		}
 	case "clip_get":
-		if r.indicatorUp.Load() {
-			go r.handleClipGet()
+		var msg ClipGetMsg
+		if json.Unmarshal(payload, &msg) != nil || !r.indicatorUp.Load() {
+			_ = r.conn.WriteJSON(ClipMsg{T: "clip", Req: msg.Req, Error: link.ClipNotDone})
+		} else {
+			go r.handleClipGet(msg.Req)
 		}
 	case "clip_set":
 		var msg ClipSetMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
-			// synchronous: a clip_get right behind it must see this text
-			r.deskDo(func() {
-				if r.backend.SetClipboardText(msg.Text) == nil {
-					r.settleRestore(link.PasteRestoreReplaced)
-				}
-			})
+		if json.Unmarshal(payload, &msg) != nil || !r.indicatorUp.Load() {
+			r.clipSetResult(msg.Req, link.ClipNotDone)
+		} else {
+			r.handleClipSet(msg) // synchronous: a clip_get right behind it must see this text
 		}
 	}
 }
@@ -590,35 +591,6 @@ func (r *runner) sendInput(evs []ResolvedInputEvent, viewer, noMonitor bool) {
 // sendDesktop tells the service the input desktop changed (called on the desktop worker thread).
 func (r *runner) sendDesktop(kind string) {
 	_ = r.conn.WriteJSON(DesktopMsg{T: "desktop", Desktop: kind})
-}
-
-func (r *runner) handleClipGet() {
-	var text string
-	var err error
-	busy := false
-	// Looked at in the job: a paste that came first has set the flag by now, and what is on the clipboard is its own.
-	if !r.deskDo(func() {
-		waited := r.waiting != nil
-		if busy = r.pasting.Load() || !r.tryRestore(); !busy {
-			text, err = r.backend.GetClipboardText()
-			// Programs that watch the clipboard look at it right after our restore: not read is not "empty" then.
-			busy = waited && err != nil
-		}
-	}) {
-		err = errDeskStopped
-	}
-	if busy {
-		_ = r.conn.WriteJSON(ClipMsg{T: "clip", Error: link.PasteBusy})
-		return
-	}
-	if err != nil {
-		text = ""
-	}
-	if len(text) > MaxClipBytes {
-		_ = r.conn.WriteJSON(ClipMsg{T: "clip", Error: "too_large"})
-		return
-	}
-	_ = r.conn.WriteJSON(ClipMsg{T: "clip", Text: text})
 }
 
 // handleScreenshot captures one full frame, PNG-encodes it and sends it as

@@ -64,6 +64,10 @@ Paste (feature ``paste_text``, NOT in the default features: the fake is an old P
 ``paste_result`` is the res fields of the answer (default ``{"clipboard": "restored"}``; ``reader: "unverified"`` beside it: the text was only handed over; ``clipboard_retry: "pending"`` beside ``not_restored``: the PC goes on trying to put it back); a callable
 gets the message and gives them (None: no answer; may be async).
 
+Clipboard: ``clipboard`` is its text. ``clip_set_result`` is the res fields of the answer to ``clip_set`` (default ``{"confirmed": True}``; ``{}``: an older program that does not
+confirm), ``clip_get_result`` those of ``clip_get`` (default None: ``{"text": clipboard}``). A refusal is ``{"ok": False, "error": ...}``; only an ok ``clip_set`` changes
+``clipboard``. A callable gets the message and gives the fields (None: no answer; may be async).
+
 Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_found``; ``list_errors`` {path: error} answers that error instead (None: no answer);
 ``list_gate`` (an asyncio.Event) holds every answer back until it is set.
 
@@ -230,6 +234,8 @@ class FakeDaemon:
         self.session_id: str | None = None
         self.stopped_by_relay: list[dict] = []
         self.clipboard = "clip-from-pc"
+        self.clip_set_result: Any = {"confirmed": True}
+        self.clip_get_result: Any = None
         self.files: dict[str, bytes] = {"C:\\data\\report.txt": b"hello report"}
         self.missing_folders: set[str] = set()
         self.list_errors: dict[str, str | None] = {}
@@ -510,10 +516,9 @@ class FakeDaemon:
                 if chunks is None:
                     await self._send_chunks(m["transfer_id"], data)
         elif t == "clip_get":
-            await self._res(m, text=self.clipboard)
+            await self._clip_answer(m, {"text": self.clipboard} if self.clip_get_result is None else self.clip_get_result)
         elif t == "clip_set":
-            self.clipboard = m["text"]
-            await self._res(m)
+            await self._clip_answer(m, self.clip_set_result)
         elif t == "indicator_place":
             self.places.append(m)
             if callable(self.place_result):
@@ -545,6 +550,25 @@ class FakeDaemon:
             out = await out
         if out is not None:
             await self._res(m, **out)
+
+    async def _clip_answer(self, m: dict, result: Any) -> None:
+        if callable(result):
+            self._later(self._clip_called(m, result))
+        else:
+            await self._clip_res(m, result)
+
+    async def _clip_called(self, m: dict, result: Any) -> None:
+        """``clip_set_result`` / ``clip_get_result`` as a callable: like ``exec_result``."""
+        out = result(m)
+        if inspect.isawaitable(out):
+            out = await out
+        if out is not None:
+            await self._clip_res(m, out)
+
+    async def _clip_res(self, m: dict, fields: dict) -> None:
+        if m["t"] == "clip_set" and fields.get("ok", True):
+            self.clipboard = m["text"]
+        await self._res(m, **fields)
 
     async def _paste_called(self, m: dict) -> None:
         """``paste_result`` as a callable: like ``exec_result``."""

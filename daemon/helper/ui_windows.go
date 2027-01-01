@@ -17,6 +17,7 @@ import (
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 
 	"github.com/abt-nz/it-support/daemon/brand"
 )
@@ -59,9 +60,12 @@ func getUIThread() (*uiThread, error) {
 			}
 			ui = &uiThread{root: mw}
 			close(ready)
-			mw.Run() // pumps messages for mw AND every window Synchronize creates here
+			root := windows.HWND(mw.Handle())
+			returned := mw.Run() // pumps messages for mw AND every window Synchronize creates here
 			// Without this loop no window of the process is drawn or answers: the process ends with it. A normal
-			// exit does not get here, the process ends while the loop runs.
+			// exit does not get here, the process ends while the loop runs. The line on stderr says how the loop ended.
+			fmt.Fprintf(os.Stderr, "helper: the window thread stopped: mw.Run() returned %d, root window exists: %t\n",
+				returned, windows.IsWindow(root))
 			os.Exit(uiStoppedExit)
 		}()
 		<-ready

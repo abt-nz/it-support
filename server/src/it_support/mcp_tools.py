@@ -457,9 +457,9 @@ TOOLS: list[dict[str, Any]] = [
           "Without dest_path it goes into this session's protected folder under Program Files, "
           "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
           "The folder is new in each session; old ones are removed after 7 days. In a new session push the same file_path again while the relay keeps the file (an upload: 23 h). "
-          "Several files for SYSTEM: make one zip on your own machine (no links in it, no quote in its name), push it without dest_path, then run exactly this with support_exec as SYSTEM, "
-          "<path> = the path returned:\n" + protected_folder.UNPACK_COMMAND + "\nIt unpacks into a new folder beside the zip and prints it. "
-          "Unpack there only an archive pushed there. If it fails, use nothing it left and push file by file (Windows before 10 1803 / Server 2019 has no tar.exe). "
+          "Several files for SYSTEM: make one zip on your own machine (ASCII names in it, no links; no quote or % in its name), push it without dest_path and run exactly this with support_exec as SYSTEM, "
+          "<path> = that path:\n" + protected_folder.UNPACK_COMMAND + "\nIt unpacks into a new folder beside the zip and prints it. "
+          "Unpack there only an archive pushed there. On failure it removes that folder: push file by file, use nothing left (tar.exe: Windows 10 1803 / Server 2019 on). "
           "path in the answer is the path asked for (without dest_path it is wrapped as untrusted when the PC's Program Files path is not the usual one); "
           "pc_path (untrusted) is added when the PC answered another one. A folder reached through a link is refused with path_redirected. "
           "not_found names the first missing folder; none is created. kind=ai sessions only.",

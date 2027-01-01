@@ -43,7 +43,7 @@ def test_the_push_says_how_to_bring_several_files_and_to_push_again(which):
     text = tool(which, "support_file_push")["description"]
     assert text.count(pf.UNPACK_COMMAND) == 1  # as it is: the Windows test runs this very command
     for sentence in ("same file_path again", KEPT, "7 days", "one zip", "without dest_path", "as SYSTEM", "pushed there", "file by file",
-                     "do not move or copy files"):
+                     "do not move or copy files", "ASCII names", "removes that folder"):
         assert sentence in text, sentence
     assert f"\n{pf.UNPACK_COMMAND}\n" in text  # on a line of its own: where it ends is seen
     assert ("zip on your own machine" in text) == (which in LISTS_WITH_LINKS)
@@ -78,6 +78,8 @@ def test_the_unpack_command_is_one_plain_line_with_one_placeholder():
     assert command.startswith("$z='<path>'")
     assert command.count("<path>") == 1
     assert [c for c in command if not 32 <= ord(c) < 127] == []
+    # what it removes on a failure is the folder it made itself: New-Item stops the command before that when the folder is there
+    assert command.index("New-Item -ItemType Directory $d -ea Stop; try{") < command.index("cmd.exe\" /d /c rd /s /q $d; throw}")
 
 
 def test_the_windows_test_gets_the_very_command():
@@ -110,7 +112,7 @@ def test_the_same_file_is_pushed_again_in_a_new_session(env, way):
             issued = await link(env, direction="upload", name="tool.exe")
             sent = await put(issued["url"], data)
             assert sent.status_code == 200, sent.text
-            source = issued["executor_path"]
+            source = sent.json()["executor_path"]  # in the answer of the PUT, not of the tool
         else:
             source = put_file(env, "tool.exe", data)
         first = await ok_push(env, sid, source)

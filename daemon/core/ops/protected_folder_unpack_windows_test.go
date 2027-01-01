@@ -168,8 +168,8 @@ func wantUnpackedClosed(t *testing.T, dir string) {
 	}
 }
 
-// runUnpack runs the relay's command for this zip as support_exec does and returns the exit code and the output.
-func runUnpack(t *testing.T, archive string) (int, string) {
+// runUnpack runs the relay's command for this zip as support_exec does and returns the exit code, the output and the errors.
+func runUnpack(t *testing.T, archive string) (int, string, string) {
 	t.Helper()
 	var c struct {
 		Command string `json:"command"`
@@ -190,12 +190,36 @@ func runUnpack(t *testing.T, archive string) (int, string) {
 	if res.ExitCode == nil || res.TimedOut {
 		t.Fatalf("%s: the command did not end by itself", filepath.Base(archive))
 	}
-	return code, res.Stdout
+	return code, res.Stdout, res.Stderr
 }
 
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// wantErrorID: the command ended with exit code 1 and the error that the command itself threw is the one shown.
+func wantErrorID(t *testing.T, archive string, code int, stderr, id string) {
+	t.Helper()
+	if code != 1 || !strings.Contains(stderr, "FullyQualifiedErrorId : "+id) {
+		t.Fatalf("%s: exit %d, want 1 with the error %q:\n%s", filepath.Base(archive), code, id, stderr)
+	}
+}
+
+// wantRunAgain: a failed unpack left nothing in the way, so a good zip of the same name unpacks.
+func wantRunAgain(t *testing.T, archive string) {
+	t.Helper()
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+	sendFile(t, archive, zipBytes(t, zipEntry{name: "again.txt", data: "again"}))
+	code, out, _ := runUnpack(t, archive)
+	if code != 0 || lastLine(out) != archive+".d" {
+		t.Fatalf("%s again: exit %d, printed %q", filepath.Base(archive), code, lastLine(out))
+	}
+	if got := treeOf(t, archive+".d"); !maps.Equal(got, map[string]string{"again.txt": "again"}) {
+		t.Fatalf("%s again: unpacked %q", filepath.Base(archive), got)
+	}
 }
 
 // checkZipUnpack prepares a protected folder, sends zips there through the agent's upload path and unpacks each with the
@@ -219,7 +243,7 @@ func checkZipUnpack(t *testing.T, mode string) {
 	want := map[string]string{"tool.exe": "MZ test", "deep": treeDir, "deep/er": treeDir, "deep/er/data.txt": "deep",
 		"empty": treeDir, "with space.txt": "space", "ro.txt": "read only"}
 	unpacked := good + ".d"
-	code, out := runUnpack(t, good)
+	code, out, _ := runUnpack(t, good)
 	if code != 0 || lastLine(out) != unpacked {
 		t.Fatalf("exit %d, printed %q, want %s", code, lastLine(out), unpacked)
 	}
@@ -229,7 +253,7 @@ func checkZipUnpack(t *testing.T, mode string) {
 	wantUnpackedClosed(t, unpacked)
 
 	// the folder is there already: nothing changes
-	if code, _ := runUnpack(t, good); code != 1 {
+	if code, _, _ := runUnpack(t, good); code != 1 {
 		t.Fatalf("the same command again: exit %d", code)
 	}
 	if got := treeOf(t, unpacked); !maps.Equal(got, want) {
@@ -242,9 +266,14 @@ func checkZipUnpack(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	whole := zipBytes(t, zipEntry{name: "noise.bin", data: string(noise)})
-	if code, _ := runUnpack(t, send("cut.zip", whole[:len(whole)/2])); code != 1 {
-		t.Fatalf("a cut zip: exit %d", code)
+	cut := send("cut.zip", whole[:len(whole)/2])
+	before := namesIn(t, folder)
+	code, _, stderr := runUnpack(t, cut)
+	wantErrorID(t, cut, code, stderr, "tar ")
+	if got := namesIn(t, folder); !slices.Equal(got, before) {
+		t.Fatalf("a cut zip: the session folder has %q, had %q", got, before)
 	}
+	wantRunAgain(t, cut)
 
 	// names that lead out of the new folder
 	outside := t.TempDir()
@@ -258,8 +287,11 @@ func checkZipUnpack(t *testing.T, mode string) {
 		zipEntry{name: slashed + "/drive.txt", data: "evil"},
 	))
 	inFolder, inRoot := namesIn(t, folder), namesIn(t, root)
-	code, _ = runUnpack(t, up)
-	now := slices.DeleteFunc(namesIn(t, folder), func(n string) bool { return n == "up.zip.d" })
+	code, _, _ = runUnpack(t, up)
+	now := namesIn(t, folder)
+	if code == 0 { // else the new folder is gone too
+		now = slices.DeleteFunc(now, func(n string) bool { return n == "up.zip.d" })
+	}
 	if !slices.Equal(now, inFolder) {
 		t.Fatalf("exit %d: the session folder has %q, had %q", code, now, inFolder)
 	}
@@ -273,69 +305,54 @@ func checkZipUnpack(t *testing.T, mode string) {
 		wantUnpackedClosed(t, up+".d")
 	}
 
-	// a symbolic link to a folder outside, then a file through it
+	// links to a folder and to a file outside, with and without a file written through them: the command fails, the new
+	// folder is gone and the targets are as they were. With nothing written through the link the unpacker has no second
+	// entry to fail on, so what refuses it is the command's own check.
 	target := t.TempDir()
-	linked := send("link.zip", zipBytes(t,
-		zipEntry{name: "out", data: filepath.ToSlash(target), mode: fs.ModeSymlink | 0o777},
-		zipEntry{name: "out/through.txt", data: "through"},
-	))
-	code, _ = runUnpack(t, linked)
-	if got := namesIn(t, target); len(got) != 0 {
-		t.Fatalf("exit %d: %q was written through the link", code, got)
-	}
-	switch code {
-	case 0:
-		for rel, what := range treeOf(t, linked+".d") {
-			if what == treeLink {
-				t.Fatalf("exit 0 and %s is a link", rel)
-			}
-		}
-	case 1:
-	default:
-		t.Fatalf("a zip with a link: exit %d", code)
-	}
-
-	// a link with nothing written through it: the unpacker has no second entry to fail on, so what refuses the link is
-	// the command's own check
-	linkTo := t.TempDir()
-	linkFile := filepath.Join(linkTo, "file.txt")
-	if err := os.WriteFile(linkFile, []byte("outside"), 0o600); err != nil {
+	if err := os.Mkdir(filepath.Join(target, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []struct{ name, to string }{
-		{"dirlink.zip", filepath.ToSlash(t.TempDir()) + "/"},
-		{"filelink.zip", filepath.ToSlash(linkFile)},
-	} {
-		archive := send(l.name, zipBytes(t,
-			zipEntry{name: "plain.txt", data: "plain"},
-			zipEntry{name: "out", data: l.to, mode: fs.ModeSymlink | 0o777},
-		))
-		code, _ = runUnpack(t, archive)
-		links := 0
-		for _, what := range treeOf(t, archive+".d") {
-			if what == treeLink {
-				links++
-			}
-		}
-		t.Logf("%s: exit %d, %d links in the new folder", l.name, code, links)
-		if code != 1 && (code != 0 || links != 0) {
-			t.Fatalf("%s: exit %d with %d links in the new folder", l.name, code, links)
+	for _, name := range []string{"keep.txt", "sub/deep.txt"} {
+		if err := os.WriteFile(filepath.Join(target, filepath.FromSlash(name)), []byte("outside"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if got := treeOf(t, linkTo); !maps.Equal(got, map[string]string{"file.txt": "outside"}) {
-		t.Fatalf("the target of the links is changed: %q", got)
+	outsideTree := map[string]string{"keep.txt": "outside", "sub": treeDir, "sub/deep.txt": "outside"}
+	dirTo, fileTo := filepath.ToSlash(target)+"/", filepath.ToSlash(filepath.Join(target, "keep.txt"))
+	for _, l := range []struct{ name, to, through, id string }{
+		{"link.zip", filepath.ToSlash(target), "out/through.txt", "tar "},
+		{"dirlink.zip", dirTo, "", "link"},
+		{"filelink.zip", fileTo, "", "link"},
+	} {
+		// the read-only file and the folder are there to be removed too
+		entries := []zipEntry{{name: "deep/ro.txt", data: "read only", mode: 0o444}, {name: "out", data: l.to, mode: fs.ModeSymlink | 0o777}}
+		if l.through != "" {
+			entries = append(entries, zipEntry{name: l.through, data: "through"})
+		}
+		archive := send(l.name, zipBytes(t, entries...))
+		before := namesIn(t, folder)
+		code, _, stderr := runUnpack(t, archive)
+		if got := treeOf(t, target); !maps.Equal(got, outsideTree) {
+			t.Fatalf("%s: exit %d, the target of the link has %q", l.name, code, got)
+		}
+		wantErrorID(t, archive, code, stderr, l.id)
+		if got := namesIn(t, folder); !slices.Equal(got, before) {
+			t.Fatalf("%s: the session folder has %q, had %q", l.name, got, before)
+		}
+		wantRunAgain(t, archive)
 	}
 
 	// a name outside ASCII: exactly that name, or a failure
 	const name = "\u043e\u0442\u0447\u0451\u0442.txt"
 	cyrillic := send("names.zip", zipBytes(t, zipEntry{name: name, data: "report"}))
-	code, _ = runUnpack(t, cyrillic)
+	before = namesIn(t, folder)
+	code, _, _ = runUnpack(t, cyrillic)
 	if code == 0 {
 		if got := treeOf(t, cyrillic+".d"); !maps.Equal(got, map[string]string{name: "report"}) {
 			t.Fatalf("exit 0 and %q, want %q", got, name)
 		}
-	} else if code != 1 {
-		t.Fatalf("a name outside ASCII: exit %d", code)
+	} else if got := namesIn(t, folder); code != 1 || !slices.Equal(got, before) {
+		t.Fatalf("a name outside ASCII: exit %d, the session folder has %q, had %q", code, got, before)
 	}
 
 	// what the cleaning of old folders does removes the unpacked folder whole, the read-only file too

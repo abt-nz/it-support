@@ -84,7 +84,7 @@ func (m *Manager) join(req joinReq) {
 	if m.consentOn && mode == "no_prompt" && (s == nil || !s.grantedSecondPlace(name, kind)) {
 		mode = "ask"
 	}
-	if s == nil || s.state != stActive || !s.indicatorOK || s.hc == nil ||
+	if s == nil || !s.servingLocked() ||
 		s.joining || len(s.operators) >= MaxOperators {
 		m.mu.Unlock()
 		m.replyErr(req.ID, "busy") // no such session, not active, a join prompt already up, or all places taken
@@ -175,7 +175,7 @@ func (m *Manager) join(req joinReq) {
 		m.CheckConsentPolicy() // it may have come on while the join was being served
 	}
 	m.mu.Lock()
-	if s.state != stActive || s.hc != hc || !s.indicatorOK || len(s.operators) >= MaxOperators {
+	if s.hc != hc || !s.servingLocked() || len(s.operators) >= MaxOperators {
 		m.mu.Unlock()
 		m.replyErr(req.ID, "busy")
 		return
@@ -321,7 +321,7 @@ func (m *Manager) leave(req leaveReq) {
 		m.logf("session %s: operator left (%s)", s.id, cleanText(req.Reason, 40))
 		m.mu.Lock()
 		hc := s.hc
-		ok := s.state == stActive && s.indicatorOK && hc != nil
+		ok := s.servingLocked()
 		m.mu.Unlock()
 		if ok {
 			if err := m.confirmIndicator(s, hc, m.t.Indicator); err != nil {

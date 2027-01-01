@@ -14,6 +14,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   unanswered or withdrawn request the same caller gets `rate_limited` on that PC, with a blocking open too; a request
   that a withdrawal or the end of the session cut says `withdrawn` or `session_ended` where it said `pc_offline`;
   access is checked once more when the PC user presses Allow, for every open and join.
+- **A session goes on only while a running helper has confirmed its indicator**, also right after a helper restart or
+  a move to another Windows session. This needs an agent or quick-support program built from a version that includes
+  this support.
 - **An agent can keep its place while it waits for a person.** With the new tool `support_session_hold` (`minutes`)
   the caller's place does not leave as idle until the time in `held_until`, also without a call. The relay setting
   `hold_max_s` is the longest hold (1800 s by default, 0 = the tool is not offered). A hold can be extended, is journaled

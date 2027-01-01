@@ -144,7 +144,8 @@ _METHOD = ("keys (default) = typed as key presses. paste = entered with ctrl+v t
            "switcher does not rewrite it; password fields too. Paste works only where ctrl+v pastes, and success does not prove that the "
            "text was entered: use check=true or look at the screen. No line breaks or control characters (tab too). "
            "An empty clipboard or plain text is put back "
-           "afterwards (clipboard: restored, changed_by_other or not_restored). clipboard_not_text: the clipboard holds a picture, files "
+           "afterwards (clipboard: restored, changed_by_other or not_restored; with clipboard_retry=pending the PC goes on trying to put "
+           "it back, see clipboard_note). clipboard_not_text: the clipboard holds a picture, files "
            "or formatted text, or a very large text, nothing was entered; support_clipboard_set first, which replaces the user's "
            "clipboard, then repeat. The "
            "text is marked to stay out of the clipboard history and cloud sync; other clipboard programs may see it. Not on the logon, "
@@ -469,7 +470,8 @@ TOOLS: list[dict[str, Any]] = [
            "sha256": _s(desc="Upload, optional: SHA-256 of the file, 64 hex characters", pattern="^[0-9A-Fa-f]{64}$"),
            "executor_path": _s(desc="Download: as another support tool returned it, unchanged", maxLength=4096)},
           ["direction"], rw="write", tier="medium"),
-    _tool("support_clipboard_get", "Read the PC clipboard text. kind=ai sessions only.", {"session_id": _SID}, ["session_id"], rw="read", tier="medium"),
+    _tool("support_clipboard_get", "Read the PC clipboard text. failed: busy: a paste runs, or the user's text of an earlier paste cannot be "
+          "put back yet: repeat later. kind=ai sessions only.", {"session_id": _SID}, ["session_id"], rw="read", tier="medium"),
     _tool("support_clipboard_set", "Set the PC clipboard text (<=1 MiB). kind=ai sessions only.", {"session_id": _SID, "text": _s()}, ["session_id", "text"], rw="write", tier="medium"),
     _tool("support_journal_read", "Read the forced journal of a PC (newest lines last): the newest `tail` lines, at most 256 KiB of lines per call. "
           "total: all lines of the PC (of the date); omitted: older ones that are not in the answer. For those call again with before=next_before. "
@@ -2153,8 +2155,10 @@ async def _enter(c: Ctx, s: Session, text: str, method: str) -> dict[str, Any]:
         failed: Exception = exc if ops.pc_lost(exc) else ToolError(paste.UNKNOWN)
         failed.paste_sent = True
         raise failed from None
+    note = paste.NOTE_RETRY if pasted.retry else paste.NOTE_NOT_RESTORED
     return {"clipboard": pasted.clipboard,
-            **({"clipboard_note": paste.NOTE_NOT_RESTORED} if pasted.clipboard == "not_restored" else {}),
+            **({"clipboard_retry": pasted.retry} if pasted.retry else {}),
+            **({"clipboard_note": note} if pasted.clipboard == "not_restored" else {}),
             **({"reader": pasted.reader, "reader_note": paste.NOTE_UNVERIFIED} if pasted.reader else {})}
 
 

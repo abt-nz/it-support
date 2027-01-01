@@ -61,7 +61,7 @@ Place of the indicator (feature ``indicator_place``, NOT in the default features
 ``place_result`` is the res fields of the answer (default ``{"result": "moved"}``); a callable gets the message and gives them (None: no answer; may be async).
 
 Paste (feature ``paste_text``, NOT in the default features: the fake is an old PC there): every ``paste_text`` is recorded in ``pastes``;
-``paste_result`` is the res fields of the answer (default ``{"clipboard": "restored"}``; ``reader: "unverified"`` beside it: the text was only handed over); a callable
+``paste_result`` is the res fields of the answer (default ``{"clipboard": "restored"}``; ``reader: "unverified"`` beside it: the text was only handed over; ``clipboard_retry: "pending"`` beside ``not_restored``: the PC goes on trying to put it back); a callable
 gets the message and gives them (None: no answer; may be async).
 
 Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_found``; ``list_errors`` {path: error} answers that error instead (None: no answer);

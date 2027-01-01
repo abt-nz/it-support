@@ -1414,11 +1414,14 @@ func TestWindowsPastePutBackWithoutItsWindow(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, there, verdict, after string
-		emptied                     bool
+		emptied, kept               bool
 	}{
-		{"our text", "typed-marker-42", "restored", "old text", false},
-		{"another text", "their text", "changed_by_other", "their text", false},
-		{"emptied by an earlier try", "", "restored", "old text", true},
+		{"our text", "typed-marker-42", "restored", "old text", false, false},
+		{"another text", "their text", "changed_by_other", "their text", false, false},
+		{"emptied by an earlier try", "", "restored", "old text", true, false},
+		// a restore that waits has no text to compare with: only the owner tells
+		{"kept, our text but another owner", "typed-marker-42", "changed_by_other", "typed-marker-42", false, true},
+		{"kept, emptied by an earlier try", "", "restored", "old text", true, true},
 	} {
 		p := newWinPaste(nil, utf16.Encode([]rune("typed-marker-42")))
 		p.hwnd, p.old, p.hadText, p.emptied = gone, utf16.Encode([]rune("old text")), true, c.emptied
@@ -1427,7 +1430,15 @@ func TestWindowsPastePutBackWithoutItsWindow(t *testing.T) {
 		} else {
 			ptClipboard(t, pasteUnicode(utf16.Encode([]rune(c.there))))
 		}
-		if got := p.PutBack(); got != c.verdict {
+		got := ""
+		if c.kept {
+			p.kept.Store(true) // as Keep leaves it
+			p.text = nil
+			got = ptPutBackKept(p)
+		} else {
+			got = p.PutBack()
+		}
+		if got != c.verdict {
 			t.Errorf("%s: PutBack = %q, want %q", c.name, got, c.verdict)
 		}
 		if got, err := clipboardGetText(); err != nil || got != c.after {

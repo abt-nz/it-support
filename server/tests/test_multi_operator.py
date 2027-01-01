@@ -188,9 +188,11 @@ def test_ask_joiner_gets_its_own_prompt_no_prompt_joiner_none(env):
     run(go())
 
 
-@pytest.mark.parametrize("answer,expect", [("denied", "denied"), ("no_user", "nobody is logged on"), ("timeout_err", "did not answer"),
-                                           ("helper_failed", "failed to start"), ("helper_blocked", "blocked")])
-def test_refused_joiner_only_is_refused_and_the_session_goes_on(env, answer, expect):
+@pytest.mark.parametrize("answer,expect,state,code", [
+    ("denied", "denied", "refused", "denied"), ("no_user", "nobody is logged on", "failed", "no_user"),
+    ("timeout_err", "did not answer", "timed_out", "timeout"), ("helper_failed", "failed to start", "failed", "helper_failed"),
+    ("helper_blocked", "blocked", "failed", "helper_blocked")])
+def test_refused_joiner_only_is_refused_and_the_session_goes_on(env, answer, expect, state, code):
     async def go():
         d, pc_id = await new_daemon(env, join_consent=answer)
         await d.connect()
@@ -202,8 +204,11 @@ def test_refused_joiner_only_is_refused_and_the_session_goes_on(env, answer, exp
         assert s.state == "active" and [p.name for p in s.live_participants()] == [ALICE]
         assert d.session_id == sid and not d.stopped_by_relay
         assert not (await env.tool("support_clipboard_get", {"session_id": sid}))["isError"]  # Alice carries on
-        # Bob is not in: no access, no link
-        for tool in ("support_session_status", "support_session_link", "support_clipboard_get"):
+        # Bob is not in: status tells how his request ended and nothing else; no access, no link
+        st = await env.tool("support_session_status", {"session_id": sid}, user=OP_BOB)
+        assert not st["isError"] and set(st["data"]) == {"session_id", "pc", "state", "error"}, st["text"]
+        assert st["data"]["state"] == state and st["data"]["error"].startswith(f"{code}: "), st["text"]
+        for tool in ("support_session_link", "support_clipboard_get"):
             x = await env.tool(tool, {"session_id": sid}, user=OP_BOB)
             assert x["isError"] and "not_a_participant" in x["text"]
         assert sess(env, sid).slots_free() == 2
@@ -706,16 +711,17 @@ def test_a_joiner_waiting_for_consent_cannot_use_the_session(env):
             assert r["isError"] and "not_active" in r["text"], (tool, r["text"])
         assert not any(m["t"] in ("exec", "clip_get", "screenshot") for m in d.received)
         assert not env.relay.sessions.tickets or all(pid != s.live_participants()[1].pid for _, pid, _ in env.relay.sessions.tickets.values())
-        # status is read-only and fine; the half-admitted one is not in the public list
+        # status is read-only and fine; the half-admitted one is told of its request only, never of the session
         st = await env.tool("support_session_status", {"session_id": sid}, user=OP_BOB)
-        assert not st["isError"] and [p["state"] for p in st["data"]["participants"]] == ["active", "joining"]
+        assert not st["isError"] and set(st["data"]) == {"session_id", "pc", "state", "asking"}, st["text"]
+        assert st["data"]["state"] == "pending" and st["data"]["asking"] is True
         # closing cancels the pending join and the PC is told
         c = await env.tool("support_session_close", {"session_id": sid}, user=OP_BOB)
         assert not c["isError"] and not c["data"]["ended"]
         await d.wait_for(lambda: d.leaves, 3)
         assert s.state == "active" and [p.name for p in s.live_participants()] == [ALICE]
         r = await pending
-        assert r["isError"]
+        assert r["isError"] and "withdrawn" in r["text"], r["text"]
         await d.close()
     run(go())
 
@@ -956,7 +962,7 @@ def test_denied_second_place_leaves_the_first_one_alone(env):
     run(go())
 
 
-def test_pending_second_place_blocks_a_repeat_open_and_is_not_acted_as(env):
+def test_pending_second_place_answers_a_repeat_open_as_pending_and_is_not_acted_as(env):
     async def go():
         d, pc_id = await new_daemon(env, join_consent="timeout")  # the PC user never answers
         await d.connect()
@@ -965,7 +971,8 @@ def test_pending_second_place_blocks_a_repeat_open_and_is_not_acted_as(env):
         pending = asyncio.create_task(open_as(env, OP_ALICE, pc_id, kind="ai"))
         await until(lambda: d.joins)
         r = await open_as(env, OP_ALICE, pc_id, kind="ai")
-        assert r["isError"] and "busy" in r["text"] and "still waiting" in r["text"], r["text"]
+        assert not r["isError"] and set(r["data"]) == {"session_id", "pc", "state", "asking"}, r["text"]
+        assert r["data"]["session_id"] == sid and r["data"]["state"] == "pending" and len(d.joins) == 1
         # AI tools are refused: the caller still acts as its admitted manual place (never as the half-admitted AI one)
         x = await env.tool("support_exec", {"session_id": sid, "command": "hostname"})
         assert x["isError"] and "manual_session" in x["text"], x["text"]

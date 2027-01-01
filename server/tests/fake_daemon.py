@@ -73,7 +73,8 @@ Folder listings: ``file_list`` of a path in ``missing_folders`` answers ``not_fo
 
 Remote input and our own windows (feature ``input_guard``, NOT in the default features): ``await send_input_refused(window, by, count, session_id=None)``
 sends an ``input_refused`` report. ``join_gate`` (an asyncio.Event) holds the answer of a ``session_join`` back until it is set: each join waits for the
-gate that stood when it arrived; ``joins`` has it at once, and ``join_consent`` is read when the gate opens.
+gate that stood when it arrived; ``joins`` has it at once, and ``join_consent`` is read when the gate opens. ``start_gate`` is its twin for
+``session_start``: ``starts`` has the request at once, and ``consent`` / ``start_error`` are read when the gate opens.
 
 Input that Windows did not take (feature ``input_failed``, NOT in the default features): ``await send_input_failed(kind, by, count, errno,
 session_id=None)`` sends an ``input_failed`` report."""
@@ -221,6 +222,7 @@ class FakeDaemon:
         self.quick = quick  # a quick-mode daemon: every joiner is asked unless it is an operator already in the session
         self.join_delay = 0.0  # seconds before a join is answered
         self.join_gate: asyncio.Event | None = None
+        self.start_gate: asyncio.Event | None = None  # the twin of join_gate for session_start
         self.join_prompts = 0  # joins that asked the PC user
         self.leaves: list[dict] = []
         self.monitors = monitors or [{"i": 0, "x": 0, "y": 0, "w": self.SCREEN[0], "h": self.SCREEN[1], "primary": True}]
@@ -411,7 +413,8 @@ class FakeDaemon:
         elif t == "reject":
             pass
         elif t == "session_start":
-            await self._session_start(m)
+            self.starts.append(m)
+            await self._gated(self.start_gate, lambda: self._session_start(m))
         elif t == "session_join":
             self.joins.append(m)
             await self._gated(self.join_gate, lambda: self._session_join(m))
@@ -829,7 +832,6 @@ class FakeDaemon:
         return out
 
     async def _session_start(self, m: dict) -> None:
-        self.starts.append(m)
         if self.start_error is not None:
             err, self.start_error = self.start_error, None
             await self._res(m, ok=False, **err)

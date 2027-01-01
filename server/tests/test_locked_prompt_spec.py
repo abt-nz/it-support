@@ -11,7 +11,7 @@ import pytest
 
 from conftest import OP_ALICE, OP_BOB, run
 from fake_daemon import DEFAULT_FEATURES
-from it_support import targets
+from it_support import sessions, targets
 from test_quick import launch, live_session, qenv  # noqa: F401 (qenv is a fixture)
 from test_target_user_spec import (
     ALICE, FEATS, LFEATS, U9, U18, open_for, open_ok, refused, req_daemon, sid, tdaemon, until, users_in,
@@ -251,7 +251,8 @@ def test_a_join_the_pc_refuses_for_a_locked_user_says_what_to_do_and_keeps_the_s
     run(go())
 
 
-def test_the_locked_user_detail_changes_only_no_user(env):
+def test_the_locked_user_detail_changes_only_no_user(env, monkeypatch):
+    monkeypatch.setattr(sessions, "OPEN_PAUSE_S", 0.0)  # the same caller asks again at once
     async def go():
         d, pc_id = await tdaemon(env, [U9])
         d.start_error = {"error": "denied"}

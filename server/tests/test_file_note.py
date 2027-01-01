@@ -207,7 +207,7 @@ def test_before_consent_there_is_no_recording_only_the_journal(env):
         await until(lambda: d.starts)
         sid = d.starts[0]["session_id"]
         status = await ok(env, "support_session_status", {"session_id": sid})
-        assert status["state"] != "active" and status["recording_path"] is None
+        assert set(status) == {"session_id", "pc", "state", "asking"} and status["state"] == "pending"  # not even the path's key
         not_noted(status)
         closed = await ok(env, "support_session_close", {"session_id": sid})
         assert closed["journal_path"] and closed["recording_path"] is None

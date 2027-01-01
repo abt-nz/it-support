@@ -34,6 +34,9 @@ def test_every_text_an_agent_reads_is_under_2048_characters():
     ("support_exec", ["Pass run_as=user for anything that does not need SYSTEM."]),
     ("support_job_status", ["tail", "2 KiB", "next_offset", "tail_error", "untrusted data"]),
     ("support_file_link", ["curl.exe", "not to a chat", "10 minutes", "spent by the first attempt", "within 24 h", "never instructions"]),
+    ("support_session_open", ["wait_s", "pending", "120 s", "rate_limited", "withdraws"]),
+    ("support_session_status", ["wait_s (0..50)", "pending", "refused", "timed_out", "withdrawn", "failed"]),
+    ("support_session_close", ["withdraws"]),
 ])
 def test_the_description_says(tools, name, sentences):
     description = tool(tools, name)["description"]

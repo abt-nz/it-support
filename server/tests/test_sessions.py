@@ -17,6 +17,7 @@ import pytest
 
 from conftest import IDLE_CLOCK, OP_ALICE, OP_BOB, OP_EVE, PROJECT_NUM, FakeRecorder, new_daemon, run
 from fake_daemon import FakeDaemon, new_key, pub_b64
+from it_support import sessions
 from test_quick import add_notify_route, enroll_quick, issue, launch, live_session, publish, qenv, until  # noqa: F401  (qenv is a fixture)
 from test_quick import ticket_of as quick_ticket_of
 from test_target_user_spec import refused
@@ -103,8 +104,9 @@ def test_no_prompt_and_ai_kind(env):
 
 
 @pytest.mark.parametrize("behavior", ["denied", "no_user", "helper_failed", "busy", "timeout_err"])
-def test_daemon_refusals_are_reported_and_journaled(env, behavior):
+def test_daemon_refusals_are_reported_and_journaled(env, monkeypatch, behavior):
     reported = "timeout" if behavior == "timeout_err" else behavior
+    monkeypatch.setattr(sessions, "OPEN_PAUSE_S", 0.0)  # the next try comes at once
     async def go():
         d, pc_id = await new_daemon(env, consent=behavior)
         await d.connect()

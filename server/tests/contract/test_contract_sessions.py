@@ -80,9 +80,9 @@ def test_open_consent_timeout(relay, online):
     assert "timeout" in json.dumps(j)
     ev = events(journal_lines(relay, online))
     assert any("timeout" in e[4] for e in ev if e[3] in ("CONSENT", "SESSION_END"))
-    # PC is free again afterwards
+    # PC is free again afterwards (asked by the second operator: the first one pauses after a request nobody answered)
     online.consent = "granted"
-    err, j = open_session(relay, online)
+    err, j = open_session(relay, online, user=OP2)
     assert not err, j
 
 

@@ -13,7 +13,7 @@ import pytest
 
 from conftest import OP_ALICE, OP_BOB, run
 from fake_daemon import DEFAULT_FEATURES
-from it_support import targets
+from it_support import sessions, targets
 from test_quick import launch, live_session, qenv  # noqa: F401 (qenv is a fixture)
 from test_target_user_spec import FEATS, LFEATS, U, U9, U21, open_for, open_ok, refused, tdaemon, until, users_in
 from test_viewer import attach as attach_viewer, ticket_of
@@ -245,7 +245,8 @@ def assert_explains_consent(text, generic):
 @pytest.mark.parametrize("feats", [FEATS, PFEATS], ids=["hint_not_seen", "hint_seen"])
 @pytest.mark.parametrize("mode", ["ask", "no_prompt"])
 @pytest.mark.parametrize("error", ["no_user", "denied"])
-def test_r6_a_start_refused_for_consent_keeps_its_code_and_says_why(env, error, mode, feats):
+def test_r6_a_start_refused_for_consent_keeps_its_code_and_says_why(env, monkeypatch, error, mode, feats):
+    monkeypatch.setattr(sessions, "OPEN_PAUSE_S", 0.0)  # the same caller asks again at once
     async def go():
         d, pc_id = await tdaemon(env, [U9], features=feats)
         generic = await start_refusal(env, d, pc_id, error, mode=mode)
@@ -256,7 +257,8 @@ def test_r6_a_start_refused_for_consent_keeps_its_code_and_says_why(env, error, 
 
 
 @pytest.mark.parametrize("error", ["no_user", "denied"])
-def test_r6_any_other_detail_leaves_the_text_unchanged(env, error):
+def test_r6_any_other_detail_leaves_the_text_unchanged(env, monkeypatch, error):
+    monkeypatch.setattr(sessions, "OPEN_PAUSE_S", 0.0)  # the same caller asks again at once
     async def go():
         d, pc_id = await tdaemon(env, [U9], features=PFEATS)
         generic = await start_refusal(env, d, pc_id, error)
@@ -267,7 +269,8 @@ def test_r6_any_other_detail_leaves_the_text_unchanged(env, error):
 
 
 @pytest.mark.parametrize("error", ["busy", "timeout", "helper_failed", "helper_blocked"])
-def test_r6_other_error_codes_keep_their_text_even_with_the_consent_detail(env, error):
+def test_r6_other_error_codes_keep_their_text_even_with_the_consent_detail(env, monkeypatch, error):
+    monkeypatch.setattr(sessions, "OPEN_PAUSE_S", 0.0)  # the same caller asks again at once
     async def go():
         d, pc_id = await tdaemon(env, [U9], features=PFEATS)
         generic = await start_refusal(env, d, pc_id, error)
@@ -278,7 +281,8 @@ def test_r6_other_error_codes_keep_their_text_even_with_the_consent_detail(env, 
 
 @pytest.mark.parametrize("feats", [FEATS, PFEATS], ids=["hint_not_seen", "hint_seen"])
 @pytest.mark.parametrize("error", ["no_user", "denied"])
-def test_r6_a_join_refused_for_consent_keeps_its_code_and_says_why(env, error, feats):
+def test_r6_a_join_refused_for_consent_keeps_its_code_and_says_why(env, monkeypatch, error, feats):
+    monkeypatch.setattr(sessions, "OPEN_PAUSE_S", 0.0)  # the same caller asks again at once
     async def go():
         d, pc_id = await tdaemon(env, [U9], features=feats)
         data = await open_ok(env, pc_id)

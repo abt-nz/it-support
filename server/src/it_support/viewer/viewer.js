@@ -475,6 +475,7 @@
       reopenFailed: (why) => 'Could not request a new session: ' + why,
       reopenErrors: {
         pc_offline: 'The PC is offline now. A new session cannot be requested, try again later.',
+        session_ended: 'The session on the PC ended before the user answered.',
         denied: 'The user on the PC denied the connection.',
         timeout: 'The user on the PC did not answer in time.',
         no_user: 'Nobody is signed in on the PC.',
@@ -511,6 +512,7 @@
         access_revoked: 'access was revoked',
         operator_revoked: "the operator's access was revoked",
         viewer_gone: 'the viewer page was closed or lost its connection',
+        unclaimed: 'nobody used the session after it was allowed',
       },
       pcAsked: 'The PC user is being asked about another operator. Your mouse and keyboard do nothing until they answer.',
       screenErrorNow: (why) => 'No screen image from the PC: ' + why + '. The PC keeps trying.',
@@ -625,6 +627,7 @@
       reopenFailed: (why) => 'Не удалось запросить новый сеанс: ' + why,
       reopenErrors: {
         pc_offline: 'ПК сейчас не в сети. Новый сеанс запросить нельзя, попробуйте позже.',
+        session_ended: 'Сеанс на ПК завершился до ответа пользователя.',
         denied: 'Пользователь на ПК отклонил подключение.',
         timeout: 'Пользователь на ПК не ответил вовремя.',
         no_user: 'На ПК никто не вошёл в систему.',
@@ -661,6 +664,7 @@
         access_revoked: 'доступ отозван',
         operator_revoked: 'доступ оператора отозван',
         viewer_gone: 'страница просмотра закрыта или потеряла связь',
+        unclaimed: 'после разрешения сеансом никто не воспользовался',
       },
       pcAsked: 'Пользователя ПК спрашивают о подключении ещё одного оператора. До его ответа ваши мышь и клавиатура не действуют.',
       screenErrorNow: (why) => 'С ПК нет изображения экрана: ' + why + '. ПК продолжает попытки.',

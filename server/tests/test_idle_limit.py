@@ -184,7 +184,7 @@ def test_a_join_that_waits_for_consent_has_no_idle_clock(env_factory):
         join = asyncio.create_task(opened(env, pc_id, OP_BOB))
         await d.wait_for(lambda: any(m["t"] == "session_join" for m in d.received), 10)
         st = await status(env, sid, OP_BOB)
-        assert set(st["you"]) == {"ai"} and st["you_idle"] == {}
+        assert set(st) == {"session_id", "pc", "state", "asking"} and st["state"] == "pending"  # no you, no you_idle
         gate.set()
         await join
         assert set((await status(env, sid, OP_BOB))["you_idle"]) == {"ai"}
@@ -402,7 +402,8 @@ def test_a_refused_join_is_not_a_place_that_left(env):
         d.join_consent = "denied"
         r = await env.tool("support_session_open", {"pc": pc_id, "purpose": "idle limit", "kind": "ai"})
         assert r["isError"], r["text"]
-        assert await refused(env, "support_session_status", sid) == ERR + NOT_JOINED
+        st = await status(env, sid)
+        assert set(st) == {"session_id", "pc", "state", "error"} and st["state"] == "refused", st
         assert "place left" not in await refused(env, "support_exec", sid)
         await d.close()
     run(go())

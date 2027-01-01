@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Andrei Shvechkov
+
+package session
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/abt-nz/it-support/daemon/core/ipc"
+	"github.com/abt-nz/it-support/daemon/core/winusers"
+)
+
+// A session is marked active only for a helper that is still there and shows its indicator. These tests put the end of
+// a helper, or its `indicator_state {shown:false}`, between its confirmation and the activation.
+
+// ---- start ----
+
+// gapWait is waitFor for a goroutine that is not the test's own.
+func gapWait(t *testing.T, what string, pred func() bool) {
+	end := time.Now().Add(3 * time.Second)
+	for !pred() {
+		if time.Now().After(end) {
+			t.Errorf("timed out waiting for %s", what)
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// startWithGap runs a no_prompt start with gap between the confirmation of the indicator and the activation (start()
+// reads the consent policy there) and returns the answer.
+func startWithGap(t *testing.T, gap func(m *Manager, s *sess, hc *helperConn, h *fakeHelper)) (*Manager, *fakeUp, *fakeLauncher, map[string]any) {
+	t.Helper()
+	m, up, l := newTest(t, grantedNoPrompt)
+	var once sync.Once
+	ran := make(chan struct{})
+	usePolicy(m, &fakePolicy{inRead: func() {
+		h := l.helper(0)
+		if h == nil || !h.hasSent("indicator_show") {
+			return // the reads before the helper is up
+		}
+		once.Do(func() {
+			defer close(ran)
+			m.mu.Lock()
+			s := curSess(m)
+			var hc *helperConn
+			if s != nil {
+				hc = s.hc
+			}
+			m.mu.Unlock()
+			if hc == nil {
+				t.Error("no session in the gap")
+				return
+			}
+			gap(m, s, hc, h)
+		})
+	}})
+	m.OnMessage(startMsg(t, "r1", "s_1", "no_prompt"))
+	res := up.waitRes(t, "r1")
+	select {
+	case <-ran:
+	default:
+		t.Fatal("the gap was not reached")
+	}
+	m.teardown.Wait()
+	return m, up, l, res
+}
+
+// wantStartRefused wants helper_failed, no session_ended and no session.
+func wantStartRefused(t *testing.T, m *Manager, up *fakeUp, l *fakeLauncher, res map[string]any) {
+	t.Helper()
+	if res["ok"] != false || res["error"] != "helper_failed" {
+		t.Fatalf("res = %v, want helper_failed", res)
+	}
+	if m.Active() {
+		t.Fatal("a refused start leaves no session")
+	}
+	if n := up.count("session_ended"); n != 0 {
+		t.Fatalf("%d session_ended for a refused start", n)
+	}
+	if n := l.launches(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+func TestStartRefusedWhenTheHelperEndsBeforeTheActivation(t *testing.T) {
+	m, up, l, res := startWithGap(t, func(_ *Manager, _ *sess, hc *helperConn, h *fakeHelper) {
+		_ = h.Close()
+		select {
+		case <-hc.lost:
+		case <-time.After(3 * time.Second):
+			t.Error("helper loss not seen")
+		}
+	})
+	wantStartRefused(t, m, up, l, res)
+}
+
+func TestStartRefusedWhenTheIndicatorGoesBeforeTheActivation(t *testing.T) {
+	m, up, l, res := startWithGap(t, func(m *Manager, s *sess, _ *helperConn, h *fakeHelper) {
+		h.push(notShown)
+		// the reader takes one frame after another: once the list behind the report is here, the report is handled
+		h.push(map[string]any{"t": "monitors", "list": []any{map[string]any{"i": 7}}})
+		gapWait(t, "the frames to be handled", func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return string(s.monitors) == `[{"i":7}]`
+		})
+	})
+	wantStartRefused(t, m, up, l, res)
+}
+
+func TestStartAbortBeforeTheActivationStaysClientAbort(t *testing.T) {
+	for name, report := range map[string]bool{"abort": false, "report and abort": true} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _, res := startWithGap(t, func(m *Manager, s *sess, _ *helperConn, h *fakeHelper) {
+				if report {
+					h.push(notShown)
+				}
+				h.push(map[string]any{"t": "abort"})
+				gapWait(t, "the abort", func() bool {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					return s.abortReq
+				})
+			})
+			if res["ok"] != false || res["error"] != "client_abort" {
+				t.Fatalf("res = %v, want client_abort", res)
+			}
+			if m.Active() {
+				t.Fatal("session still there")
+			}
+		})
+	}
+}
+
+// ---- the activation step of a respawn and of a move ----
+
+// swapHelper gives the session a new helper generation that nothing reads, prepared by prep under m.mu. With lost, its
+// pipe is reported closed and helperGone has not run for it. The helper records what it is sent.
+func swapHelper(t *testing.T, m *Manager, lost bool, prep func(s *sess)) (*sess, *helperConn, *fakeHelper) {
+	t.Helper()
+	h := &fakeHelper{pid: 2000, sc: script{noConsent: true}, in: make(chan ipc.Frame, 64), closed: make(chan struct{})}
+	m.mu.Lock()
+	s := curSess(m)
+	if s == nil || s.hc == nil {
+		m.mu.Unlock()
+		t.Fatal("no session with a helper")
+	}
+	old := s.hc
+	s.gen++
+	hc := newHelperConn(h, s.gen)
+	if lost {
+		close(hc.lost)
+	}
+	s.hc = hc
+	if prep != nil {
+		prep(s)
+	}
+	m.mu.Unlock()
+	old.close() // its reader finds a replaced generation
+	return s, hc, h
+}
+
+func respawning(s *sess) { s.state, s.indicatorOK = stRespawning, false }
+
+var upCases = []struct {
+	name         string
+	lost, hidden bool
+	want         upResult
+}{
+	{"helper lost", true, false, upLost},
+	{"indicator not shown", false, true, upHidden},
+	{"live helper", false, false, upActive},
+}
+
+// reportNotShown hands the manager the helper's `indicator_state {shown:false}`.
+func reportNotShown(t *testing.T, m *Manager, s *sess, hc *helperConn) {
+	t.Helper()
+	raw, err := json.Marshal(notShown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.onHelperJSON(s, hc, raw)
+}
+
+var gapStream = streamCfg{Monitor: 0, FPSMax: 5, Quality: 60}
+
+func TestRespawnUpActivatesOnlyALiveShownHelper(t *testing.T) {
+	for _, c := range upCases {
+		t.Run(c.name, func(t *testing.T) {
+			m, up, l := newTest(t, granted)
+			activate(t, m, up, l, "s_1")
+			s, hc, h := swapHelper(t, m, c.lost, respawning)
+			if c.hidden {
+				reportNotShown(t, m, s, hc)
+			}
+			cfg := gapStream
+			if got := m.respawnUp(s, hc, &cfg); got != c.want {
+				t.Errorf("respawnUp = %d, want %d", got, c.want)
+			}
+			active := c.want == upActive
+			wantState := stRespawning
+			if active {
+				wantState = stActive
+			}
+			m.mu.Lock()
+			st, ok := s.state, s.indicatorOK
+			m.mu.Unlock()
+			if st != wantState || ok != active {
+				t.Errorf("state = %v, indicatorOK = %v", st, ok)
+			}
+			if h.hasSent("stream_start") != active {
+				t.Errorf("sent to the helper: %v", h.sentTypes())
+			}
+			if n := up.count("session_ended"); n != 0 {
+				t.Errorf("%d session_ended: the caller decides", n)
+			}
+		})
+	}
+}
+
+func TestFollowUpActivatesOnlyALiveShownHelper(t *testing.T) {
+	for _, c := range upCases {
+		t.Run(c.name, func(t *testing.T) {
+			m, up, l := newLogonTest(t, grantedNoPrompt)
+			r := hookAccess(m)
+			l.setUsers()
+			startLogon(t, m, "r1", "s_1", "no_prompt", nil)
+			up.waitRes(t, "r1")
+			waitTarget(t, up, 3, "logon")
+			r.wait(t, AccessConnected)
+			s, hc, h := swapHelper(t, m, c.lost, func(s *sess) {
+				respawning(s)
+				s.moving = true
+				s.win = 7 // pinned to the new place, as repin leaves it
+			})
+			l.setConsole(7, true)
+			if c.hidden {
+				reportNotShown(t, m, s, hc)
+			}
+			cfg := gapStream
+			if got := m.followUp(s, hc, &cfg); got != c.want {
+				t.Errorf("followUp = %d, want %d", got, c.want)
+			}
+			active := c.want == upActive
+			wantState, targets, told := stRespawning, 1, []AccessKind{AccessConnected}
+			if active {
+				wantState, targets, told = stActive, 2, []AccessKind{AccessConnected, AccessNow}
+			}
+			m.mu.Lock()
+			st, ok, moving := s.state, s.indicatorOK, s.moving
+			m.mu.Unlock()
+			if st != wantState || ok != active || moving == active {
+				t.Errorf("state = %v, indicatorOK = %v, moving = %v", st, ok, moving)
+			}
+			if h.hasSent("stream_start") != active {
+				t.Errorf("sent to the helper: %v", h.sentTypes())
+			}
+			if n := len(up.targets()); n != targets {
+				t.Errorf("%d session_target, want %d", n, targets)
+			}
+			if got := r.kinds(); !reflect.DeepEqual(got, told) {
+				t.Errorf("access kinds = %v, want %v", got, told)
+			}
+			if n := up.count("session_ended"); n != 0 {
+				t.Errorf("%d session_ended: the caller decides", n)
+			}
+		})
+	}
+}
+
+// ---- end to end ----
+
+// confirmAndEnd answers indicator_show and ends the helper's run, all before the sender looks for the confirmation: its
+// pipe is reported closed and helperGone has had its turn. The confirmation and the loss are then both ready, and
+// confirmIndicator takes either.
+func (h *fakeHelper) confirmAndEnd(t *testing.T, m *Manager) {
+	m.mu.Lock()
+	var hc *helperConn
+	if s := curSess(m); s != nil && s.hc != nil && s.hc.h == Helper(h) {
+		hc = s.hc
+	}
+	m.mu.Unlock()
+	if hc == nil {
+		return // the session ended meanwhile
+	}
+	h.push(map[string]any{"t": "indicator_state", "shown": true})
+	gapWait(t, "the confirmation to be read", func() bool { return len(h.in) == 0 || h.isClosed() })
+	_ = h.Close()
+	select {
+	case <-hc.lost:
+	case <-time.After(3 * time.Second):
+		t.Error("helper loss not seen")
+	}
+	time.Sleep(10 * time.Millisecond) // helperGone follows the close of lost
+}
+
+// endingHelper is a script of confirmAndEnd; ran is closed once the first such helper has ended.
+func endingHelper(t *testing.T, m **Manager) (sc script, ran <-chan struct{}) {
+	done := make(chan struct{})
+	var once sync.Once
+	return script{consent: "granted", onShow: func(h *fakeHelper) {
+		h.confirmAndEnd(t, *m)
+		once.Do(func() { close(done) })
+	}}, done
+}
+
+// settled waits, once ran is closed, until the session is active or gone, wants a live helper behind an active one and
+// reports whether it is active.
+func settled(t *testing.T, m *Manager, ran <-chan struct{}) (active bool) {
+	t.Helper()
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no helper was shown the indicator")
+	}
+	dead := false
+	waitFor(t, 10*time.Second, "session active or gone", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		s := curSess(m)
+		if s == nil {
+			return true
+		}
+		if s.state != stActive || s.moving {
+			return false
+		}
+		active = true
+		select {
+		case <-s.hc.lost:
+			dead = true
+		default:
+		}
+		return true
+	})
+	if dead {
+		t.Fatal("the session is active with a helper that is gone")
+	}
+	return active
+}
+
+// Which of the two confirmIndicator takes is random, hence the repeats.
+func TestRespawnedHelperThatEndsBehindItsConfirmation(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		var m *Manager
+		ending, ran := endingHelper(t, &m)
+		m, up, l, _ := newSlowTest(t, granted, ending, granted)
+		h := activate(t, m, up, l, "s_1")
+		_ = h.Close()
+		if settled(t, m, ran) {
+			if n := up.count("session_ended"); n != 0 || l.launches() != 3 {
+				t.Fatalf("active with %d session_ended, launches = %d", n, l.launches())
+			}
+		} else {
+			wantHelperLost(t, m, up, l, 2)
+		}
+		m.Close()
+	}
+}
+
+func TestMovedHelperThatEndsBehindItsConfirmation(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		var m *Manager
+		ending, ran := endingHelper(t, &m)
+		m, up, l, _ := newSlowLogonTest(t, grantedNoPrompt, ending, grantedNoPrompt)
+		r := hookAccess(m)
+		l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateDisconnected, false))
+		startLogon(t, m, "r1", "s_1", "no_prompt", nil)
+		up.waitRes(t, "r1")
+		r.wait(t, AccessConnected)
+		l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateActive, false))
+		l.setConsole(2, true)
+		m.SessionEvent(EvConnect, 2)
+		if settled(t, m, ran) {
+			waitTarget(t, up, 2, "desktop")
+			if got := r.kinds(); !reflect.DeepEqual(got, []AccessKind{AccessConnected, AccessNow}) {
+				t.Fatalf("access kinds = %v: one notice, for the helper that is there", got)
+			}
+			if n := up.count("session_ended"); n != 0 || len(l.wins()) != 3 {
+				t.Fatalf("active with %d session_ended, launches = %v", n, l.wins())
+			}
+		} else {
+			wantHelperLost(t, m, up, l.fakeLauncher, 2)
+		}
+		m.Close()
+	}
+}
+
+func TestRespawnEndsWhenEveryHelperEndsBehindItsConfirmation(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		var m *Manager
+		ending, ran := endingHelper(t, &m)
+		m, up, l, _ := newSlowTest(t, granted, ending) // the last script repeats
+		h := activate(t, m, up, l, "s_1")
+		_ = h.Close()
+		if settled(t, m, ran) {
+			t.Fatal("no helper stayed: the session cannot be active")
+		}
+		if e := waitEnded(t, up); e["by"] != "helper_lost" {
+			t.Fatalf("session_ended = %v", e)
+		}
+		m.teardown.Wait()
+		if n := up.count("session_ended"); n != 1 {
+			t.Fatalf("%d session_ended", n)
+		}
+		if n := l.launches(); n < 2 || n > 1+MaxRespawns {
+			t.Fatalf("launches = %d", n)
+		}
+		m.Close()
+	}
+}
+
+// In a move a helper that was not confirmed is tried again until FollowWait is over, so the session may end for
+// either reason.
+func TestMoveEndsWhenEveryHelperEndsBehindItsConfirmation(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		var m *Manager
+		ending, ran := endingHelper(t, &m)
+		m, up, l := newLogonTest(t, grantedNoPrompt, ending)
+		l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateDisconnected, false))
+		startLogon(t, m, "r1", "s_1", "no_prompt", nil)
+		up.waitRes(t, "r1")
+		l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateActive, false))
+		l.setConsole(2, true)
+		m.SessionEvent(EvConnect, 2)
+		if settled(t, m, ran) {
+			t.Fatal("no helper stayed: the session cannot be active")
+		}
+		if e := waitEnded(t, up); e["by"] != "helper_lost" && e["by"] != "user_logoff" {
+			t.Fatalf("session_ended = %v", e)
+		}
+		m.teardown.Wait()
+		if n := up.count("session_ended"); n != 1 {
+			t.Fatalf("%d session_ended", n)
+		}
+		// one launch a poll for the whole wait, each time the move starts again
+		tm := logonTimeouts()
+		most := 1 + (MaxRespawns+1)*(int(tm.FollowWait/tm.FollowPoll)+1)
+		if n := len(l.wins()); n < 2 || n > most {
+			t.Fatalf("launches = %d, want at most %d", n, most)
+		}
+		m.Close()
+	}
+}
+
+// ---- requests ----
+
+func TestNoRequestIsServedOnceTheHelperIsGone(t *testing.T) {
+	m, up, l := newTest(t, granted)
+	activeMulti(t, m, up, l, "s_1")
+	sendJoin(t, m, "j2", "s_1", "no_prompt", "p2", "Anna Smirnova", "manual")
+	wantOK(t, up.waitRes(t, "j2"), "not_required")
+	_, _, h := swapHelper(t, m, true, nil) // still active: helperGone has not run
+
+	refused := func(id, code string) {
+		t.Helper()
+		res := up.waitRes(t, id)
+		if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, code) {
+			t.Errorf("%s: res = %v, want %s", id, res, code)
+		}
+	}
+	if _, _, code := m.gate("s_1"); !strings.HasPrefix(code, "not_active") {
+		t.Errorf("gate = %q, want not_active", code)
+	}
+	m.OnMessage(msg(t, map[string]any{"t": "exec", "id": "x1", "session_id": "s_1", "shell": "powershell",
+		"command": "echo hi", "run_as": "user", "timeout_s": 10}))
+	refused("x1", "not_active")
+	jobStartMsg(t, m, "a1", "s_1", j1, "p1", "echo hi", 10)
+	refused("a1", "not_active")
+	m.OnMessage(msg(t, map[string]any{"t": "input", "session_id": "s_1", "ev": []any{map[string]any{"k": "move", "x": 1, "y": 2}}}))
+	m.OnMessage(msg(t, map[string]any{"t": "screen_config", "session_id": "s_1", "monitor": 0, "fps_max": 5, "quality": 60}))
+	sendJoin(t, m, "j3", "s_1", "ask", "p3", "Denis", "manual")
+	refused("j3", "busy") // what a join of a session that is not active is answered
+	sendLeave(t, m, "l1", "s_1", "p2")
+	up.waitRes(t, "l1")
+	for _, typ := range []string{"input", "stream_start", "consent_request", "indicator_show"} {
+		if slices.Contains(h.sentTypes(), typ) {
+			t.Errorf("%s sent to a helper that is gone", typ)
+		}
+	}
+}
+
+// A job and a command accepted before the helper is lost go on over the respawn.
+func TestAcceptedWorkGoesOnOverARespawn(t *testing.T) {
+	m, up, l, _ := newSlowTest(t, granted) // no respawn deadline for a loaded machine to miss
+	h := activeMulti(t, m, up, l, "s_1")
+	jobStartMsg(t, m, "a1", "s_1", j1, "p1", "sleep 2; echo done", 30)
+	if res := up.waitRes(t, "a1"); res["ok"] != true {
+		t.Fatalf("job_start = %v", res)
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	m.OnMessage(msg(t, map[string]any{"t": "exec", "id": "x1", "session_id": "s_1", "shell": "powershell",
+		"command": fmt.Sprintf(`echo up > "%s"; sleep 2; echo done`, marker), "run_as": "user", "timeout_s": 30}))
+	waitFor(t, 5*time.Second, "the command to run", func() bool { _, err := os.Stat(marker); return err == nil })
+
+	_ = h.Close()
+	waitFor(t, 3*time.Second, "active with the new helper", func() bool {
+		next := l.helper(1)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return next != nil && sessActive(m) && curSess(m).hc.h == Helper(next)
+	})
+
+	if res := up.waitRes(t, "x1"); res["ok"] != true || res["exit_code"] != float64(0) {
+		t.Fatalf("exec = %v", res)
+	}
+	waitFor(t, 8*time.Second, "job_event", func() bool { return up.jobEvent(j1) != nil })
+	if ev := up.jobEvent(j1); ev["event"] != "exited" || ev["exit_code"] != float64(0) {
+		t.Fatalf("job_event = %v", ev)
+	}
+	if n := up.count("session_ended"); n != 0 || l.launches() != 2 {
+		t.Fatalf("%d session_ended, launches = %d", n, l.launches())
+	}
+}

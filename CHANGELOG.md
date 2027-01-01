@@ -4,6 +4,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent can keep its place while it waits for a person.** With the new tool `support_session_hold` (`minutes`)
+  the caller's place does not leave as idle until the time in `held_until`, also without a call. The relay setting
+  `hold_max_s` is the longest hold (1800 s by default, 0 = the tool is not offered). A hold can be extended, is journaled
+  as `PLACE_HOLD` and is shown as `held_until` in `you_idle` of `support_session_status`. Abort on the PC, the longest
+  session and the end of access still end the session.
+- **The tool texts say how to bring several files and what a look shows.** In a new session the same file can be pushed
+  again while the relay keeps it (an upload: 23 h). Several files for SYSTEM go as one zip, unpacked in the protected
+  folder by one command (Windows 10 1803 / Server 2019 or later). A program run as SYSTEM has no window on the user's
+  desktop: a program with a window runs with `run_as=user`. A `look` without `region` takes the whole monitor.
 - **The PC's log says when a command could not be started.** `daemon.log` now gets one line for a command or
   background job that Windows did not start: the step that failed, the program (`powershell.exe` or `cmd.exe`),
   `run_as`, the Windows session and the Windows error number, and on "access denied" whether the program file could be

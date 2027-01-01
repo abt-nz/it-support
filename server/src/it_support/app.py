@@ -105,7 +105,7 @@ _ANN_WRITE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": 
 _CLOSED_WORLD = {"support_responsibles_list"}
 # The write tools that are NOT destructive. Every other write tool is announced destructive, a new one too until it is listed here.
 _NOT_DESTRUCTIVE = {"support_session_link", "support_scroll", "support_indicator_place", "support_request_read", "support_request_reply", "support_request_close",
-                    "support_responsible_add", "support_delivery_resend", "support_quick_link", "support_file_link"}
+                    "support_responsible_add", "support_delivery_resend", "support_quick_link", "support_file_link", "support_session_hold"}
 
 _AUDIT = logging.getLogger("support.audit")
 # str.splitlines ends a line at these and json.dumps(ensure_ascii=False) keeps them: written as JSON escapes, one event stays one line
@@ -446,13 +446,15 @@ def _negotiate_protocol_version(raw: dict[str, Any]) -> str:
     return requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
 
 
-def _tools_list(require_consent: bool = False, file_links: bool = True) -> dict[str, Any]:
+def _tools_list(require_consent: bool = False, file_links: bool = True, hold: bool = True) -> dict[str, Any]:
     if file_links:
         listed = mcp_tools.TOOLS_CONSENT if require_consent else mcp_tools.TOOLS
     else:
         listed = mcp_tools.TOOLS_CONSENT_NO_LINKS if require_consent else mcp_tools.TOOLS_NO_LINKS
     tools = []
     for t in listed:
+        if t["name"] == mcp_tools.HOLD_TOOL and not hold:
+            continue
         ann = dict(_ANN_READ if t["rw"] == "read" else _ANN_WRITE)
         if t["name"] in _NOT_DESTRUCTIVE:
             ann["destructiveHint"] = False
@@ -467,7 +469,8 @@ async def _tools_call(relay: Relay, request: Request, params: dict[str, Any], op
     args = params.get("arguments") or {}
     if not isinstance(name, str):
         return _mcp_error("the tool name must be a string")
-    if name not in mcp_tools.TOOL_NAMES or (name == mcp_tools.FILE_LINK_TOOL and not relay.settings.file_links):
+    if (name not in mcp_tools.TOOL_NAMES or (name == mcp_tools.FILE_LINK_TOOL and not relay.settings.file_links)
+            or (name == mcp_tools.HOLD_TOOL and not relay.settings.hold_max_s > 0)):
         return _mcp_error(f"unknown tool: {name}")
     if not isinstance(args, dict):
         return _mcp_error("arguments must be an object")
@@ -920,7 +923,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         if method == "ping":
             return _jsonrpc_result(raw, {})
         if method == "tools/list":
-            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent, r.settings.file_links))
+            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent, r.settings.file_links, hold=r.settings.hold_max_s > 0))
         if method == "tools/call":
             return await _tools_call_answer(r, request, raw, op, mcp_session)
         if method.startswith("resources/"):
@@ -953,7 +956,7 @@ def create_app(relay: Relay | None = None, settings: Settings | None = None) -> 
         if method == "ping":
             return _jsonrpc_result(raw, {})
         if method == "tools/list":
-            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent, r.settings.file_links))
+            return _jsonrpc_result(raw, _tools_list(r.settings.require_consent, r.settings.file_links, hold=r.settings.hold_max_s > 0))
         if method == "tools/call":
             token = gate.delegated(request, auth, rpc_id=rid)
             if isinstance(token, Response):

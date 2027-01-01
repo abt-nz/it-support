@@ -26,6 +26,12 @@ USUAL_PROGRAMS_RE = re.compile(r"[A-Za-z]:\\Program Files(?: \(x86\))?")
 MAX_SDDL = 4096
 MAX_ACES = 64
 FILE_NAME_MAX = 200  # UTF-16 units; the agent adds 19 characters while it writes, NTFS takes 255
+# How an agent unpacks a zip that it pushed here, as SYSTEM through support_exec. The text of support_file_push has it and the Windows test
+# (daemon/core/ops/protected_folder_unpack_windows_test.go) runs it as it is, with <path> replaced. New-Item fails when the folder is there already.
+UNPACK_COMMAND = (
+    "$z='<path>'; $d=\"$z.d\"; $null=New-Item -ItemType Directory -Path $d; "
+    "& \"$env:SystemRoot\\System32\\tar.exe\" -xf $z -C $d; if($LASTEXITCODE -ne 0){throw \"tar $LASTEXITCODE\"}; "
+    "if(Get-ChildItem -LiteralPath $d -Recurse -Force | Where-Object {[int]$_.Attributes -band 1024}){throw 'link'}; $d")
 
 ATTR_DIRECTORY, ATTR_REPARSE = 0x10, 0x400
 SYSTEM, ADMINISTRATORS = "S-1-5-18", "S-1-5-32-544"

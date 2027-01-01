@@ -480,6 +480,7 @@ class Participant:
         self.downloads: dict[str, dict[str, Any]] = {}
         self.last_activity = time.monotonic()
         self.calls = 0  # tool calls under way that hold the idle clock (mcp_tools.Ctx)
+        self.hold_until = 0.0  # wall clock, like Session.expires_at: the place does not leave as idle before it (support_session_hold)
         self.control: ControlPeriod | None = None  # the running period of control through the web viewer
         self.control_lost = False  # an end line of this place could not be written: no more control input from it
         self.via_ai_link = False  # a manual place made for the viewer of the operator's AI link: MCP calls without `kind` never act as it
@@ -2682,9 +2683,9 @@ class SessionManager:
         """Whether the watchdog may make this place leave now. A place held by a tool call under way is not idle, nor is the owner of a
         running background job: a job over idle_s must not end the session (it is bounded by the job timeout, 2 h, and max_session_s).
         An AI place waits for a later round while its viewer's own place is being made: leave() would suspend on it, and a call could
-        start in the meantime."""
+        start in the meantime. Nor is a place that its operator holds."""
         return (time.monotonic() - p.last_activity > self.settings.idle_s and not p.calls and not self.relay.jobs.has_running(p.pid)
-                and self._own_place_pending(s, p) is None)
+                and time.time() >= p.hold_until and self._own_place_pending(s, p) is None)
 
     async def _watch(self) -> None:
         n = 0

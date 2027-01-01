@@ -128,6 +128,8 @@ consent_timeout_s = 60.0
 # open_wait_s = 90.0
 # Seconds without operator activity after which a session ends.
 idle_s = 1800.0
+# Longest time in seconds for which an agent can keep its place without a call while it waits for a person (the tool support_session_hold); at least 60. 0 = the tool is not offered.
+hold_max_s = 1800.0
 # Hard cap on one session's length in seconds.
 max_session_s = 28800.0
 # Seconds the PC has to start streaming after the session opens.

@@ -36,7 +36,7 @@ CLIPBOARD_WHY = {
     "changed_by_other": ". Another program changed the clipboard meanwhile, its content was left there",
     "not_restored": ". The user's clipboard could not be put back; the text may still be on it: support_clipboard_set replaces it",
 }
-NOTE_NOT_RESTORED = "the user's clipboard could not be put back; the entered text may still be on it: support_clipboard_set replaces it"
+NOTE_NOT_RESTORED = "the user's clipboard could not be put back; the text of the paste may still be on it: support_clipboard_set replaces it"
 NOTE_UNVERIFIED = ("the PC could not tell which program read the text, so it was only handed over: the field may be empty or hold "
                    "the user's previous clipboard text. Look at the screen before you go on")
 

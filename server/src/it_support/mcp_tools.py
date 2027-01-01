@@ -2063,7 +2063,7 @@ _FOCUS_LEFT = ("the focus left the field, or the field was replaced, while the t
 _CHECK_FAILED = "check_failed: the PC did not finish the check; nothing was typed. Repeat, or type without check"
 _VALUE_DIFFERS = ("the text was typed, but the field does not hold exactly it: look at the screen; to type again, clear the field first "
                   "(ctrl+a); a keyboard layout switcher on the PC may have changed it")
-_VALUE_DIFFERS_PASTE = ("the text was pasted, but the field does not hold exactly it: look at the screen; to paste again, clear the field "
+_VALUE_DIFFERS_PASTE = ("the paste was sent, but the field does not hold exactly this text: look at the screen; to paste again, clear the field "
                         "first (ctrl+a); a field may block or change a paste: then use method=keys")
 
 

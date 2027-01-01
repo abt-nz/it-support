@@ -770,7 +770,8 @@ func pbWanted(a pbAttempt) bool {
 	return false
 }
 
-// verdict prints what the rows of a browser show. It fails the test only for Edge, which decides.
+// verdict prints what the rows of a browser show. With pbServed it fails the test for either browser; without it, the
+// one-off look for the cause, Edge alone decides.
 func (r *pbRun) verdict(t *testing.T, name string) {
 	rows := []struct {
 		row  string
@@ -828,8 +829,8 @@ func (r *pbRun) verdict(t *testing.T, name string) {
 	if pbServed {
 		good = "served"
 	}
-	if name == "edge" && cause != good && cause != "no_verdict" {
-		t.Errorf("DEFECT: the verdict for edge is %s, want %s", cause, good)
+	if (pbServed || name == "edge") && cause != good && cause != "no_verdict" {
+		t.Errorf("DEFECT: the verdict for %s is %s, want %s", name, cause, good)
 	}
 }
 

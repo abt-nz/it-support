@@ -62,7 +62,7 @@ ENDINGS = {
     "changed_by_other": ". Another program changed the clipboard meanwhile, its content was left there",
     "not_restored": ". The user's clipboard could not be put back; the text may still be on it: support_clipboard_set replaces it",
 }
-NOTE = "the user's clipboard could not be put back; the entered text may still be on it: support_clipboard_set replaces it"
+NOTE = "the user's clipboard could not be put back; the text of the paste may still be on it: support_clipboard_set replaces it"
 UNKNOWN = ("paste_unknown: the PC gave no usable answer about the paste: the text may or may not have been entered, and it may still be "
            "on the PC's clipboard. Look at the screen before you repeat")
 TOO_OLD = "pc_too_old: the program on this PC cannot paste; nothing was entered. Update it, or use method=keys"
@@ -413,7 +413,7 @@ def test_a_pasted_value_that_differs_stops_the_list(env):
         last = got["steps"][-1]
         assert (got["stopped_at"], got["sent"], last["error"], last["typed"]) == (2, 2, "value_differs", True)
         assert (last["clipboard"], last["clipboard_note"]) == ("not_restored", NOTE)
-        assert "was pasted" in last["message"] and "layout" not in last["message"]  # not the hint for typed text
+        assert "paste was sent" in last["message"] and "layout" not in last["message"]  # not the hint for typed text
         await flushed(env, d, sid)
         assert presses(d, "Enter") == 0
         await d.close()
@@ -754,14 +754,19 @@ def test_nothing_is_pasted_when_the_journal_cannot_be_written(env, monkeypatch):
 
 UNVERIFIED = {"clipboard": "restored", "reader": "unverified"}
 # the text was handed over: nothing said about such a paste reads as a confirmed entry
-CLAIMS = ("the text was entered", "the text is entered", "the text has been entered", "entered the text", "was typed", "was pasted",
-          "is in the field")
+CLAIMS = ("the text was entered", "the text is entered", "the text has been entered", "entered the text", "the entered text",
+          "was typed", "was pasted", "is in the field")
 
 
-def claims_no_entry(said: str) -> None:
+def claims_no_entry(*said: str) -> None:
+    for text in said:
+        for claim in CLAIMS:
+            assert claim not in text.lower(), claim
+
+
+def says_handed_over(said: str) -> None:
     assert "handed over" in said.lower(), said
-    for claim in CLAIMS:
-        assert claim not in said.lower(), claim
+    claims_no_entry(said)
 
 
 def test_the_reader_words_are_the_vector_file_s():
@@ -772,7 +777,7 @@ def test_the_reader_note_names_the_risk_and_claims_no_entry():
     note = paste.NOTE_UNVERIFIED
     for part in ("may be empty", "previous clipboard text", "look at the screen"):
         assert part in note.lower(), part
-    claims_no_entry(note)
+    says_handed_over(note)
 
 
 def test_the_tool_text_says_what_an_unverified_paste_is():
@@ -783,7 +788,7 @@ def test_the_tool_text_says_what_an_unverified_paste_is():
     for part in ("reader=unverified", "may be empty", "previous clipboard text", "check=true", "look at the screen", "not_read",
                  "older program", "method=keys"):
         assert part in about, part
-    claims_no_entry(about)
+    says_handed_over(about)
 
 
 @pytest.mark.parametrize("word", VECTORS["clipboard"])
@@ -843,11 +848,13 @@ def test_an_unverified_step_whose_value_differs_keeps_the_note(env):
     async def go():
         d, _, sid, pc = await opened(env)
         pc.held = "OLD "
-        d.paste_result = dict(UNVERIFIED)
+        d.paste_result = {**UNVERIFIED, "clipboard": "not_restored"}  # every text that can come with it
         got = await steps(env, sid, [click_(), paste_("new", check=True), keys_("enter")])
         last = got["steps"][-1]
         assert (got["stopped_at"], last["error"]) == (2, "value_differs")
         assert (last["reader"], last["reader_note"]) == ("unverified", paste.NOTE_UNVERIFIED)
+        assert last["clipboard_note"] == NOTE
+        claims_no_entry(last["message"], last["reader_note"], last["clipboard_note"])
         await d.close()
     run(go())
 

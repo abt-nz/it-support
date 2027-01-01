@@ -497,9 +497,12 @@ func (p *winPaste) Reader() string {
 	return ""
 }
 
-// End destroys the window, which clears the texts on its thread.
+// End destroys the window, which clears the texts on its thread. No reader is given the text from here on, also when
+// the window outlives the wait.
 func (p *winPaste) End() {
 	p.endOnce.Do(func() {
+		p.serving.Store(false)
+		p.sending.Store(false)
 		close(p.end)
 		if p.hwnd != 0 { // a message to no window would go to the calling thread
 			win.PostMessage(p.hwnd, pasteWMEnd, 0, 0)

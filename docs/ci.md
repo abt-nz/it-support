@@ -206,8 +206,9 @@ pull request and 5 times otherwise.
 A red run says which of two things happened:
 
 - `Paste defect`: a paste did not go as the table says. The `DEFECT`, `VERDICT` and `PROBE` lines of the log name the
-  row. It is not retried. Edge decides: a row of Chrome that differs is shown in its `VERDICT` line and does not by itself
-  fail the run.
+  row. It is not retried. Edge and Chrome both count. The verdict leaves out `flag_off`, since a browser may stop
+  honouring the switch: such a row that differs is only shown in the `VERDICT` line (a clipboard that was not put back is
+  a defect in every row).
 - `Scene failed, no verdict`: twice the scene did not come up (`PRECONDITION` lines: a browser is not installed or does
   not start, shows no window, does not get the keyboard). It says nothing about paste: run it again.
 

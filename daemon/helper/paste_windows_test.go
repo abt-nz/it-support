@@ -1315,6 +1315,9 @@ func TestPasteOnWindows(t *testing.T) {
 				t.Errorf("DEFECT: PutBack = %q, want restored", got)
 			}
 			run.End()
+			if p := run.(*winPaste); p.serving.Load() || p.sending.Load() {
+				t.Error("DEFECT: after End the window would still give its text")
+			}
 			wantClipboard(t, "after it", ptOld, true)
 		}
 

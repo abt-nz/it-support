@@ -37,6 +37,7 @@ from . import pcjson
 from . import pcnames
 from . import protected_folder
 from . import quick
+from . import sessions as relay_sessions  # constants read at call time
 from . import shots
 from . import storage
 from . import targets
@@ -208,31 +209,34 @@ TOOLS: list[dict[str, Any]] = [
                       maxLength=40, pattern=targets.SEEN_PATTERN)},
           [], rw="read", tier="low"),
     _tool("support_session_open",
-          "Open a remote-support session on a PC, or JOIN the one already running (joined=true in the answer; up to 3 places at once). Returns link_markdown: put it in your reply verbatim. "
-          "`ask` mode blocks up to 90 s for the user's consent (PC helper start, prompt, on-screen indicator). "
-          "Nobody logged in at the PC (or only a locked/disconnected user): mode=ask is refused with nobody_logged_in (nobody could answer); "
+          "Open a remote-support session on a PC, or JOIN the one already running (joined=true; up to 3 places at once). Returns link_markdown: put it in your reply verbatim. "
+          "`ask`: the PC user must press Allow. wait_s (0..50): no outcome by then = {session_id, state: pending, asking}; read it with support_session_status (same kind, wait_s=50), "
+          "within 120 s of Allow, or your place leaves. support_session_close withdraws. Without wait_s the call blocks up to 90 s. rate_limited: 10 s after a refused, unanswered or withdrawn request. "
+          "Nobody logged in at the PC (or only a locked/disconnected user): mode=ask is refused with nobody_logged_in; "
           "mode=no_prompt (only when the operator says so) opens the Windows logon or lock screen (not on a PC that itself requires its user's consent: nobody_logged_in); "
           "the answer's screen is logon|locked|desktop; the session follows whoever signs in (screen and target change: see support_session_status). "
           "Several logged-on users (RDS): pass user or request_id. "
           "Without them it joins the only running session; with several running, or several users active, target_required lists the sessions and users: pick, don't guess. "
           "busy_other_user: that Windows session already has a session, or the PC's old program runs one session per PC. "
           "target.login and the logins in refusals (users=, sessions=) are reported by the PC, also when shown plain; a value that has not the shape of a name is wrapped as untrusted data. "
-          "Your MCP client's own timeout (\"The operation timed out\", no answer from the relay; Claude Code gives up after 60 s by default) is not the relay's `timeout`: "
-          "check support_list_pcs. If a session there lists you in `operators`, call support_session_open again with the same pc and kind (and the same user/request_id, if passed): "
-          "you get your own place with no new prompt; `busy` then means the PC user has not answered yet. Not listed: refused or not answered, report it. "
-          "(If you also hold a place of the other kind, being listed proves nothing: call again only if `you` in support_session_status has this kind.) "
+          "Your MCP client's own timeout (\"The operation timed out\", no answer from the relay; Claude Code: 60 s by default) is not the relay's `timeout`: "
+          "if a session in support_list_pcs lists you in `operators`, call support_session_open again with the same pc and kind (and user/request_id, if passed): "
+          "your place or `pending` (not answered yet), no new prompt. Not listed: refused or not answered, report it. "
+          "(If you also hold the other kind: only if `you` in support_session_status has this kind.) "
           "idle_limit_s: without a call for this long your place leaves, see support_session_status.",
           {"pc": _PC, "purpose": _s(desc="Why: the operator's request, one sentence (journaled)"),
            "mode": _s(enum=["ask", "no_prompt"], desc="ask = the user on the PC confirms (default); no_prompt only when the operator says so"),
            "kind": _s(enum=["manual", "ai"], desc="ai (default) = you drive on their behalf (required for every tool that acts on or looks at the PC: exec, screen, UI, click/type/keys/scroll, files, clipboard, job kill); pass manual when the operator will drive through the link; the viewer link of an ai place gives the person who opens it their own manual place (same operator), which stays when you close (the close result then has viewer_place_left; end it with support_session_close kind=manual); End in that viewer also closes your ai place. You may hold one manual and one ai place in the same session: to add the second, open again with the other kind (in ask mode the PC user is asked again)"),
            "request_id": _s(desc="A tray request (rq_...): open for the Windows user who wrote it; must be a request of this PC"),
            "user": _s(desc="Windows user: DOMAIN\\name, name or SID (S-1-...). Prefer the SID; a wrapped login copied whole is accepted. Passing user or request_id JOINS that user's running session or opens one beside the others (one session per Windows user, in parallel)"),
-           "win_session": _s("integer", "Windows session id from support_list_pcs users: only to break target_ambiguous", minimum=1)},
+           "win_session": _s("integer", "Windows session id from support_list_pcs users: only to break target_ambiguous", minimum=1),
+           "wait_s": _s("integer", f"Seconds to wait for the PC user's answer, 0..{WAIT_S_MAX}, then state=pending is returned. Left out: blocks until the outcome",
+                        minimum=0, maximum=WAIT_S_MAX)},
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. input_refused [{window, by, count, at}] (null = none, or the program on the PC cannot tell) = mouse and keys the PC dropped on its own windows: prompt or indicator, from the viewer or an agent. input_failed [{kind, by, count, errno, at}] (null = none, or the program on the PC cannot tell) = input that Windows did not take: count = presses and characters not entered (0 = only a move or a release), kind = where it began, errno as above. Look at the screen, clear the field, type again. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job, held_by_call, held_until}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; such a call also holds it while it runs (held_by_call) and the clock starts again when it ends. A running background job holds it too (held_by_job). held_until (null = no hold): your place does not leave as idle before it. The request tools are no call on a session. ended_at = when the session ended.",
-          {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
+    _tool("support_session_status", "State of a session, its participants and slots_free. Your request while it waits for the PC user, and 10 min after it ended without Allow: only session_id, pc, state (pending, refused, timed_out, withdrawn, failed), asking or error. wait_s (0..50) waits for its outcome; the first call after Allow answers like support_session_open. `you` = your places {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). null in the next three = none, or the program on the PC cannot tell. picture_late {since, at, age_s, dropped} = the viewer and the recording show an older screen; support_screenshot does not pass that queue. input_refused [{window, by, count, at}] = mouse and keys the PC dropped on its own windows: prompt or indicator, from the viewer or an agent. input_failed [{kind, by, count, errno, at}] = input that Windows did not take: count = presses and characters not entered (0 = only a move or a release), kind = where it began. Look at the screen, clear the field, type again. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job, held_by_call, held_until}} is yours, the top-level idle_s the session's. Any call on the session restarts it except support_session_status and support_session_link; such a call also holds it while it runs (held_by_call) and the clock starts again when it ends. A running background job holds it too (held_by_job). held_until (null = no hold): your place does not leave as idle before it. The request tools are no call on a session.",
+          {"session_id": _SID, "kind": _KIND_PLACE, "wait_s": _WAIT_S}, ["session_id"], rw="read", tier="low"),
     _tool("support_session_hold",
           "Keep your place while you wait for a person: until held_until it does not leave as idle, also without a call. "
           "Needed only for a wait longer than idle_limit_s (support_session_status). These calls do not keep a place: support_session_status, "
@@ -244,7 +248,7 @@ TOOLS: list[dict[str, Any]] = [
           "and the end of your access still end the session. Journaled. Close the session when you are done.",
           {"session_id": _SID, "minutes": _s("integer", "Whole minutes from now", minimum=1, maximum=HOLD_MINUTES_MAX), "kind": _KIND_PLACE},
           ["session_id", "minutes"], rw="write", tier="low"),
-    _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
+    _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). While the PC user is being asked it withdraws the request. Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
            "kill_jobs": _s("boolean", "true = close even though background jobs are running: they are killed (default false: refused with jobs_running)")},
           ["session_id"], rw="write", tier="medium"),
@@ -739,6 +743,12 @@ class Ctx:
                 notes += "; " + s.left_text(max(left, key=lambda q: q.left_at))
         return notes
 
+    def claim(self, s: Session) -> None:
+        """A call that names the session claims the caller's admitted places: an unclaimed one leaves (SessionManager._watch)."""
+        for q in s.places_for(self.op):
+            if q.state == "active":
+                q.unclaimed = False
+
     def session(self, session_id: str, *, touch: bool = True, allow_joining: bool = False, kind: str | None = None,
                 need_kind: bool = False) -> Session:
         """The session, for a caller that is one of its participants (a left one only while the session is ended).
@@ -764,7 +774,8 @@ class Ctx:
                             + (f" with a place of kind={kind}" if kind else "") + " (open it with support_session_open to join)"
                             + self._left_note(s, kind))
         if p.state == "joining" and not allow_joining:
-            raise ToolError("not_active: your join is still waiting for the PC user's consent; wait for support_session_open to return")
+            raise ToolError("not_active: the PC user has not answered your request yet; wait for it with support_session_status (wait_s)")
+        self.claim(s)
         self.who, self.held = p, s
         if touch and p.live:
             s.touch(p)
@@ -984,13 +995,51 @@ async def t_support_session_open(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     mode = _enum(a, "mode", ("ask", "no_prompt"), "ask")
     kind = _enum(a, "kind", ("manual", "ai"), "ai")
     target = _target_arg(c, a, pc)
+    wait_s = None if a.get("wait_s") is None else _wait_s(a)
     if not c.relay.viewer_base():
         raise ToolError("not_configured: IT_SUPPORT_PUBLIC_URL is not set on the relay")
-    s, p, joined = await c.relay.sessions.open_participant(c.op, pc, purpose, mode, kind, target)
-    return {"session_id": s.id, "state": s.state, "consent": p.consent, "joined": joined, "participant_kind": p.kind,
-            "participants": s.participant_list(), "slots_free": s.slots_free(), "target": s.target_public(_login_mark(c.mid)),
-            "screen": s.screen, **_viewer_links(c.relay, s, p), "expires_at": _iso(s.expires_at),
-            "idle_limit_s": seconds(c.relay.settings.idle_s)}
+    s, p, fresh = await c.relay.sessions.request_open(c.op, pc, purpose, mode, kind, target)
+    held = not fresh and p.state == "active"  # its own place again
+    if fresh and wait_s is None:
+        await p.settled.wait()  # blocks until the outcome
+    else:
+        await p.wait_settled(wait_s or 0)
+    if p.error is not None:
+        raise SessionError(p.error.code, p.error.message, p.error.agent_message)
+    _check_caller(c)
+    if p.state == "joining":
+        note = {}
+        if not fresh and (purpose, mode, target) != p.request:
+            note["note"] = "your first request was kept with its own arguments; to ask with others, withdraw it first with support_session_close"
+        return {**_request_answer(s, p), **note}
+    return _open_answer(c, s, p, joined=not held and p is not s.opener)
+
+
+def _check_caller(c: Ctx) -> None:
+    """After a wait for the PC user, before any answer of the place: the caller's own access. The place may be of another credential of the
+    same operator, and the check at Allow (SessionManager._still_allowed) is of the place's."""
+    c.check_not_ended()
+    if not c.relay.sessions.access_live(c.op, c.began):
+        raise ToolError("access_ended: your access was ended while this call was waiting")
+
+
+def _open_answer(c: Ctx, s: Session, p: Participant, joined: bool) -> dict[str, Any]:
+    """What support_session_open says of an admitted place; support_session_status says it to a call that waited at Allow, and once when
+    no call has said it yet."""
+    answer = {"session_id": s.id, "state": s.state, "consent": p.consent, "joined": joined, "participant_kind": p.kind,
+              "participants": s.participant_list(), "slots_free": s.slots_free(), "target": s.target_public(_login_mark(c.mid)),
+              "screen": s.screen, **_viewer_links(c.relay, s, p), "expires_at": _iso(s.expires_at),
+              "idle_limit_s": seconds(c.relay.settings.idle_s)}
+    p.answer_due = p.unclaimed = False
+    return answer
+
+
+def _request_answer(s: Session, p: Participant) -> dict[str, Any]:
+    """What a waiting or never admitted place is told: never the session's info."""
+    head = {"session_id": s.id, "pc": s.pc_name}
+    if p.error is None:
+        return {**head, "state": "pending", "asking": p.asking}
+    return {**head, "state": relay_sessions.REQUEST_STATES.get(p.error.code, "failed"), "error": f"{p.error.code}: {p.error.agent_message}"}
 
 
 async def t_support_session_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
@@ -1000,8 +1049,35 @@ async def t_support_session_link(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     return _viewer_links(c.relay, s, c.who)
 
 
+def _own_request(c: Ctx, s: Session, kind: str | None, waits: bool) -> Participant | None:
+    """The caller's place here that waits for the PC user or was never admitted, when this status is about it; None: answer for an
+    admitted place."""
+    mine = [q for q in s.participants.values() if q.operator.same_principal(c.op) and (kind is None or q.kind == kind)]
+    # as participant_for: without `kind` the caller never acts as the manual place made for the viewer of its AI link
+    active = any(q.state == "active" and (kind is not None or not q.via_ai_link) for q in mine)
+    joining = next((q for q in reversed(mine) if q.state == "joining"), None)
+    if joining is not None:
+        return joining if kind is not None or not active or (waits and joining.request is not None) else None
+    last = mine[-1] if mine else None
+    if s.participant_for(c.op, kind) is not None or last is None or last.error is None:
+        return None
+    return last if time.time() - last.left_at <= relay_sessions.OPEN_RESULT_KEEP_S else None
+
+
 async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
-    s = c.session(_str(a, "session_id", max_len=64), touch=False, allow_joining=True, kind=_kind_arg(a))
+    session_id, kind, wait_s = _str(a, "session_id", max_len=64), _kind_arg(a), _wait_s(a)
+    s = c.find_session(session_id)
+    p = _own_request(c, s, kind, wait_s > 0)
+    waited = p is not None and p.state == "joining"
+    if waited and wait_s:
+        await p.wait_settled(wait_s)
+        _check_caller(c)
+    if p is not None and (p.state == "joining" or p.error is not None):
+        c.claim(s)  # it names the session: an admitted place of the caller's other kind is claimed
+        return _request_answer(s, p)
+    s = c.session(session_id, touch=False, allow_joining=True, kind=p.kind if p is not None else kind)
+    if (waited or c.who.answer_due) and c.who.state == "active":  # every call that waited at Allow, then the first one after it
+        return _open_answer(c, s, c.who, joined=c.who is not s.opener)
     you = {k: q.pid for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None}
     # the idle clock of each admitted place, as the watchdog reads it: a joining place is not counted, nor any of an ended session
     you_idle = {k: {"idle_s": int(time.monotonic() - q.last_activity), "held_by_job": c.relay.jobs.has_running(q.pid), "held_by_call": q.calls > 0,
@@ -1079,7 +1155,9 @@ async def t_support_session_close(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
             c.relay.sessions.revoke_links(s, q)
     out = {"journal_path": c.relay.journal.rel_path(s.pc_name, s.pc_id), "recording_path": s.recording_rel,
            "ended": s.state == "ended", "end_reason": s.end_reason, "operators_left": [p.operator.name for p in s.live_participants()]}
-    if out["journal_path"] or out["recording_path"]:
+    if not s.opener.operator.same_principal(c.op) and not _admitted_places(c, s, None):  # a join withdrawn or refused: as in status
+        del out["recording_path"], out["operators_left"]
+    if out["journal_path"] or out.get("recording_path"):
         out["file_note"] = FILE_NOTE
     if c.who.kind == "ai":  # the human who opened this AI place's viewer link keeps their own manual place (and the screen)
         made = [q for q in _admitted_places(c, s, "manual") if q.via_ai_link]

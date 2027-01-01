@@ -246,7 +246,7 @@ async def _own_place(relay: Any, ws: WebSocket, s: Session, p: Participant, link
     gone.add_done_callback(lambda _t: waiting and me.cancel())
     try:
         place = await relay.sessions.own_place_for_viewer(s, p, link)
-    except SessionError as exc:  # denied / timeout: the PC user refused the viewer's own place; the viewer must not get the AI place
+    except SessionError as exc:  # the viewer's own place was refused, or the access ended: the viewer must not get the AI place
         await _close(ws, {"t": "error", "reason": exc.code, "message": exc.message}, CLOSE_BAD_TICKET)
         return None
     except asyncio.CancelledError:

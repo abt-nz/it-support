@@ -299,7 +299,7 @@ def test_denied_second_place_leaves_the_first_one_alone(env):
     run(go())
 
 
-def test_ai_place_waiting_for_consent_is_not_acted_as_and_blocks_a_repeat_open(env):
+def test_ai_place_waiting_for_consent_is_not_acted_as_and_a_repeat_open_is_pending(env):
     async def go():
         d, pc_id = await new_daemon(env, join_consent="timeout")
         await d.connect()
@@ -313,7 +313,7 @@ def test_ai_place_waiting_for_consent_is_not_acted_as_and_blocks_a_repeat_open(e
         assert not any(m["t"] == "exec" for m in d.received)
         # a repeat open of the waiting kind is not a second reservation
         again = await open_as(env, OP_ALICE, pc_id, kind="ai")
-        assert again["isError"]
+        assert not again["isError"] and again["data"]["state"] == "pending" and again["data"]["session_id"] == sid, again["text"]
         assert len(d.joins) == 1
         # closing the pending AI place by kind cancels only it
         c = await env.tool("support_session_close", {"session_id": sid, "kind": "ai"})

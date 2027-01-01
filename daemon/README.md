@@ -404,8 +404,8 @@ window is excluded from screen capture, so the agent can find its own lines in a
 
 The quick-support window keeps its own look, size and indicator line, and its prompt and indicator follow the rules
 above, with one difference: its windows run as the user. Tab and Shift+Tab move between the buttons, which have the same
-frame. With Narrator, only the window before a session has been heard: its title, then on Tab the Close button, by name
-and as a button. The window during a session (Abort) and the consent prompt (Allow, Deny) are not yet checked with it.
+frame. Narrator reads the window, before and during a session: its title, then on Tab the button (Close, Abort), by name
+and as a button. The consent prompt (Allow, Deny) is not yet checked with it.
 Allow has a description, not on the screen, that says who asks for access; that Narrator reads it there is not yet
 checked either. NVDA is not checked. While a session runs it cannot stay minimized (it is shown again without taking the
 focus) and it reports the indicator as shown only when it is visible, not minimized, on top and on a monitor, with the

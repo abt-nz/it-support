@@ -5,6 +5,8 @@ package session
 
 import (
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,6 +86,87 @@ func TestIndicatorLostWhileAJoinWaitsForTheConfirmation(t *testing.T) {
 	if n := len(h.sentOf("indicator_show")); n != 2 {
 		t.Fatalf("%d indicator_show: an ended session is not relabelled", n)
 	}
+}
+
+// waiter is a goroutine that waits in confirmIndicator for the answer of h.
+type waiter struct {
+	h *fakeHelper
+	g string // how a stack dump names the goroutine
+}
+
+// keepsSilent is an onShow hook that answers nothing and tells who asked.
+func keepsSilent(asked chan<- waiter) func(*fakeHelper) {
+	return func(h *fakeHelper) {
+		buf := make([]byte, 64)
+		f := strings.Fields(string(buf[:runtime.Stack(buf, false)])) // "goroutine N [running]: ..."
+		asked <- waiter{h, "goroutine " + f[1] + " "}
+	}
+}
+
+// parked reports whether a goroutine whose stack dump begins with g is blocked in state inside that Manager method.
+func parked(g, state, method string) bool {
+	buf := make([]byte, 4<<20)
+	for _, d := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		header, frames, _ := strings.Cut(d, "\n")
+		if strings.HasPrefix(header, g) && strings.Contains(header, "["+state) &&
+			strings.Contains(frames, ".(*Manager)."+method+"(") {
+			return true
+		}
+	}
+	return false
+}
+
+// wantNotWokenBeforeHandled has w's helper report the indicator as not shown while m.mu is held, which stops the
+// reader inside indicatorLost. The report must not have reached w by then: nothing else ends its wait here, as long
+// as the indicator timeout is far away.
+func wantNotWokenBeforeHandled(t *testing.T, m *Manager, w waiter) {
+	t.Helper()
+	waiting := func() bool { return parked(w.g, "select", "confirmIndicator") }
+	waitFor(t, 5*time.Second, "the wait for the confirmation", waiting)
+	m.mu.Lock()
+	defer m.mu.Unlock() // nothing below takes m.mu
+	w.h.push(notShown)
+	waitFor(t, 5*time.Second, "the reader in indicatorLost", func() bool {
+		return parked("goroutine ", "sync.Mutex.Lock", "indicatorLost")
+	})
+	if !waiting() {
+		t.Fatal("the wait for the confirmation was woken before the report was acted on")
+	}
+}
+
+// A join woken before the session is ended still sees it active and relabels it. The same order before the
+// activation: whoever is woken finds the report already noted on the helper.
+func TestIndicatorLostIsHandledBeforeTheWaitIsWoken(t *testing.T) {
+	t.Run("a join", func(t *testing.T) {
+		m, up, l := newTest(t, granted)
+		m.t.Indicator = time.Minute
+		h := activeMulti(t, m, up, l, "s_1")
+		asked := make(chan waiter, 4)
+		h.sc.onShow = keepsSilent(asked)
+		sendJoin(t, m, "j2", "s_1", "no_prompt", "p2", "Anna Smirnova", "manual")
+		wantNotWokenBeforeHandled(t, m, recvWithin(t, asked, "relabel"))
+		if res := up.waitRes(t, "j2"); res["ok"] != false || res["error"] != "helper_failed" {
+			t.Fatalf("join res = %v", res)
+		}
+		wantHelperLost(t, m, up, l, 1)
+		if n := len(h.sentOf("indicator_show")); n != 2 {
+			t.Fatalf("%d indicator_show: an ended session is not relabelled", n)
+		}
+	})
+	t.Run("before the activation", func(t *testing.T) {
+		asked := make(chan waiter, 4)
+		m, up, l := newTest(t, script{consent: "granted", onShow: keepsSilent(asked)})
+		m.t.Indicator = time.Minute
+		m.OnMessage(startMsg(t, "r1", "s_1", "ask"))
+		wantNotWokenBeforeHandled(t, m, recvWithin(t, asked, "indicator_show"))
+		if res := up.waitRes(t, "r1"); res["ok"] != false || res["error"] != "helper_failed" {
+			t.Fatalf("start res = %v", res)
+		}
+		m.teardown.Wait()
+		if m.Active() || up.count("session_ended") != 0 || l.launches() != 1 {
+			t.Fatal("a refused start leaves no session")
+		}
+	})
 }
 
 // The report of a respawned helper races the rest of the respawn, hence the repeats.

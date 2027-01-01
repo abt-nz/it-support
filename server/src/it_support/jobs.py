@@ -694,10 +694,19 @@ class JobManager:
         job.done.set()
         job.changed()
         try:
-            self.relay.mcp_push.publish(job.uri, {mcp_push.EVENT_META: PUSH_EVENT.get(job.state, "killed"), "it-support/session_id": s.id,
-                                                  "it-support/job_id": job.job_id})
+            self.relay.mcp_push.publish(job.uri, self._end_meta(job))
         except Exception as exc:  # noqa: BLE001 — a push must never break the session path
             self.relay.log.warning("job %s: publish failed: %r", job.job_id, exc)
+
+    # -- the `_meta` of a job's updates, one place for the publish and for a late subscriber (`current`)
+    @staticmethod
+    def _end_meta(job: Job) -> dict[str, Any]:
+        return {mcp_push.EVENT_META: PUSH_EVENT.get(job.state, "killed"), "it-support/session_id": job.session_id, "it-support/job_id": job.job_id}
+
+    @staticmethod
+    def _stall_meta(job: Job, seq: int) -> dict[str, Any]:
+        return {mcp_push.EVENT_META: "stalled", "it-support/session_id": job.session_id, "it-support/job_id": job.job_id,
+                "it-support/stall_seq": seq}
 
     # -- stall (a job idle for a minute with a window on screen)
     def _next_report(self, s: Session, job: Job) -> None:
@@ -776,8 +785,7 @@ class JobManager:
                 self._evict(job.pc_id)  # the session ended during the fetch
                 return
             try:
-                self.relay.mcp_push.publish(job.uri, {mcp_push.EVENT_META: "stalled", "it-support/session_id": s.id, "it-support/job_id": job.job_id,
-                                                      "it-support/stall_seq": seq})
+                self.relay.mcp_push.publish(job.uri, self._stall_meta(job, seq))
             except Exception as exc:  # noqa: BLE001 — a push must never break the session path
                 self.relay.log.warning("job %s: publish failed: %r", job.job_id, exc)
         finally:
@@ -1081,6 +1089,18 @@ class JobManager:
                 out.append({"uri": job.uri, "name": job.job_id, "mimeType": "application/json",
                             "description": f"{job.state}: {_plain(job.command, COMMAND_SHORT)}"})
         return out[:200]
+
+    def current(self, op: Operator, uri: str) -> dict[str, Any] | None:
+        """The update a new subscriber of a job is owed: its end once settled (``done``), else an open stall. While the final output is
+        fetched there is none: the end is about to be published, and that is the one update."""
+        job = self.get(self._id_of(uri))  # "" for a stall picture URI: pictures are never pushed
+        if job is None or not self.can_read(op, job):
+            return None
+        if job.done.is_set():
+            return self._end_meta(job)
+        if job.running and not job.finalizing and job.stalled:
+            return self._stall_meta(job, job.stall["seq"])
+        return None
 
     async def read(self, op: Operator, uri: str) -> list[dict[str, Any]]:
         job_id, shot = self._parse(uri)

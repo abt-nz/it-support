@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,10 +31,12 @@ import (
 
 // Entering text by paste on a real clipboard (PROTOCOL.md "Entering text by paste"): the real runner over a pipe, real
 // boxes and real injected input. The programs, child processes of the test: `boxes` has the fields that are pasted
-// into (`beside` is a second program with them), `hook` rewrites typed text the way a program that switches the keyboard layout does, `other` is any other
-// program that sets, locks or watches the clipboard. The indicator needs the common controls v6 manifest, so CI runs
-// this in the same step as TestRemoteInputLeavesOurWindows (docs/ci.md). No part of it may be skipped with t.Skip, and
-// without injected input it fails.
+// into (`beside` is a second program with them), `chromium` has a window and fields that imitate a Chromium-based
+// program (its window class, reads of the clipboard without a window), `hook` rewrites typed text the way a program
+// that switches the keyboard layout does, `other` is any other program that sets, reads, locks or watches the
+// clipboard. The indicator needs the common controls v6 manifest, so CI runs this in the same step as
+// TestRemoteInputLeavesOurWindows (docs/ci.md). No part of it may be skipped with t.Skip, and without injected input
+// it fails.
 
 const (
 	ptProgramEnv = "IT_SUPPORT_TEST_PASTE_PROGRAM" // set: this process is a program of the test
@@ -53,6 +56,11 @@ const (
 	ptCFUnicode       = 13
 	ptCFHDrop         = 15
 	ptLateRead        = 1500 // ms after ctrl+v
+	// more than the 500 ms after which the clipboard is put back after a known reader, less than the 1500 ms
+	ptChromiumLateRead = 1000
+
+	ptChromiumTop      = "Chrome_WidgetWin_1" // the window class of the `chromium` program
+	ptChromiumEmbedded = "Chrome_WidgetWin_0" // of the field that is a browser inside another program
 )
 
 // The names of the marks that keep a text out of the clipboard history and the cloud.
@@ -228,14 +236,20 @@ var ptReaderProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 				win.SetTimer(hwnd, 1, ptLateRead, 0)
 			case "cftext":
 				ptReaderRead(name, ptCFText, hwnd)
-			case "nowindow":
+			case "nowindow", "cfront", "embedded":
 				ptReaderRead(name, ptCFUnicode, 0)
+			case "clate":
+				win.SetTimer(hwnd, 1, ptChromiumLateRead, 0)
 			}
 		}
 		return 0
 	case win.WM_TIMER:
 		win.KillTimer(hwnd, 1)
-		ptReaderRead(name, ptCFUnicode, hwnd)
+		owner := hwnd
+		if name == "clate" { // as the browser does it
+			owner = 0
+		}
+		ptReaderRead(name, ptCFUnicode, owner)
 		return 0
 	}
 	return win.DefWindowProc(hwnd, uint32(msg), wp, lp)
@@ -243,7 +257,13 @@ var ptReaderProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 
 var ptOwnFields = []string{"late", "never", "cftext", "nowindow"}
 
-func ptMakeBoxes(t *testing.T, main win.HWND) {
+// The fields of the `chromium` program: ordinary ones in a window with a Chromium class.
+var ptChromiumFields = []string{"cfront", "clate", "cnever"}
+
+// ptIsEdit: the other fields are the test's own, which say what they have read.
+func ptIsEdit(name string) bool { return name == "plain" || name == "password" || name == "rich" }
+
+func ptMakeBoxes(t *testing.T, main win.HWND, kind string) {
 	if err := windows.NewLazySystemDLL("Msftedit.dll").Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +283,12 @@ func ptMakeBoxes(t *testing.T, main win.HWND) {
 		ptProgram.boxes[name], ptProgram.names[h] = h, name
 		focusSay("box %s %d", name, h)
 	}
+	if kind == "chromium" {
+		for _, name := range ptChromiumFields {
+			add(name, reader, 0)
+		}
+		return
+	}
 	edit := syscall.StringToUTF16Ptr("EDIT")
 	add("plain", edit, win.ES_AUTOHSCROLL)
 	add("password", edit, win.ES_AUTOHSCROLL|win.ES_PASSWORD)
@@ -270,6 +296,11 @@ func ptMakeBoxes(t *testing.T, main win.HWND) {
 	for _, name := range ptOwnFields {
 		add(name, reader, 0)
 	}
+	embedded, err := focusClass(ptChromiumEmbedded, ptReaderProc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add("embedded", embedded, 0)
 }
 
 var ptReadBuffer [512]uint16 // not on a stack that may move
@@ -285,7 +316,7 @@ func ptBoxesRun(cmd, arg string) {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 	case "clear":
 		for name, h := range ptProgram.boxes {
-			if slices.Contains(ptOwnFields, name) {
+			if !ptIsEdit(name) {
 				ptProgram.readText[name] = ""
 			} else {
 				win.SendMessage(h, win.WM_SETTEXT, 0, uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(""))))
@@ -293,7 +324,7 @@ func ptBoxesRun(cmd, arg string) {
 		}
 	case "read":
 		s := ptProgram.readText[arg]
-		if !slices.Contains(ptOwnFields, arg) {
+		if ptIsEdit(arg) {
 			// the box is ours: only its own process reads a password box
 			win.SendMessage(ptProgram.boxes[arg], win.WM_GETTEXT, uintptr(len(ptReadBuffer)),
 				uintptr(unsafe.Pointer(&ptReadBuffer[0])))
@@ -321,6 +352,12 @@ func ptOtherRun(h win.HWND) func(cmd, arg string) {
 	return func(cmd, arg string) {
 		text, _ := strconv.Unquote(arg)
 		switch cmd {
+		case "take": // one read without a window; "take window": through our window, as a known reader
+			owner := win.HWND(0)
+			if arg == "window" {
+				owner = h
+			}
+			ptReaderRead("take", ptCFUnicode, owner)
 		case "set":
 			replace(func() { put(ptCFUnicode, ptWide(text)) })
 		case "empty":
@@ -415,36 +452,43 @@ func ptRewrite() {
 	win.SendInput(uint32(len(in)), unsafe.Pointer(&in[0]), int32(unsafe.Sizeof(in[0])))
 }
 
-// runPasteProgram is one of the three programs. It does what stdin says, says on stdout what happens, and ends with
+// runPasteProgram is one of the programs. It does what stdin says, says on stdout what happens, and ends with
 // stdin, so that a test that died leaves no program.
 func runPasteProgram(t *testing.T, kind string) {
 	runtime.LockOSThread()
 	win.OleInitialize() // as a program with a rich edit does
-	class, err := focusClass("it-support-paste-"+kind, ptMainProc)
+	className := "it-support-paste-" + kind
+	if kind == "chromium" {
+		className = ptChromiumTop
+	}
+	class, err := focusClass(className, ptMainProc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var style, ex uint32 = win.WS_OVERLAPPEDWINDOW, 0
 	work, _ := trayWorkArea()
-	x := int32(work.L + 40)
+	x, y, height := int32(work.L+40), int32(work.T+60), int32(410)
 	switch kind {
 	case "boxes":
 		ex = win.WS_EX_TOPMOST
 	case "beside": // the same boxes in a second program, to the right of the first
 		ex, x = win.WS_EX_TOPMOST, x+440
+	case "chromium": // below the first, on a screen of 1024 by 768
+		ex, y, height = win.WS_EX_TOPMOST, int32(work.T+490), 180
 	}
 	h := win.CreateWindowEx(ex, class, syscall.StringToUTF16Ptr("it-support paste test "+kind), style,
-		x, int32(work.T+60), 420, 370, 0, 0, win.GetModuleHandle(nil), nil)
+		x, y, 420, height, 0, 0, win.GetModuleHandle(nil), nil)
 	if h == 0 {
 		t.Fatalf("CreateWindowEx: error %d", win.GetLastError())
 	}
 	ptProgram.cmds = make(chan string, 16)
 	switch kind {
-	case "boxes", "beside":
-		ptMakeBoxes(t, h)
+	case "boxes", "beside", "chromium":
+		ptMakeBoxes(t, h, kind)
 		ptProgram.run = ptBoxesRun
 		win.ShowWindow(h, win.SW_SHOWNORMAL)
 	case "other":
+		ptProgram.readText = map[string]string{}
 		ptProgram.run = ptOtherRun(h)
 	case "hook":
 		const lowLevelKeyboard = 13
@@ -616,7 +660,11 @@ func ptBoxesOf(t *testing.T, p *focusProgram) map[string]win.HWND {
 			boxes[name] = win.HWND(h)
 		}
 	}
-	if len(boxes) != 3+len(ptOwnFields) {
+	want := 3 + len(ptOwnFields) + 1 // the edit controls, the test's own fields and `embedded`
+	if p.name == "chromium" {
+		want = len(ptChromiumFields)
+	}
+	if len(boxes) != want {
 		t.Fatalf("PRECONDITION: the boxes of %s: %v", p.name, boxes)
 	}
 	return boxes
@@ -801,6 +849,8 @@ func TestPasteOnWindows(t *testing.T) {
 	beside.box = ptBoxesOf(t, beside.boxes)
 	s.boxes = startPasteProgram(t, "boxes")
 	s.box = ptBoxesOf(t, s.boxes)
+	chrome := &ptScene{boxes: startPasteProgram(t, "chromium")} // the Chromium-like program, for the test's side
+	chrome.box = ptBoxesOf(t, chrome.boxes)
 	s.connect(t)
 
 	// The control: without it a box that holds the pasted text would prove nothing.
@@ -823,7 +873,10 @@ func TestPasteOnWindows(t *testing.T) {
 				s.reset(t)
 				s.focus(t, box)
 				s.tell(t, s.hook, "arm")
-				s.paste(t, ptTyped, "", "restored")
+				m := s.paste(t, ptTyped, "", "restored")
+				if r, ok := m["reader"]; ok {
+					t.Errorf("DEFECT: reader = %v for a reader with a window, want no such field", r)
+				}
 				s.wantBox(t, box, ptTyped)
 				wantClipboard(t, "after a paste into "+box, ptOld, true)
 				mark := s.tell(t, s.hook, "seen")
@@ -1099,6 +1152,181 @@ func TestPasteOnWindows(t *testing.T) {
 		s.focus(t, "plain")
 		s.paste(t, ptTyped, "", "restored")
 		s.wantBox(t, "plain", ptTyped)
+	})
+
+	// A reader without a window is given the text while a Chromium window is in front (`cfront`) or has the focus
+	// (`embedded`), and the answer says that who read it could not be told.
+	t.Run("a Chromium window is read without a window", func(t *testing.T) {
+		for _, c := range []struct {
+			in   *ptScene
+			name string
+		}{{chrome, "cfront"}, {s, "embedded"}} {
+			for range 3 {
+				s.reset(t)
+				s.tell(t, chrome.boxes, "clear")
+				c.in.focus(t, c.name)
+				m := s.paste(t, ptTyped, "", "restored")
+				if m["reader"] != "unverified" {
+					t.Errorf("DEFECT: %s: reader = %v, want unverified", c.name, m["reader"])
+				}
+				c.in.wantBox(t, c.name, ptTyped)
+				wantClipboard(t, "after a paste into "+c.name, ptOld, true)
+			}
+		}
+	})
+
+	// `clate` reads a second after ctrl+v: what is in front is looked at then, not remembered from the send.
+	t.Run("the focus leaves a Chromium window before the read", func(t *testing.T) {
+		s.reset(t)
+		s.tell(t, chrome.boxes, "clear")
+		chrome.focus(t, "clate")
+		keyed := chrome.boxes.mark()
+		req, mark := s.send(t, ptTyped)
+		s.want(t, chrome.boxes, keyed, "v clate")
+		s.focus(t, "plain")
+		if lines := said(chrome.boxes, keyed); slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "got ") }) {
+			t.Fatalf("PRECONDITION: clate read before the focus had left: %v", lines)
+		}
+		m := s.result(t, req, mark, "not_read", "restored")
+		if m["asked"] != "unknown" {
+			t.Errorf("DEFECT: asked = %v, want unknown", m["asked"])
+		}
+		if r, ok := m["reader"]; ok {
+			t.Errorf("DEFECT: reader = %v on a paste that was not read", r)
+		}
+		if got := s.want(t, chrome.boxes, keyed, "got clate "); got != "got clate none" {
+			t.Errorf("DEFECT: %s, want nothing", got)
+		}
+		chrome.wantBox(t, "clate", "")
+		s.wantBox(t, "plain", "")
+		wantClipboard(t, "not read", ptOld, true)
+	})
+
+	// Another program reads first. The target reads the same text a second later, which is why it stays longer.
+	t.Run("a background reader without a window reads first", func(t *testing.T) {
+		s.reset(t)
+		s.tell(t, chrome.boxes, "clear")
+		chrome.focus(t, "clate")
+		keyed := chrome.boxes.mark()
+		req, mark := s.send(t, ptTyped)
+		s.want(t, chrome.boxes, keyed, "v clate")
+		took := s.tell(t, s.other, "take")
+		if lines := said(chrome.boxes, keyed); slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "got ") }) {
+			t.Fatalf("PRECONDITION: clate read before the other program: %v", lines)
+		}
+		if got := s.want(t, s.other, took, "got take "); got != "got take "+strconv.QuoteToASCII(ptTyped) {
+			t.Errorf("DEFECT: %s, want the pasted text", got)
+		}
+		if got := s.want(t, chrome.boxes, keyed, "got clate "); got != "got clate "+strconv.QuoteToASCII(ptTyped) {
+			t.Errorf("DEFECT: %s, want the pasted text, never the old one", got)
+		}
+		m := s.result(t, req, mark, "", "restored")
+		if m["reader"] != "unverified" {
+			t.Errorf("DEFECT: reader = %v, want unverified", m["reader"])
+		}
+		chrome.wantBox(t, "clate", ptTyped)
+		wantClipboard(t, "after it", ptOld, true)
+	})
+
+	// Drives a paste directly, with the chord in the test's hand: a reader without a window is served from ctrl+v on,
+	// not before, and not after a chord that was refused or failed.
+	t.Run("a reader without a window is served from ctrl+v on", func(t *testing.T) {
+		runtime.LockOSThread() // the clipboard of a paste is opened and closed by one thread
+		defer runtime.UnlockOSThread()
+		take := func(arg ...string) string {
+			mark := s.tell(t, s.other, "take", arg...)
+			return s.want(t, s.other, mark, "got take ")
+		}
+		wantTake := func(when, want string, arg ...string) {
+			t.Helper()
+			if got := take(arg...); got != "got take "+want {
+				t.Errorf("DEFECT: %s: %s, want %s", when, got, want)
+			}
+		}
+		live := func() *winPaste {
+			var found []*winPaste
+			pasteWindows.Range(func(_, v any) bool {
+				found = append(found, v.(*winPaste))
+				return true
+			})
+			if len(found) != 1 {
+				t.Fatalf("PRECONDITION: %d paste windows", len(found))
+			}
+			return found[0]
+		}
+		begin := func(send func(chord func() error) (bool, error)) (PasteRun, string) {
+			s.reset(t)
+			s.tell(t, chrome.boxes, "clear")
+			chrome.focus(t, "cnever")
+			run, code := beginPasteWindows(utf16.Encode([]rune(ptTyped)), time.Now().Add(5*time.Second), send)
+			if run == nil {
+				t.Fatalf("PRECONDITION: the paste does not begin: %q", code)
+			}
+			return run, code
+		}
+		nothingGiven := func(when string, run PasteRun) {
+			t.Helper()
+			wantTake(when, "none")
+			if r := run.Reader(); r != "" {
+				t.Errorf("DEFECT: %s: Reader() = %q", when, r)
+			}
+			if signalled(run.Read()) {
+				t.Errorf("DEFECT: %s: the text counts as read", when)
+			}
+		}
+		end := func(run PasteRun) {
+			t.Helper()
+			if got := run.PutBack(); got != "restored" {
+				t.Errorf("DEFECT: PutBack = %q, want restored", got)
+			}
+			run.End()
+			wantClipboard(t, "after it", ptOld, true)
+		}
+
+		run, code := begin(func(func() error) (bool, error) { // a prompt is up: the chord is not run
+			wantTake("before the chord", "none")
+			if a := live().Asked(); a != "unknown" {
+				t.Errorf("DEFECT: before the chord: Asked() = %q, want unknown", a)
+			}
+			return true, nil
+		})
+		if code != "prompt_open" {
+			t.Errorf("DEFECT: code = %q, want prompt_open", code)
+		}
+		nothingGiven("after a chord that was refused", run)
+		end(run)
+
+		run, code = begin(func(chord func() error) (bool, error) {
+			if err := chord(); err != nil {
+				t.Errorf("PRECONDITION: ctrl+v is not sent: %v", err)
+			}
+			return false, errors.New("an invented failure of the keys")
+		})
+		if code != "keys_failed" {
+			t.Errorf("DEFECT: code = %q, want keys_failed", code)
+		}
+		nothingGiven("after keys_failed", run)
+		end(run)
+
+		run, code = begin(func(chord func() error) (bool, error) {
+			err := chord()
+			if r := live().Reader(); r != "" {
+				t.Errorf("DEFECT: Reader() = %q before anything was read", r)
+			}
+			wantTake("another program through its window", "none", "window")
+			wantTake("after the chord", strconv.QuoteToASCII(ptTyped))
+			return false, err
+		})
+		if code != "" {
+			t.Errorf("DEFECT: code = %q, want success", code)
+		}
+		if r := run.Reader(); r != "unverified" {
+			t.Errorf("DEFECT: Reader() = %q, want unverified", r)
+		}
+		if !signalled(run.Read()) {
+			t.Error("DEFECT: the text does not count as read")
+		}
+		end(run)
 	})
 
 	// last: it ends the runner

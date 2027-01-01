@@ -195,6 +195,9 @@ func NewAgent(opt Options) (*Agent, error) {
 		}
 	}
 	a.Session = session.New(l, launcher, session.DefaultTimeouts, opt.Logf)
+	if a.tray != nil {
+		a.Session.SetAccess(a.tray.access.on) // the tray host of the session's user is told who asks and who is in
+	}
 	if _, ok := launcher.(session.ConsoleLauncher); ok && !opt.Quick {
 		if send := platformSAS(); send != nil {
 			a.Session.SetSAS(send)

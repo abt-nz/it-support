@@ -6,6 +6,7 @@
 package helper
 
 import (
+	"errors"
 	"image"
 	"syscall"
 	"unicode/utf8"
@@ -142,11 +143,36 @@ func (t *trayIcon) setTooltip(s string) {
 	_ = t.ni.SetToolTip(s)
 }
 
+var errNoIcon = errors.New("no icon")
+
+// A click on a notification does nothing: nothing attaches to NotifyIcon.MessageClicked.
+
 // balloon shows one notification (never the message text).
-func (t *trayIcon) balloon(title, text string) {
-	if t != nil {
-		_ = t.ni.ShowCustom(title, text, t.unread)
+func (t *trayIcon) balloon(title, text string) error {
+	if t == nil {
+		return errNoIcon
 	}
+	return t.show(title, text, t.unread)
+}
+
+// announce takes our notification away and shows an access notification.
+func (t *trayIcon) announce(title, text string) error {
+	if t == nil {
+		return errNoIcon
+	}
+	return errors.Join(t.retract(), t.show(title, text, t.normal))
+}
+
+// retract takes our notification away (an empty text does that).
+func (t *trayIcon) retract() error {
+	if t == nil {
+		return nil // no icon, no notification
+	}
+	return t.ni.ShowMessage("", "")
+}
+
+func (t *trayIcon) show(title, text string, icon *walk.Icon) error {
+	return t.ni.ShowCustom(cutUnits(title, noticeTitleMax), cutUnits(text, noticeTextMax), icon)
 }
 
 func (t *trayIcon) dispose() {

@@ -117,15 +117,17 @@ jobs:
           go test $pkgs
       # The action log and its sender run beside the requests of the link, and the limiter beside the UI thread; a move
       # of the indicator waits beside both, the pause of remote input and the counting of what it dropped run beside
-      # the desktop worker, and a paste waits beside it for its read. The race detector needs cgo. The test names are read from the files, so a test
-      # added to them runs here too.
-      - name: go test -race (the AI action rows, the place of the indicator, the pause of remote input and paste)
+      # the desktop worker, and a paste waits beside it for its read. The access notices are told under the session manager's lock and sent from a
+      # timer and the tray's goroutines. The race detector needs cgo. The test names are read from the files, so a test added to them runs here too.
+      - name: go test -race (the AI action rows, the place of the indicator, the pause of remote input, paste and the access notices)
         run: |
           names() { grep -ohP '^func \KTest\w+' "$@" | paste -sd '|'; }
-          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go core/session/clipboard_test.go)"
-          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go helper/paste_runner_test.go helper/clipboard_runner_test.go)"
+          session="$(names core/session/actions_test.go core/session/place_test.go core/session/paste_test.go core/session/clipboard_test.go core/session/access_test.go)"
+          helper="$(names helper/actionpace_test.go helper/actions_runner_test.go helper/place_runner_test.go helper/inputgate_test.go helper/refusals_test.go helper/paste_runner_test.go helper/clipboard_runner_test.go helper/tray_notice_test.go)"
+          svchost="$(names core/svchost/access_test.go core/svchost/access_agent_test.go)"
           CGO_ENABLED=1 go test -race -count=1 -run "^($session)\$" ./core/session
           CGO_ENABLED=1 go test -race -count=1 -run "^($helper)\$" ./helper
+          CGO_ENABLED=1 go test -race -count=1 -run "^($svchost)\$" ./core/svchost
       - name: go test contracttest (the agent against the real relay)
         env:
           IT_SUPPORT_TEST_REQUIRE_RELAY: "1"

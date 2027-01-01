@@ -6,6 +6,7 @@
 package helper
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -23,7 +24,7 @@ import (
 //
 // It has NO consent and NO indicator section and is NOT topmost: the SYSTEM helper's consent prompt and
 // indicator are separate topmost windows in the same corner, always above this one. [X] and Esc only hide the
-// window (the tray host has no exit and no role in a support session).
+// window (the tray host has no exit and no role in a support session; its access notifications only inform).
 type winSupport struct {
 	u *uiThread
 
@@ -466,8 +467,34 @@ func (w *winSupport) Notify() {
 		}
 		w.icon.setUnread(true)
 		c := Current().Chat
-		w.icon.balloon(brand.DisplayName+": "+c.NotifyTitle, c.NotifyText)
+		w.notified(w.icon.balloon(brand.DisplayName+": "+c.NotifyTitle, c.NotifyText))
 	})
+}
+
+func (w *winSupport) Announce(build func() (title, text string)) {
+	w.ui(func() {
+		title, text := build() // here, so that the seconds are right when our own menu held the thread
+		if text != "" {
+			w.notified(w.icon.announce(title, text))
+		}
+	})
+}
+
+func (w *winSupport) Retract() {
+	w.ui(func() { w.notified(w.icon.retract()) })
+}
+
+// notified reports a notification that was not shown to the service, which logs it. UI thread.
+func (w *winSupport) notified(err error) {
+	if err == nil {
+		return
+	}
+	message := err.Error()
+	var we *walk.Error
+	if errors.As(err, &we) {
+		message = we.Message() // Error() carries a stack
+	}
+	w.emit(WinEvent{Kind: "icon", OK: w.icon != nil, Text: "notification not shown: " + message})
 }
 
 func (w *winSupport) Close() {

@@ -129,6 +129,7 @@ type winPaste struct {
 	asked      atomic.Int32 // who was last refused
 	kept       atomic.Bool  // Keep has been done: the text is gone and the restore waits
 	left       atomic.Bool  // the text was rendered and nobody is known to have emptied the clipboard since
+	gone       atomic.Bool  // WM_DESTROY has come or the message loop has ended: the window answers no more
 
 	read, lost, end, done chan struct{}
 	readOnce, lostOnce    sync.Once
@@ -296,6 +297,10 @@ func (p *winPaste) window(ready chan<- win.HWND) {
 		for win.GetMessage(&p.msg, 0, 0, 0) > 0 {
 			win.DispatchMessage(&p.msg)
 		}
+		p.gone.Store(true)
+		// A WM_DESTROY that somebody posted ends the loop and leaves the window: it would own the clipboard with a thread
+		// that answers nothing, and whoever empties or reads the clipboard would hang. For a destroyed one this fails.
+		win.DestroyWindow(hwnd)
 		pasteWindows.CompareAndDelete(hwnd, p)
 	}
 	<-p.end // the worker is done with the texts
@@ -334,6 +339,7 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			win.DestroyWindow(win.HWND(hwnd))
 			return 0
 		case win.WM_DESTROY: // by End, or by another program (a WM_CLOSE): the thread must not stay with the texts
+			p.gone.Store(true) // before the wake-up
 			p.lostOnce.Do(func() { close(p.lost) })
 			win.PostQuitMessage(0)
 			return 0
@@ -448,8 +454,12 @@ func (p *winPaste) keep(contentFree []uintptr) (code string) {
 // knows the clipboard as ours by its owner alone.
 func (p *winPaste) PutBack() string {
 	kept := p.kept.Load()
-	// The owner is told also of a closed clipboard. One that we left without an owner is looked at below, once it is open.
-	if owner := pasteOwner(); kept && signalled(p.lost) && owner != p.hwnd && !(p.emptied && owner == 0) {
+	// A window that is gone is not asked and the clipboard is not touched: EmptyClipboard would send to its owner.
+	if kept && p.gone.Load() {
+		return link.PasteChangedByOther
+	}
+	// Another owner is told also of a closed clipboard. No owner is looked at below, once it is open.
+	if owner, _ := pasteOwner(); kept && signalled(p.lost) && owner != 0 && owner != p.hwnd {
 		return link.PasteChangedByOther
 	}
 	// After a switch to another desktop (lock, UAC) the worker may be refused our window: the clipboard is then opened
@@ -463,7 +473,7 @@ func (p *winPaste) PutBack() string {
 		return link.PasteNotRestored
 	}
 	defer func() { _, _, _ = procPasteCloseClipboard.Call() }()
-	owner := pasteOwner()
+	owner, _ := pasteOwner()
 	count, _, _ := procPasteCountClipboardFormats.Call()
 	// Empty after an earlier try of ours that could not set the old text: still ours to fill.
 	if owner != p.hwnd && !(p.emptied && count == 0) {
@@ -524,12 +534,12 @@ func (p *winPaste) Keep() bool {
 	return r != 0 && result == pasteKept
 }
 
-// Left looks at the owner after a WM_DESTROYCLIPBOARD: only another owner has emptied the clipboard. A window that
-// is gone tells nothing: what it rendered stays.
+// Left looks at the owner after a WM_DESTROYCLIPBOARD: only another owner, or none, says that the clipboard has been
+// emptied. A window that is gone tells nothing: what it rendered stays.
 func (p *winPaste) Left() bool {
 	if p.left.Load() && signalled(p.lost) {
-		// the window is looked at after the owner: still there now, it was there then
-		if owner := pasteOwner(); owner != p.hwnd && windows.IsWindow(windows.HWND(p.hwnd)) {
+		// gone is looked at after the owner: not gone now, the window was there then
+		if owner, known := pasteOwner(); known && owner != p.hwnd && !p.gone.Load() {
 			p.left.Store(false)
 		}
 	}
@@ -615,10 +625,11 @@ func pasteFormats() (ids []uintptr, ok bool) {
 	return ids, true
 }
 
-// pasteOwner is the window that owns the clipboard, 0 for none. It needs no open clipboard.
-func pasteOwner() win.HWND {
-	owner, _, _ := procPasteGetClipboardOwner.Call()
-	return win.HWND(owner)
+// pasteOwner is the window that owns the clipboard, 0 for none. It needs no open clipboard. known is false when 0 is
+// an error.
+func pasteOwner() (owner win.HWND, known bool) {
+	h, _, err := procPasteGetClipboardOwner.Call()
+	return win.HWND(h), h != 0 || callErrno(err) == 0
 }
 
 // pasteOpenNow is one try to open the clipboard for hwnd.

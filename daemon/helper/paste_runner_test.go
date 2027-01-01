@@ -1246,6 +1246,34 @@ func TestPasteRestoreGoesOnAfterAFalseLoss(t *testing.T) {
 	}
 }
 
+// The program that empties the clipboard may not be done when the wake-up comes: a few tries follow it, no tick needed.
+func TestPasteRestoreTriesAFewTimesAfterAWakeUp(t *testing.T) {
+	t.Run("the change shows a little later", func(t *testing.T) {
+		b := newPasteBackend(pasteScript{})
+		g := startPasteRig(t, b, waitTimes(time.Hour), true)
+		p, req := g.waiting(pasteScript{})
+		p.setBacks("not_restored", "not_restored", "changed_by_other")
+		p.lose()
+		g.restore(req, "changed_by_other", false)
+		p.waitEnd(t)
+	})
+	t.Run("only a few", func(t *testing.T) {
+		b := newPasteBackend(pasteScript{})
+		g := startPasteRig(t, b, waitTimes(time.Hour), true)
+		p, req := g.waiting(pasteScript{})
+		p.lose()
+		const want = 8 + 1 + pasteWokenTries // of the paste, of the wake-up and those that follow it
+		p.waitTries(t, want)
+		g.quiet(4*pasteWokenEvery, "paste_restore")
+		if puts, _ := p.done(); len(puts) != want {
+			t.Errorf("PutBack %d times, want %d: then only the tick tries", len(puts), want)
+		}
+		p.setBacks("restored")
+		g.clipGet()
+		g.restoreMsg(g.frame(3*time.Second, "clip", "paste_restore"), req, "restored", false)
+	})
+}
+
 func TestPasteRestoreThatCannotBeKept(t *testing.T) {
 	b := newPasteBackend(pasteScript{})
 	g := startPasteRig(t, b, waitTimes(20*time.Millisecond), true)

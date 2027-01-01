@@ -63,6 +63,10 @@ const (
 
 	pasteWaitEvery = time.Second      // between the tries of a restore that waits
 	pasteWaitFor   = 30 * time.Minute // and then the old text is given up
+
+	// After a wake-up: the program that empties the clipboard may not be done yet, so a few tries follow at once.
+	pasteWokenEvery = 60 * time.Millisecond
+	pasteWokenTries = 5
 )
 
 // pasteTimes replaces the waits in tests; 0 = the constants.
@@ -259,6 +263,8 @@ func (r *runner) keepTrying(ctx context.Context, w *waitingRestore, times pasteT
 	limit := time.NewTimer(times.waitFor)
 	defer limit.Stop()
 	lost := w.run.Lost()
+	var woken <-chan time.Time // the next of the tries that follow a wake-up
+	follow := 0
 	for {
 		select {
 		case <-w.settled:
@@ -266,6 +272,13 @@ func (r *runner) keepTrying(ctx context.Context, w *waitingRestore, times pasteT
 		case <-lost: // at once, not with the next tick
 			lost = nil
 			r.deskDo(func() { r.tryRestore() })
+			follow, woken = pasteWokenTries, time.After(pasteWokenEvery)
+		case <-woken:
+			r.deskDo(func() { r.tryRestore() })
+			woken = nil
+			if follow--; follow > 0 {
+				woken = time.After(pasteWokenEvery)
+			}
 		case <-tick.C:
 			r.deskDo(func() { r.tryRestore() })
 		case <-limit.C:

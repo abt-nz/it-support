@@ -296,9 +296,21 @@ func TestWindowsPasteRestoreAfterAForgedDestroyClipboard(t *testing.T) {
 func TestWindowsPasteRestoreAndTheOtherUsers(t *testing.T) {
 	other := startPasteProgram(t, "other")
 
-	t.Run("another program sets the same string", func(t *testing.T) {
-		s, b := ptRestoreRun(t, other, nil, time.Hour)
+	// `other` may be given the text and reads it when it takes the clipboard: the text is left there until it is emptied,
+	// and ptRestored wants no text_left after that.
+	targets := []uint32{uint32(other.cmd.Process.Pid)}
+	held := func(t *testing.T) (*ptScene, ptHeldPaste) {
+		t.Helper()
+		s, b := ptRestoreRun(t, other, targets, time.Hour)
 		h := ptPasteHeld(t, s, b)
+		if left, _ := h.result["text_left"].(bool); !left {
+			t.Errorf("DEFECT: text_left = %v, want true: the text was read", h.result["text_left"])
+		}
+		return s, h
+	}
+
+	t.Run("another program sets the same string", func(t *testing.T) {
+		s, h := held(t)
 		s.tell(t, s.other, "unlock")
 		s.setText(t, "set", ptTyped)
 		ptRestored(t, s, h, link.PasteChangedByOther)
@@ -340,8 +352,7 @@ func TestWindowsPasteRestoreAndTheOtherUsers(t *testing.T) {
 
 	t.Run("the clipboard is set", func(t *testing.T) {
 		const text = "invented replacement"
-		s, b := ptRestoreRun(t, other, nil, time.Hour)
-		h := ptPasteHeld(t, s, b)
+		s, h := held(t)
 		s.tell(t, s.other, "unlock")
 		// a set that a watcher of the clipboard keeps out replaces nothing and is sent again
 		replaced := false
@@ -352,6 +363,22 @@ func TestWindowsPasteRestoreAndTheOtherUsers(t *testing.T) {
 		ptRestored(t, s, h, link.PasteRestoreReplaced)
 		wantClipboard(t, "after clip_set", text, false)
 	})
+}
+
+// A WM_DESTROY that somebody posts ends the window's loop while a restore waits. The restore gives up, and the window
+// does not stay as an owner that answers nothing: the desktop worker answers afterwards.
+func TestWindowsPasteRestoreAfterAPostedDestroy(t *testing.T) {
+	other := startPasteProgram(t, "other")
+	s, b := ptRestoreRun(t, other, nil, time.Hour)
+	h := ptPasteHeld(t, s, b)
+	if win.PostMessage(h.window.hwnd, win.WM_DESTROY, 0, 0) == 0 {
+		t.Fatal("PRECONDITION: the message is not posted")
+	}
+	ptRestored(t, s, h, link.PasteChangedByOther)
+	s.tell(t, s.other, "unlock")
+	mark := s.pipe.mark()
+	s.pipe.send(t, map[string]any{"t": "clip_get"})
+	s.pipe.await(t, mark, "clip", 10*time.Second)
 }
 
 // ptOwnPaste is a paste window of the test's own with the text on the clipboard, as BeginPaste leaves it after ctrl+v.

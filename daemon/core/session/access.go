@@ -68,3 +68,13 @@ func (m *Manager) tellAccess(s *sess, a Access) {
 		m.accessLocked(s, a)
 	}
 }
+
+// tellNow tells who is connected, unless s is moving to another Windows session: its indicator is not up there yet,
+// and followUp tells then.
+func (m *Manager) tellNow(s *sess) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s.state != stEnded && !s.moving {
+		m.accessLocked(s, Access{Kind: AccessNow})
+	}
+}

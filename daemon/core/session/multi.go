@@ -201,7 +201,8 @@ func (m *Manager) join(req joinReq) {
 	if err := m.confirmIndicator(s, hc, m.t.Indicator); err != nil {
 		m.logf("session %s: join: indicator not confirmed: %v", s.id, err)
 		m.removeOperator(s, pid)
-		m.tellAccess(s, Access{Kind: AccessNow}) // a leave meanwhile may have named the joiner
+		m.tellNow(s)                                            // a leave meanwhile may have named the joiner
+		m.tellAccess(s, Access{Kind: AccessClosed, Join: true}) // before the relabel, which can take long
 		m.relabel(s, hc)
 		s.actions.changed()
 		m.replyErr(req.ID, "helper_failed")
@@ -328,7 +329,7 @@ func (m *Manager) leave(req leaveReq) {
 			}
 		}
 		s.actions.changed()
-		m.tellAccess(s, Access{Kind: AccessNow})
+		m.tellNow(s)
 	}
 	m.reply(req.ID, nil)
 }

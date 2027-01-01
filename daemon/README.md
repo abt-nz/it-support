@@ -385,9 +385,9 @@ pipe proves only "some process of this user in this session". Daemon-side rules:
   before. No frame of the tray pipe can abort, close or deny a session.
 - `access_notice` (S→T only) tells the tray host of the session's Windows session that access was asked for,
   refused, timed out or closed, that an operator is connected, or that the session ended. The service
-  (`core/svchost/access.go`, facts from `core/session/access.go`) sends it 1 s after a prompt went up, whatever the
-  screen reader state, replays the running session and the open request to a restarted tray host, and never waits
-  for the tray host.
+  (`core/svchost/access.go`, facts from `core/session/access.go`) sends a request 1 s after its prompt went up, if it
+  is still unanswered, and everything else at once, whatever the screen reader state; it replays the running session
+  and the open request to a restarted tray host, and never waits for the tray host.
 - The feature `support_requests` is listed in the hello of the installed service only (`link.Config.ExtraFeatures`;
   `link.DefaultFeatures` and the quick hello never list it). `request_*` frames are routed before the session
   manager. Old relay (no `welcome.features`): the tray and the window work, the chat says it is not available.

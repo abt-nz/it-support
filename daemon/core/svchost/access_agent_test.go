@@ -286,7 +286,7 @@ func (p *aTray) expect(t *testing.T, event string) requests.AccessNotice {
 			t.Fatalf("notice %+v, want %s", n, event)
 		}
 		return n
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("no %s notice", event)
 		return requests.AccessNotice{}
 	}
@@ -370,7 +370,11 @@ func TestAccessStartAndPromptDoNotWaitForTheTray(t *testing.T) {
 					}
 				})
 			}
-			const bound = accessDelay * 8 / 10
+			// a delay and a bound far apart from the scheduling noise of a loaded runner; the bound stays below the delay
+			const delay, bound = 5 * time.Second, 4 * time.Second
+			a.tray.access.mu.Lock()
+			a.tray.access.delay = delay
+			a.tray.access.mu.Unlock()
 			r.start("r1", "s_a", "ask", 9)
 			select {
 			case <-l.prompts:

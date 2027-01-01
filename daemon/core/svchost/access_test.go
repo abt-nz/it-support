@@ -198,6 +198,16 @@ func TestAccessAnswerBeforeTheDelay(t *testing.T) {
 		n.on(hubEvent(session.AccessClosed, "s_1", 1))
 		late.want(t, requests.AccessConnected, requests.AccessClosed)
 	})
+	t.Run("ended after it was allowed", func(t *testing.T) {
+		n := newHub()
+		h := &hubHost{}
+		n.attach(1, h)
+		n.on(hubRequest("s_1", 1, "Ann", false))
+		h.want(t, requests.AccessRequest)
+		n.on(hubEvent(session.AccessAnswered, "s_1", 1))
+		n.on(hubEvent(session.AccessEnded, "s_1", 1)) // no operator was ever connected
+		h.want(t, requests.AccessRequest, requests.AccessClosed)
+	})
 	t.Run("two requests", func(t *testing.T) {
 		n := newHub()
 		n.delay = 200 * time.Millisecond // the first is answered before it is due, also on a slow runner

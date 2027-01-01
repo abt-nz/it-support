@@ -108,6 +108,7 @@ func TestAccessOfAStart(t *testing.T) {
 		{"denied", script{consent: "denied", indicator: "yes"}, AccessRefused},
 		{"helper timeout", script{consent: "timeout", indicator: "yes"}, AccessTimeout},
 		{"service timer", unanswered, AccessTimeout},
+		{"indicator not confirmed", script{consent: "granted"}, AccessAnswered},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -132,6 +133,18 @@ func TestAccessOfAStart(t *testing.T) {
 		allow(h)
 		wantLockedRefusal(t, up.waitRes(t, "r1"), false)
 		r.wait(t, AccessRequest, AccessAnswered, AccessEnded)
+	})
+	t.Run("the opener left during the prompt", func(t *testing.T) {
+		m, up, l := newTargetTest(t, unanswered)
+		r := hookAccess(m)
+		startT(t, m, "r1", "s_1", "ask", tgt("1002", 18))
+		h := waitPrompt(t, l.fakeLauncher, 1)
+		r.wait(t, AccessRequest)
+		sendLeave(t, m, "l1", "s_1", "p1")
+		up.waitRes(t, "l1")
+		allow(h)
+		wantOK(t, up.waitRes(t, "r1"), "granted")
+		r.wait(t, AccessRequest, AccessNow, AccessAnswered, AccessClosed)
 	})
 }
 
@@ -223,7 +236,8 @@ func TestAccessOfAJoin(t *testing.T) {
 		if res := up.waitRes(t, "j2"); res["error"] != "helper_failed" {
 			t.Fatalf("join = %v", res)
 		}
-		got := after(t, r, AccessRequest, AccessAnswered, AccessNow, AccessClosed)
+		// closed before the relabel, and once more when the join returns
+		got := after(t, r, AccessRequest, AccessAnswered, AccessNow, AccessClosed, AccessClosed)
 		if names := opNames(got[2].Operators); !reflect.DeepEqual(names, []string{"Ivan Petrov"}) {
 			t.Fatalf("now = %+v", got[2])
 		}
@@ -302,6 +316,25 @@ func TestAccessFollowsTheConsole(t *testing.T) {
 	if got[0].Win != 3 || got[1].Win != 2 || got[1].SessionID != "s_1" ||
 		!reflect.DeepEqual(opNames(got[1].Operators), []string{"Ivan Petrov"}) {
 		t.Fatalf("events = %+v", got)
+	}
+}
+
+func TestAccessNotToldOfALeaveWhileMoving(t *testing.T) {
+	m, up, l := newLogonTest(t, grantedNoPrompt)
+	r := hookAccess(m)
+	l.setUsers()
+	startLogon(t, m, "r1", "s_1", "no_prompt", nil)
+	up.waitRes(t, "r1")
+	r.wait(t, AccessConnected)
+	l.setConsole(3, false) // no console to go to yet: the session stays on the move
+	m.SessionEvent(EvLogoff, 3)
+	sendLeave(t, m, "l1", "s_1", "p1")
+	up.waitRes(t, "l1")
+	r.wait(t, AccessConnected)
+	l.setConsole(2, true)
+	got := r.wait(t, AccessConnected, AccessNow)
+	if got[1].Win != 2 || len(got[1].Operators) != 0 {
+		t.Fatalf("now = %+v", got[1])
 	}
 }
 

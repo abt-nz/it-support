@@ -468,6 +468,8 @@ func (m *Manager) start(req startReq) {
 	s.indicatorOK = true
 	if len(s.operators) > 0 { // the opener may have been told to leave during the start
 		m.accessLocked(s, Access{Kind: AccessConnected, Operator: AccessOperator{s.operators[0].name, s.operators[0].kind}})
+	} else {
+		m.accessLocked(s, Access{Kind: AccessClosed}) // nobody to name: the answered request is over
 	}
 	cfg := s.cfg
 	aiActions := m.aiActions

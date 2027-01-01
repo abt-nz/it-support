@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Andrei Shvechkov
 """The MCP client gives up on a request that stays unanswered for too long: ``wait_s`` is advertised as 0..50, a larger value up to
 120 is still accepted and waits 50 s, and the texts say what to do after the client's own timeout. No test waits 50 s: the seconds handed
-to the wait method of the job or of the request manager are recorded."""
+to the wait method of the job, of the request manager or of a place that waits for the PC user are recorded."""
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from conftest import run
+from conftest import new_daemon, run
 from it_support import mcp_tools
 from test_jobs_spec import setup, start, tool
 from test_mcp_push_spec import post, rpc
@@ -20,11 +20,30 @@ from test_multi_operator import more_members, until  # noqa: F401  (more_members
 from test_requests import msg, rdaemon
 from test_target_user_spec import U9, U18, tdaemon
 
-WAIT_TOOLS = ("support_job_status", "support_requests_list", "support_request_read", "support_list_pcs")
+WAIT_TOOLS = ("support_job_status", "support_requests_list", "support_request_read", "support_list_pcs", "support_session_status")
+# without wait_s support_session_open blocks, so it is not among WAIT_TOOLS: its schema and text are the same
+WAIT_SCHEMAS = (*WAIT_TOOLS, "support_session_open")
+
+
+@pytest.fixture()
+def env(env_factory):
+    return env_factory(settings={"consent_timeout_s": 30.0, "open_wait_s": 60.0})  # a held request does not run out under a test
 
 
 async def waiting_call(env, name):
     """A call of ``name`` that has something to wait for: (daemon, arguments without wait_s, object and method that wait, what ends the wait)."""
+    if name == "support_session_status":
+        d, pc_id = await new_daemon(env)
+        d.start_gate = asyncio.Event()  # the PC user has not answered
+        await d.connect()
+        r = await tool(env, "support_session_open", {"pc": pc_id, "purpose": "call limit", "wait_s": 0})
+        assert not r["isError"], r["text"]
+        sid = r["data"]["session_id"]
+        (place,) = env.relay.sessions.get(sid).participants.values()
+
+        async def change():
+            d.start_gate.set()
+        return d, {"session_id": sid}, place, "wait_settled", change
     if name == "support_job_status":
         d, _, sid = await setup(env)
         d.job_script = {"hold": True}
@@ -109,6 +128,8 @@ def test_a_capped_wait_still_ends_early_on_a_change(env, monkeypatch, name):
         assert seconds == [50]
         if name == "support_job_status":
             assert r["data"]["state"] == "killed"
+        elif name == "support_session_status":
+            assert r["data"]["state"] == "active" and r["data"]["viewer_url"]
         elif name == "support_requests_list":
             assert r["data"]["cursor"] > args["since"]
         elif name == "support_list_pcs":
@@ -140,7 +161,7 @@ def test_every_waiting_tool_lists_wait_s_as_0_to_50(env_factory, consent):
 
     async def go():
         _, tools = await told(env)
-        for name in WAIT_TOOLS:
+        for name in WAIT_SCHEMAS:
             wait = tools[name]["inputSchema"]["properties"]["wait_s"]
             assert (wait["minimum"], wait["maximum"]) == (0, 50), name
             assert "0..50" in wait["description"] and "0..50" in tools[name]["description"], name
@@ -165,7 +186,7 @@ def test_the_instructions_keep_the_client_timeout_apart_and_except_the_journal_b
         assert "client" in client and re.search(r"\b(no|not)\b[^.]*\brelay\b", client), client
         for word in ("support_session_open", "support_list_pcs", "lists you", "again", "same pc", "kind", "no new prompt"):
             assert word in client, word
-        assert re.search(r"busy`?[^.]*not answered", client), client
+        assert re.search(r"pending`?[^.]*not answered", client), client
     run(go())
     assert mcp_tools.JOURNAL_BUSY.startswith("busy") and "repeat" in mcp_tools.JOURNAL_BUSY  # what the exception answers to
 
@@ -182,7 +203,7 @@ def test_session_open_and_exec_descriptions_say_what_to_do_about_the_client_limi
                      "support_session_open again", "lists you in `operators`",
                      "same pc and kind", "user/request_id", "no new prompt", "not listed"):
             assert word in low, word
-        assert re.search(r"`busy`[^.]*not answered", opener), opener
+        assert re.search(r"`pending`[^.]*not answered", opener), opener
         exe = tools["support_exec"]
         assert re.search(r"\bover 50 s\b[^.]*background=true", exe["description"]), exe["description"]
         assert "over a minute" not in exe["description"]

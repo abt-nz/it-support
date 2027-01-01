@@ -4,6 +4,16 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent can ask the PC user for access without waiting in one call.** `support_session_open` takes `wait_s`
+  (0..50): with no outcome by then it answers `state: pending`, and `support_session_status` (now with `wait_s` too)
+  reads the outcome; the first such answer after Allow carries the viewer link. `support_session_close` withdraws a
+  waiting request. An allowed place whose opener makes no call on the session within 120 s leaves. Without `wait_s`
+  the call blocks as before. Changed behaviour: `support_session_status` of a place that waits, or was never admitted,
+  is short (state and reason, not the session), and closing a join that was never admitted names no other operator and
+  no recording; a repeated open while the request waits answers `pending` instead of `busy`; for 10 s after a refused,
+  unanswered or withdrawn request the same caller gets `rate_limited` on that PC, with a blocking open too; a request
+  that a withdrawal or the end of the session cut says `withdrawn` or `session_ended` where it said `pc_offline`;
+  access is checked once more when the PC user presses Allow, for every open and join.
 - **A session goes on only while a running helper has confirmed its indicator**, also right after a helper restart or
   a move to another Windows session. This needs an agent or quick-support program built from a version that includes
   this support.

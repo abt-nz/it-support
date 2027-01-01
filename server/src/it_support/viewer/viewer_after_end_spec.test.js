@@ -40,6 +40,7 @@ const NEW_REASONS = {
   access_revoked: { en: 'access was revoked', ru: 'доступ отозван' },
   operator_revoked: { en: "the operator's access was revoked", ru: 'доступ оператора отозван' },
   viewer_gone: { en: 'the viewer page was closed or lost its connection', ru: 'страница просмотра закрыта или потеряла связь' },
+  unclaimed: { en: 'nobody used the session after it was allowed', ru: 'после разрешения сеансом никто не воспользовался' },
 }
 const asIs = (code) => ({ en: code, ru: code })
 const REASONS = {
@@ -163,7 +164,7 @@ function reconnect(env) {
 
 // ---------------------------------------------------------------- reasons
 
-test('access_revoked, operator_revoked and viewer_gone have a text in both languages', () => {
+test('access_revoked, operator_revoked, viewer_gone and unclaimed have a text in both languages', () => {
   for (const [code, texts] of Object.entries(NEW_REASONS)) {
     for (const lang of ['en', 'ru']) assert.equal(core.TEXTS[lang].reasons[code], texts[lang], lang + ' ' + code)
   }

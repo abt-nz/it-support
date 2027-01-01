@@ -958,6 +958,21 @@ tdom('reopen error: message and a retry button; pc_gone is fatal without a butto
   assert.equal(FakeWS.all.length, 1)
 })
 
+tdom('reopen error session_ended: its own text in both languages and a retry button', async () => {
+  assert.equal(core.TEXTS.en.reopenErrors.session_ended, 'The session on the PC ended before the user answered.')
+  assert.equal(core.TEXTS.ru.reopenErrors.session_ended, 'Сеанс на ПК завершился до ответа пользователя.')
+  const env = boot({ local: LK() })
+  await tick()
+  const ws = FakeWS.all[0]
+  ws.push({ t: 'link_ended', pc_name: 'BUH-PC', reason: 'client_abort' })
+  reopenBtn(env).click()
+  ws.push({ t: 'error', reason: 'session_ended', ref: 'reopen', message: 'x' })
+  assert.equal(banner(env), core.TEXTS.ru.reopenErrors.session_ended)
+  assert.equal(reopenBtn(env).textContent, 'Повторить запрос')
+  assert.equal(reopenBtn(env).classList.contains('hidden'), false)
+  assert.equal(ws.readyState, 1)
+})
+
 tdom('reopen: operator_revoked is fatal without a button; link_idle ends the page without a reconnect', async () => {
   const env = boot({ local: LK() })
   await tick()

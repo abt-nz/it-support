@@ -566,6 +566,10 @@ async def _resources(r: Relay, raw: dict[str, Any], method: str, op: Operator, m
             return _jsonrpc_error(raw, mcp_push.RESOURCE_NOT_FOUND, "resource not found")
         if not mcp.subscribe(uri):
             return _jsonrpc_error(raw, -32602, f"too many subscriptions (at most {mcp_push.MAX_SUBS_PER_SESSION})")
+        try:  # no await since `subscribe`: a change is either seen here or published to this subscription, none falls between
+            push.push_current(mcp, uri)
+        except Exception as exc:  # noqa: BLE001 — a push must never fail the subscribe
+            r.log.warning("subscribe: current update failed: %r", exc)
         return _jsonrpc_result(raw, {})
     return _jsonrpc_error(raw, -32601, f"method not found: {method}")
 

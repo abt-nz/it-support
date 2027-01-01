@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent learns of a job's end without polling, also when it subscribes late.** `resources/subscribe` to a job that
+  has already ended, or is stalled at a window, sends that MCP session the update at once, instead of leaving it to
+  wait. `support_job_status` takes `tail: false` to leave the output tail out of a repeated check; no output is then
+  read from the PC.
 - **A replaced helper leaves nothing behind and gets the newest settings and names.** This is about a helper restart and
   a move to another Windows session. A helper that failed to start is closed before the next one is launched. Screen
   settings sent meanwhile are the ones used. The indicator does not keep the name of an operator who left, or whose

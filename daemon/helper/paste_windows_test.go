@@ -771,7 +771,40 @@ func (s *ptScene) result(t *testing.T, req string, mark int, code, clipboard str
 	if m["req"] != req || gotCode != code || gotClip != clipboard {
 		t.Errorf("DEFECT: paste_result %v, want req %s, error %q, clipboard %q", m, req, code, clipboard)
 	}
+	// The paste is over: its window goes with it, and the texts it holds.
+	if states := ptPasteWindowStates(); states != "" {
+		t.Logf("%s: a paste window is there after the result: %s", req, states)
+		if !waitFor(2*time.Second, func() bool { return ptPasteWindowStates() == "" }) {
+			t.Errorf("DEFECT: %s: a paste window stays: %s\n%s", req, ptPasteWindowStates(), ptPasteStacks())
+		}
+	}
 	return m
+}
+
+// ptPasteWindowStates says how each paste window of this process stands, "" when there is none.
+func ptPasteWindowStates() string {
+	var states []string
+	pasteWindows.Range(func(k, v any) bool {
+		p := v.(*winPaste)
+		exists, _, _ := procPTIsWindow.Call(uintptr(k.(win.HWND)))
+		states = append(states, fmt.Sprintf("hwnd=%#x isWindow=%d ended=%v done=%v read=%v lost=%v sending=%v unverified=%v",
+			k, exists, signalled(p.end), signalled(p.done), signalled(p.read), signalled(p.lost),
+			p.sending.Load(), p.unverified.Load()))
+		return true
+	})
+	return strings.Join(states, "; ")
+}
+
+// ptPasteStacks are the goroutines that are in the paste code.
+func ptPasteStacks() string {
+	buf := make([]byte, 1<<20)
+	var found []string
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(g, "helper.(*winPaste)") || strings.Contains(g, "helper.pasteWndProc") {
+			found = append(found, g)
+		}
+	}
+	return strings.Join(found, "\n\n")
 }
 
 func (s *ptScene) paste(t *testing.T, text, code, clipboard string) map[string]any {
@@ -1247,18 +1280,12 @@ func TestPasteOnWindows(t *testing.T) {
 		live := func() *winPaste {
 			t.Helper()
 			var found []*winPaste
-			var states []string
-			pasteWindows.Range(func(k, v any) bool {
-				p := v.(*winPaste)
-				found = append(found, p)
-				exists, _, _ := procPTIsWindow.Call(uintptr(k.(win.HWND)))
-				states = append(states, fmt.Sprintf("key=%#x hwnd=%#x isWindow=%d ended=%v done=%v read=%v serving=%v sending=%v unverified=%v units=%d",
-					k, p.hwnd, exists, signalled(p.end), signalled(p.done), signalled(p.read),
-					p.serving.Load(), p.sending.Load(), p.unverified.Load(), len(p.text)))
+			pasteWindows.Range(func(_, v any) bool {
+				found = append(found, v.(*winPaste))
 				return true
 			})
 			if len(found) != 1 {
-				t.Fatalf("PRECONDITION: %d paste windows: %s", len(found), strings.Join(states, "; "))
+				t.Fatalf("PRECONDITION: %d paste windows: %s", len(found), ptPasteWindowStates())
 			}
 			return found[0]
 		}

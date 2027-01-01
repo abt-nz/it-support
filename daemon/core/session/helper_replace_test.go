@@ -487,7 +487,7 @@ func TestScreenConfigRightAfterAMovesActivation(t *testing.T) {
 
 // ---- a retry on a kept console session id ----
 
-// keptConsole opens a logon session of alexp, locked at console session 2, that waits up to wait for a place.
+// keptConsole opens a logon session of aaron, locked at console session 2, that waits up to wait for a place.
 func keptConsole(t *testing.T, wait time.Duration) (*Manager, *fakeUp, *consoleHooked) {
 	t.Helper()
 	up := newFakeUp()
@@ -515,7 +515,7 @@ func (l *consoleHooked) failNextLaunch(then func()) {
 func TestKeptConsoleIDRetryTakesTheOtherUser(t *testing.T) {
 	m, up, l := keptConsole(t, 30*time.Second)
 	l.failNextLaunch(func() {})
-	// alexp logs off and bob signs in at once; the console id is 2 again, and the first launch there fails
+	// aaron logs off and bob signs in at once; the console id is 2 again, and the first launch there fails
 	l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateActive, false))
 	m.SessionEvent(EvLogoff, 2)
 	waitFor(t, 5*time.Second, "session_target for bob, long before FollowWait ends", func() bool {
@@ -548,7 +548,7 @@ func TestKeptConsoleIDRetryAfterTheLogonScreenTakesTheSamePerson(t *testing.T) {
 	sid, win := curSess(m).targetSID, curSess(m).win
 	m.mu.Unlock()
 	if sid != tsid+"1001" || win != 2 {
-		t.Fatalf("pinned to %q in Windows session %d, want alexp in 2", sid, win)
+		t.Fatalf("pinned to %q in Windows session %d, want aaron in 2", sid, win)
 	}
 }
 

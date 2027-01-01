@@ -32,6 +32,8 @@ type Backend interface {
 	// ResolveInputEvents) to the desktop. The error holds the syscall.Errno when Windows gave one (callErrno).
 	SendInputEvents(evs []ResolvedInputEvent) error
 
+	// GetClipboardText and SetClipboardText: the error wraps errClipboardNotOpen when the clipboard was not opened.
+	// A nil error of SetClipboardText means that the text was taken.
 	GetClipboardText() (string, error)
 	SetClipboardText(text string) error
 

@@ -33,7 +33,9 @@ func TestPasteWordsMatchTheVectors(t *testing.T) {
 	var v struct {
 		Feature           string
 		Errors, Clipboard []string
-		MaxChars          int `json:"max_chars"`
+		Reader            []string
+		Retry             []string `json:"clipboard_retry"`
+		MaxChars          int      `json:"max_chars"`
 		Refused           [][2]rune
 	}
 	if err := json.Unmarshal(b, &v); err != nil {
@@ -47,6 +49,25 @@ func TestPasteWordsMatchTheVectors(t *testing.T) {
 	}
 	if !slices.Equal(PasteClipboard, v.Clipboard) {
 		t.Errorf("clipboard = %v, the vectors have %v", PasteClipboard, v.Clipboard)
+	}
+	if !slices.Equal(PasteReaders, v.Reader) || !slices.Equal(PasteReaders, []string{"unverified"}) {
+		t.Errorf("readers = %v, the vectors have %v, want unverified only", PasteReaders, v.Reader)
+	}
+	if PasteReaderUnverified != "unverified" {
+		t.Errorf("PasteReaderUnverified = %q", PasteReaderUnverified)
+	}
+	if !slices.Equal(PasteRetries, v.Retry) || !slices.Equal(PasteRetries, []string{"pending"}) {
+		t.Errorf("retry words = %v, the vectors have %v, want pending only", PasteRetries, v.Retry)
+	}
+	if PasteRetryPending != "pending" {
+		t.Errorf("PasteRetryPending = %q", PasteRetryPending)
+	}
+	// the words of the later result go to the PC's log only: not shared with the relay, so not in the vectors
+	if want := []string{"restored", "changed_by_other", "replaced", "expired"}; !slices.Equal(PasteRestoreResults, want) {
+		t.Errorf("PasteRestoreResults = %v, want %v", PasteRestoreResults, want)
+	}
+	if PasteRestoreReplaced != "replaced" || PasteRestoreExpired != "expired" {
+		t.Errorf("replaced = %q, expired = %q", PasteRestoreReplaced, PasteRestoreExpired)
 	}
 	if v.MaxChars != PasteMaxChars {
 		t.Errorf("max_chars = %d, the vectors have %d", PasteMaxChars, v.MaxChars)

@@ -166,7 +166,7 @@ var DefaultTimeouts = Timeouts{
 	Clip:         10 * time.Second,
 	Screenshot:   25 * time.Second,
 	Place:        3 * time.Second,
-	Paste:        10 * time.Second,
+	Paste:        12 * time.Second, // the helper needs at most about 11 s; with the 2 s lock under the relay's 15 s
 	EOFIdle:      100 * time.Millisecond,
 	KeyWait:      3 * time.Second,
 	FrameMaxWait: 3 * time.Second,
@@ -554,18 +554,23 @@ type helperConn struct {
 	hello     chan helloMsg
 	consent   chan string
 	indicator chan bool
-	clip      chan clipAnswer
 	lost      chan struct{}
 	closeOnce sync.Once
 
 	probeMu sync.Mutex
 	probes  map[string]chan probeAnswer // probe_windows requests in flight, by req
 
+	clip    chan clipAnswer // the answer to clip_get or clip_set clipReq
+	clipReq string          // guarded by Manager.mu
+
 	place    chan placeAnswer // the answer to indicator_place placeReq
 	placeReq string           // guarded by Manager.mu
 
 	paste    chan pasteAnswer // the answer to paste pasteReq
 	pasteReq string           // guarded by Manager.mu
+
+	restoring   string // req of the paste whose restore waits, "" = none; guarded by Manager.mu
+	restoreLeft bool   // the text_left of its paste_result; guarded by Manager.mu
 }
 
 func newHelperConn(h Helper, gen int) *helperConn {
@@ -592,7 +597,7 @@ type helloMsg struct {
 	Monitors  json.RawMessage `json:"monitors"`
 }
 
-// clipAnswer is the helper's reply to clip_get: the text, or an error code (e.g. too_large).
+// clipAnswer is the helper's reply to clip_get or clip_set: the text of a clip_get, or an error word (e.g. too_large).
 type clipAnswer struct {
 	text string
 	err  string

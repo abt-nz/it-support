@@ -435,45 +435,91 @@ class Upload:
         self.s.tunnel.drop_request(self.rid)
 
 
+# The relay's own texts for the words of a clipboard the PC could not use (PROTOCOL.md §A "Clipboard").
+_CLIP_NOT_OPENED = "the PC's clipboard could not be opened: the screen is locked or another program holds it"
+CLIP_SET_WHY = {
+    "clipboard_busy": f"{_CLIP_NOT_OPENED}. Nothing was changed, the old content is still there",
+    "clipboard_failed": "Windows refused the new text. It is not on the PC's clipboard, and the old text may be gone",
+}
+CLIP_GET_WHY = {
+    "clipboard_busy": f"{_CLIP_NOT_OPENED}. This does not say that it is empty",
+    "clipboard_failed": "Windows refused to give the text of the PC's clipboard. This does not say that it is empty",
+}
+CLIP_UNCONFIRMED = ("the program on this PC is an older one and does not confirm that the text was replaced: the old text may still be "
+                    "on the clipboard. Check with support_clipboard_get: only the new text in its answer proves it")
+
+
+def _clip_fail(res: dict[str, Any], why: dict[str, str], default: str) -> OpError:
+    """A refused clipboard request: the relay's text for a bare word of ``why``, else as ``_fail``."""
+    error = res.get("error")
+    if isinstance(error, str) and error in why:  # a list or another type from the PC is not looked up
+        return OpError(f"{error}: {why[error]}")
+    return _fail(res, default)
+
+
 async def clip_get(s: Session, *, ai_action: dict[str, str] | None = None) -> str:
     res = await _req(s, "clip_get", OP_TIMEOUT_S, **_ai(ai_action))
     if not res.get("ok"):
-        raise _fail(res, "clip_get failed")
+        raise _clip_fail(res, CLIP_GET_WHY, "clip_get failed")
     text = str(res.get("text") or "")
     if len(text.encode("utf-8", "replace")) > CLIP_MAX_BYTES:
         raise OpError("too_large: clipboard text is over the 1 MiB limit")
     return text
 
 
-async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> None:
-    res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
+async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> bool:
+    """True: the PC confirmed that Windows took the text. False: an older program, which does not say. ``text`` may be a password:
+    it goes into the request only."""
+    try:
+        res = await _req(s, "clip_set", OP_TIMEOUT_S, text=text, **_ai(ai_action))
+    except OpError as exc:
+        if pc_lost(exc):
+            raise
+        raise _unanswered("timeout: the PC did not answer; it is not known whether the text was replaced") from None
     if not res.get("ok"):
-        raise _fail(res, "clip_set failed")
+        raise _clip_fail(res, CLIP_SET_WHY, "clip_set failed")
+    return res.get("confirmed") is True
 
 
-PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (10 s) after the up to 2 s for its clipboard
+PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (12 s) after the up to 2 s for its clipboard
 
 
 class PasteRefused(OpError):
     """The PC did not enter the text and said why. ``code``: a word of ``paste.CODES``; ``clipboard``: one of ``paste.CLIPBOARD``,
-    "" when the PC had not changed it. The message is the relay's own."""
+    "" when the PC had not changed it; ``retry``: one of ``paste.RETRIES``, set when the PC goes on trying to put it back, "" otherwise.
+    The message is the relay's own."""
 
-    def __init__(self, code: str, clipboard: str) -> None:
-        super().__init__(f"{code}: {paste.WHY[code]}{paste.CLIPBOARD_WHY.get(clipboard, '')}")
+    def __init__(self, code: str, clipboard: str, retry: str = "") -> None:
+        why = paste.RETRY_WHY if retry else paste.CLIPBOARD_WHY.get(clipboard, "")
+        super().__init__(f"{code}: {paste.WHY[code]}{why}")
         self.code = code
         self.clipboard = clipboard
+        self.retry = retry
 
 
-async def paste_text(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> str:
-    """Enter ``text`` by paste: what became of the user's clipboard. An OpError with ``maybe_sent`` means that the outcome is not
-    known. ``text`` may be a password: it goes into the request only."""
+class Pasted(NamedTuple):
+    """A paste the PC reports as done. ``clipboard``: one of ``paste.CLIPBOARD``; ``reader``: one of ``paste.READERS``, set when the text
+    was handed over to a program the PC could not tell, "" otherwise; ``retry``: one of ``paste.RETRIES``, set when the clipboard is
+    ``not_restored`` and the PC goes on trying, "" otherwise."""
+
+    clipboard: str
+    reader: str = ""
+    retry: str = ""
+
+
+async def paste_text(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> Pasted:
+    """Enter ``text`` by paste: what became of the user's clipboard, whether the PC goes on trying to put it back, and who was handed
+    the text. An OpError with ``maybe_sent`` means that the outcome is not known. ``text`` may be a password: it goes into the request
+    only."""
     res = await _req(s, "paste_text", PASTE_TIMEOUT_S, text=text, **_ai(ai_action))
     word = res.get("clipboard") if res.get("clipboard") in paste.CLIPBOARD else ""
+    # compared with the items of a tuple: a list or another type from the PC is dropped, not raised on
+    retry = res["clipboard_retry"] if word == "not_restored" and res.get("clipboard_retry") in paste.RETRIES else ""
     if res.get("ok"):
         if word:
-            return word
+            return Pasted(word, res["reader"] if res.get("reader") in paste.READERS else "", retry)
     elif res.get("error") in paste.CODES:
-        raise PasteRefused(res["error"], word)
+        raise PasteRefused(res["error"], word, retry)
     elif str(res.get("error")).partition(":")[0] in paste.REFUSED_EARLY:
         raise _fail(res, "paste_text failed")
     raise _unanswered(paste.UNKNOWN)  # timeout, helper_lost, session_ended, failed, or a word the relay does not know

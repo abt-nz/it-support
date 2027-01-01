@@ -30,6 +30,12 @@ const (
 	PasteRestored       = "restored"
 	PasteChangedByOther = "changed_by_other"
 	PasteNotRestored    = "not_restored"
+
+	PasteRetryPending = "pending" // "clipboard_retry" beside PasteNotRestored: the PC goes on trying to put the old text back
+
+	// The later result of such a restore (helper -> service -> daemon.log), beside PasteRestored and PasteChangedByOther.
+	PasteRestoreReplaced = "replaced" // support_clipboard_set
+	PasteRestoreExpired  = "expired"  // the time for it is over
 )
 
 var (
@@ -38,7 +44,18 @@ var (
 		PasteClipboardNotText, PasteClipboardFailed, PasteKeysFailed, PasteNotRead, PasteBusy,
 	}
 	PasteClipboard = []string{PasteRestored, PasteChangedByOther, PasteNotRestored}
+	PasteReaders   = []string{PasteReaderUnverified}
+	PasteRetries   = []string{PasteRetryPending}
+
+	PasteRestoreResults = []string{PasteRestored, PasteChangedByOther, PasteRestoreReplaced, PasteRestoreExpired}
 )
+
+// PasteReaderUnverified is the "reader" of a paste that succeeded although the PC could not tell which program read
+// the text: it was handed over, and may not be in the field.
+const PasteReaderUnverified = "unverified"
+
+// ClipNotDone is the word of a clip_set or clip_get that the helper did not carry out: nothing was done.
+const ClipNotDone = "not_done"
 
 // PasteMaxChars is the longest text of a paste in characters, the limit of typing.
 const PasteMaxChars = 4096

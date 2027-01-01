@@ -479,52 +479,41 @@ func (m *Manager) replyPutErr(id string, err error) {
 }
 
 func (m *Manager) clipGet(req request) {
-	s, hc, code := m.gate(req.SessionID)
+	s, _, code := m.gate(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return
 	}
-	m.noteAction(s, req.AIAction)
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	select { // drop a stale answer
-	case <-hc.clip:
-	default:
+	ans, code := m.clipAsk(s, req, map[string]any{"t": "clip_get"})
+	switch code {
+	case "busy":
+		code = "busy: another clipboard action is running on the PC"
+	case "timeout":
+		code = "timeout: the clipboard did not answer"
 	}
-	if err := hc.send(map[string]any{"t": "clip_get"}); err != nil {
-		m.replyErr(req.ID, "helper_lost")
+	if code != "" {
+		m.replyErr(req.ID, code)
 		return
 	}
-	t := time.NewTimer(m.t.Clip)
-	defer t.Stop()
-	select {
-	case ans := <-hc.clip:
-		if ans.err == "too_large" {
-			m.replyErr(req.ID, "too_large: clipboard text is over the 1 MiB limit")
-			return
-		}
-		if ans.err != "" {
-			m.replyErr(req.ID, "failed: "+cleanText(ans.err, 200))
-			return
-		}
-		text := ans.text
-		// The same 1 MiB cap as clip_set: a bigger clipboard is not sent to the relay (and so not to a model).
-		if len(text) > MaxClipBytes {
-			m.replyErr(req.ID, fmt.Sprintf("too_large: clipboard text is %d bytes, over the 1 MiB limit", len(text)))
-			return
-		}
-		m.reply(req.ID, map[string]any{"text": text})
-	case <-t.C:
-		m.replyErr(req.ID, "timeout: the clipboard did not answer")
-	case <-hc.lost:
-		m.replyErr(req.ID, "helper_lost")
-	case <-s.ctx.Done():
-		m.replyErr(req.ID, "session_ended")
+	if ans.err == "too_large" {
+		m.replyErr(req.ID, "too_large: clipboard text is over the 1 MiB limit")
+		return
 	}
+	if ans.err != "" {
+		m.replyErr(req.ID, clipRefusal(ans.err))
+		return
+	}
+	// The same 1 MiB cap as clip_set: a bigger clipboard is not sent to the relay (and so not to a model).
+	if len(ans.text) > MaxClipBytes {
+		m.replyErr(req.ID, fmt.Sprintf("too_large: clipboard text is %d bytes, over the 1 MiB limit", len(ans.text)))
+		return
+	}
+	m.reply(req.ID, map[string]any{"text": ans.text})
 }
 
+// clipSet answers ok only with the helper's word that Windows took the text: "confirmed".
 func (m *Manager) clipSet(req request) {
-	s, hc, code := m.gate(req.SessionID)
+	s, _, code := m.gate(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return
@@ -537,14 +526,87 @@ func (m *Manager) clipSet(req request) {
 		m.replyErr(req.ID, "too_large: clipboard text over 1 MiB")
 		return
 	}
-	m.noteAction(s, req.AIAction)
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	if err := hc.send(map[string]any{"t": "clip_set", "text": *req.Text}); err != nil {
-		m.replyErr(req.ID, "helper_lost")
+	ans, code := m.clipAsk(s, req, map[string]any{"t": "clip_set", "text": *req.Text})
+	switch code {
+	case "busy":
+		code = "busy: another clipboard action is running on the PC; nothing was changed"
+	case "timeout":
+		code = "timeout: the PC's program did not answer; it is not known whether the text was replaced"
+	case "helper_lost":
+		code = "helper_lost: the PC's program was lost; it is not known whether the text was replaced"
+	}
+	if code != "" {
+		m.replyErr(req.ID, code)
 		return
 	}
-	m.reply(req.ID, nil)
+	if ans.err != "" {
+		m.replyErr(req.ID, clipRefusal(ans.err))
+		return
+	}
+	m.reply(req.ID, map[string]any{"confirmed": true})
+}
+
+// clipAsk runs one clipboard request with the session's helper; it is not sent again. code says why there is no answer
+// of the helper: "busy", "helper_lost", "timeout", "session_ended" or an error of the gate.
+func (m *Manager) clipAsk(s *sess, req request, ask map[string]any) (ans clipAnswer, code string) {
+	if !lockWithin(s.ctx, &s.clipMu, pasteLockWait) {
+		if s.ctx.Err() != nil {
+			return ans, "session_ended"
+		}
+		return ans, "busy"
+	}
+	defer s.clipMu.Unlock()
+	_, hc, code := m.gate(req.SessionID) // looked at after the wait: the helper may have been replaced meanwhile
+	if code != "" {
+		return ans, code
+	}
+	m.noteAction(s, req.AIAction)
+
+	id := uuid.NewString()
+	m.mu.Lock()
+	hc.clipReq = id
+	select { // drop the answer of an earlier request that nobody took
+	case <-hc.clip:
+	default:
+	}
+	m.mu.Unlock()
+	ask["req"] = id
+
+	if hc.send(ask) != nil {
+		return ans, "helper_lost"
+	}
+	t := time.NewTimer(m.t.Clip)
+	defer t.Stop()
+	select {
+	case ans = <-hc.clip:
+		return ans, ""
+	case <-t.C:
+		return ans, "timeout"
+	case <-hc.lost:
+		return ans, "helper_lost"
+	case <-s.ctx.Done():
+		return ans, "session_ended"
+	}
+}
+
+// onClipAnswer offers the answer to the request it belongs to. One with another id, or none, is late: it is dropped.
+func (m *Manager) onClipAnswer(hc *helperConn, req string, a clipAnswer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if req != "" && req == hc.clipReq {
+		offer(hc.clip, a)
+	}
+}
+
+// clipRefusal is the error for the relay of a word the helper answered.
+func clipRefusal(word string) string {
+	switch word {
+	case link.PasteClipboardBusy, link.PasteClipboardFailed:
+		return word
+	case link.ClipNotDone:
+		return "failed: the PC's program did not carry out the request; nothing was done"
+	}
+	return "failed: " + cleanText(word, 200)
 }
 
 // ---- screenshot: helper CHUNKs carrying a PNG, forwarded to the relay ----

@@ -231,12 +231,16 @@ type ProbeShotMsg struct {
 	TransferID string `json:"transfer_id"`
 }
 
+// ClipGetMsg asks for the clipboard text. Answered once, by clip with the same Req.
 type ClipGetMsg struct {
-	T string `json:"t"` // "clip_get"
+	T   string `json:"t"` // "clip_get"
+	Req string `json:"req"`
 }
 
+// ClipSetMsg replaces the clipboard text. Answered once, by clip_set_result with the same Req.
 type ClipSetMsg struct {
 	T    string `json:"t"` // "clip_set"
+	Req  string `json:"req"`
 	Text string `json:"text"`
 }
 
@@ -334,23 +338,48 @@ type AbortMsg struct {
 	T string `json:"t"` // "abort"
 }
 
-// PasteResultMsg answers paste. No Error: the program with the focus was given the text. Error is one of
+// PasteResultMsg answers paste. No Error: the program with the focus was given the text, or, with Reader, the text was
+// handed over to a reader that could not be told: it may not be in the field. Error is one of
 // link.PasteErrors, or "unsupported". Clipboard is one of link.PasteClipboard and is set exactly when the clipboard
 // was changed. Asked ("other" | "unknown") says that somebody who is not, or may not be, that program asked for the
-// text and was refused; it is for the PC's log only.
+// text and was refused; it is for the PC's log only. Reader is link.PasteReaderUnverified or empty, and is set only
+// without Error.
 type PasteResultMsg struct {
 	T         string `json:"t"` // "paste_result"
 	Req       string `json:"req"`
 	Error     string `json:"error,omitempty"`
 	Clipboard string `json:"clipboard,omitempty"`
 	Asked     string `json:"asked,omitempty"`
+	Reader    string `json:"reader,omitempty"`
+
+	ClipboardRetry string `json:"clipboard_retry,omitempty"` // link.PasteRetryPending: not_restored, but the helper goes on trying
+	TextLeft       bool   `json:"text_left,omitempty"`       // with ClipboardRetry, for the PC's log only
 }
 
+// PasteRestoreMsg is the later result of a restore that went on after its paste_result (ClipboardRetry). Once for each.
+type PasteRestoreMsg struct {
+	T        string `json:"t"` // "paste_restore"
+	Req      string `json:"req"`
+	Result   string `json:"result"` // one of link.PasteRestoreResults
+	TextLeft bool   `json:"text_left,omitempty"`
+}
+
+// ClipSetResultMsg answers clip_set. No Error: Windows took the text. Error is link.PasteClipboardBusy (not opened,
+// the content is as before), link.PasteClipboardFailed (the old text may be gone) or link.ClipNotDone.
+type ClipSetResultMsg struct {
+	T     string `json:"t"` // "clip_set_result"
+	Req   string `json:"req"`
+	Error string `json:"error,omitempty"`
+}
+
+// ClipMsg answers clip_get.
 type ClipMsg struct {
 	T    string `json:"t"` // "clip"
+	Req  string `json:"req"`
 	Text string `json:"text"`
-	// Error is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a paste has the clipboard (Text
-	// is then empty).
+	// With Error the Text is empty. It is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a
+	// paste has the clipboard and while the restore of an earlier paste waits and the clipboard is still closed, else
+	// link.PasteClipboardBusy, link.PasteClipboardFailed or link.ClipNotDone.
 	Error string `json:"error,omitempty"`
 }
 

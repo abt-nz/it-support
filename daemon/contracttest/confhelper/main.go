@@ -15,8 +15,14 @@
 //	CONFHELPER_PLACE       moved (default) | silent | a reason: indicator_place is refused with it. A request
 //	                       with wait_s is refused as too_soon where it would be moved
 //	CONFHELPER_PASTE       answers of paste, comma separated, one per paste, the last one repeats: restored (default) |
-//	                       changed_by_other | not_restored = entered; <code> or <code>:<clipboard> = not entered;
-//	                       silent = no paste_result
+//	                       changed_by_other | not_restored = entered; unverified = entered, clipboard restored,
+//	                       reader unverified; <code> or <code>:<clipboard> = not entered; silent = no paste_result;
+//	                       pending = entered, <code>:pending = not entered, both with clipboard not_restored and
+//	                       clipboard_retry pending (pending alone with text_left). The next clip_set then sends
+//	                       paste_restore {result: replaced} for that paste, once
+//	CONFHELPER_CLIP        answers of clip_set and clip_get, comma separated, one per request in the order of arrival,
+//	                       the last one repeats: ok (default) | an error word | silent = no answer. Only ok replaces
+//	                       the text and ends a waiting restore; its paste_restore goes before clip_set_result
 //	CONFHELPER_REFUSE      prompt | indicator: answer `input` with `input_refused` for that window, by the viewer when
 //	                       the message says `viewer`, else by the agent; a batch of moves and releases gets no report
 package main
@@ -98,7 +104,16 @@ func main() {
 	var mu sync.Mutex
 	clip := ""
 	var stop chan struct{}
+	var waiting any // the req of the paste whose restore waits, nil = none
 	pastes := strings.Split(env("CONFHELPER_PASTE", "restored"), ",")
+	clips := strings.Split(env("CONFHELPER_CLIP", "ok"), ",")
+	nextClip := func() string {
+		answer := clips[0]
+		if len(clips) > 1 {
+			clips = clips[1:]
+		}
+		return answer
+	}
 	for {
 		fr, err := conn.rd.Recv()
 		if err != nil {
@@ -155,7 +170,17 @@ func main() {
 				continue
 			}
 			res := map[string]any{"t": "paste_result", "req": m["req"]}
-			if code, clipboard, _ := strings.Cut(answer, ":"); slices.Contains(link.PasteClipboard, code) {
+			if code, clipboard, _ := strings.Cut(answer, ":"); code == link.PasteRetryPending || clipboard == link.PasteRetryPending {
+				res["clipboard"], res["clipboard_retry"] = link.PasteNotRestored, link.PasteRetryPending
+				if code == link.PasteRetryPending {
+					res["text_left"] = true
+				} else {
+					res["error"] = code
+				}
+				waiting = m["req"]
+			} else if slices.Contains(link.PasteReaders, code) {
+				res["clipboard"], res["reader"] = link.PasteRestored, code
+			} else if slices.Contains(link.PasteClipboard, code) {
 				res["clipboard"] = code
 			} else {
 				res["error"] = code
@@ -185,14 +210,35 @@ func main() {
 				stop = nil
 			}
 		case "clip_set":
-			mu.Lock()
-			clip, _ = m["text"].(string)
-			mu.Unlock()
+			res := map[string]any{"t": "clip_set_result", "req": m["req"]}
+			switch answer := nextClip(); answer {
+			case "silent":
+				continue
+			case "ok":
+				mu.Lock()
+				clip, _ = m["text"].(string)
+				mu.Unlock()
+				if waiting != nil {
+					_ = conn.Send(map[string]any{"t": "paste_restore", "req": waiting, "result": link.PasteRestoreReplaced})
+					waiting = nil
+				}
+			default:
+				res["error"] = answer
+			}
+			_ = conn.Send(res)
 		case "clip_get":
-			mu.Lock()
-			t := clip
-			mu.Unlock()
-			_ = conn.Send(map[string]any{"t": "clip", "text": t})
+			res := map[string]any{"t": "clip", "req": m["req"], "text": ""}
+			switch answer := nextClip(); answer {
+			case "silent":
+				continue
+			case "ok":
+				mu.Lock()
+				res["text"] = clip
+				mu.Unlock()
+			default:
+				res["error"] = answer
+			}
+			_ = conn.Send(res)
 		}
 	}
 }

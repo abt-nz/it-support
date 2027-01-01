@@ -1,5 +1,5 @@
 {
- "doc": "Entering text by paste (PROTOCOL.md): the words the program on the PC and the relay share, and the characters both refuse: line breaks and control characters, as inclusive code point ranges.",
+ "doc": "Entering text by paste (PROTOCOL.md): the words the program on the PC and the relay share (errors, clipboard, the reader of a success whose text was handed over to a program that could not be told, and the retry word of a clipboard the PC goes on trying to put back), and the characters both refuse: line breaks and control characters, as inclusive code point ranges.",
  "feature": "paste_text",
  "errors": [
   "secure_desktop",
@@ -18,6 +18,12 @@
   "restored",
   "changed_by_other",
   "not_restored"
+ ],
+ "reader": [
+  "unverified"
+ ],
+ "clipboard_retry": [
+  "pending"
  ],
  "max_chars": 4096,
  "refused": [

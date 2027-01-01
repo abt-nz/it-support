@@ -45,6 +45,7 @@ var (
 	procPasteGetGUIThreadInfo            = modUser32.NewProc("GetGUIThreadInfo")
 	procPasteGetAsyncKeyState            = modUser32.NewProc("GetAsyncKeyState")
 	procPasteCountClipboardFormats       = modUser32.NewProc("CountClipboardFormats")
+	procPasteSendMessageTimeout          = modUser32.NewProc("SendMessageTimeoutW")
 	procPasteGlobalSize                  = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalSize")
 )
 
@@ -56,8 +57,10 @@ const (
 
 	pasteMsgFilterAllow = 1
 	pasteWMEnd          = win.WM_APP + 1
+	pasteWMKeep         = win.WM_APP + 2
+	pasteKept           = 1 // the window procedure's answer to pasteWMKeep
 
-	pasteWindowWait = 500 * time.Millisecond // for the window to come up, and to go
+	pasteWindowWait = 500 * time.Millisecond // for the window to come up, to keep, and to go
 	pasteOpenTries  = 5
 	pasteOpenEvery  = 20 * time.Millisecond
 
@@ -106,16 +109,27 @@ var (
 type winPaste struct {
 	hwnd    win.HWND
 	targets []uint32 // in front when the job looked, so they may be given the text; not changed once the window is there
-	text    []uint16 // ours, no NUL
-	old     []uint16 // the text that was there, with hadText
+	// text is ours, no NUL: the window thread renders it and clears it on Keep; PutBack compares it until then.
+	text    []uint16
+	old     []uint16 // the text that was there, with hadText; put and PutBack, on the worker
 	hadText bool
 	locale  []byte // CF_LOCALE of the old text, nil when there was none
 
 	emptied bool // PutBack has emptied the clipboard; its jobs' own
 
-	serving atomic.Bool  // ctrl+v is out: a target that asks is given the text
-	putting atomic.Bool  // our own restore is emptying the clipboard
-	asked   atomic.Int32 // who was last refused
+	// msg is the window thread's, for its loop. A field, not a variable of the loop: GetMessage keeps its address
+	// while it runs the window procedure, and a procedure that grows the stack moves what is on it. The message would
+	// be written to the old place and lost, and with it the one that ends the window.
+	msg win.MSG
+
+	serving    atomic.Bool  // the paste has begun: a reader with a window of a target's process is given the text
+	sending    atomic.Bool  // ctrl+v is being sent or is out: before it, no reader without a window is given the text
+	unverified atomic.Bool  // the text was handed to a reader that could not be told
+	putting    atomic.Bool  // our own restore is emptying the clipboard
+	asked      atomic.Int32 // who was last refused
+	kept       atomic.Bool  // Keep has been done: the text is gone and the restore waits
+	left       atomic.Bool  // the text was rendered and nobody is known to have emptied the clipboard since
+	gone       atomic.Bool  // WM_DESTROY has come or the message loop has ended: the window answers no more
 
 	read, lost, end, done chan struct{}
 	readOnce, lostOnce    sync.Once
@@ -144,7 +158,11 @@ func beginPasteWindows(text []uint16, until time.Time, send func(chord func() er
 		return p, link.PasteBusy
 	}
 	p.serving.Store(true)
-	paused, err := send(pasteChord)
+	// The gate runs the chord only past its prompt check, with its lock held: nothing refuses the paste after it.
+	paused, err := send(func() error {
+		p.sending.Store(true)
+		return pasteChord()
+	})
 	if paused {
 		code = link.PastePromptOpen
 	} else if err != nil {
@@ -152,6 +170,7 @@ func beginPasteWindows(text []uint16, until time.Time, send func(chord func() er
 	}
 	if code != "" {
 		p.serving.Store(false)
+		p.sending.Store(false)
 	}
 	return p, code
 }
@@ -168,9 +187,9 @@ type pasteGUIThreadInfo struct {
 	caretRect                                          win.RECT
 }
 
-// pasteInFront are the processes of the window in front and of the focus in it (they differ for a hosted control),
-// none when no window is in front. It waits for nobody: the window thread asks too.
-func pasteInFront() (pids []uint32) {
+// pasteFrontWindows are the window in front and the focus in it (they differ for a hosted control), none when no
+// window is in front. It waits for nobody: the window thread asks too.
+func pasteFrontWindows() []win.HWND {
 	front := win.GetForegroundWindow()
 	if front == 0 {
 		return nil
@@ -181,13 +200,31 @@ func pasteInFront() (pids []uint32) {
 	if ok, _, _ := procPasteGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info))); ok != 0 && info.focus != 0 {
 		windowsInFront = append(windowsInFront, info.focus)
 	}
-	for _, h := range windowsInFront {
+	return windowsInFront
+}
+
+// pasteInFront are the processes of pasteFrontWindows.
+func pasteInFront() (pids []uint32) {
+	for _, h := range pasteFrontWindows() {
 		var pid uint32
 		if win.GetWindowThreadProcessId(h, &pid); pid != 0 {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
+}
+
+// pasteChromiumInFront reports whether the window in front or the focus in it is of a Chromium class. Reading a class
+// name sends the window no message.
+func pasteChromiumInFront() bool {
+	for _, h := range pasteFrontWindows() {
+		var name [256]uint16
+		win.GetClassName(h, &name[0], len(name))
+		if pasteChromiumClass(windows.UTF16ToString(name[:])) {
+			return true
+		}
+	}
+	return false
 }
 
 // pasteTarget says who is in front before ctrl+v. code is why nothing is pasted now.
@@ -257,10 +294,13 @@ func (p *winPaste) window(ready chan<- win.HWND) {
 	}
 	ready <- hwnd
 	if hwnd != 0 {
-		var msg win.MSG
-		for win.GetMessage(&msg, 0, 0, 0) > 0 {
-			win.DispatchMessage(&msg)
+		for win.GetMessage(&p.msg, 0, 0, 0) > 0 {
+			win.DispatchMessage(&p.msg)
 		}
+		p.gone.Store(true)
+		// A WM_DESTROY that somebody posted ends the loop and leaves the window: it would own the clipboard with a thread
+		// that answers nothing, and whoever empties or reads the clipboard would hang. For a destroyed one this fails.
+		win.DestroyWindow(hwnd)
 		pasteWindows.CompareAndDelete(hwnd, p)
 	}
 	<-p.end // the worker is done with the texts
@@ -281,14 +321,25 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		case win.WM_RENDERALLFORMATS:
 			return 0 // a text that nobody was given dies with the window
 		case win.WM_DESTROYCLIPBOARD:
+			// A wake-up only: any program may post it. Nothing is decided here, as the owner still reads as our window
+			// while another program's EmptyClipboard runs; PutBack and Left look at the owner later.
 			if !p.putting.Load() {
 				p.lostOnce.Do(func() { close(p.lost) })
 			}
 			return 0
+		case pasteWMKeep:
+			// On the thread that renders: a render is over, with read and left set, or comes after this and is refused.
+			p.serving.Store(false)
+			p.sending.Store(false)
+			clear(p.text)
+			p.text = nil
+			p.kept.Store(true)
+			return pasteKept
 		case pasteWMEnd:
 			win.DestroyWindow(win.HWND(hwnd))
 			return 0
 		case win.WM_DESTROY: // by End, or by another program (a WM_CLOSE): the thread must not stay with the texts
+			p.gone.Store(true) // before the wake-up
 			p.lostOnce.Do(func() { close(p.lost) })
 			win.PostQuitMessage(0)
 			return 0
@@ -299,12 +350,22 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 // render answers a read. The reader has the clipboard open; only one of the target's processes is given the text, so
 // that a program that watches the clipboard neither gets it nor uses up the one sign of a read. A reader that opened
-// the clipboard without a window cannot be told, and is refused. This is best effort, not a boundary: the reader is
-// told by the window it opened the clipboard with, and a program may pass one that is not its own.
+// the clipboard without a window cannot be told. Chromium reads so: such a reader is given the text only once ctrl+v
+// is being sent and while a Chromium window is in front or has the focus, both looked at now; Reader says then that
+// it was not verified. Otherwise it is refused. This is best effort, not a boundary: a reader with a window is told
+// by that window, and a program may pass one that is not its own; one without may be any program.
 func (p *winPaste) render() {
 	opener, _, _ := procPasteGetOpenClipboardWindow.Call()
 	if opener == 0 {
-		p.asked.Store(pasteAskedUnknown)
+		if !p.sending.Load() || !pasteChromiumInFront() {
+			p.asked.Store(pasteAskedUnknown)
+			return
+		}
+		if pasteSet(pasteCFUnicodeText, pasteUnicode(p.text)) {
+			p.unverified.Store(true) // before the read is signalled: the runner looks at it then
+			p.left.Store(true)
+			p.readOnce.Do(func() { close(p.read) })
+		}
 		return
 	}
 	var pid uint32
@@ -316,6 +377,7 @@ func (p *winPaste) render() {
 		return
 	}
 	if p.serving.Load() && pasteSet(pasteCFUnicodeText, pasteUnicode(p.text)) {
+		p.left.Store(true) // before the read is signalled, as above
 		p.readOnce.Do(func() { close(p.read) })
 	}
 }
@@ -386,42 +448,60 @@ func (p *winPaste) keep(contentFree []uintptr) (code string) {
 	return ""
 }
 
-// PutBack is the second job: all with the clipboard open, so that nothing changes between the look and the change.
-// What is not ours any more is left alone. The clipboard's sequence number is no help: rendering may raise it.
+// PutBack is one try of the restore, a job of the worker: all with the clipboard open, so that nothing changes between
+// the look and the change. What is not ours any more is left alone. The clipboard's sequence number is no help:
+// rendering may raise it. After Keep a try does not sleep, copies the old text only once the clipboard is open, and
+// knows the clipboard as ours by its owner alone.
 func (p *winPaste) PutBack() string {
-	formats, ok := pasteFormats()
-	if !ok {
-		return link.PasteNotRestored
+	kept := p.kept.Load()
+	// A window that is gone is not asked and the clipboard is not touched: EmptyClipboard would send to its owner.
+	if kept && p.gone.Load() {
+		return link.PasteChangedByOther
 	}
-	var items []pasteItem // made before the clipboard is touched
-	defer func() { pasteDrop(items) }()
-	if p.hadText {
-		items, ok = pasteMarks(formats)
-		text := pasteItem{pasteCFUnicodeText, pasteUnicode(p.old)}
-		items = append(items, text)
-		if !ok || text.mem == 0 {
-			return link.PasteNotRestored
-		}
-		if p.locale != nil {
-			items = append(items, pasteItem{pasteCFLocale, pasteBytes(p.locale)})
-		}
+	// Another owner is told also of a closed clipboard. No owner is looked at below, once it is open.
+	if owner, _ := pasteOwner(); kept && signalled(p.lost) && owner != 0 && owner != p.hwnd {
+		return link.PasteChangedByOther
 	}
 	// After a switch to another desktop (lock, UAC) the worker may be refused our window: the clipboard is then opened
 	// without one. EmptyClipboard leaves it without an owner then; SetClipboardData takes data all the same, as in
 	// clipboardSetText, although the documentation of OpenClipboard says it fails.
-	if !pasteOpen(p.hwnd) && !pasteOpen(0) {
+	open := pasteOpen
+	if kept {
+		open = pasteOpenNow
+	}
+	if !open(p.hwnd) && !open(0) {
 		return link.PasteNotRestored
 	}
 	defer func() { _, _, _ = procPasteCloseClipboard.Call() }()
-	owner, _, _ := procPasteGetClipboardOwner.Call()
+	owner, _ := pasteOwner()
 	count, _, _ := procPasteCountClipboardFormats.Call()
 	// Empty after an earlier try of ours that could not set the old text: still ours to fill.
-	if win.HWND(owner) != p.hwnd && !(p.emptied && count == 0) {
+	if owner != p.hwnd && !(p.emptied && count == 0) {
+		if kept { // the text is gone: nothing to compare with
+			return link.PasteChangedByOther
+		}
 		now, ok, _ := pasteGetText()
 		ours := ok && slices.Equal(now, p.text)
 		clear(now)
 		if !ours {
 			return link.PasteChangedByOther
+		}
+	}
+	var items []pasteItem // made before the clipboard is emptied; the text first
+	defer func() { pasteDrop(items) }()
+	if p.hadText {
+		formats, ok := pasteFormats()
+		if !ok {
+			return link.PasteNotRestored
+		}
+		text := pasteItem{pasteCFUnicodeText, pasteUnicode(p.old)}
+		marks, ok := pasteMarks(formats)
+		items = append([]pasteItem{text}, marks...)
+		if !ok || text.mem == 0 {
+			return link.PasteNotRestored
+		}
+		if p.locale != nil {
+			items = append(items, pasteItem{pasteCFLocale, pasteBytes(p.locale)})
 		}
 	}
 	p.putting.Store(true)
@@ -431,11 +511,39 @@ func (p *winPaste) PutBack() string {
 		return link.PasteNotRestored
 	}
 	p.emptied = true
-	pasteGive(items) // a mark that fails does not cost the user their text
-	if p.hadText && !pasteAvailable(pasteCFUnicodeText) {
-		return link.PasteNotRestored
+	p.left.Store(false)
+	if p.hadText {
+		// The text first: when it is refused the clipboard stays empty, which the next try knows as ours. All under one
+		// open, so nobody sees the text without the marks.
+		if !pasteGive(items[:1]) {
+			return link.PasteNotRestored
+		}
+		pasteGive(items[1:]) // a mark that fails does not cost the user their text
 	}
 	return link.PasteRestored
+}
+
+// Keep asks the window thread to give the text to nobody from now on and to clear it; see PasteRun.
+func (p *winPaste) Keep() bool {
+	if p.hwnd == 0 {
+		return false
+	}
+	var result uintptr
+	r, _, _ := procPasteSendMessageTimeout.Call(uintptr(p.hwnd), pasteWMKeep, 0, 0, 0, // SMTO_NORMAL
+		uintptr(pasteWindowWait.Milliseconds()), uintptr(unsafe.Pointer(&result)))
+	return r != 0 && result == pasteKept
+}
+
+// Left looks at the owner after a WM_DESTROYCLIPBOARD: only another owner, or none, says that the clipboard has been
+// emptied. A window that is gone tells nothing: what it rendered stays.
+func (p *winPaste) Left() bool {
+	if p.left.Load() && signalled(p.lost) {
+		// gone is looked at after the owner: not gone now, the window was there then
+		if owner, known := pasteOwner(); known && owner != p.hwnd && !p.gone.Load() {
+			p.left.Store(false)
+		}
+	}
+	return p.left.Load()
 }
 
 func (p *winPaste) Read() <-chan struct{} { return p.read }
@@ -452,9 +560,19 @@ func (p *winPaste) Asked() string {
 	return ""
 }
 
-// End destroys the window, which clears the texts on its thread.
+func (p *winPaste) Reader() string {
+	if p.unverified.Load() {
+		return link.PasteReaderUnverified
+	}
+	return ""
+}
+
+// End destroys the window, which clears the texts that are still there on its thread; it comes after the last PutBack.
+// No reader is given the text from here on, also when the window outlives the wait.
 func (p *winPaste) End() {
 	p.endOnce.Do(func() {
+		p.serving.Store(false)
+		p.sending.Store(false)
 		close(p.end)
 		if p.hwnd != 0 { // a message to no window would go to the calling thread
 			win.PostMessage(p.hwnd, pasteWMEnd, 0, 0)
@@ -507,10 +625,23 @@ func pasteFormats() (ids []uintptr, ok bool) {
 	return ids, true
 }
 
+// pasteOwner is the window that owns the clipboard, 0 for none. It needs no open clipboard. known is false when 0 is
+// an error.
+func pasteOwner() (owner win.HWND, known bool) {
+	h, _, err := procPasteGetClipboardOwner.Call()
+	return win.HWND(h), h != 0 || callErrno(err) == 0
+}
+
+// pasteOpenNow is one try to open the clipboard for hwnd.
+func pasteOpenNow(hwnd win.HWND) bool {
+	r, _, _ := procPasteOpenClipboard.Call(uintptr(hwnd))
+	return r != 0
+}
+
 // pasteOpen opens the clipboard for hwnd; another program may hold it for a moment.
 func pasteOpen(hwnd win.HWND) bool {
 	for try := 1; ; try++ {
-		if r, _, _ := procPasteOpenClipboard.Call(uintptr(hwnd)); r != 0 {
+		if pasteOpenNow(hwnd) {
 			return true
 		}
 		if try == pasteOpenTries {

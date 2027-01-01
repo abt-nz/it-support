@@ -269,7 +269,7 @@ class Daemon:
                 elif t == "clip_get":
                     self._send({"t": "res", "id": m["id"], "ok": True, "text": "clip-text"})
                 elif t == "clip_set":
-                    self._send({"t": "res", "id": m["id"], "ok": True})
+                    self._send({"t": "res", "id": m["id"], "ok": True, "confirmed": True})
                 elif t == "file_list":
                     self._send({"t": "res", "id": m["id"], "ok": True, "entries": [{"name": "a.txt", "dir": False, "size": 1, "mtime": 0}]})
                 elif t == "file_get":

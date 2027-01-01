@@ -52,7 +52,8 @@ WHY = {
     "clipboard_failed": "Windows refused a clipboard call; nothing was entered. Repeat, or use method=keys",
     "keys_failed": "ctrl+v could not be sent completely. Look at the screen before you repeat",
     "not_read": "the program with the keyboard focus did not read the text from the clipboard, so it was not entered. ctrl+v may not "
-                "paste there: then use method=keys. A busy program may still paste what the clipboard holds now: look at the screen",
+                "paste there: then use method=keys. A busy program may still paste what the clipboard holds now: look at the screen. "
+                "An older program on the PC answers this in Chromium-based windows (Edge, Chrome, Electron programs); method=keys works there",
     "busy": "another clipboard action is running on the PC; nothing was entered. Repeat in a few seconds",
 }
 ENDINGS = {
@@ -61,7 +62,17 @@ ENDINGS = {
     "changed_by_other": ". Another program changed the clipboard meanwhile, its content was left there",
     "not_restored": ". The user's clipboard could not be put back; the text may still be on it: support_clipboard_set replaces it",
 }
-NOTE = "the user's clipboard could not be put back; the entered text may still be on it: support_clipboard_set replaces it"
+NOTE = "the user's clipboard could not be put back; the text of the paste may still be on it: support_clipboard_set replaces it"
+# of a PC that goes on trying (clipboard_retry=pending): the note of a success and the end of a refusal
+NOTE_RETRY = ("the user's clipboard could not be put back yet, for example because the screen is locked. The PC goes on trying and puts "
+              "the old text back when it can, for at most 30 minutes; it stops when the session ends or the PC's Windows session reconnects "
+              "(the quick-support program: at the lock itself). Until then the text of the paste may "
+              "still be on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while "
+              "the screen is locked). Only an answer with confirmed=true proves that it was replaced, otherwise check with support_clipboard_get")
+RETRY_WHY = (". The user's clipboard could not be put back yet; the PC goes on trying, for at most 30 minutes; it stops when the session "
+             "ends or the PC's Windows session reconnects (the quick-support program: at the lock itself). Until then the text may still be "
+             "on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while the screen is "
+             "locked). Only an answer with confirmed=true proves that it was replaced, otherwise check with support_clipboard_get")
 UNKNOWN = ("paste_unknown: the PC gave no usable answer about the paste: the text may or may not have been entered, and it may still be "
            "on the PC's clipboard. Look at the screen before you repeat")
 TOO_OLD = "pc_too_old: the program on this PC cannot paste; nothing was entered. Update it, or use method=keys"
@@ -412,7 +423,7 @@ def test_a_pasted_value_that_differs_stops_the_list(env):
         last = got["steps"][-1]
         assert (got["stopped_at"], got["sent"], last["error"], last["typed"]) == (2, 2, "value_differs", True)
         assert (last["clipboard"], last["clipboard_note"]) == ("not_restored", NOTE)
-        assert "was pasted" in last["message"] and "layout" not in last["message"]  # not the hint for typed text
+        assert "paste was sent" in last["message"] and "layout" not in last["message"]  # not the hint for typed text
         await flushed(env, d, sid)
         assert presses(d, "Enter") == 0
         await d.close()
@@ -713,8 +724,9 @@ def test_a_paste_step_without_time_is_not_started(env, monkeypatch, check, limit
 # ------------------------------------------------------------------ the text and the journal
 
 @pytest.mark.parametrize("res", [{"clipboard": "restored"}, {"clipboard": "not_restored"},
-                                 {"ok": False, "error": "not_read", "clipboard": "restored"}, {"ok": False, "error": f"failed: {SECRET}"}],
-                         ids=["restored", "not_restored", "not_read", "failed_with_the_text"])
+                                 {"ok": False, "error": "not_read", "clipboard": "restored"}, {"ok": False, "error": f"failed: {SECRET}"},
+                                 {"clipboard": "not_restored", "clipboard_retry": "pending"}],
+                         ids=["restored", "not_restored", "not_read", "failed_with_the_text", "restore_goes_on"])
 def test_the_text_and_the_clipboard_are_in_no_journal_log_or_answer(env, caplog, res):
     caplog.set_level(logging.INFO)
 
@@ -745,5 +757,319 @@ def test_nothing_is_pasted_when_the_journal_cannot_be_written(env, monkeypatch):
         r = await pasted(env, sid)
         assert r["isError"] and "journal_failed" in r["text"], r["text"]
         assert d.pastes == []
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ a reader that could not be told
+
+UNVERIFIED = {"clipboard": "restored", "reader": "unverified"}
+# the text was handed over: nothing said about such a paste reads as a confirmed entry
+CLAIMS = ("the text was entered", "the text is entered", "the text has been entered", "entered the text", "the entered text",
+          "was typed", "was pasted", "is in the field")
+
+
+def claims_no_entry(*said: str) -> None:
+    for text in said:
+        for claim in CLAIMS:
+            assert claim not in text.lower(), claim
+
+
+def says_handed_over(said: str) -> None:
+    assert "handed over" in said.lower(), said
+    claims_no_entry(said)
+
+
+def test_the_reader_words_are_the_vector_file_s():
+    assert list(paste.READERS) == VECTORS["reader"] == ["unverified"]
+
+
+def test_the_reader_note_names_the_risk_and_claims_no_entry():
+    note = paste.NOTE_UNVERIFIED
+    for part in ("may be empty", "previous clipboard text", "look at the screen"):
+        assert part in note.lower(), part
+    says_handed_over(note)
+
+
+def test_the_tool_text_says_what_an_unverified_paste_is():
+    tools = {t["name"]: t for t in mcp_tools.TOOLS}
+    said = tools["support_type"]["inputSchema"]["properties"]["method"]["description"]
+    assert "Chromium-based windows (Edge, Chrome, Electron programs)" in said
+    about = said[said.index("Chromium-based windows"):]
+    for part in ("reader=unverified", "may be empty", "previous clipboard text", "check=true", "look at the screen", "not_read",
+                 "older program", "method=keys"):
+        assert part in about, part
+    says_handed_over(about)
+
+
+@pytest.mark.parametrize("word", VECTORS["clipboard"])
+def test_a_paste_whose_reader_could_not_be_told_says_so(env, word):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = {"clipboard": word, "reader": "unverified"}
+        r = await pasted(env, sid)
+        assert not r["isError"], r["text"]
+        note = {"clipboard_note": NOTE} if word == "not_restored" else {}  # both notes may be there
+        assert r["data"] == {"ok": True, "length": len(TEXT), "clipboard": word, "reader": "unverified",
+                             "reader_note": paste.NOTE_UNVERIFIED, **note}
+        assert details(env, "AI_TYPE") == [f"length={len(TEXT)} method=paste"]  # the journal is unchanged
+        await nothing_sent_but_the_paste(env, d, sid)
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("held,before,value", [("", None, "yes"), ("OLD ", None, "no"), ("", "password", "not_readable"),
+                                               ("", "no_info", "not_compared")], ids=["yes", "no", "not_readable", "not_compared"])
+def test_only_a_check_that_finds_the_text_drops_the_reader_note(env, held, before, value):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.held = held
+        if before:
+            pc.before = before
+        await click(env, d, sid)
+        d.paste_result = dict(UNVERIFIED)
+        r = await pasted(env, sid, check=True)
+        assert not r["isError"], r["text"]
+        assert (r["data"]["value"], r["data"]["reader"], r["data"]["clipboard"]) == (value, "unverified", "restored")
+        assert r["data"].get("reader_note") == (None if value == "yes" else paste.NOTE_UNVERIFIED)
+        assert ("reader_note" in r["data"]) is (value != "yes")
+        await d.close()
+    run(go())
+
+
+def test_an_unverified_step_is_no_failure(env):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = dict(UNVERIFIED)
+        got = await steps(env, sid, [click_(), paste_("one", check=True), keys_("tab"), paste_("two"), keys_("enter")])
+        assert got == {"ok": True, "count": 5, "sent": 5, "steps": [
+            {"n": 1, "do": "click", "result": "sent"},
+            {"n": 2, "do": "type", "result": "checked", "focus": "checked", "value": "yes", "clipboard": "restored",
+             "reader": "unverified"},
+            {"n": 3, "do": "keys", "result": "sent"},
+            {"n": 4, "do": "type", "result": "sent", "clipboard": "restored", "reader": "unverified",
+             "reader_note": paste.NOTE_UNVERIFIED},
+            {"n": 5, "do": "keys", "result": "sent"}]}
+        await d.wait_for(lambda: presses(d, "Enter") == 1, 5)
+        await d.close()
+    run(go())
+
+
+def test_an_unverified_step_whose_value_differs_keeps_the_note(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.held = "OLD "
+        d.paste_result = {**UNVERIFIED, "clipboard": "not_restored"}  # every text that can come with it
+        got = await steps(env, sid, [click_(), paste_("new", check=True), keys_("enter")])
+        last = got["steps"][-1]
+        assert (got["stopped_at"], last["error"]) == (2, "value_differs")
+        assert (last["reader"], last["reader_note"]) == ("unverified", paste.NOTE_UNVERIFIED)
+        assert last["clipboard_note"] == NOTE
+        claims_no_entry(last["message"], last["reader_note"], last["clipboard_note"])
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("reader", ["Unverified", "UNVERIFIED", "unverified ", "unknown", "", PC_WORDS, ["unverified"], True, 1,
+                                    {"unverified": 1}, None],
+                         ids=["case", "upper", "space", "another", "empty", "pc_words", "list", "true", "number", "object", "null"])
+def test_a_reader_word_that_is_not_listed_is_dropped(env, caplog, reader):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = {"clipboard": "restored", "reader": reader}
+        r = await pasted(env, sid)
+        assert not r["isError"], r["text"]
+        assert r["data"] == {"ok": True, "length": len(TEXT), "clipboard": "restored"}
+        got = await steps(env, sid, [paste_(), keys_("enter")])
+        assert got["ok"] is True and got["steps"][0] == {"n": 1, "do": "type", "result": "sent", "clipboard": "restored"}
+        not_leaked(env, caplog, PC_WORDS, r, got)
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("code", ["not_read", "keys_failed", "prompt_open"])
+def test_a_reader_beside_an_error_is_ignored(env, code):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = {"ok": False, "error": code, "clipboard": "restored", "reader": "unverified"}
+        refused(await pasted(env, sid), f"{code}: {WHY[code]}{ENDINGS['restored']}")
+        got = await steps(env, sid, [paste_(), keys_("enter")])
+        assert got["steps"] == [{"n": 1, "do": "type", "result": "failed", "error": code,
+                                 "message": f"{WHY[code]}{ENDINGS['restored']}", "typed": False}]
+        d.paste_result = {"reader": "unverified"}  # a success that does not say what became of the clipboard
+        refused(await pasted(env, sid), UNKNOWN)
+        await d.close()
+    run(go())
+
+
+# ------------------------------------------------------------------ a clipboard the PC goes on trying to put back
+
+PENDING = {"clipboard": "not_restored", "clipboard_retry": "pending"}
+# what the agent is told of such a paste
+SAID_PENDING = {**PENDING, "clipboard_note": NOTE_RETRY}
+
+
+def test_the_retry_words_are_the_vector_file_s():
+    assert list(paste.RETRIES) == VECTORS["clipboard_retry"] == ["pending"]
+
+
+def test_the_retry_texts_claim_no_entry():
+    assert (paste.NOTE_NOT_RESTORED, paste.NOTE_RETRY, paste.RETRY_WHY) == (NOTE, NOTE_RETRY, RETRY_WHY)
+    claims_no_entry(paste.NOTE_RETRY, paste.RETRY_WHY)
+
+
+def test_the_tool_texts_say_that_a_restore_goes_on():
+    tools = {t["name"]: t for t in mcp_tools.TOOLS}
+    said = tools["support_type"]["inputSchema"]["properties"]["method"]["description"]
+    for part in ("clipboard_retry=pending", "goes on trying", "clipboard_note"):
+        assert part in said, part
+    get = tools["support_clipboard_get"]["description"]
+    for part in ("failed: busy", "cannot be put back yet", "repeat later"):
+        assert part in get, part
+    for name in ("support_type", "support_steps", "support_clipboard_get"):
+        assert len(tools[name]["description"]) < 2048, name
+
+
+def test_a_restore_that_goes_on_is_said(env):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = dict(PENDING)
+        r = await pasted(env, sid)
+        assert not r["isError"], r["text"]
+        assert r["data"] == {"ok": True, "length": len(TEXT), **SAID_PENDING}
+        got = await steps(env, sid, [paste_(), keys_("enter")])
+        assert got == {"ok": True, "count": 2, "sent": 2, "steps": [
+            {"n": 1, "do": "type", "result": "sent", **SAID_PENDING},
+            {"n": 2, "do": "keys", "result": "sent"}]}
+        assert details(env, "AI_TYPE") == [f"length={len(TEXT)} method=paste",  # the journal is unchanged
+                                           f"length={len(TEXT)} method=paste step=1/2"]
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("more", [{}, {"reader": "unverified"}], ids=["reader_told", "unverified"])
+def test_a_checked_paste_keeps_what_is_said_of_the_restore(env, more):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        await click(env, d, sid)
+        d.paste_result = {**PENDING, **more}
+        r = await pasted(env, sid, check=True)
+        assert not r["isError"], r["text"]
+        # value=yes removes reader_note only
+        assert r["data"] == {"ok": True, "length": len(TEXT), "sent": True, "focus": "checked", "value": "yes", **SAID_PENDING, **more}
+        got = await steps(env, sid, [click_(), paste_("one", check=True)])
+        assert got["steps"][1] == {"n": 2, "do": "type", "result": "checked", "focus": "checked", "value": "yes", **SAID_PENDING, **more}
+        await d.close()
+    run(go())
+
+
+def test_an_unchecked_unverified_paste_says_both(env):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = {**PENDING, "reader": "unverified"}
+        said = {**SAID_PENDING, "reader": "unverified", "reader_note": paste.NOTE_UNVERIFIED}
+        r = await pasted(env, sid)
+        assert not r["isError"], r["text"]
+        assert r["data"] == {"ok": True, "length": len(TEXT), **said}
+        got = await steps(env, sid, [paste_()])
+        assert got["steps"] == [{"n": 1, "do": "type", "result": "sent", **said}]
+        await d.close()
+    run(go())
+
+
+def test_a_pasted_value_that_differs_keeps_the_retry(env):
+    async def go():
+        d, _, sid, pc = await opened(env)
+        pc.held = "OLD "
+        d.paste_result = dict(PENDING)
+        got = await steps(env, sid, [click_(), paste_("new", check=True), keys_("enter")])
+        last = got["steps"][-1]
+        assert (got["stopped_at"], last["error"], last["typed"]) == (2, "value_differs", True)
+        assert {k: last.get(k) for k in SAID_PENDING} == SAID_PENDING
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("code", ["not_read", "keys_failed"])
+def test_a_refusal_says_that_the_restore_goes_on(env, code, check):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        await click(env, d, sid)
+        d.paste_result = {"ok": False, "error": code, **PENDING}
+        refused(await pasted(env, sid, check=check), f"{code}: {WHY[code]}{RETRY_WHY}")
+        got = await steps(env, sid, [click_(), paste_(check=check), keys_("enter")])
+        # the step has the message only: no clipboard_retry field, as it has no clipboard field
+        assert got["steps"][1] == {"n": 2, "do": "type", "result": "failed", "error": code,
+                                   "message": f"{WHY[code]}{RETRY_WHY}", "typed": False}
+        assert (got["stopped_at"], got["sent"]) == (2, 1)
+        await flushed(env, d, sid)
+        assert typed(d) == [] and presses(d, "Enter") == 0 and len(d.pastes) == 2
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_an_older_pc_keeps_today_s_note(env, check):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        await click(env, d, sid)
+        d.paste_result = {"clipboard": "not_restored"}  # it can paste and does not send the field
+        r = await pasted(env, sid, check=check)
+        assert not r["isError"], r["text"]
+        assert r["data"]["clipboard_note"] == NOTE and "clipboard_retry" not in r["data"]
+        got = await steps(env, sid, [click_(), paste_("one", check=check)])
+        assert got["steps"][1]["clipboard_note"] == NOTE and "clipboard_retry" not in got["steps"][1]
+        d.paste_result = {"ok": False, "error": "not_read", "clipboard": "not_restored"}
+        refused(await pasted(env, sid, check=check), f"not_read: {WHY['not_read']}{ENDINGS['not_restored']}")
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("word", ["Pending", "PENDING", "pending ", "retrying", "", PC_WORDS, ["pending"], True, 1, {"pending": 1}, None],
+                         ids=["case", "upper", "space", "another", "empty", "pc_words", "list", "true", "number", "object", "null"])
+def test_a_retry_word_that_is_not_listed_is_dropped(env, caplog, word):
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        d.paste_result = {"clipboard": "not_restored", "clipboard_retry": word}
+        r = await pasted(env, sid)
+        assert not r["isError"], r["text"]
+        assert r["data"] == {"ok": True, "length": len(TEXT), "clipboard": "not_restored", "clipboard_note": NOTE}
+        got = await steps(env, sid, [paste_()])
+        assert got["steps"] == [{"n": 1, "do": "type", "result": "sent", "clipboard": "not_restored", "clipboard_note": NOTE}]
+        d.paste_result = {"ok": False, "error": "not_read", "clipboard": "not_restored", "clipboard_retry": word}
+        text = f"{WHY['not_read']}{ENDINGS['not_restored']}"
+        bad = await pasted(env, sid)
+        refused(bad, f"not_read: {text}")
+        failed = await steps(env, sid, [paste_()])
+        assert failed["steps"][0]["message"] == text
+        not_leaked(env, caplog, PC_WORDS, r, got, bad, failed)
+        await d.close()
+    run(go())
+
+
+@pytest.mark.parametrize("word", [None, "restored", "changed_by_other"])
+def test_a_retry_beside_another_clipboard_word_is_dropped(env, word):
+    async def go():
+        d, _, sid, _pc = await opened(env)
+        beside = {"clipboard_retry": "pending", **({"clipboard": word} if word else {})}
+        d.paste_result = dict(beside)
+        r = await pasted(env, sid)
+        if word:
+            assert not r["isError"], r["text"]
+            assert r["data"] == {"ok": True, "length": len(TEXT), "clipboard": word}
+            got = await steps(env, sid, [paste_()])
+            assert got["steps"] == [{"n": 1, "do": "type", "result": "sent", "clipboard": word}]
+        else:
+            refused(r, UNKNOWN)  # a success that does not say what became of the clipboard
+        d.paste_result = {"ok": False, "error": "not_read", **beside}
+        text = f"{WHY['not_read']}{ENDINGS[word]}"
+        refused(await pasted(env, sid), f"not_read: {text}")
+        failed = await steps(env, sid, [paste_()])
+        assert failed["steps"][0]["message"] == text and "clipboard_retry" not in failed["steps"][0]
         await d.close()
     run(go())

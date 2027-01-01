@@ -13,6 +13,32 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   the installed agent, because they run as SYSTEM, so a person who cannot see the screen cannot hear who asks for
   access there. NVDA is not checked. This needs an agent or quick-support program built from a version that includes this
   support.
+- **Setting the PC's clipboard answers ok only when Windows took the text.** `support_clipboard_set` used to answer ok
+  as soon as the request had reached the PC, also when the clipboard then could not be written. Success now has
+  `confirmed=true`, and a refusal is an error: `clipboard_busy` (the screen is locked or another program holds the
+  clipboard; the old content is still there) or `clipboard_failed` (the old text may be gone). `support_clipboard_get`
+  gives the same errors instead of an empty text. With an older program on the PC the answer stays ok, with
+  `confirmed=false` and a `note`: check with `support_clipboard_get`. A text of exactly 1 MiB can be set, and a longer
+  one on the PC is `too_large`. On the operator page input and End go on while the clipboard is awaited, and each refusal
+  of sending and of fetching is shown. A paste that still waits for the clipboard when the session ends answers
+  `no_session` (nothing was entered), not `busy`. The confirmation needs a relay and an agent from a version with this
+  support; with an older relay the field is missing and a refusal is a plain tool error.
+- **The user's clipboard comes back after a screen lock.** When the clipboard could not be opened after a paste (the
+  screen was locked right after it, for example), the PC gave up after about three seconds and the user's old text was
+  lost. It now goes on trying until it works, at most 30 minutes and not after the session's helper ends, unless
+  somebody else changes the clipboard. The answer says so with `clipboard_retry=pending`; `support_clipboard_get` and
+  the next paste try the restore first; `support_clipboard_set` replaces the text for good once the clipboard can be opened (not while the screen is locked;
+  only `confirmed=true` proves it, otherwise check with `support_clipboard_get`). Needs a relay and an agent
+  from a version with this support; with an older relay the field is missing.
+- **Paste works in Edge, Chrome and other Chromium-based windows.** These programs read the clipboard without a window,
+  so the PC cannot tell who read the text, and until now answered `not_read`. It now hands the text over while such a
+  window is in front or has the focus, and the answer of `support_type` and of a `type` step has `reader=unverified`:
+  the text was handed over, not confirmed in the field. A page can read it and drop it, for example one that blocks
+  paste, so the field may be empty or hold the user's previous clipboard text: use `check=true` or look at the screen.
+  `reader_note` says the same and is left out when the check answers `value=yes`. After such a read the text stays on
+  the clipboard about 1.5 s before the old content is put back. This needs a relay and an agent built from a version
+  that includes this support. Update the relay before the program on the PCs: an older relay drops the field and answers
+  plain success. An older program on the PC still answers `not_read` there: use `method=keys`.
 - **Access that ends while the relay is still working on a call now refuses the call.** When a gateway agent's access
   ends, or its pool is suspended or closed, while the journal is being read, `support_journal_read` and
   `support_journal_export` now fail instead of returning it; a refused export leaves no file and keeps an earlier export

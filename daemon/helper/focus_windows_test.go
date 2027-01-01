@@ -77,6 +77,19 @@ var (
 
 func focusSay(format string, a ...any) { fmt.Fprintf(os.Stdout, format+"\n", a...) }
 
+// focusLoopMsg is the message loop's MSG. A package variable: GetMessage gets its address as a uintptr and keeps it
+// while it runs window procedures, and the runtime does not update a uintptr when a procedure grows the stack and moves
+// what is on it. A message on the stack would be written to the old place and lost.
+var focusLoopMsg win.MSG
+
+// focusLoop pumps the messages of the child program's window until WM_QUIT or an error.
+func focusLoop() {
+	for win.GetMessage(&focusLoopMsg, 0, 0, 0) > 0 {
+		win.TranslateMessage(&focusLoopMsg)
+		win.DispatchMessage(&focusLoopMsg)
+	}
+}
+
 var focusProgramProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 	hwnd := win.HWND(h)
 	switch uint32(msg) {
@@ -168,11 +181,7 @@ func runFocusProgram(t *testing.T, name string) {
 		}
 		win.PostMessage(h, focusMsgClose, 0, 0)
 	}()
-	var m win.MSG
-	for win.GetMessage(&m, 0, 0, 0) > 0 {
-		win.TranslateMessage(&m)
-		win.DispatchMessage(&m)
-	}
+	focusLoop()
 }
 
 // focusProgram is a child process as the test sees it.

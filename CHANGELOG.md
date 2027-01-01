@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A replaced helper leaves nothing behind and gets the newest settings and names.** This is about a helper restart and
+  a move to another Windows session. A helper that failed to start is closed before the next one is launched. Screen
+  settings sent meanwhile are the ones used. The indicator does not keep the name of an operator who left, or whose
+  join was refused. A retry of a move no longer ends the session when another user has signed in under the same Windows
+  session id. This needs an agent or quick-support program built from a version that includes this support.
 - **A session goes on only while a running helper has confirmed its indicator**, also right after a helper restart or
   a move to another Windows session. This needs an agent or quick-support program built from a version that includes
   this support.

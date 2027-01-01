@@ -477,7 +477,6 @@ func (m *Manager) start(req startReq) {
 	} else {
 		m.accessLocked(s, Access{Kind: AccessClosed}) // nobody to name: the answered request is over
 	}
-	cfg := s.cfg
 	aiActions := m.aiActions
 	m.mu.Unlock()
 	if aiActions {
@@ -511,12 +510,10 @@ func (m *Manager) start(req startReq) {
 	if s.follow {
 		go m.followPoll(s)
 	}
-	if cfg != nil {
-		m.startStream(s, hc, *cfg, true, restartFirst)
-	}
+	m.startActivated(s, hc, restartFirst)
 }
 
-// bringUp launches a helper generation for s and waits for its hello.
+// bringUp launches a helper generation for s and waits for its hello. A helper that does not get that far is closed.
 func (m *Manager) bringUp(ctx context.Context, s *sess) (*helperConn, error) {
 	var h Helper
 	var err error
@@ -543,31 +540,36 @@ func (m *Manager) bringUp(ctx context.Context, s *sess) (*helperConn, error) {
 	s.hc = hc
 	m.mu.Unlock()
 	go m.readHelper(s, hc)
+	fail := func(err error) (*helperConn, error) {
+		hc.close()
+		return nil, err
+	}
 
 	select {
 	case hello := <-hc.hello:
 		if hello.SessionID != s.id {
-			return nil, fmt.Errorf("helper hello for session %q", hello.SessionID)
+			return fail(fmt.Errorf("helper hello for session %q", hello.SessionID))
 		}
 		if hello.PID != 0 && hello.PID != h.PID() {
-			return nil, fmt.Errorf("helper hello pid %d, launched %d", hello.PID, h.PID())
+			return fail(fmt.Errorf("helper hello pid %d, launched %d", hello.PID, h.PID()))
 		}
 		if len(hello.Monitors) > 0 && string(hello.Monitors) != "null" {
 			_ = m.up.Send(map[string]any{"t": "monitors", "session_id": s.id, "list": hello.Monitors})
 		}
 		return hc, nil
 	case <-hc.lost:
-		return nil, errors.New("helper exited before hello (exit code is in the daemon log)")
+		return fail(errors.New("helper exited before hello (exit code is in the daemon log)"))
 	case <-ctx.Done():
-		return nil, fmt.Errorf("helper hello: %w", ctx.Err())
+		return fail(fmt.Errorf("helper hello: %w", ctx.Err()))
 	}
 }
 
-// indicatorShow is the indicator_show message for the operators connected NOW: `operator`/`kind` keep the old
-// single-name shape (the first operator), `operators` lists everyone.
-func (m *Manager) indicatorShow(s *sess) map[string]any {
+// indicatorShow is the indicator_show message to hc for the operators connected NOW: `operator`/`kind` keep the old
+// single-name shape (the first operator), `operators` lists everyone. hc notes which version of the list it is.
+func (m *Manager) indicatorShow(s *sess, hc *helperConn) map[string]any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	hc.listVer = s.opsVer
 	list := make([]map[string]any, 0, len(s.operators))
 	for _, o := range s.operators {
 		list = append(list, map[string]any{"name": o.name, "kind": o.kind})
@@ -608,7 +610,7 @@ func (m *Manager) confirmIndicator(s *sess, hc *helperConn, timeout time.Duratio
 	s.indMu.Lock()
 	defer s.indMu.Unlock()
 	drain(hc.indicator)
-	if err := hc.send(m.indicatorShow(s)); err != nil {
+	if err := hc.send(m.indicatorShow(s, hc)); err != nil {
 		return err
 	}
 	t := time.NewTimer(timeout)
@@ -743,7 +745,6 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 		s.respawns++
 	}
 	n := s.respawns
-	cfg := s.cfg
 	m.mu.Unlock()
 	s.gate.reset()
 	if old != nil {
@@ -769,7 +770,7 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 				m.end(s, "helper_lost", true)
 				return
 			}
-			switch m.respawnUp(s, hc, cfg) {
+			switch m.respawnUp(s, hc) {
 			case upLost:
 				if !m.lostBeforeActive(s, hc) {
 					return
@@ -818,7 +819,7 @@ const (
 
 // respawnUp marks the respawned session active again and re-arms the stream, unless hc is lost or its indicator is
 // not shown by now.
-func (m *Manager) respawnUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
+func (m *Manager) respawnUp(s *sess, hc *helperConn) upResult {
 	m.mu.Lock()
 	if s.state != stRespawning || s.hc != hc {
 		m.mu.Unlock()
@@ -835,11 +836,13 @@ func (m *Manager) respawnUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 	}
 	s.state = stActive
 	s.indicatorOK = true
+	stale := hc.listVer != s.opsVer
 	m.mu.Unlock()
 	s.actions.changed() // the new helper has no rows' text yet
-	if cfg != nil {
-		m.startStream(s, hc, *cfg, true, restartRespawn)
+	if stale {
+		m.relabelBehind(s, hc)
 	}
+	m.startActivated(s, hc, restartRespawn)
 	return upActive
 }
 

@@ -195,6 +195,7 @@ func (m *Manager) join(req joinReq) {
 		return
 	}
 	s.operators = append(s.operators, opRec{pid: pid, name: name, kind: kind, granted: granted, covered: covered})
+	s.opsVer++
 	m.mu.Unlock()
 
 	// The indicator names the new operator BEFORE the relay hears ok; without that confirmation the join is undone.
@@ -203,7 +204,10 @@ func (m *Manager) join(req joinReq) {
 		m.removeOperator(s, pid)
 		m.tellNow(s)                                            // a leave meanwhile may have named the joiner
 		m.tellAccess(s, Access{Kind: AccessClosed, Join: true}) // before the relabel, which can take long
-		m.relabel(s, hc)
+		m.mu.Lock()
+		now := s.hc // the join's own helper may have been replaced, with the joiner's name on the new one's list
+		m.mu.Unlock()
+		m.relabel(s, now)
 		s.actions.changed()
 		m.replyErr(req.ID, "helper_failed")
 		return
@@ -230,6 +234,7 @@ func (m *Manager) removeOperator(s *sess, pid string) bool {
 	for i, o := range s.operators {
 		if o.pid == pid {
 			s.operators = append(s.operators[:i:i], s.operators[i+1:]...)
+			s.opsVer++
 			if !s.hasAILocked() {
 				s.actions.clear()
 			}
@@ -247,6 +252,15 @@ func (m *Manager) relabel(s *sess, hc *helperConn) {
 			m.logf("session %s: relabel: indicator not confirmed: %v", s.id, err)
 		}
 	}
+}
+
+// relabelBehind relabels, without holding its caller up, a helper that was just activated with a list that has changed
+// since it was shown one: an operator left, or a join was refused, during the replacement.
+func (m *Manager) relabelBehind(s *sess, hc *helperConn) {
+	go func() {
+		m.relabel(s, hc)
+		s.actions.changed()
+	}()
 }
 
 // leftCap bounds sess.leftPids.

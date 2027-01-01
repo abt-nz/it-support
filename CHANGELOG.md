@@ -11,8 +11,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   gives the same errors instead of an empty text. With an older program on the PC the answer stays ok, with
   `confirmed=false` and a `note`: check with `support_clipboard_get`. A text of exactly 1 MiB can be set, and a longer
   one on the PC is `too_large`. On the operator page input and End go on while the clipboard is awaited, and each refusal
-  of sending is shown. The confirmation needs a relay and an agent from a version with this support; with an older relay
-  the field is missing and a refusal is a plain tool error.
+  of sending and of fetching is shown. A paste that still waits for the clipboard when the session ends answers
+  `no_session` (nothing was entered), not `busy`. The confirmation needs a relay and an agent from a version with this
+  support; with an older relay the field is missing and a refusal is a plain tool error.
 - **The user's clipboard comes back after a screen lock.** When the clipboard could not be opened after a paste (the
   screen was locked right after it, for example), the PC gave up after about three seconds and the user's old text was
   lost. It now goes on trying until it works, at most 30 minutes and not after the session's helper ends, unless

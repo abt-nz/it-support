@@ -57,6 +57,12 @@ func (m *Manager) pasteText(req request) {
 		return
 	}
 	if !lockWithin(s.ctx, &s.clipMu, pasteLockWait) {
+		// not session_ended: the relay takes that word for a paste that may have been entered
+		if s.ctx.Err() != nil {
+			m.logPaste(s, "no_session", "", "", "", "")
+			m.replyErr(req.ID, "no_session: the support session ended; nothing was entered")
+			return
+		}
 		m.logPaste(s, link.PasteBusy, "", "", "", "")
 		m.replyErr(req.ID, link.PasteBusy)
 		return

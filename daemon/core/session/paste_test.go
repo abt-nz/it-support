@@ -320,6 +320,49 @@ func TestPasteIsBusyAfterTwoSeconds(t *testing.T) {
 	wantRes(t, up.waitRes(t, first), map[string]any{"ok": true, "clipboard": "restored"})
 }
 
+// A session that ends while a paste waits for the clipboard is not "busy", and not "session_ended", which the relay
+// takes as an unknown outcome: nothing was entered.
+func TestPasteSessionStoppedWhileWaitingForTheLock(t *testing.T) {
+	m, up, h, log := pasteTest(t, 0)
+	m.mu.Lock()
+	s := m.sessions["s_1"]
+	m.mu.Unlock()
+	s.clipMu.Lock() // as a clipboard request that has not ended
+	defer s.clipMu.Unlock()
+	id := sendPaste(t, m, "s_1", pasteSecret, nil)
+	// no sign shows that it waits for the lock
+	time.Sleep(300 * time.Millisecond)
+	noAnswer(t, up, id)
+	m.OnMessage(msg(t, map[string]any{"t": "session_stop", "session_id": "s_1", "reason": "close"}))
+	res := up.waitRes(t, id)
+	if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, "no_session: ") {
+		t.Errorf("res = %v, want no_session", res)
+	}
+	time.Sleep(200 * time.Millisecond) // for a second answer or a late paste to show
+	up.mu.Lock()
+	answers := 0
+	for _, v := range up.msgs {
+		if v["t"] == "res" && v["id"] == id {
+			answers++
+		}
+	}
+	up.mu.Unlock()
+	if answers != 1 {
+		t.Errorf("answered %d times, want once", answers)
+	}
+	if h.hasSent("paste") {
+		t.Errorf("the helper got %v", h.sentTypes())
+	}
+	for _, line := range log.all() {
+		if strings.Contains(line, "busy") {
+			t.Errorf("the log says busy: %q", line)
+		}
+		if strings.Contains(line, "invented-Secret") || strings.Contains(line, "\u043f\u0430\u0440\u043e\u043b\u044c") {
+			t.Errorf("the log holds the text: %q", line)
+		}
+	}
+}
+
 // ---- answers that do not come ----
 
 func TestPasteSilentHelperIsATimeoutAndALateAnswerIsDropped(t *testing.T) {

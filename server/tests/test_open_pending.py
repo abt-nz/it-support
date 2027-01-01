@@ -207,9 +207,13 @@ def assert_info(data: dict) -> None:
 
 
 async def assert_link_works(env, data: dict, p) -> None:
+    """The link of the place `p` attaches: to `p` itself when manual; for an AI place to the caller's own manual place, which the
+    viewer makes and which stays in the session. So call it after whatever counts places or joins."""
     v = await attach(env, ticket_of(data))
     await v.wait(lambda: v.of("attached"))
-    assert v.of("attached")[0]["participant_id"] == p.pid
+    mine = p if p.kind == "manual" else sess(env, data["session_id"]).participant_for(p.operator, "manual")
+    got = v.of("attached")[0]
+    assert mine is not None and (got["kind"], got["participant_id"]) == ("manual", mine.pid), got
     await v.ws.close()
 
 
@@ -297,8 +301,8 @@ def test_allow_within_wait_s_answers_like_a_blocking_open(env, how):
         assert not got["isError"], got["text"]
         assert_full(env, got["data"], how, joined=how == "join")
         assert got["data"]["session_id"] == r.sid() and len(r.asked()) == 1
-        await assert_link_works(env, got["data"], r.place())
         assert_info(await r.status(r.sid()))  # the answer has been given
+        await assert_link_works(env, got["data"], r.place())
         await r.d.close()
     run(go())
 
@@ -329,11 +333,11 @@ def test_status_follows_the_request_and_the_first_after_allow_is_the_open_answer
             full = await r.status(sid)
         assert_full(env, full, how, joined=how == "join")
         assert full["session_id"] == sid
-        await assert_link_works(env, full, r.place())
         again = await r.status(sid)
         assert_info(again)
         assert again["you"] == {"ai": r.place().pid} and again["state"] == "active"
         assert_info(await asyncio.wait_for(r.status(sid, wait_s=50), 20))  # an admitted place has nothing to wait for
+        await assert_link_works(env, full, r.place())
         await r.d.close()
     run(go())
 

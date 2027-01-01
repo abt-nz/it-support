@@ -84,8 +84,12 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   nothing, but the window does answer the keyboard: on the prompt Esc refuses, and Tab then Space presses Allow
   (on the indicator Tab then Space presses Abort). A click on the indicator, or a drag, leaves the
   keyboard with that program (so Esc does not cancel a drag); a click on the prompt switches to it. Both windows are
-  on the taskbar and in Alt+Tab: after the user switches to one, a screen reader reads it and Tab moves to its
-  buttons. (Windows can be set to activate windows by hovering; that works on these two as well.) Long names and
+  on the taskbar and in Alt+Tab: after the user switches to one, Tab moves to its next button and Shift+Tab to the
+  one before. The focused button has a thick frame inside it (in high contrast in the system's button text colour).
+  The frame is there only after Tab or Shift+Tab; it follows the focus and goes when the window is left.
+  **Narrator does not read these two windows of the installed agent**, because they run as SYSTEM: a person who
+  cannot see the screen cannot hear who asks for access in this prompt. NVDA is not checked. (Windows can be set to
+  activate windows by hovering; that works on these two as well.) Long names and
   purposes wrap and the window grows with them. A join prompt is at the usual corner; where the indicator stands
   there, the prompt sits directly above it, or beside it when there is no room above, without overlap. A moved
   indicator that would leave the prompt no room is shown at the usual corner while the prompt is up. The prompt has no Minimize and no
@@ -398,13 +402,17 @@ indicator (`helper/texts_actions.go`): four one-line rows of a fixed height betw
 note in italics, long rows shortened with `…`. `rowsFit` (`anchor.go`) leaves them out where they would not fit. No
 window is excluded from screen capture, so the agent can find its own lines in a screenshot.
 
-The quick-support window keeps its own look, size and indicator line, and its prompt and indicator follow the
-rules above. While a session runs it cannot stay minimized (it is shown again without taking the focus) and it
-reports the indicator as shown only when it is visible, not minimized, on top and on a monitor, with the operator
-lines and the Abort button. Before a session it can be minimized. From its first session on, a remote press does not
-bring it to the front, a press by the person does, Windows does not give it the keyboard on its own, and a move or
-resize of it by the person ends after 10 s (2 s when a join prompt has to be shown). Its prompt gets the same after its
-first show, and cannot be dragged by a viewer.
+The quick-support window keeps its own look, size and indicator line, and its prompt and indicator follow the rules
+above, with one difference: its windows run as the user. Tab and Shift+Tab move between the buttons, which have the same
+frame. Narrator reads the window, before and during a session: its title, then on Tab the button (Close, Abort), by name
+and as a button. The consent prompt (Allow, Deny) is not yet checked with it.
+Allow has a description, not on the screen, that says who asks for access; that Narrator reads it there is not yet
+checked either. NVDA is not checked. While a session runs it cannot stay minimized (it is shown again without taking the
+focus) and it reports the indicator as shown only when it is visible, not minimized, on top and on a monitor, with the
+operator lines and the Abort button. Before a session it can be minimized. From its first session on, a remote press
+does not bring it to the front, a press by the person does, Windows does not give it the keyboard on its own, and a move
+or resize of it by the person ends after 10 s (2 s when a join prompt has to be shown). Its prompt gets the same after
+its first show, and cannot be dragged by a viewer.
 
 Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvPrefix>LANG`) are in
 `helper/texts.go` and `helper/texts_chat.go`.
@@ -447,11 +455,14 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    Moving the indicator: drag it to each edge and to a second monitor (also one with another scaling): it stays
    whole inside the work area and Abort is always visible; let operators join and leave: the place stays. Hold it
    for over 10 s: the hold ends by itself. While you drag it, and after a click beside Abort, the program in front
-   keeps the keyboard; Esc does not cancel the drag. Both windows are on the taskbar and in Alt+Tab: switch to each
-   by Alt+Tab and by its taskbar button; Narrator reads the window, and Tab then Space presses Abort (on the prompt,
-   Allow). Right-click the prompt's title bar: its system menu opens, closes on a click elsewhere, and its Close
-   refuses. On a touch screen, tap the prompt beside its buttons: it gets the keyboard; one tap on Allow or Deny
-   answers it. Win+L and unlock keep the place. Unplug the monitor it is on, then plug it back;
+   keeps the keyboard; Esc does not cancel the drag. Both windows are on the taskbar and in Alt+Tab: switch to each by
+   Alt+Tab and by its taskbar button; Tab then Space presses Abort (on the prompt, Allow). No button has a frame before
+   Tab; Tab and Shift+Tab move it; it goes with a switch to another program; a mouse press on the title bar or beside
+   the buttons leaves it on the focused button. Look at it in high contrast and at 200 % scaling, and hover the focused
+   button. Narrator does not read these windows (they run as SYSTEM). Right-click the prompt's title bar: its system
+   menu opens, closes on a click elsewhere, and its Close refuses. On a touch screen, tap the prompt beside its buttons:
+   it gets the keyboard; one tap on Allow or Deny answers it.
+   Win+L and unlock keep the place. Unplug the monitor it is on, then plug it back;
    change the resolution and the scaling. With the window moved, and again dropped onto the prompt's
    place, start a join: the prompt is whole and nothing overlaps. Ask for a corner from the agent before a drag
    (it moves) and after one (`person_placed`). In an AI session
@@ -467,7 +478,9 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    Known limits to look at: the on-screen keyboard clicked remotely, Win+arrows, and Close of the quick-support window
    from the taskbar. In quick mode: the window can be minimized
    while it connects, is restored without taking the focus when the operator connects, and cannot stay
-   minimized during the session; its consent prompt looks as before.
+   minimized during the session; its consent prompt looks as before. With Narrator on, in the window before and during
+   a session and in its prompt: Tab and Shift+Tab name Close, Abort, Allow and Deny as buttons, Allow also says who
+   asks (for a join too), and the frame is on the named button.
 5. Kill the tray host process mid-consent and mid-session: the session is NOT affected (consent still answerable,
    the session continues, the indicator stays), and the tray host comes back after the backoff. Restart Explorer:
    the icon comes back. Stop the service: the tray hosts disappear. Log off: the tray of that session ends; log

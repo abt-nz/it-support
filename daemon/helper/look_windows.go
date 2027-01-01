@@ -177,30 +177,39 @@ func dropFrameButtons(h win.HWND, bits int32) {
 // noFocusOnShow keeps a window from taking the keyboard focus by itself. After every layout walk focuses the
 // first tab stop of a window that does not have the focus, which can bring it to the foreground: a key meant for
 // another program would then press Allow or Abort. So the buttons are no tab stops. A window that the user
-// activates has the focus itself, no button, and Esc works; Tab moves to the buttons.
+// activates has the focus itself, no button, and Esc works; Tab and Shift+Tab move to the buttons, and the focused
+// one then has a frame (focusmark_windows.go).
 func noFocusOnShow(mw *walk.MainWindow, buttons ...*walk.PushButton) {
 	for _, b := range buttons {
 		h := b.Handle()
 		win.SetWindowLong(h, win.GWL_STYLE, win.GetWindowLong(h, win.GWL_STYLE)&^win.WS_TABSTOP)
 	}
 	mw.Activating().Attach(func() { win.SetFocus(mw.Handle()) })
+	mark := newFocusMark(mw, buttons)
 	// walk's message loop handles Tab only for its hidden root window, so it is done here.
-	tab := walk.NewAction()
-	if tab.SetShortcut(walk.Shortcut{Key: walk.KeyTab}) != nil {
-		return
-	}
-	tab.Triggered().Attach(func() {
-		next, focused := 0, win.GetFocus()
-		for i, b := range buttons {
-			if b.Handle() == focused {
-				next = (i + 1) % len(buttons)
-			}
+	for _, back := range []bool{false, true} {
+		shortcut := walk.Shortcut{Key: walk.KeyTab}
+		if back {
+			shortcut.Modifiers = walk.ModShift
 		}
-		// show the focus rectangle, which Windows hides until the keyboard is used
-		mw.SendMessage(win.WM_CHANGEUISTATE, uintptr(win.MAKELONG(win.UIS_CLEAR, win.UISF_HIDEFOCUS)), 0)
-		_ = buttons[next].SetFocus()
-	})
-	_ = mw.ShortcutActions().Add(tab)
+		tab := walk.NewAction()
+		if tab.SetShortcut(shortcut) != nil {
+			return
+		}
+		tab.Triggered().Attach(func() {
+			focused, h := -1, win.GetFocus()
+			for i, b := range buttons {
+				if b.Handle() == h {
+					focused = i
+				}
+			}
+			mark.show(true)
+			// show the focus rectangle, which Windows hides until the keyboard is used
+			mw.SendMessage(win.WM_CHANGEUISTATE, uintptr(win.MAKELONG(win.UIS_CLEAR, win.UISF_HIDEFOCUS)), 0)
+			_ = buttons[nextButton(len(buttons), focused, back)].SetFocus()
+		})
+		_ = mw.ShortcutActions().Add(tab)
+	}
 }
 
 // notByItself keeps Windows from giving the window h the keyboard on its own: when the active program ends or is
@@ -238,6 +247,7 @@ var errRetiredFull = errors.New("helper: too many closed windows in this process
 // UI thread only.
 func retire(mw *walk.MainWindow) {
 	unwatchHold(mw.Handle())
+	forgetFocusMark(mw.Handle())
 	retiredWindows.add(mw)
 	mw.SetVisible(false)
 }

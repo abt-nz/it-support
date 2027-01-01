@@ -39,6 +39,7 @@ func TestColorsForNormalAndHighContrast(t *testing.T) {
 		Countdown:     rgb{0x5F, 0x5F, 0x5F},
 		Allow:         rgb{0x1E, 0x7E, 0x34},
 		Deny:          rgb{0xC6, 0x28, 0x28},
+		FocusFrame:    rgb{0x0A, 0x3D, 0x91},
 	}
 	got := colorsFor(false)
 	if got != want {
@@ -55,6 +56,66 @@ func TestColorsForNormalAndHighContrast(t *testing.T) {
 	for name, c := range map[string]rgb{"countdown": got.Countdown, "allow": got.Allow, "deny": got.Deny} {
 		if r := contrast(c, face); r < 4.5 {
 			t.Errorf("%s contrast on the dialog %.1f", name, r)
+		}
+	}
+}
+
+// The frame of the focused button is seen against the button's face: at rest, hovered, pressed and focused, on
+// typical light themes.
+func TestFocusFrameContrast(t *testing.T) {
+	frame := colorsFor(false).FocusFrame
+	for _, face := range []rgb{{0xFD, 0xFD, 0xFD}, {0xF0, 0xF0, 0xF0}, {0xE1, 0xE1, 0xE1}, {0xE5, 0xF1, 0xFB},
+		{0xCC, 0xE4, 0xF7}} {
+		if r := contrast(frame, face); r < 3 {
+			t.Errorf("contrast of the frame on the face %v: %.1f, want at least 3", face, r)
+		}
+	}
+}
+
+func TestNextButton(t *testing.T) {
+	for _, c := range []struct {
+		n, focused int
+		back       bool
+		want       int
+	}{
+		{2, -1, false, 0}, {2, -1, true, 1}, {2, 0, false, 1}, {2, 1, false, 0}, {2, 1, true, 0}, {2, 0, true, 1},
+		{1, -1, false, 0}, {1, -1, true, 0}, {1, 0, false, 0}, {1, 0, true, 0},
+		{3, 2, false, 0}, {3, 0, true, 2}, {3, 2, true, 1},
+	} {
+		if got := nextButton(c.n, c.focused, c.back); got != c.want {
+			t.Errorf("nextButton(%d, %d, %v) = %d, want %d", c.n, c.focused, c.back, got, c.want)
+		}
+	}
+}
+
+func TestFocusFrame(t *testing.T) {
+	for _, c := range []struct{ w, h, dpi, inset, thick int }{
+		{150, 26, 96, 3, 2}, {188, 32, 120, 4, 3}, {225, 39, 144, 5, 3}, {300, 52, 192, 6, 4},
+	} {
+		button := image.Rect(0, 0, c.w, c.h)
+		bars := focusFrame(c.w, c.h, c.dpi)
+		var box image.Rectangle
+		area := 0
+		for i, bar := range bars {
+			box = box.Union(bar)
+			area += bar.Dx() * bar.Dy()
+			for _, other := range bars[i+1:] {
+				if bar.Overlaps(other) {
+					t.Errorf("%d dpi: the bars %v and %v overlap", c.dpi, bar, other)
+				}
+			}
+		}
+		if want := button.Inset(c.inset); box != want {
+			t.Errorf("%d dpi: the frame is %v, want %v", c.dpi, box, want)
+		}
+		// whole, corners included, and hollow
+		if want := box.Dx()*box.Dy() - box.Inset(c.thick).Dx()*box.Inset(c.thick).Dy(); area != want {
+			t.Errorf("%d dpi: the bars cover %d px, want %d", c.dpi, area, want)
+		}
+	}
+	for _, size := range []image.Point{{0, 0}, {10, 26}, {150, 10}} {
+		if bars := focusFrame(size.X, size.Y, 96); bars != [4]image.Rectangle{} {
+			t.Errorf("a button of %v has the frame %v, want none", size, bars)
 		}
 	}
 }

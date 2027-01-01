@@ -4,6 +4,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The focused button of the PC's windows is marked.** On the session indicator, the consent prompt and the
+  quick-support windows, Tab, and now also Shift+Tab, draws a thick frame inside the button that has the focus (in high
+  contrast in the system's button text colour). There is no frame before that, and it goes when the window is left;
+  the windows keep their size. Allow in the consent prompts has a description, not on the screen, that says who asks
+  for access. Narrator reads the quick-support window, before and during a session: its title, and its button on Tab; the
+  quick-support prompt, with that description, is not yet checked. Narrator does not read the two windows of the
+  installed agent, because they run as SYSTEM, so a person who cannot see the screen cannot hear who asks for access
+  there. NVDA is not checked. This needs an agent or quick-support program built from a version that includes this
+  support.
 - **Setting the PC's clipboard answers ok only when Windows took the text.** `support_clipboard_set` used to answer ok
   as soon as the request had reached the PC, also when the clipboard then could not be written. Success now has
   `confirmed=true`, and a refusal is an error: `clipboard_busy` (the screen is locked or another program holds the

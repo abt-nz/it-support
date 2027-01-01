@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The journal tells how an abandoned join ended.** When the relay itself gives up on an operator's join of a running
+  session, it now writes `PARTICIPANT_LEAVE by=relay` with `reason=timeout` (no answer from the PC), `join_failed` (a
+  failure inside the relay) or `cancelled` (the join was cancelled). The relay's record of a cancelled join also says
+  `cancelled`, no longer `join_failed`.
 - **A lost indicator ends the session before a waiting join is answered.** Once the helper reports that the indicator is
   gone, the session ends first, and the refused join no longer updates the PC's indicator. This needs an agent or
   quick-support program built from a version that includes this support.

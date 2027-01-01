@@ -221,9 +221,16 @@ jobs:
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --in helper/zz-winres.json --out helper/rsrc
           test -f helper/rsrc_windows_amd64.syso
           log="$(cygpath -u "$RUNNER_TEMP")/action-rows.log"
-          go test ./helper -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' \
+          # go test hides the exit code of a test binary that has printed something: this wrapper prints it. cygpath -m:
+          # -exec is split on spaces and takes forward slashes. First proved on a child that ends with 0xC0000005.
+          exitcode="$(cygpath -m "$RUNNER_TEMP")/exitcode.exe"
+          go build -o "$exitcode" ../tools/ci/exitcode.go
+          if proof="$("$exitcode" cmd //c exit -1073741819)"; then echo "::error::the exit code wrapper did not fail"; exit 1; fi
+          grep -q '^test binary exit code 0xC0000005 ' <<<"$proof" || { echo "::error::the exit code wrapper printed: $proof"; exit 1; }
+          go test ./helper -exec "$exitcode" -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' \
             -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows|TestRemoteInputLeavesOurWindows|TestFocusIsSeenAndRead|TestPasteOnWindows)$' -count=1 -v -timeout 15m 2>&1 | tee "$log"
           rm helper/zz-winres.json helper/rsrc_windows_amd64.syso
+          grep -q '^test binary exit code 0x00000000 ' "$log" || { echo "::error::no exit code line of the test binary"; exit 1; }
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
           if grep -q 'NOT CHECKED' "$log"; then echo "::warning::a part of the keyboard test was not checked: see the NOT CHECKED lines"; fi
           for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows TestRemoteInputLeavesOurWindows TestFocusIsSeenAndRead TestPasteOnWindows; do

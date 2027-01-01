@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent learns of a job's end without polling, also when it subscribes late.** `resources/subscribe` to a job that
+  has already ended, or is stalled at a window, sends that MCP session the update at once, instead of leaving it to
+  wait. `support_job_status` takes `tail: false` to leave the output tail out of a repeated check; no output is then
+  read from the PC.
 - **An agent can ask the PC user for access without waiting in one call.** `support_session_open` takes `wait_s`
   (0..50): with no outcome by then it answers `state: pending`, and `support_session_status` (now with `wait_s` too)
   reads the outcome; the first such answer after Allow carries the viewer link. `support_session_close` withdraws a

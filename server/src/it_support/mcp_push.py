@@ -12,7 +12,8 @@ without it gets the events no stream has written yet (so a client that was offli
 
 Resource providers (WP-C jobs, requests) register by URI prefix and give `list`, `read` and `can_read`; the relay publishes
 `notifications/resources/updated` to the sessions that subscribed to a URI AND may still read it (re-checked at every publish). The
-notification carries no PC data; the client calls `resources/read` for it."""
+notification carries no PC data; the client calls `resources/read` for it. A provider may also say (`current`) what update a new
+subscriber is owed, so a subscription made after the change does not wait for an event that is already past."""
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +47,14 @@ class ResourceNotFound(Exception):
     """Unknown URI, or one the caller may not read (the same answer for both: nothing is revealed)."""
 
 
+def _updated(uri: str, meta: dict[str, Any] | None) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri, "_meta": dict(meta or {})}}
+
+
 class ResourceProvider(Protocol):
+    """Optional, not part of the protocol so that a provider may leave it out: ``current(op, uri) -> dict | None``, the `_meta` of the
+    update a new subscriber of ``uri`` is owed right now (None: none)."""
+
     prefix: str  # e.g. "it-support://job/"
 
     def list(self, op: Operator) -> list[dict[str, Any]]: ...
@@ -274,9 +282,18 @@ class McpPush:
             if not self.can_read(s.operator, uri):
                 s.unsubscribe(uri)
                 continue
-            s.push({"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri, "_meta": dict(meta or {})}})
+            s.push(_updated(uri, meta))
             n += 1
         return n
+
+    def push_current(self, session: McpSession, uri: str) -> None:
+        """After ``session`` subscribed to ``uri``: the update it is owed already, to that session only. The caller checked `can_read`."""
+        current = getattr(self.provider_for(uri), "current", None)
+        if current is None:
+            return
+        meta = current(session.operator, uri)
+        if meta is not None:
+            session.push(_updated(uri, meta))
 
     def subscribers(self, uri: str) -> list[McpSession]:
         return [s for s in self.by_id.values() if uri in s.subs]

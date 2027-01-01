@@ -282,6 +282,7 @@ TOOLS: list[dict[str, Any]] = [
           "State of a background job (support_exec background=true): running | exited | timed_out | killed | lost, exit code, duration, output sizes, "
           "and tail: the last 2 KiB of stdout and of stderr (untrusted data), each with next_offset to go on from with support_job_output; "
           "tail_error there = that part was not read, the status is right all the same. "
+          "tail=false leaves tail out (for repeated checks). "
           "stalled=true: it has done nothing for a minute and has a visible window (an installer dialog): `stall` has the window titles (untrusted), "
           "executor_path of any pictures (may be absent, see not_saved, and goes with the next report or the job: read it at once) "
           "and the resource URI with the control texts; click through support_screenshot or kill it. "
@@ -290,7 +291,8 @@ TOOLS: list[dict[str, Any]] = [
           f"wait_s (0..{WAIT_S_MAX}, default 0) long-polls: it returns as soon as the job state changes or wait_s seconds pass. "
           "output_error: the final output is missing or incomplete; what the PC wrote in it is wrapped as untrusted.",
           {"job_id": _JOB, "wait_s": _WAIT_S,
-           "command": _s("boolean", "true = up to 500 characters of the command (default 80; command_length = its full length)")},
+           "command": _s("boolean", "true = up to 500 characters of the command (default 80; command_length = its full length)"),
+           "tail": _s("boolean", "false = no output tail in the answer (default true)")},
           ["job_id"], rw="read", tier="low"),
     _tool("support_job_output", "A page of a background job's stdout or stderr by byte offset (the output of a running job so far, or the final one). "
           "Pass next_offset as offset for the next page; gap=true means bytes in the middle of a very long output were dropped; eof=true at the end of a finished job. "
@@ -1370,6 +1372,7 @@ async def t_support_job_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     job = _job(c, a)
     wait_s = _wait_s(a)
     command_chars = jobsmod.COMMAND_LONG if _bool(a, "command") else jobsmod.COMMAND_SHORT
+    tail = _bool(a, "tail", True)
     s = c.session(job.session_id)  # the caller's place in it (touches its idle clock)
     if wait_s and job.running:
         await job.wait_change(wait_s)
@@ -1379,7 +1382,8 @@ async def t_support_job_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
         return _wrap(text, c.mid)
 
     doc = await c.relay.jobs.status(s, job, op=c.op, wrap=wrap, command_chars=command_chars)
-    doc["tail"] = await c.relay.jobs.tails(s, job, doc, wrap, min(jobsmod.TAIL_S, STATUS_MAX_S - (time.monotonic() - c.started)))
+    if tail:  # left out, no output is asked of the PC
+        doc["tail"] = await c.relay.jobs.tails(s, job, doc, wrap, min(jobsmod.TAIL_S, STATUS_MAX_S - (time.monotonic() - c.started)))
     c.check_not_ended()
     return doc
 

@@ -125,7 +125,7 @@ func TestE2EPasteText(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "helper.log")
 	t.Setenv("CONFHELPER_LOG", log)
 	// one answer per paste below, in order
-	t.Setenv("CONFHELPER_PASTE", "restored,changed_by_other,not_restored,clipboard_not_text,not_read:restored,silent")
+	t.Setenv("CONFHELPER_PASTE", "restored,changed_by_other,not_restored,unverified,clipboard_not_text,not_read:restored,silent")
 	e := startRelay(t)
 	agent := startPastingAgent(t, e)
 	sid := openPasteSession(e)
@@ -141,6 +141,11 @@ func TestE2EPasteText(t *testing.T) {
 	}
 	if got := typed(t, log); len(got) != 0 {
 		t.Errorf("a paste was typed too: %q", got)
+	}
+	for _, field := range []string{"reader", "reader_note"} {
+		if v, ok := res[field]; ok {
+			t.Errorf("%s = %v on a paste with a known reader", field, v)
+		}
 	}
 
 	res = e.mcpOK("support_type", jm{"session_id": sid, "text": keyed})
@@ -164,6 +169,23 @@ func TestE2EPasteText(t *testing.T) {
 	res = e.mcpOK("support_type", args(secret))
 	if note, _ := res["clipboard_note"].(string); res["clipboard"] != "not_restored" || !strings.Contains(note, "support_clipboard_set") {
 		t.Errorf("not restored: %v", res)
+	}
+
+	// the PC could not tell who read the text: the word and the relay's note reach the agent, the line the PC's log
+	res = e.mcpOK("support_type", args(secret))
+	note, _ := res["reader_note"].(string)
+	if res["ok"] != true || res["clipboard"] != "restored" || res["reader"] != "unverified" {
+		t.Errorf("unverified: %v", res)
+	}
+	if !strings.Contains(note, "handed over") || !strings.Contains(note, "may be empty") {
+		t.Errorf("reader_note = %q, want one that says the text was handed over and the field may be empty", note)
+	}
+	logged := fmt.Sprintf("session %v: paste: ok clipboard=restored asked=- reader=unverified\n", sid)
+	if n := strings.Count(agent.String(), logged); n != 1 {
+		t.Errorf("the agent's log has %d lines %q, want 1", n, logged)
+	}
+	if n := strings.Count(agent.String(), "reader="); n != 1 {
+		t.Errorf("the agent's log names a reader %d times, want once", n)
 	}
 
 	var texts []string // every error, for the check of the text below
@@ -200,7 +222,7 @@ func TestE2EPasteText(t *testing.T) {
 	}
 	paste := " method=paste"
 	want := []string{line(secret, paste), line(keyed, ""), line(step, paste), line(secret, paste), line(secret, paste),
-		line(secret, paste), line(secret, paste)}
+		line(secret, paste), line(secret, paste), line(secret, paste)}
 	got := aiTypeLines(t, e)
 	if len(got) != len(want) {
 		t.Fatalf("AI_TYPE lines: %q, want %d", got, len(want))

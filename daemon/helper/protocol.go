@@ -334,16 +334,19 @@ type AbortMsg struct {
 	T string `json:"t"` // "abort"
 }
 
-// PasteResultMsg answers paste. No Error: the program with the focus was given the text. Error is one of
+// PasteResultMsg answers paste. No Error: the program with the focus was given the text, or, with Reader, the text was
+// handed over to a reader that could not be told: it may not be in the field. Error is one of
 // link.PasteErrors, or "unsupported". Clipboard is one of link.PasteClipboard and is set exactly when the clipboard
 // was changed. Asked ("other" | "unknown") says that somebody who is not, or may not be, that program asked for the
-// text and was refused; it is for the PC's log only.
+// text and was refused; it is for the PC's log only. Reader is link.PasteReaderUnverified or empty, and is set only
+// without Error.
 type PasteResultMsg struct {
 	T         string `json:"t"` // "paste_result"
 	Req       string `json:"req"`
 	Error     string `json:"error,omitempty"`
 	Clipboard string `json:"clipboard,omitempty"`
 	Asked     string `json:"asked,omitempty"`
+	Reader    string `json:"reader,omitempty"`
 }
 
 type ClipMsg struct {

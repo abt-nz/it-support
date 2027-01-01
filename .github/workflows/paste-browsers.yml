@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Andrei Shvechkov
+# Paste into the real Edge and Chrome of the runner image (see docs/ci.md, "Paste into real browsers"). Not a required
+# status check. The job id must stay different from those of pr.yml: a required check is matched by name.
+name: Paste into browsers
+
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  pull_request:
+    paths:
+      - daemon/helper/paste*.go
+      - daemon/helper/inputgate.go
+      - daemon/helper/runner.go
+      - daemon/core/link/pastetext.go
+      - daemon/core/session/paste.go
+      - tools/ci/paste-browsers.sh
+      - .github/workflows/paste-browsers.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# a new push to a pull request cancels its older run; a run in progress on main is never cancelled
+concurrency:
+  group: paste-browsers-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  paste-browsers:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      # as build.sh builds the daemon
+      CGO_ENABLED: "0"
+      # pastes into the plain and the password field of each browser: more before a merge than in the weekly run
+      IT_SUPPORT_TEST_PASTE_REPEATS: ${{ github.event_name == 'pull_request' && '10' || '5' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - name: Paste into the real Edge and Chrome
+        run: tools/ci/paste-browsers.sh

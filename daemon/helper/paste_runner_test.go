@@ -31,6 +31,9 @@ type pasteScript struct {
 	read, lost time.Duration
 	backs      []string // answers of PutBack, the last one repeats; none: restored
 	asked      string
+	reader     string                                      // what Reader() says from the start
+	readerRead string                                      // what it says once the text has been read, as the real one does
+	readAtEnd  bool                                        // the read comes in the last moment: End finds the text taken
 	in         func(send func(func() error) (bool, error)) // runs inside BeginPaste
 }
 
@@ -43,6 +46,9 @@ type fakePaste struct {
 	mu             sync.Mutex
 	backs          []string
 	asked          string
+	reader         string
+	readerRead     string
+	readAtEnd      bool
 	beganAt, gotAt time.Time
 	puts           []time.Time
 	ends           int
@@ -52,6 +58,9 @@ func (p *fakePaste) giveRead() {
 	p.readOnce.Do(func() {
 		p.mu.Lock()
 		p.gotAt = time.Now()
+		if p.readerRead != "" {
+			p.reader = p.readerRead
+		}
 		p.mu.Unlock()
 		close(p.read)
 	})
@@ -61,6 +70,11 @@ func (p *fakePaste) lose()                 { p.lostOnce.Do(func() { close(p.lost
 func (p *fakePaste) Read() <-chan struct{} { return p.read }
 func (p *fakePaste) Lost() <-chan struct{} { return p.lost }
 func (p *fakePaste) Asked() string         { return p.asked }
+func (p *fakePaste) Reader() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reader
+}
 
 func (p *fakePaste) PutBack() string {
 	p.f.note("putback")
@@ -78,6 +92,9 @@ func (p *fakePaste) PutBack() string {
 }
 
 func (p *fakePaste) End() {
+	if p.readAtEnd {
+		p.giveRead()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ends++
@@ -131,7 +148,7 @@ func (b *pasteBackend) BeginPaste(text []uint16, until time.Time, send func(func
 	b.texts, b.untils = append(b.texts, string(utf16.Decode(text))), append(b.untils, until)
 	b.mu.Unlock()
 	p := &fakePaste{f: b.f, read: make(chan struct{}), lost: make(chan struct{}), backs: slices.Clone(s.backs),
-		asked: s.asked, beganAt: time.Now()}
+		asked: s.asked, reader: s.reader, readerRead: s.readerRead, readAtEnd: s.readAtEnd, beganAt: time.Now()}
 	if s.in != nil {
 		s.in(send)
 	}
@@ -640,16 +657,21 @@ func TestPasteRunThatEndsPutsTheClipboardBack(t *testing.T) {
 		s     pasteScript
 		tries int // 0: two or more, and given up
 	}{
-		"waiting for the read": {pasteScript{}, 1},
-		"after the read":       {pasteScript{read: time.Millisecond}, 1},
-		"clipboard locked":     {pasteScript{backs: []string{"not_restored", "not_restored", "restored"}}, 3},
-		"clipboard kept":       {pasteScript{backs: []string{"not_restored"}}, 0},
+		"waiting for the read":     {pasteScript{}, 1},
+		"after the read":           {pasteScript{read: time.Millisecond}, 1},
+		"after an unverified read": {pasteScript{read: time.Millisecond, readerRead: "unverified"}, 1},
+		"clipboard locked":         {pasteScript{backs: []string{"not_restored", "not_restored", "restored"}}, 3},
+		"clipboard kept":           {pasteScript{backs: []string{"not_restored"}}, 0},
 	}
 	for way, end := range ways {
 		for name, c := range scripts {
 			t.Run(strings.ReplaceAll(way+", "+name, " ", "_"), func(t *testing.T) {
 				b := newPasteBackend(c.s)
-				g := startPasteRig(t, b, pasteTimes{read: time.Minute, settle: time.Minute}, true)
+				times := pasteTimes{read: time.Minute, settle: time.Minute, unverified: time.Minute}
+				if c.s.readerRead != "" {
+					times.settle = time.Millisecond // only the long one is left to wait in
+				}
+				g := startPasteRig(t, b, times, true)
 				g.paste("a", 5*time.Second)
 				p := g.begun()
 				time.Sleep(50 * time.Millisecond)
@@ -675,6 +697,117 @@ func TestPasteRunThatEndsPutsTheClipboardBack(t *testing.T) {
 					t.Errorf("PutBack %d times, want it tried again", len(puts))
 				}
 			})
+		}
+	}
+}
+
+// unverified wants the next paste_result to be a success that says who read the text could not be told.
+func (g *pasteRig) unverified(req, clipboard string) {
+	g.t.Helper()
+	want := map[string]any{"t": "paste_result", "req": req, "clipboard": clipboard, "reader": "unverified"}
+	if got := g.next("paste_result", 5*time.Second); !reflect.DeepEqual(got, want) {
+		g.t.Errorf("paste_result = %v, want %v", got, want)
+	}
+}
+
+// After a reader that could not be told the text stays longer; after any other the short time, as before.
+func TestPasteStaysLongerAfterAReadWithoutAWindow(t *testing.T) {
+	const settle, long = 100 * time.Millisecond, 900 * time.Millisecond
+	b := newPasteBackend(pasteScript{})
+	g := startPasteRig(t, b, pasteTimes{read: 10 * time.Second, settle: settle, unverified: long}, true)
+	stayed := func(p *fakePaste) time.Duration {
+		t.Helper()
+		puts, ends := p.done()
+		if len(puts) != 1 || ends != 1 {
+			t.Fatalf("PutBack %d times, End %d times", len(puts), ends)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.gotAt.IsZero() {
+			t.Fatal("never read")
+		}
+		return puts[0].Sub(p.gotAt)
+	}
+
+	// the word comes with the read, which is some time after ctrl+v
+	b.set(pasteScript{read: 150 * time.Millisecond, readerRead: "unverified"})
+	req := g.paste("a", 5*time.Second)
+	p := g.begun()
+	g.unverified(req, "restored")
+	if d := stayed(p); d < long {
+		t.Errorf("unverified: put back %v after the read, want at least %v", d, long)
+	}
+
+	b.set(pasteScript{read: 150 * time.Millisecond})
+	req = g.paste("b", 5*time.Second)
+	p = g.begun()
+	g.result(req, "", "restored") // no reader field
+	if d := stayed(p); d < settle || d >= long {
+		t.Errorf("a known reader: put back %v after the read, want %v and less than %v", d, settle, long)
+	}
+}
+
+func TestPasteSettleTimes(t *testing.T) {
+	if pasteSettle != 500*time.Millisecond || pasteSettleUnverified != 1500*time.Millisecond {
+		t.Errorf("settle %v and unverified %v, want 500ms and 1.5s", pasteSettle, pasteSettleUnverified)
+	}
+	got := pasteTimes{}.withDefaults()
+	if got.settle != 500*time.Millisecond || got.unverified != 1500*time.Millisecond {
+		t.Errorf("by default: settle %v and unverified %v, want 500ms and 1.5s", got.settle, got.unverified)
+	}
+}
+
+func TestPasteAClipboardTakenByAnotherEndsTheLongSettle(t *testing.T) {
+	b := newPasteBackend(pasteScript{read: 50 * time.Millisecond, lost: 200 * time.Millisecond,
+		readerRead: "unverified", backs: []string{"changed_by_other"}})
+	g := startPasteRig(t, b, pasteTimes{read: time.Minute, settle: time.Millisecond, unverified: time.Minute}, true)
+	g.unverified(g.paste("a", 5*time.Second), "changed_by_other") // within 5 s: the minute was not waited out
+}
+
+// A reader goes with a success only, whatever the clipboard side says.
+func TestPasteReaderOnlyWithASuccess(t *testing.T) {
+	b := newPasteBackend(pasteScript{})
+	g := startPasteRig(t, b, pasteTimes{read: 200 * time.Millisecond, settle: time.Millisecond,
+		unverified: time.Millisecond}, true)
+	for _, code := range []string{"busy", "keys_failed", "clipboard_failed", "prompt_open"} {
+		b.set(pasteScript{code: code, read: time.Nanosecond, reader: "unverified"})
+		req := g.paste("a", 5*time.Second)
+		g.begun()
+		g.result(req, code, "restored")
+	}
+	b.set(pasteScript{reader: "unverified"}) // never read
+	req := g.paste("a", 5*time.Second)
+	g.begun()
+	g.result(req, "not_read", "restored")
+}
+
+// A read in the last moment before the restore is a success, and who read is asked for after the end.
+func TestPasteReaderOfAReadInTheLastMoment(t *testing.T) {
+	b := newPasteBackend(pasteScript{readerRead: "unverified", readAtEnd: true})
+	g := startPasteRig(t, b, pasteTimes{read: 100 * time.Millisecond, settle: time.Millisecond}, true)
+	req := g.paste("a", 5*time.Second)
+	g.begun()
+	g.unverified(req, "restored")
+}
+
+func TestPasteChromiumClass(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Chrome_WidgetWin_0":            true,
+		"Chrome_WidgetWin_1":            true,
+		"Chrome_WidgetWin_12":           true,
+		"Chrome_RenderWidgetHostHWND":   true,
+		"":                              false,
+		"Edit":                          false,
+		"MozillaWindowClass":            false,
+		"chrome_widgetwin_1":            false,
+		"CHROME_RENDERWIDGETHOSTHWND":   false,
+		"Chrome_RenderWidgetHostHWND_1": false,
+		"Chrome_WidgetWin":              false,
+		"Chrome_SystemMessageWindow":    false,
+		"My Chrome_WidgetWin_1":         false,
+	} {
+		if got := pasteChromiumClass(name); got != want {
+			t.Errorf("pasteChromiumClass(%q) = %v, want %v", name, got, want)
 		}
 	}
 }

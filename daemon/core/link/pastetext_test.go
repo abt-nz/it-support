@@ -33,6 +33,7 @@ func TestPasteWordsMatchTheVectors(t *testing.T) {
 	var v struct {
 		Feature           string
 		Errors, Clipboard []string
+		Reader            []string
 		MaxChars          int `json:"max_chars"`
 		Refused           [][2]rune
 	}
@@ -47,6 +48,12 @@ func TestPasteWordsMatchTheVectors(t *testing.T) {
 	}
 	if !slices.Equal(PasteClipboard, v.Clipboard) {
 		t.Errorf("clipboard = %v, the vectors have %v", PasteClipboard, v.Clipboard)
+	}
+	if !slices.Equal(PasteReaders, v.Reader) || !slices.Equal(PasteReaders, []string{"unverified"}) {
+		t.Errorf("readers = %v, the vectors have %v, want unverified only", PasteReaders, v.Reader)
+	}
+	if PasteReaderUnverified != "unverified" {
+		t.Errorf("PasteReaderUnverified = %q", PasteReaderUnverified)
 	}
 	if v.MaxChars != PasteMaxChars {
 		t.Errorf("max_chars = %d, the vectors have %d", PasteMaxChars, v.MaxChars)

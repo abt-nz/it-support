@@ -15,8 +15,8 @@
 //	CONFHELPER_PLACE       moved (default) | silent | a reason: indicator_place is refused with it. A request
 //	                       with wait_s is refused as too_soon where it would be moved
 //	CONFHELPER_PASTE       answers of paste, comma separated, one per paste, the last one repeats: restored (default) |
-//	                       changed_by_other | not_restored = entered; <code> or <code>:<clipboard> = not entered;
-//	                       silent = no paste_result
+//	                       changed_by_other | not_restored = entered; unverified = entered, clipboard restored,
+//	                       reader unverified; <code> or <code>:<clipboard> = not entered; silent = no paste_result
 //	CONFHELPER_REFUSE      prompt | indicator: answer `input` with `input_refused` for that window, by the viewer when
 //	                       the message says `viewer`, else by the agent; a batch of moves and releases gets no report
 package main
@@ -155,7 +155,9 @@ func main() {
 				continue
 			}
 			res := map[string]any{"t": "paste_result", "req": m["req"]}
-			if code, clipboard, _ := strings.Cut(answer, ":"); slices.Contains(link.PasteClipboard, code) {
+			if code, clipboard, _ := strings.Cut(answer, ":"); slices.Contains(link.PasteReaders, code) {
+				res["clipboard"], res["reader"] = link.PasteRestored, code
+			} else if slices.Contains(link.PasteClipboard, code) {
 				res["clipboard"] = code
 			} else {
 				res["error"] = code

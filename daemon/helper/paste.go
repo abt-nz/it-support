@@ -5,6 +5,7 @@ package helper
 
 import (
 	"context"
+	"strings"
 	"time"
 	"unicode/utf16"
 
@@ -14,6 +15,12 @@ import (
 // Entering a text by paste (PROTOCOL.md "Entering text by paste"): read the clipboard, put the text on it, send
 // ctrl+v (one job of the desktop worker), wait for the program with the focus to read it, put the old content back
 // (a second job). Nothing here logs, and no result carries the text.
+
+// pasteChromiumClass reports whether a window class is one of Chromium: Edge, Chrome, Electron programs and programs
+// that embed it.
+func pasteChromiumClass(name string) bool {
+	return strings.HasPrefix(name, "Chrome_WidgetWin_") || name == "Chrome_RenderWidgetHostHWND"
+}
 
 // Paster is a Backend that can enter a text through the clipboard. BeginPaste and PutBack run on the desktop worker.
 type Paster interface {
@@ -25,10 +32,11 @@ type Paster interface {
 
 // PasteRun is one paste that has changed the clipboard.
 type PasteRun interface {
-	Read() <-chan struct{}       // closed when the target has been given the text
+	Read() <-chan struct{}       // closed when the text has been handed to a reader that may have it
 	Lost() <-chan struct{}       // closed when another program has emptied or replaced the clipboard
 	PutBack() (clipboard string) // one try; link.PasteNotRestored: try again
 	Asked() string               // "", "other", "unknown": who was refused the text
+	Reader() string              // "" or link.PasteReaderUnverified: who was handed the text could not be told
 	End()                        // ends the window; waits at most 500 ms
 }
 
@@ -38,6 +46,9 @@ const (
 	pasteEvery    = 250 * time.Millisecond // between the tries to put the clipboard back
 	pasteTries    = 8
 
+	// After a read by a reader that could not be told: the target may not have been that one, and may read later.
+	pasteSettleUnverified = 1500 * time.Millisecond
+
 	// A run that ends: the service kills the helper 2 s after it closed the pipe.
 	pasteEndEvery = 100 * time.Millisecond
 	pasteEndFor   = 1200 * time.Millisecond
@@ -45,7 +56,7 @@ const (
 )
 
 // pasteTimes replaces the waits in tests; 0 = the constants.
-type pasteTimes struct{ read, settle, every time.Duration }
+type pasteTimes struct{ read, settle, unverified, every time.Duration }
 
 func (t pasteTimes) withDefaults() pasteTimes {
 	if t.read <= 0 {
@@ -53,6 +64,9 @@ func (t pasteTimes) withDefaults() pasteTimes {
 	}
 	if t.settle <= 0 {
 		t.settle = pasteSettle
+	}
+	if t.unverified <= 0 {
+		t.unverified = pasteSettleUnverified
 	}
 	if t.every <= 0 {
 		t.every = pasteEvery
@@ -133,8 +147,12 @@ func (r *runner) finishPaste(ctx context.Context, req string, run PasteRun, code
 		case <-ctx.Done():
 		}
 		if signalled(run.Read()) {
+			settle := times.settle
+			if run.Reader() != "" {
+				settle = times.unverified
+			}
 			select {
-			case <-time.After(times.settle):
+			case <-time.After(settle):
 			case <-run.Lost():
 			case <-ctx.Done():
 			}
@@ -148,8 +166,12 @@ func (r *runner) finishPaste(ctx context.Context, req string, run PasteRun, code
 	if code == "" && !signalled(run.Read()) {
 		code = link.PasteNotRead
 	}
+	reader := ""
+	if code == "" {
+		reader = run.Reader()
+	}
 	r.pasting.Store(false) // before the result: a paste right behind it must not be busy
-	r.pasteResult(PasteResultMsg{Req: req, Error: code, Clipboard: clipboard, Asked: asked})
+	r.pasteResult(PasteResultMsg{Req: req, Error: code, Clipboard: clipboard, Asked: asked, Reader: reader})
 }
 
 // putBack tries to restore the clipboard until it works or the tries are used up; in a run that ends, faster and for

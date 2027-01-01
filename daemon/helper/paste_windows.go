@@ -113,9 +113,16 @@ type winPaste struct {
 
 	emptied bool // PutBack has emptied the clipboard; its jobs' own
 
-	serving atomic.Bool  // ctrl+v is out: a target that asks is given the text
-	putting atomic.Bool  // our own restore is emptying the clipboard
-	asked   atomic.Int32 // who was last refused
+	// msg is the window thread's, for its loop. A field, not a variable of the loop: GetMessage keeps its address
+	// while it runs the window procedure, and a procedure that grows the stack moves what is on it. The message would
+	// be written to the old place and lost, and with it the one that ends the window.
+	msg win.MSG
+
+	serving    atomic.Bool  // the paste has begun: a reader with a window of a target's process is given the text
+	sending    atomic.Bool  // ctrl+v is being sent or is out: before it, no reader without a window is given the text
+	unverified atomic.Bool  // the text was handed to a reader that could not be told
+	putting    atomic.Bool  // our own restore is emptying the clipboard
+	asked      atomic.Int32 // who was last refused
 
 	read, lost, end, done chan struct{}
 	readOnce, lostOnce    sync.Once
@@ -144,7 +151,11 @@ func beginPasteWindows(text []uint16, until time.Time, send func(chord func() er
 		return p, link.PasteBusy
 	}
 	p.serving.Store(true)
-	paused, err := send(pasteChord)
+	// The gate runs the chord only past its prompt check, with its lock held: nothing refuses the paste after it.
+	paused, err := send(func() error {
+		p.sending.Store(true)
+		return pasteChord()
+	})
 	if paused {
 		code = link.PastePromptOpen
 	} else if err != nil {
@@ -152,6 +163,7 @@ func beginPasteWindows(text []uint16, until time.Time, send func(chord func() er
 	}
 	if code != "" {
 		p.serving.Store(false)
+		p.sending.Store(false)
 	}
 	return p, code
 }
@@ -168,9 +180,9 @@ type pasteGUIThreadInfo struct {
 	caretRect                                          win.RECT
 }
 
-// pasteInFront are the processes of the window in front and of the focus in it (they differ for a hosted control),
-// none when no window is in front. It waits for nobody: the window thread asks too.
-func pasteInFront() (pids []uint32) {
+// pasteFrontWindows are the window in front and the focus in it (they differ for a hosted control), none when no
+// window is in front. It waits for nobody: the window thread asks too.
+func pasteFrontWindows() []win.HWND {
 	front := win.GetForegroundWindow()
 	if front == 0 {
 		return nil
@@ -181,13 +193,31 @@ func pasteInFront() (pids []uint32) {
 	if ok, _, _ := procPasteGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info))); ok != 0 && info.focus != 0 {
 		windowsInFront = append(windowsInFront, info.focus)
 	}
-	for _, h := range windowsInFront {
+	return windowsInFront
+}
+
+// pasteInFront are the processes of pasteFrontWindows.
+func pasteInFront() (pids []uint32) {
+	for _, h := range pasteFrontWindows() {
 		var pid uint32
 		if win.GetWindowThreadProcessId(h, &pid); pid != 0 {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
+}
+
+// pasteChromiumInFront reports whether the window in front or the focus in it is of a Chromium class. Reading a class
+// name sends the window no message.
+func pasteChromiumInFront() bool {
+	for _, h := range pasteFrontWindows() {
+		var name [256]uint16
+		win.GetClassName(h, &name[0], len(name))
+		if pasteChromiumClass(windows.UTF16ToString(name[:])) {
+			return true
+		}
+	}
+	return false
 }
 
 // pasteTarget says who is in front before ctrl+v. code is why nothing is pasted now.
@@ -257,9 +287,8 @@ func (p *winPaste) window(ready chan<- win.HWND) {
 	}
 	ready <- hwnd
 	if hwnd != 0 {
-		var msg win.MSG
-		for win.GetMessage(&msg, 0, 0, 0) > 0 {
-			win.DispatchMessage(&msg)
+		for win.GetMessage(&p.msg, 0, 0, 0) > 0 {
+			win.DispatchMessage(&p.msg)
 		}
 		pasteWindows.CompareAndDelete(hwnd, p)
 	}
@@ -299,12 +328,21 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 // render answers a read. The reader has the clipboard open; only one of the target's processes is given the text, so
 // that a program that watches the clipboard neither gets it nor uses up the one sign of a read. A reader that opened
-// the clipboard without a window cannot be told, and is refused. This is best effort, not a boundary: the reader is
-// told by the window it opened the clipboard with, and a program may pass one that is not its own.
+// the clipboard without a window cannot be told. Chromium reads so: such a reader is given the text only once ctrl+v
+// is being sent and while a Chromium window is in front or has the focus, both looked at now; Reader says then that
+// it was not verified. Otherwise it is refused. This is best effort, not a boundary: a reader with a window is told
+// by that window, and a program may pass one that is not its own; one without may be any program.
 func (p *winPaste) render() {
 	opener, _, _ := procPasteGetOpenClipboardWindow.Call()
 	if opener == 0 {
-		p.asked.Store(pasteAskedUnknown)
+		if !p.sending.Load() || !pasteChromiumInFront() {
+			p.asked.Store(pasteAskedUnknown)
+			return
+		}
+		if pasteSet(pasteCFUnicodeText, pasteUnicode(p.text)) {
+			p.unverified.Store(true) // before the read is signalled: the runner looks at it then
+			p.readOnce.Do(func() { close(p.read) })
+		}
 		return
 	}
 	var pid uint32
@@ -452,9 +490,19 @@ func (p *winPaste) Asked() string {
 	return ""
 }
 
-// End destroys the window, which clears the texts on its thread.
+func (p *winPaste) Reader() string {
+	if p.unverified.Load() {
+		return link.PasteReaderUnverified
+	}
+	return ""
+}
+
+// End destroys the window, which clears the texts on its thread. No reader is given the text from here on, also when
+// the window outlives the wait.
 func (p *winPaste) End() {
 	p.endOnce.Do(func() {
+		p.serving.Store(false)
+		p.sending.Store(false)
 		close(p.end)
 		if p.hwnd != 0 { // a message to no window would go to the calling thread
 			win.PostMessage(p.hwnd, pasteWMEnd, 0, 0)

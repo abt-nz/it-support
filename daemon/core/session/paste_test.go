@@ -139,8 +139,11 @@ func TestPasteAsksTheHelperAndAnswersWithTheClipboardWord(t *testing.T) {
 
 // The relay's time limit (15 s) holds only if the service gives up first.
 func TestPasteTimeoutDefault(t *testing.T) {
-	if DefaultTimeouts.Paste != 10*time.Second {
-		t.Errorf("DefaultTimeouts.Paste = %v", DefaultTimeouts.Paste)
+	if DefaultTimeouts.Paste != 12*time.Second {
+		t.Errorf("DefaultTimeouts.Paste = %v, want 12s", DefaultTimeouts.Paste)
+	}
+	if worst := pasteLockWait + DefaultTimeouts.Paste; worst >= 15*time.Second {
+		t.Errorf("the wait for the clipboard and for the helper add up to %v, the relay gives up at 15s", worst)
 	}
 	if got := (Timeouts{}).pasteWait(); got != DefaultTimeouts.Paste {
 		t.Errorf("0 means %v, want the default", got)
@@ -420,6 +423,70 @@ func TestPasteLogHoldsNoText(t *testing.T) {
 	for _, line := range log.all() {
 		if strings.Contains(line, "invented-Secret") || strings.Contains(line, "\u043f\u0430\u0440\u043e\u043b\u044c") {
 			t.Errorf("the log holds the text: %q", line)
+		}
+	}
+}
+
+// ---- a reader that could not be told ----
+
+// The helper's word goes on to the relay, and the PC's log says so, whatever became of the clipboard.
+func TestPastePassesTheUnverifiedReaderOn(t *testing.T) {
+	m, up, h, log := pasteTest(t, 0)
+	for _, clip := range []string{"restored", "changed_by_other", "not_restored"} {
+		before := len(log.pasteOnly())
+		wantRes(t, doPaste(t, m, up, h, map[string]any{"clipboard": clip, "reader": "unverified"}),
+			map[string]any{"ok": true, "clipboard": clip, "reader": "unverified"})
+		want := []string{"session s_1: paste: ok clipboard=" + clip + " asked=- reader=unverified"}
+		if got := log.pasteOnly()[before:]; !slices.Equal(got, want) {
+			t.Errorf("log lines %q, want %q", got, want)
+		}
+	}
+	// and the next one, with a known reader, has neither
+	before := len(log.pasteOnly())
+	wantRes(t, doPaste(t, m, up, h, map[string]any{"clipboard": "restored"}),
+		map[string]any{"ok": true, "clipboard": "restored"})
+	if got := log.pasteOnly()[before:]; len(got) != 0 {
+		t.Errorf("a plain success is logged: %q", got)
+	}
+}
+
+func TestPasteDropsAReaderWordItDoesNotKnow(t *testing.T) {
+	m, up, h, log := pasteTest(t, 0)
+	for _, word := range []string{"Invented Window Title", "Unverified", "unverified ", "verified", "unknown", ""} {
+		// the paste stays a success
+		wantRes(t, doPaste(t, m, up, h, map[string]any{"clipboard": "restored", "reader": word}),
+			map[string]any{"ok": true, "clipboard": "restored"})
+		if got := log.pasteOnly(); len(got) != 0 {
+			t.Errorf("reader %q: logged %q, want nothing", word, got)
+		}
+	}
+	// beside a line that is written anyway
+	doPaste(t, m, up, h, map[string]any{"clipboard": "not_restored", "reader": "Invented Window Title"})
+	want := []string{"session s_1: paste: ok clipboard=not_restored asked=-"}
+	if got := log.pasteOnly(); !slices.Equal(got, want) {
+		t.Errorf("log lines %q, want %q", got, want)
+	}
+}
+
+// A reader goes with a success only: not with an error, nor with an answer that is taken as failed.
+func TestPasteDropsTheReaderWithAnError(t *testing.T) {
+	m, up, h, log := pasteTest(t, 0)
+	for _, code := range link.PasteErrors {
+		wantRes(t, doPaste(t, m, up, h, map[string]any{"error": code, "clipboard": "restored", "reader": "unverified"}),
+			map[string]any{"ok": false, "error": code, "clipboard": "restored"})
+	}
+	for _, answer := range []map[string]any{
+		{"reader": "unverified"}, // no clipboard word
+		{"error": "Invented Window Title", "clipboard": "restored", "reader": "unverified"},
+	} {
+		res := doPaste(t, m, up, h, answer)
+		if _, ok := res["reader"]; ok || res["ok"] != false {
+			t.Errorf("%v: res = %v, want a failure without a reader", answer, res)
+		}
+	}
+	for _, line := range log.all() {
+		if strings.Contains(line, "reader") || strings.Contains(line, "unverified") {
+			t.Errorf("a paste that failed is logged with a reader: %q", line)
 		}
 	}
 }

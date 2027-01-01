@@ -1195,7 +1195,7 @@ func TestPasteOnWindows(t *testing.T) {
 			in   *ptScene
 			name string
 		}{{chrome, "cfront"}, {s, "embedded"}} {
-			for range 3 {
+			for range 40 {
 				s.reset(t)
 				s.tell(t, chrome.boxes, "clear")
 				c.in.focus(t, c.name)

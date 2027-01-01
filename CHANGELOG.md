@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A lost indicator ends the session before a waiting join is answered.** Once the helper reports that the indicator is
+  gone, the session ends first, and the refused join no longer updates the PC's indicator. This needs an agent or
+  quick-support program built from a version that includes this support.
 - **An agent learns of a job's end without polling, also when it subscribes late.** `resources/subscribe` to a job that
   has already ended, or is stalled at a window, sends that MCP session the update at once, instead of leaving it to
   wait. `support_job_status` takes `tail: false` to leave the output tail out of a repeated check; no output is then

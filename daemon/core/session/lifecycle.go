@@ -455,6 +455,12 @@ func (m *Manager) start(req startReq) {
 		m.replyErr(req.ID, "client_abort")
 		return
 	}
+	if hc.upLocked() != upActive {
+		m.mu.Unlock()
+		m.logf("session %s: the helper or its indicator was lost before it became active", s.id)
+		fail("helper_failed")
+		return
+	}
 	if m.consentOn && consent != "granted" {
 		m.mu.Unlock()
 		failDetail("denied", detailNotAsked)
@@ -690,7 +696,7 @@ func (m *Manager) end(s *sess, by string, notify bool) {
 func (m *Manager) helperGone(s *sess, hc *helperConn) {
 	m.mu.Lock()
 	if s.hc != hc || s.state != stActive {
-		// stale generation, ended, or start/respawn is waiting on hc.lost itself
+		// stale generation, ended, or start/respawn/follow looks at hc.lost itself
 		m.mu.Unlock()
 		return
 	}
@@ -707,7 +713,8 @@ func (m *Manager) helperGone(s *sess, hc *helperConn) {
 
 // respawn replaces the helper of an active session. The new helper must
 // confirm the indicator within Timeouts.Respawn, else the session ends
-// (helper_lost). No stream, input or op is served in between.
+// (helper_lost). A helper lost between that and the activation is replaced in turn, counted toward MaxRespawns.
+// No stream, input or op is served in between.
 func (m *Manager) respawn(s *sess, why string, counted bool) {
 	m.mu.Lock()
 	if s.state != stActive {
@@ -734,20 +741,54 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, m.t.Respawn)
-		defer cancel()
-		hc, err := m.bringUp(ctx, s)
-		if err == nil {
-			left := time.Until(deadlineOf(ctx))
-			err = m.confirmIndicator(s, hc, left)
+		for s.ctx.Err() == nil {
+			ctx, cancel := context.WithTimeout(s.ctx, m.t.Respawn)
+			hc, err := m.bringUp(ctx, s)
+			if err == nil {
+				left := time.Until(deadlineOf(ctx))
+				err = m.confirmIndicator(s, hc, left)
+			}
+			cancel()
+			if err != nil {
+				m.logf("session %s: respawn failed: %v", s.id, err)
+				m.end(s, "helper_lost", true)
+				return
+			}
+			switch m.respawnUp(s, hc, cfg) {
+			case upLost:
+				if !m.lostBeforeActive(s, hc) {
+					return
+				}
+			case upHidden:
+				m.hiddenBeforeActive(s)
+				return
+			default:
+				return
+			}
 		}
-		if err != nil {
-			m.logf("session %s: respawn failed: %v", s.id, err)
-			m.end(s, "helper_lost", true)
-			return
-		}
-		m.respawnUp(s, hc, cfg)
 	}()
+}
+
+// lostBeforeActive counts a helper lost before its session was marked active again. It reports whether another one may
+// be brought up; over MaxRespawns the session ends (helper_lost).
+func (m *Manager) lostBeforeActive(s *sess, hc *helperConn) bool {
+	m.mu.Lock()
+	s.respawns++
+	n := s.respawns
+	m.mu.Unlock()
+	m.logf("session %s: helper lost before it became active (#%d)", s.id, n)
+	if n > MaxRespawns {
+		m.end(s, "helper_lost", true)
+		return false
+	}
+	hc.close()
+	return true
+}
+
+// hiddenBeforeActive ends a session whose new helper reported its indicator as not shown before the activation.
+func (m *Manager) hiddenBeforeActive(s *sess) {
+	m.logf("session %s: indicator lost before it became active", s.id)
+	m.end(s, "helper_lost", true)
 }
 
 // upResult is the outcome of an activation step.
@@ -760,7 +801,8 @@ const (
 	upHidden                 // the helper said its indicator is not shown; the session is still stRespawning
 )
 
-// respawnUp marks the respawned session active again and re-arms the stream.
+// respawnUp marks the respawned session active again and re-arms the stream, unless hc is lost or its indicator is
+// not shown by now.
 func (m *Manager) respawnUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 	m.mu.Lock()
 	if s.state != stRespawning || s.hc != hc {
@@ -771,6 +813,10 @@ func (m *Manager) respawnUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 		m.mu.Unlock()
 		m.endUnconsented(s)
 		return upStale
+	}
+	if up := hc.upLocked(); up != upActive {
+		m.mu.Unlock()
+		return up
 	}
 	s.state = stActive
 	s.indicatorOK = true
@@ -898,7 +944,7 @@ func (m *Manager) current(s *sess, hc *helperConn, needActive bool) bool {
 	if s.hc != hc || s.state == stEnded {
 		return false
 	}
-	return !needActive || (s.state == stActive && s.indicatorOK)
+	return !needActive || s.servingLocked()
 }
 
 // onAbort: the PC user pressed Abort (or declined while the dialog was up).
@@ -926,10 +972,13 @@ func (m *Manager) onAbort(s *sess, hc *helperConn) {
 }
 
 // indicatorLost: the helper says the indicator is not (or no longer) shown.
-// Mid-session that ends the session; it never continues without it.
+// Mid-session that ends the session; it never continues without it. Before the activation it is noted on hc.
 func (m *Manager) indicatorLost(s *sess, hc *helperConn, why string) {
 	m.mu.Lock()
 	active := s.hc == hc && s.state == stActive
+	if !active {
+		hc.notShown = true // the activation step looks at it
+	}
 	m.mu.Unlock()
 	if active {
 		m.logf("session %s: indicator lost (%s)", s.id, strings.TrimSpace(why))
@@ -939,7 +988,7 @@ func (m *Manager) indicatorLost(s *sess, hc *helperConn, why string) {
 
 func (m *Manager) onCursor(s *sess, hc *helperConn, x, y int) {
 	m.mu.Lock()
-	ok := s.hc == hc && s.state == stActive && s.indicatorOK
+	ok := s.hc == hc && s.servingLocked()
 	if ok && s.hasCursor && s.lastCursor == [2]int{x, y} {
 		ok = false
 	}

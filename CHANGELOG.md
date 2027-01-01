@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A session goes on only while a running helper has confirmed its indicator**, also right after a helper restart or
+  a move to another Windows session. This needs an agent or quick-support program built from a version that includes
+  this support.
 - **Access requests are announced to a person who uses a screen reader.** While a screen reader is on (the Windows
   screen reader flag, or Narrator in the same Windows session), the tray program of the installed agent says with a
   Windows notification who asks for access, how to answer (Alt+Shift+Tab to the prompt, Tab and Space allow, Esc

@@ -164,7 +164,7 @@ func (m *Manager) OnMessage(msg link.Message) {
 
 // gate returns the session and helper for a request, or the error code.
 // Nothing is served unless the session is active AND the helper confirmed
-// the on-screen indicator.
+// the on-screen indicator AND that helper is still there.
 func (m *Manager) gate(sessionID string) (*sess, *helperConn, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -172,7 +172,7 @@ func (m *Manager) gate(sessionID string) (*sess, *helperConn, string) {
 	if s == nil {
 		return nil, nil, "no_session: no such session on this PC"
 	}
-	if s.state != stActive || !s.indicatorOK || s.hc == nil {
+	if !s.servingLocked() {
 		return nil, nil, "not_active: the session is not active on the PC (indicator not confirmed)"
 	}
 	return s, s.hc, ""
@@ -229,7 +229,7 @@ func (m *Manager) screenConfig(req request) {
 	}
 	s.cfg = &cfg
 	hc := s.hc
-	ready := s.state == stActive && s.indicatorOK
+	ready := s.servingLocked()
 	m.mu.Unlock()
 	if !ready {
 		return
@@ -717,7 +717,7 @@ func (m *Manager) onShotChunk(s *sess, hc *helperConn, frame []byte) {
 	}
 	m.mu.Lock()
 	var sh *shot
-	if s.hc == hc && s.state == stActive && s.indicatorOK && s.shots != nil {
+	if s.hc == hc && s.servingLocked() && s.shots != nil {
 		sh = s.shots[ch.TransferID]
 	}
 	m.mu.Unlock()

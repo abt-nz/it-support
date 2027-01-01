@@ -29,7 +29,7 @@ import (
 //	the target Windows session is taken        -> end user_logoff, detail target_taken
 //
 // Every move re-confirms the indicator and sends session_target. When FollowWait is over and the last helper
-// could not show the indicator, the session ends helper_lost.
+// could not show the indicator or was lost before the session was active again, the session ends helper_lost.
 //
 // A following session was opened without consent, so the PC's consent policy (consent.go) ends it. The policy is read
 // again before the session takes a user or moves, and a session it no longer allows does neither.
@@ -318,22 +318,33 @@ func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool, cfg 
 			}
 			hc, err := m.bringUpFollow(s)
 			if err == nil {
-				m.followUp(s, hc, cfg)
-				return
-			}
-			if s.ctx.Err() != nil {
-				return
-			}
-			lastErr = err
-			m.logf("session %s: follow: launch in Windows session %d: %v", s.id, u.WinSession, err)
-			if errors.Is(err, ErrHelperBlocked) {
-				m.end(s, "helper_lost", true)
-				return
+				switch m.followUp(s, hc, cfg) {
+				case upLost:
+					if !m.lostBeforeActive(s, hc) {
+						return
+					}
+					lastErr = errLostBeforeActive
+				case upHidden:
+					m.hiddenBeforeActive(s)
+					return
+				default:
+					return
+				}
+			} else {
+				if s.ctx.Err() != nil {
+					return
+				}
+				lastErr = err
+				m.logf("session %s: follow: launch in Windows session %d: %v", s.id, u.WinSession, err)
+				if errors.Is(err, ErrHelperBlocked) {
+					m.end(s, "helper_lost", true)
+					return
+				}
 			}
 		}
 		if time.Now().After(deadline) {
 			m.logf("session %s: follow: no place within %s (last error: %v)", s.id, m.t.followWait(), lastErr)
-			if errors.Is(lastErr, errIndicatorNotShown) {
+			if errors.Is(lastErr, errIndicatorNotShown) || errors.Is(lastErr, errLostBeforeActive) {
 				m.end(s, "helper_lost", true)
 				return
 			}
@@ -347,6 +358,9 @@ func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool, cfg 
 		}
 	}
 }
+
+// errLostBeforeActive is followLoop's last error after a helper that was lost before the session was active again.
+var errLostBeforeActive = errors.New("helper lost before the session was active")
 
 // bringUpFollow launches a helper in the pinned Windows session and confirms its indicator.
 func (m *Manager) bringUpFollow(s *sess) (*helperConn, error) {
@@ -362,7 +376,8 @@ func (m *Manager) bringUpFollow(s *sess) (*helperConn, error) {
 	return hc, err
 }
 
-// followUp marks the relocated session active again, tells the relay and re-arms the stream.
+// followUp marks the relocated session active again, tells the relay and re-arms the stream, unless hc is lost or its
+// indicator is not shown by now.
 func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 	m.mu.Lock()
 	if s.state != stRespawning || s.hc != hc {
@@ -373,6 +388,10 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 		m.mu.Unlock()
 		m.endUnconsented(s)
 		return upStale
+	}
+	if up := hc.upLocked(); up != upActive {
+		m.mu.Unlock()
+		return up
 	}
 	s.state = stActive
 	s.indicatorOK = true

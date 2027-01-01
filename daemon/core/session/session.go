@@ -166,7 +166,7 @@ var DefaultTimeouts = Timeouts{
 	Clip:         10 * time.Second,
 	Screenshot:   25 * time.Second,
 	Place:        3 * time.Second,
-	Paste:        10 * time.Second,
+	Paste:        12 * time.Second, // the helper needs at most about 11 s; with the 2 s lock under the relay's 15 s
 	EOFIdle:      100 * time.Millisecond,
 	KeyWait:      3 * time.Second,
 	FrameMaxWait: 3 * time.Second,

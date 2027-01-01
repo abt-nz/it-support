@@ -38,7 +38,12 @@ var (
 		PasteClipboardNotText, PasteClipboardFailed, PasteKeysFailed, PasteNotRead, PasteBusy,
 	}
 	PasteClipboard = []string{PasteRestored, PasteChangedByOther, PasteNotRestored}
+	PasteReaders   = []string{PasteReaderUnverified}
 )
+
+// PasteReaderUnverified is the "reader" of a paste that succeeded although the PC could not tell which program read
+// the text: it was handed over, and may not be in the field.
+const PasteReaderUnverified = "unverified"
 
 // PasteMaxChars is the longest text of a paste in characters, the limit of typing.
 const PasteMaxChars = 4096

@@ -148,7 +148,10 @@ _METHOD = ("keys (default) = typed as key presses. paste = entered with ctrl+v t
            "or formatted text, or a very large text, nothing was entered; support_clipboard_set first, which replaces the user's "
            "clipboard, then repeat. The "
            "text is marked to stay out of the clipboard history and cloud sync; other clipboard programs may see it. Not on the logon, "
-           "lock or UAC screen (secure_desktop). Never falls back to keys.")
+           "lock or UAC screen (secure_desktop). Chromium-based windows (Edge, Chrome, Electron programs): the PC often cannot tell who "
+           "read the text, then reader=unverified: the text was handed over, not confirmed in the field (a page can read it and drop "
+           "it): the field may be empty or hold the user's previous clipboard text, so use check=true or look at the screen. not_read "
+           "there: an older program on the PC, use method=keys. Never falls back to keys.")
 _STEP_FIELDS = {"click": ("x", "y", "monitor", "button", "double", "window"), "type": ("text", "check", "name", "automation_id", "method"),
                 "keys": ("keys",), "wait": ("ms", "window")}
 _STEP = _s("object", additionalProperties=False, required=["do"], properties={
@@ -2139,7 +2142,7 @@ async def _enter(c: Ctx, s: Session, text: str, method: str) -> dict[str, Any]:
         await ops.send_input(s, [{"k": "text", "s": text}], **_act(c, s, "type_text"))
         return {}
     try:
-        word = await ops.paste_text(s, text, **_act(c, s, "type_text"))
+        pasted = await ops.paste_text(s, text, **_act(c, s, "type_text"))
     except ops.PasteRefused as exc:
         if exc.code in ("prompt_open", "own_window"):  # as for typing: the point of the last click says nothing any more
             s.last_click.pop(c.who.pid, None)
@@ -2150,7 +2153,9 @@ async def _enter(c: Ctx, s: Session, text: str, method: str) -> dict[str, Any]:
         failed: Exception = exc if ops.pc_lost(exc) else ToolError(paste.UNKNOWN)
         failed.paste_sent = True
         raise failed from None
-    return {"clipboard": word, **({"clipboard_note": paste.NOTE_NOT_RESTORED} if word == "not_restored" else {})}
+    return {"clipboard": pasted.clipboard,
+            **({"clipboard_note": paste.NOTE_NOT_RESTORED} if pasted.clipboard == "not_restored" else {}),
+            **({"reader": pasted.reader, "reader_note": paste.NOTE_UNVERIFIED} if pasted.reader else {})}
 
 
 async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | None, until: float, *, method: str = "keys",
@@ -2209,6 +2214,8 @@ async def _type_text(c: Ctx, s: Session, text: str, field: tuple[str, str] | Non
     entered = await _enter(c, s, text, method)
     if not value:
         value, why = await _compare_field(c, s, text, ident, until, step)
+    if value == "yes":
+        entered.pop("reader_note", None)  # the field holds exactly this text: nothing is left to look for ("reader" stays)
     return {"focus": focus, "value": value, **({"why": why} if why else {}), **({"note": _FOCUS_LEFT} if why == "changed" else {}), **entered}
 
 

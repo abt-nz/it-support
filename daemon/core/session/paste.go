@@ -35,6 +35,7 @@ type pasteAnswer struct {
 	Error     string `json:"error"`
 	Clipboard string `json:"clipboard"`
 	Asked     string `json:"asked"`
+	Reader    string `json:"reader"`
 }
 
 // pasteText serves R->D paste_text. It answers the request exactly once.
@@ -53,7 +54,7 @@ func (m *Manager) pasteText(req request) {
 		return
 	}
 	if !lockWithin(s.ctx, &s.clipMu, pasteLockWait) {
-		m.logPaste(s, link.PasteBusy, "", "")
+		m.logPaste(s, link.PasteBusy, "", "", "")
 		m.replyErr(req.ID, link.PasteBusy)
 		return
 	}
@@ -79,7 +80,7 @@ func (m *Manager) pasteText(req request) {
 	t := time.NewTimer(m.t.pasteWait())
 	defer t.Stop()
 	fail := func(word, reply string) {
-		m.logPaste(s, word, "", "")
+		m.logPaste(s, word, "", "", "")
 		m.replyErr(req.ID, reply)
 	}
 	if hc.send(map[string]any{"t": "paste", "req": id, "text": *req.Text, "expires": now.Add(pasteExpires).UnixMilli()}) != nil {
@@ -111,17 +112,22 @@ func (m *Manager) pasteDone(s *sess, id string, a pasteAnswer) {
 	word, reply := a.Error, a.Error
 	switch {
 	case a.Error == "" && clip != "":
-		if clip != link.PasteRestored {
-			m.logPaste(s, "ok", clip, asked)
+		ok, reader := map[string]any{"clipboard": clip}, ""
+		if slices.Contains(link.PasteReaders, a.Reader) { // another word is dropped, the paste stays a success
+			reader = a.Reader
+			ok["reader"] = reader
 		}
-		m.reply(id, map[string]any{"clipboard": clip})
+		if clip != link.PasteRestored || reader != "" {
+			m.logPaste(s, "ok", clip, asked, reader)
+		}
+		m.reply(id, ok)
 		return
 	case a.Error == "unsupported":
 		reply = "unsupported: paste_text"
 	case !slices.Contains(link.PasteErrors, a.Error):
 		word, reply = "failed", "failed: the PC's program gave no usable answer to the paste"
 	}
-	m.logPaste(s, word, clip, asked)
+	m.logPaste(s, word, clip, asked, "")
 	var extra map[string]any
 	if clip != "" {
 		extra = map[string]any{"clipboard": clip}
@@ -129,15 +135,20 @@ func (m *Manager) pasteDone(s *sess, id string, a pasteAnswer) {
 	m.replyErrFields(id, reply, extra)
 }
 
-// logPaste writes what went wrong to the PC's log, in fixed words: no text, no length, no window or program.
-func (m *Manager) logPaste(s *sess, word, clipboard, asked string) {
+// logPaste writes what went wrong, or could not be told, to the PC's log, in fixed words: no text, no length, no
+// window or program. " reader=" is there only with a reader.
+func (m *Manager) logPaste(s *sess, word, clipboard, asked, reader string) {
 	or := func(v string) string {
 		if v == "" {
 			return "-"
 		}
 		return v
 	}
-	m.logf("session %s: paste: %s clipboard=%s asked=%s", s.id, word, or(clipboard), or(asked))
+	tail := ""
+	if reader != "" {
+		tail = " reader=" + reader
+	}
+	m.logf("session %s: paste: %s clipboard=%s asked=%s%s", s.id, word, or(clipboard), or(asked), tail)
 }
 
 // onPasteResult offers the answer to the request it belongs to.

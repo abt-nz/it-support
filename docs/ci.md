@@ -183,6 +183,37 @@ person has notifications for Actions on. GitHub disables schedules in a public r
 `gh workflow enable dependency-scan.yml` turns it on again. `scripts/session-snapshot.sh` prints the state of the last
 scheduled run and marks a red, missing or old one with a warning sign.
 
+## Paste into real browsers
+
+`.github/workflows/paste-browsers.yml` (job `paste-browsers`, on `windows-2025`) pastes into the Edge and Chrome of the
+runner image through `tools/ci/paste-browsers.sh`: every week, on pull requests that change the paste code, the script or
+the workflow, and by hand (`gh workflow run paste-browsers.yml --ref <branch>`, possible once the workflow is on `main`).
+It has `permissions: contents: read`, uses no secrets and is not a required status check: a new browser version must not
+block an unrelated change, and a browser may fail to come up for reasons of its own. The test is `TestPasteIntoBrowsers`
+(`daemon/helper/paste_browser_windows_test.go`, not run by pr.yml). `plain` and `password` are pasted 10 times each on a
+pull request and 5 times otherwise.
+
+| row | scene | expected |
+|---|---|---|
+| `own_never_before`, `own_never_behind` | a test box that does not read, before a browser is started and with one open behind | `not_read`, no reader asked |
+| `own_nowindow` | a test box that reads without a window, no Chromium window in front | `not_read`, `asked=unknown` |
+| `person` | ctrl+v by injected keys, without the product's paste | the text is in the field |
+| `plain`, `password` | a text field and a password field of the page | success, the text in the field, `reader=unverified` or no `reader` |
+| `dead` | a field of a page that blocks paste (it cancels ctrl+v): the browser still reads the clipboard | success, `reader=unverified`, the field stays empty |
+| `hold` | the browser is suspended while ctrl+v is sent, then resumed | nothing read while suspended, then the text in the field |
+| `flag_off` | the browser started with `--disable-features=NonBlockingOsClipboardReads`: it reads with a window | success without `reader`, the text in the field |
+
+A red run says which of two things happened:
+
+- `Paste defect`: a paste did not go as the table says. The `DEFECT`, `VERDICT` and `PROBE` lines of the log name the
+  row. It is not retried. Edge decides: a row of Chrome that differs is shown in its `VERDICT` line and does not by itself
+  fail the run.
+- `Scene failed, no verdict`: twice the scene did not come up (`PRECONDITION` lines: a browser is not installed or does
+  not start, shows no window, does not get the keyboard). It says nothing about paste: run it again.
+
+A run is also red when the test did not pass, was skipped or lacks a row. The summary of the run has the `PROBE` lines,
+with the browser versions, and the `VERDICT` lines.
+
 ## Pull requests from forks
 
 Workflows of a pull request from a fork do not run until a maintainer approves them. In the repository settings
@@ -203,7 +234,7 @@ Require these status checks on `main` (the job ids of the workflow):
 - `license/cla` (CLA Assistant, below)
 
 `image`, `msi-image` and `msi-windows` are not in the list; add them if you want them to block merging. The jobs of `Dependency scan` are left out on purpose: a newly published advisory must not block
-an unrelated change. Keep the job ids as they are: renaming one silently removes it from the protection until the
+an unrelated change. The job `paste-browsers` of `Paste into browsers` is left out on purpose too (see above). Keep the job ids as they are: renaming one silently removes it from the protection until the
 rule is updated.
 
 ## CLA Assistant
@@ -315,9 +346,15 @@ Before a release that touches the wrapper or the output decoding, on a PC with t
 `TestPasteOnWindows` (job `windows`) runs the real clipboard, delayed rendering and injected input, with a keyboard hook of
 its own in place of a program that switches the layout. NOT covered: a real layout switcher, which may treat a paste
 differently from that hook; a helper that runs as SYSTEM, as the installed service starts it (on the runner the reader and
-the helper are the same user); a browser or any other real target program; the Windows clipboard history and cloud sync
+the helper are the same user); any real target program; the Windows clipboard history and cloud sync
 (only that the marks are set); the logon, lock and UAC screens, where paste is refused and where the restore of an earlier
 paste may have to run.
+
+The real Edge and Chrome are run by the separate check ("Paste into real browsers" above). NOT covered there either: a
+helper that runs as SYSTEM; other Chromium-based programs (Electron, programs that embed Chromium); other browser versions
+than those of the runner. A page that blocks paste still has the browser read the clipboard, so the paste answers success
+with `reader=unverified` and nothing is in the field: that is expected, and the reason the answer never says that the text
+was entered.
 
 Before a release that touches paste, on a PC with automatic layout switching on: paste into a plain and a password field
 of a browser and of a desktop program; check the answer's `clipboard`, that the old text is back, and that neither text

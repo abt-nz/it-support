@@ -229,9 +229,9 @@ so a stuck pipe holds nothing else. The helper paces the redraws (`helper/action
 writes the row texts straight into the controls, with no walk layout.
 
 Entering text by paste (hello feature `paste_text`, Windows builds, PROTOCOL.md "Entering text by paste") adds S→H
-`paste {req, text, expires}` and H→S `paste_result {req, error?, clipboard?, asked?}`. `core/session/paste.go` holds the
-session's clipboard lock until the answer, so no `clip_get` or `clip_set` lands inside, and logs fixed words only when
-something went wrong. In the helper (`helper/paste.go`, `helper/paste_windows.go`) one job of the desktop worker reads the
+`paste {req, text, expires}` and H→S `paste_result {req, error?, clipboard?, asked?, reader?}`. `core/session/paste.go` holds
+the session's clipboard lock until the answer, so no `clip_get` or `clip_set` lands inside, and logs fixed words only when
+something went wrong or when the reader could not be told (`reader`). In the helper (`helper/paste.go`, `helper/paste_windows.go`) one job of the desktop worker reads the
 clipboard, puts the text on it by delayed rendering and sends ctrl+v; the wait for the read is outside the worker, and a
 second job puts the old content back. The message-only window that owns the clipboard has a thread of its own, which
 never waits for the worker: Windows sends it messages from inside the worker's clipboard calls. A run that ends

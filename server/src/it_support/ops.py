@@ -451,7 +451,7 @@ async def clip_set(s: Session, text: str, *, ai_action: dict[str, str] | None = 
         raise _fail(res, "clip_set failed")
 
 
-PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (10 s) after the up to 2 s for its clipboard
+PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (12 s) after the up to 2 s for its clipboard
 
 
 class PasteRefused(OpError):
@@ -464,14 +464,23 @@ class PasteRefused(OpError):
         self.clipboard = clipboard
 
 
-async def paste_text(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> str:
-    """Enter ``text`` by paste: what became of the user's clipboard. An OpError with ``maybe_sent`` means that the outcome is not
+class Pasted(NamedTuple):
+    """A paste the PC reports as done. ``clipboard``: one of ``paste.CLIPBOARD``; ``reader``: one of ``paste.READERS``, set when the text
+    was handed over to a program the PC could not tell, "" otherwise."""
+
+    clipboard: str
+    reader: str = ""
+
+
+async def paste_text(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> Pasted:
+    """Enter ``text`` by paste: what became of the user's clipboard, and who was handed the text. An OpError with ``maybe_sent`` means that the outcome is not
     known. ``text`` may be a password: it goes into the request only."""
     res = await _req(s, "paste_text", PASTE_TIMEOUT_S, text=text, **_ai(ai_action))
     word = res.get("clipboard") if res.get("clipboard") in paste.CLIPBOARD else ""
     if res.get("ok"):
         if word:
-            return word
+            # compared with the items of a tuple: a list or another type from the PC is dropped, not raised on
+            return Pasted(word, res["reader"] if res.get("reader") in paste.READERS else "")
     elif res.get("error") in paste.CODES:
         raise PasteRefused(res["error"], word)
     elif str(res.get("error")).partition(":")[0] in paste.REFUSED_EARLY:

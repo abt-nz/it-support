@@ -4,6 +4,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Paste works in Edge, Chrome and other Chromium-based windows.** These programs read the clipboard without a window,
+  so the PC cannot tell who read the text, and until now answered `not_read`. It now hands the text over while such a
+  window is in front or has the focus, and the answer of `support_type` and of a `type` step has `reader=unverified`:
+  the text was handed over, not confirmed in the field. A page can read it and drop it, for example one that blocks
+  paste, so the field may be empty or hold the user's previous clipboard text: use `check=true` or look at the screen.
+  `reader_note` says the same and is left out when the check answers `value=yes`. After such a read the text stays on
+  the clipboard about 1.5 s before the old content is put back. This needs a relay and an agent built from a version
+  that includes this support. Update the relay before the program on the PCs: an older relay drops the field and answers
+  plain success. An older program on the PC still answers `not_read` there: use `method=keys`.
 - **Access that ends while the relay is still working on a call now refuses the call.** When a gateway agent's access
   ends, or its pool is suspended or closed, while the journal is being read, `support_journal_read` and
   `support_journal_export` now fail instead of returning it; a refused export leaves no file and keeps an earlier export

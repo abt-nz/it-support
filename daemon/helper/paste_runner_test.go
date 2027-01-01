@@ -31,6 +31,7 @@ type pasteScript struct {
 	read, lost time.Duration
 	backs      []string // answers of PutBack, the last one repeats; none: restored
 	asked      string
+	reader     string
 	in         func(send func(func() error) (bool, error)) // runs inside BeginPaste
 }
 
@@ -43,6 +44,7 @@ type fakePaste struct {
 	mu             sync.Mutex
 	backs          []string
 	asked          string
+	reader         string
 	beganAt, gotAt time.Time
 	puts           []time.Time
 	ends           int
@@ -61,6 +63,7 @@ func (p *fakePaste) lose()                 { p.lostOnce.Do(func() { close(p.lost
 func (p *fakePaste) Read() <-chan struct{} { return p.read }
 func (p *fakePaste) Lost() <-chan struct{} { return p.lost }
 func (p *fakePaste) Asked() string         { return p.asked }
+func (p *fakePaste) Reader() string        { return p.reader }
 
 func (p *fakePaste) PutBack() string {
 	p.f.note("putback")
@@ -131,7 +134,7 @@ func (b *pasteBackend) BeginPaste(text []uint16, until time.Time, send func(func
 	b.texts, b.untils = append(b.texts, string(utf16.Decode(text))), append(b.untils, until)
 	b.mu.Unlock()
 	p := &fakePaste{f: b.f, read: make(chan struct{}), lost: make(chan struct{}), backs: slices.Clone(s.backs),
-		asked: s.asked, beganAt: time.Now()}
+		asked: s.asked, reader: s.reader, beganAt: time.Now()}
 	if s.in != nil {
 		s.in(send)
 	}

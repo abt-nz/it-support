@@ -10,6 +10,7 @@ FEATURE = "paste_text"  # hello feature of a program that can enter a text throu
 CODES = ("secure_desktop", "prompt_open", "own_window", "no_focus", "modifier_held", "clipboard_busy", "clipboard_not_text",
          "clipboard_failed", "keys_failed", "not_read", "busy")
 CLIPBOARD = ("restored", "changed_by_other", "not_restored")  # what became of the user's clipboard
+READERS = ("unverified",)  # of a success: the text was handed over to a program the PC could not tell
 REFUSED_EARLY = ("bad_request", "too_large", "no_session", "not_active", "unsupported")  # "<code>: <text>", nothing was entered
 
 WHY = {
@@ -25,7 +26,8 @@ WHY = {
     "clipboard_failed": "Windows refused a clipboard call; nothing was entered. Repeat, or use method=keys",
     "keys_failed": "ctrl+v could not be sent completely. Look at the screen before you repeat",
     "not_read": "the program with the keyboard focus did not read the text from the clipboard, so it was not entered. ctrl+v may not "
-                "paste there: then use method=keys. A busy program may still paste what the clipboard holds now: look at the screen",
+                "paste there: then use method=keys. A busy program may still paste what the clipboard holds now: look at the screen. An "
+                "older program on the PC answers this in Chromium-based windows (Edge, Chrome, Electron programs); method=keys works there",
     "busy": "another clipboard action is running on the PC; nothing was entered. Repeat in a few seconds",
 }
 # added to a refusal that says what became of the clipboard (the PC sends the word only when it had changed it)
@@ -35,6 +37,8 @@ CLIPBOARD_WHY = {
     "not_restored": ". The user's clipboard could not be put back; the text may still be on it: support_clipboard_set replaces it",
 }
 NOTE_NOT_RESTORED = "the user's clipboard could not be put back; the entered text may still be on it: support_clipboard_set replaces it"
+NOTE_UNVERIFIED = ("the PC could not tell which program read the text, so it was only handed over: the field may be empty or hold "
+                   "the user's previous clipboard text. Look at the screen before you go on")
 
 # line breaks and control characters (Cc, the tab too): a pasted one can send a form, run a command or act as a key
 REFUSED_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")

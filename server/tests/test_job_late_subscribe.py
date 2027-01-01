@@ -102,7 +102,11 @@ def test_status_tail_false_asks_no_output(env):
         outputs = asked(d, "job_output")
         assert "tail" in await status(tail=True) and asked(d, "job_output") > outputs
 
-        for bad in ("false", 0, 1, None):
+        # null in an optional argument is dropped by the relay (argcheck.drop_null_optionals): tail=None is the default, true
+        outputs = asked(d, "job_output")
+        assert "tail" in await status(tail=None) and asked(d, "job_output") > outputs
+
+        for bad in ("false", 0, 1):
             r = await tool(env, "support_job_status", {"job_id": jid, "tail": bad})
             assert r["isError"] and "tail" in r["text"], (bad, r["text"])
 

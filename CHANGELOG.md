@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A replaced helper leaves nothing behind and gets the newest settings and names.** This is about a helper restart and
+  a move to another Windows session. A helper that failed to start is closed before the next one is launched. Screen
+  settings sent meanwhile are the ones used. The indicator does not keep the name of an operator who left, or whose
+  join was refused. A retry of a move no longer ends the session when another user has signed in under the same Windows
+  session id. This needs an agent or quick-support program built from a version that includes this support.
 - **An agent can ask the PC user for access without waiting in one call.** `support_session_open` takes `wait_s`
   (0..50): with no outcome by then it answers `state: pending`, and `support_session_status` (now with `wait_s` too)
   reads the outcome; the first such answer after Allow carries the viewer link. `support_session_close` withdraws a

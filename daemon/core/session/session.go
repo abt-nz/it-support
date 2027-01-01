@@ -478,6 +478,7 @@ type sess struct {
 
 	// guarded by Manager.mu
 	operators   []opRec  // connected operators, opener first; the indicator names all of them
+	opsVer      int      // counts the operators added and removed since the opener
 	joining     bool     // a join prompt is in flight: a concurrent join gets busy
 	leftPids    []string // pids that left without being connected (the relay gave up on a join in its prompt); see hasLeft
 	state       state
@@ -536,8 +537,11 @@ type sess struct {
 	// of them in flight would read each other's answer and could land on the helper out of order.
 	indMu sync.Mutex
 
-	// startMu keeps the stream_start messages in the order they were decided in (stream.go).
-	startMu sync.Mutex
+	// startMu keeps the stream_start messages in the order they were decided in (stream.go). It is taken before
+	// Manager.mu, never under it or under indMu. fullStarted, guarded by it, is the last helper that got a stream_start
+	// with a full picture.
+	startMu     sync.Mutex
+	fullStarted *helperConn
 
 	clipMu sync.Mutex
 	gate   tileGate
@@ -575,6 +579,7 @@ type helperConn struct {
 	restoreLeft bool   // the text_left of its paste_result; guarded by Manager.mu
 
 	notShown bool // it reported its indicator as not shown while its session was not active; guarded by Manager.mu
+	listVer  int  // sess.opsVer of the list in its last indicator_show; guarded by Manager.mu
 }
 
 // gone reports whether the helper's pipe has closed.

@@ -120,6 +120,7 @@ func (m *Manager) jobStart(req request) {
 	job, err := ops.StartJob(s.ctx, er)
 	if err != nil {
 		t.mu.Unlock()
+		m.logStartFailure(s, "job", err)
 		m.replyErr(req.ID, err.Error())
 		return
 	}

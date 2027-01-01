@@ -6,9 +6,12 @@
 package ops
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"unsafe"
 
 	"github.com/abt-nz/it-support/daemon/core/winusers"
@@ -80,6 +83,14 @@ func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
 		dir     = system32("")
 	)
 	asUser := req.RunAs == "user" && !req.Self
+	// What daemon.log is told when a Windows call fails the start.
+	st := StartFailure{Program: filepath.Base(app), RunAs: "system"}
+	if asUser || req.Self {
+		st.RunAs = "user"
+	}
+	if !asUser {
+		_ = windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &st.WinSession) // stays 0 on failure
+	}
 	if req.Self {
 		// Quick mode: plain CreateProcess below with this process's own token. The exe already runs in the
 		// user's session on the user's desktop, so the inherited desktop and environment are the user's.
@@ -95,22 +106,23 @@ func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
 				return nil, nil, nil, errf("no_user", "no interactive session on this PC")
 			}
 		}
+		st.WinSession = sid
 		if err := windows.WTSQueryUserToken(sid, &userTok); err != nil {
-			return nil, nil, nil, errf("no_user", "nobody is logged on to the active session")
+			return nil, nil, nil, startErrf(st, "token", err, "no_user", "nobody is logged on to the active session")
 		}
 		defer userTok.Close()
 		if req.WinSession != 0 {
 			// Pinned: the token must be the target's, whoever is logged on to that Windows session now.
 			got, err := winusers.TokenSID(userTok)
 			if err != nil {
-				return nil, nil, nil, errf("no_user", "cannot tell who is logged on to the target session")
+				return nil, nil, nil, startErrf(st, "token", err, "no_user", "cannot tell who is logged on to the target session")
 			}
 			if err := winusers.CheckPin(req.TargetSID, got); err != nil {
 				return nil, nil, nil, errf("no_user", "the target session now belongs to another user; not running")
 			}
 		}
 		if err := windows.CreateEnvironmentBlock(&env, userTok, false); err != nil {
-			return nil, nil, nil, errf("exec_error", "user environment: "+err.Error())
+			return nil, nil, nil, startErrf(st, "environment", err, "exec_error", "user environment: "+err.Error())
 		}
 		defer windows.DestroyEnvironmentBlock(env)
 		if p, err := userTok.GetUserProfileDirectory(); err == nil && p != "" {
@@ -120,14 +132,14 @@ func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
 	}
 	dirPtr, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
-		return nil, nil, nil, errf("exec_error", "working directory: "+err.Error())
+		return nil, nil, nil, startErrf(st, "directory", nil, "exec_error", "working directory: "+err.Error()) // no Windows call: errno 0
 	}
 
 	// No KILL_ON_JOB_CLOSE: a program the command started on purpose (an
 	// installer launched with Start-Process) keeps running after a normal exit.
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return nil, nil, nil, errf("exec_error", "kill job: "+err.Error())
+		return nil, nil, nil, startErrf(st, "kill_job", err, "exec_error", "kill job: "+err.Error())
 	}
 	started := false
 	defer func() {
@@ -141,34 +153,34 @@ func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
 	nulName, _ := windows.UTF16PtrFromString("NUL")
 	nul, err := windows.CreateFile(nulName, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, sa, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
-		return nil, nil, nil, errf("exec_error", "stdin: "+err.Error())
+		return nil, nil, nil, startErrf(st, "stdin", err, "exec_error", "stdin: "+err.Error())
 	}
 	defer windows.CloseHandle(nul)
 	outR, outW, err := childPipe(sa)
 	if err != nil {
-		return nil, nil, nil, errf("exec_error", "stdout pipe: "+err.Error())
+		return nil, nil, nil, startErrf(st, "stdout_pipe", err, "exec_error", "stdout pipe: "+err.Error())
 	}
 	defer windows.CloseHandle(outW) // the child holds its own copy
 	errR, errW, err := childPipe(sa)
 	if err != nil {
 		_ = windows.CloseHandle(outR)
-		return nil, nil, nil, errf("exec_error", "stderr pipe: "+err.Error())
+		return nil, nil, nil, startErrf(st, "stderr_pipe", err, "exec_error", "stderr pipe: "+err.Error())
 	}
 	defer windows.CloseHandle(errW)
-	fail := func(code, msg string) (process, *os.File, *os.File, error) {
+	fail := func(step string, cause error, msg string) (process, *os.File, *os.File, error) {
 		_ = windows.CloseHandle(outR)
 		_ = windows.CloseHandle(errR)
-		return nil, nil, nil, errf(code, msg)
+		return nil, nil, nil, startErrf(st, step, cause, "exec_error", msg)
 	}
 
 	attrs, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
-		return fail("exec_error", "attribute list: "+err.Error())
+		return fail("attributes", err, "attribute list: "+err.Error())
 	}
 	defer attrs.Delete()
 	inherit := []windows.Handle{nul, outW, errW}
 	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&inherit[0]), uintptr(len(inherit))*unsafe.Sizeof(inherit[0])); err != nil {
-		return fail("exec_error", "handle list: "+err.Error())
+		return fail("attributes", err, "handle list: "+err.Error())
 	}
 	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(si))
@@ -186,21 +198,42 @@ func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
 	}
 	runtime.KeepAlive(inherit)
 	if err != nil {
-		return fail("exec_error", "start: "+err.Error())
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			st.Image = imageCheck(app) // tells a blocked file from a blocked process creation
+		}
+		return fail("create", err, "start: "+err.Error())
 	}
 	defer windows.CloseHandle(pi.Thread)
 	if err := windows.AssignProcessToJobObject(job, pi.Process); err != nil {
 		_ = windows.TerminateProcess(pi.Process, 1)
 		_ = windows.CloseHandle(pi.Process)
-		return fail("exec_error", "could not put the command into its kill job, not run: "+err.Error())
+		return fail("assign", err, "could not put the command into its kill job, not run: "+err.Error())
 	}
 	if _, err := windows.ResumeThread(pi.Thread); err != nil {
 		_ = windows.TerminateJobObject(job, 1)
 		_ = windows.CloseHandle(pi.Process)
-		return fail("exec_error", "resume: "+err.Error())
+		return fail("resume", err, "resume: "+err.Error())
 	}
 	started = true
 	return &winProc{proc: pi.Process, job: job, pid: int(pi.ProcessId)}, os.NewFile(uintptr(outR), "stdout"), os.NewFile(uintptr(errR), "stderr"), nil
+}
+
+// imageCheck opens the program file for execution and closes it at once; it runs nothing. It returns "ok" or
+// "errno=N". It is done by the agent's own account, for run_as=user too, so it does not show what that user may do.
+func imageCheck(path string) string {
+	p, err := windows.UTF16PtrFromString(path)
+	if err == nil {
+		var h windows.Handle
+		h, err = windows.CreateFile(p, windows.GENERIC_EXECUTE,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+		if err == nil {
+			_ = windows.CloseHandle(h)
+			return "ok"
+		}
+	}
+	var errno syscall.Errno
+	errors.As(err, &errno) // stays 0 when err carries none
+	return fmt.Sprintf("errno=%d", uintptr(errno))
 }
 
 // childPipe returns an anonymous pipe whose write end is inheritable and

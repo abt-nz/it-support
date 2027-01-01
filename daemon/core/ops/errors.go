@@ -25,9 +25,25 @@ type Error struct {
 	// RealPath goes with path_redirected: where the named folder really is ("" = it could not be told). It is text from
 	// the PC, so it is never part of Msg.
 	RealPath string
-	// Errno is the operating system's error number behind a failed file call (0 = not known). It is for daemon.log
-	// and never part of Msg.
+	// Errno is the operating system's error number behind a failed file call or a failed start of a command
+	// (0 = not known). It is for daemon.log and never part of Msg.
 	Errno syscall.Errno
+	// Start says what could not be started, when the operating system failed the start of a command (nil = no such
+	// failure). It is for daemon.log and never part of Msg.
+	Start *StartFailure
+}
+
+// StartFailure describes a command that was not started. It holds no command text, name or path.
+type StartFailure struct {
+	// Step is what failed: token, environment, directory, kill_job, stdin, stdout_pipe, stderr_pipe, attributes,
+	// create, assign or resume.
+	Step    string
+	Program string // base name of the shell
+	RunAs   string // "user" | "system"
+	// WinSession is the Windows session the command was meant for (0 off Windows).
+	WinSession uint32
+	// Image is "" when the program file was not checked, "ok" when it could be opened for execution, else "errno=N".
+	Image string
 }
 
 func (e *Error) Error() string {
@@ -44,6 +60,14 @@ func osErrf(cause error, code, msg string) error {
 	var errno syscall.Errno
 	errors.As(cause, &errno) // stays 0 when cause carries none
 	return &Error{Code: code, Msg: msg, Errno: errno}
+}
+
+// startErrf is osErrf for a failed step of starting a command: st (a copy) goes with the error.
+func startErrf(st StartFailure, step string, cause error, code, msg string) error {
+	st.Step = step
+	e := osErrf(cause, code, msg).(*Error)
+	e.Start = &st
+	return e
 }
 
 // Code returns the error code of err ("" for nil, "internal" for an uncoded error).

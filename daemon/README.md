@@ -540,6 +540,14 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   events only: no keys and no command output. It holds the name of the operator who connects, but no login, name or
   company of a PC user. The path of a requested file is not logged. The SID of an account can appear when the state
   directory check fails, and when Windows returns a malformed SID.
+- **A command that could not be started** (a command or a background job) gives one line in `daemon.log`:
+  `session <id>: command not started: kind=exec step=create program=powershell.exe run_as=user win_session=1 errno=5 image=ok`.
+  `kind` is `exec` or `job`; `step` is what failed (`token`, `environment`, `directory`, `kill_job`, `stdin`,
+  `stdout_pipe`, `stderr_pipe`, `attributes`, `create`, `assign`, `resume`); `errno` is the Windows error number (0 =
+  none). `image=` is there only when process creation answered "access denied": the agent then opens the program file
+  for execution, without running it. `image=ok` means the file opened, so the refusal is of the process creation;
+  `image=errno=N` means the file itself could not be opened. The check uses the agent's own account, for `run_as=user`
+  too. The line holds no command text, login, SID, profile path or error text.
 - **State directory check.** At start the agent uses the directory only when SYSTEM or Administrators (in a manual run
   also the user running it) own it and everything in it AND no other account may change it, and nothing in it is a link
   or a file with a second name. Keys sealed by another account are not used. Otherwise, except during the trial of a

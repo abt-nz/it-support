@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -18,16 +19,21 @@ import (
 // to end; it is not a supported client platform. The kill scope is the
 // process group the command leads.
 func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
+	const shell = "/bin/sh"
+	st := StartFailure{Program: filepath.Base(shell), RunAs: "system"}
+	if req.RunAs == "user" || req.Self {
+		st.RunAs = "user"
+	}
 	outR, outW, err := os.Pipe()
 	if err != nil {
-		return nil, nil, nil, errf("exec_error", err.Error())
+		return nil, nil, nil, startErrf(st, "stdout_pipe", err, "exec_error", err.Error())
 	}
 	errR, errW, err := os.Pipe()
 	if err != nil {
 		closeAll(outR, outW)
-		return nil, nil, nil, errf("exec_error", err.Error())
+		return nil, nil, nil, startErrf(st, "stderr_pipe", err, "exec_error", err.Error())
 	}
-	c := exec.Command("/bin/sh", "-c", req.Command)
+	c := exec.Command(shell, "-c", req.Command)
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "TERM=dumb"}
 	c.Stdout, c.Stderr = outW, errW // *os.File: handed to the child as is, no copy goroutine
@@ -35,7 +41,7 @@ func startProcess(req ExecRequest) (process, *os.File, *os.File, error) {
 	closeAll(outW, errW) // the child holds its own copies
 	if err != nil {
 		closeAll(outR, errR)
-		return nil, nil, nil, errf("exec_error", err.Error())
+		return nil, nil, nil, startErrf(st, "create", err, "exec_error", err.Error())
 	}
 	return &unixProc{c: c}, outR, errR, nil
 }

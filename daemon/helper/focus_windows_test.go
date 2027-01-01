@@ -77,9 +77,9 @@ var (
 
 func focusSay(format string, a ...any) { fmt.Fprintf(os.Stdout, format+"\n", a...) }
 
-// focusLoopMsg is the message loop's MSG. GetMessage keeps the address while it runs window procedures; a procedure
-// that grows the stack moves what is on it, and the message would be written to the old place and lost. new(win.MSG)
-// or a local variable is not enough: it may stay on the stack.
+// focusLoopMsg is the message loop's MSG. A package variable: GetMessage gets its address as a uintptr and keeps it
+// while it runs window procedures, and the runtime does not update a uintptr when a procedure grows the stack and moves
+// what is on it. A message on the stack would be written to the old place and lost.
 var focusLoopMsg win.MSG
 
 // focusLoop pumps the messages of the child program's window until WM_QUIT or an error.

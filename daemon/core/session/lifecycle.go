@@ -746,24 +746,40 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 			m.end(s, "helper_lost", true)
 			return
 		}
-		m.mu.Lock()
-		if s.state != stRespawning || s.hc != hc {
-			m.mu.Unlock()
-			return
-		}
-		if !m.consentOKLocked(s) {
-			m.mu.Unlock()
-			m.endUnconsented(s)
-			return
-		}
-		s.state = stActive
-		s.indicatorOK = true
-		m.mu.Unlock()
-		s.actions.changed() // the new helper has no rows' text yet
-		if cfg != nil {
-			m.startStream(s, hc, *cfg, true, restartRespawn)
-		}
+		m.respawnUp(s, hc, cfg)
 	}()
+}
+
+// upResult is the outcome of an activation step.
+type upResult int
+
+const (
+	upActive upResult = iota // marked active
+	upStale                  // superseded, ended, or ended here (consent); the caller stops
+	upLost                   // the helper is lost; the session is still stRespawning
+	upHidden                 // the helper said its indicator is not shown; the session is still stRespawning
+)
+
+// respawnUp marks the respawned session active again and re-arms the stream.
+func (m *Manager) respawnUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
+	m.mu.Lock()
+	if s.state != stRespawning || s.hc != hc {
+		m.mu.Unlock()
+		return upStale
+	}
+	if !m.consentOKLocked(s) {
+		m.mu.Unlock()
+		m.endUnconsented(s)
+		return upStale
+	}
+	s.state = stActive
+	s.indicatorOK = true
+	m.mu.Unlock()
+	s.actions.changed() // the new helper has no rows' text yet
+	if cfg != nil {
+		m.startStream(s, hc, *cfg, true, restartRespawn)
+	}
+	return upActive
 }
 
 func deadlineOf(ctx context.Context) time.Time {

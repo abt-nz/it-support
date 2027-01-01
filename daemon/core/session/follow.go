@@ -363,16 +363,16 @@ func (m *Manager) bringUpFollow(s *sess) (*helperConn, error) {
 }
 
 // followUp marks the relocated session active again, tells the relay and re-arms the stream.
-func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) {
+func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 	m.mu.Lock()
 	if s.state != stRespawning || s.hc != hc {
 		m.mu.Unlock()
-		return
+		return upStale
 	}
 	if !m.consentOKLocked(s) {
 		m.mu.Unlock()
 		m.endUnconsented(s)
-		return
+		return upStale
 	}
 	s.state = stActive
 	s.indicatorOK = true
@@ -386,6 +386,7 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) {
 	if cfg != nil {
 		m.startStream(s, hc, *cfg, true, restartRespawn)
 	}
+	return upActive
 }
 
 // followPlace decides where a follow session goes: the console session (its user, or nobody), or an end.

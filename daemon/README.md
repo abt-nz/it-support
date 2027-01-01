@@ -87,8 +87,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   on the taskbar and in Alt+Tab: after the user switches to one, Tab moves to its next button and Shift+Tab to the
   one before. The focused button has a thick frame inside it (in high contrast in the system's button text colour).
   The frame is there only after Tab or Shift+Tab; it follows the focus and goes when the window is left.
-  **Narrator does not read these two windows of the installed agent**, because they run as SYSTEM: a person who
-  cannot see the screen cannot hear who asks for access in this prompt. NVDA is not checked. (Windows can be set to
+  **Narrator does not read these two windows of the installed agent**, because they run as SYSTEM: the prompt cannot be
+  heard there (what the tray program says instead is in the next item but one). NVDA is not checked. (Windows can be set to
   activate windows by hovering; that works on these two as well.) Long names and
   purposes wrap and the window grows with them. A join prompt is at the usual corner; where the indicator stands
   there, the prompt sits directly above it, or beside it when there is no room above, without overlap. A moved
@@ -105,8 +105,9 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   topmost, and never covers or replaces the consent or the indicator. The helper runs as SYSTEM while the tray
   host and the user's programs run at the user's integrity level, so UIPI stops them from clicking Allow or
   sending input to the helper's windows. Remote input is sent by the helper itself, which UIPI does not stop (next
-  item). The tray host has no consent, indicator or session role at all: it
-  never dials a session pipe, and killing or crashing it changes nothing about a running session.
+  item). The tray host has no consent, indicator or session role: it
+  never dials a session pipe and can allow, refuse or end nothing. It announces access (next item but one), and
+  killing or crashing it changes nothing about a running session.
 - **Remote input does not press anything in these windows.** Mouse and keys of a web viewer or an AI agent do nothing
   on the consent prompt and the indicator, Abort, title bar, menus and Deny included; a remote click does not bring
   them to the front, and remote keys and text have no effect while one of them is in front (a click on another window
@@ -127,6 +128,16 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   - Win+arrows sent as remote keys can still snap or resize the indicator and the quick-support window (the system
     does it); this is not undone, Win+Down restores.
   - That input is a viewer's is the relay's word: a compromised relay can drag these windows by the title bar.
+- **Access is announced while a screen reader is on** (installed agent; the Windows screen reader flag, or Narrator
+  running in the same Windows session). The tray program says with a Windows notification: a request (who,
+  Alt+Shift+Tab to the window with its title, Tab and Space allow, Esc refuses, the seconds left, then after "The
+  requester writes:" the start of the purpose); that it was refused, that time ran out or that it is closed; who is
+  connected and how to end the session (Alt+Tab to the indicator, Tab and Space; not said while a request is open);
+  and the end of the session. Limits: it only informs, nothing can be allowed or ended through it, and a click does
+  nothing; without the tray program (Exit chosen) there is no announcement; Do Not Disturb and the Windows
+  notification switch silence it; a request with less than 10 s left is not announced; a session or a prompt never
+  waits for it. **That a screen reader speaks it has not yet been checked by ear**; NVDA and other Windows versions
+  are not checked.
 - **The chat with support is a separate channel.** The tray icon is there for every logged-on user, always, and
   the PC user can write to support at any time, with no session. What goes to the support team is shown in
   the window: the messages, the name the user typed, the PC name and the Windows login. Messages are shown
@@ -149,7 +160,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 |---|---|
 | started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
 | `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
-| `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role. Never used by the quick-support exe |
+| `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role (it only announces access, `access_notice`). Never used by the quick-support exe |
 | `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights). A service that is already running is registered but not restarted. `--install-service` only accepts an exe in a folder of its own below the 64-bit `Program Files` that no ordinary account may change (see "Place of the service program" below); the program files and the folder for uploaded programs stay |
 | `--version` | prints the build stamp |
 
@@ -171,12 +182,12 @@ another helper program for integration tests.
 | `core/update/` | signed manifest check, download, swap, rollback |
 | `core/session/` | the session state machine (§A): consent, the PC's consent policy (`consent.go`: a latch checked at every start and join, again before activation and admission, and polled), no prompt for a locked Windows session, the indicator gate, tile and cursor relay with end-of-frame, input, screenshot and clipboard through the helper, respawn, OS session events, the log of AI actions for the indicator (`actions.go`), an AI agent's request for another corner and its limit (`place.go`), a text entered by paste (`paste.go`). The manager keeps up to `MaxSessions` (8) sessions keyed by support session id (`sessions` map, `lookupLocked`), each pinned to its own Windows session (feature `multi_session`, installed service only: a plain launcher, the quick EXE and the headless build keep one session). Admission under one lock: `busy` for a duplicate id, a second session on a plain launcher, the cap, or a Windows session that already has a support session (checked atomically where the pin is set). Windows session events go to the session(s) pinned there only. Each session has its own helper, consent, indicator, stream config, shots, jobs and `file_put` uploads (`Uploads.CancelOwner`); the helper teardown of an ended session runs on its own goroutine so a slow helper never holds up another session. The tile queue and the link's flow-control window are shared, so two streaming sessions share the 4 unacked frames. Each session's tiles carry its stream number (`session_start.stream`, 1..255) in SCREEN_TILE header byte 3: the helper writes 0, the service stamps it in `onTile`, the relay routes on it |
 | `core/ipc/` | §E pipe codec and server. It accepts only the launched helper PID (`GetNamedPipeClientProcessId`; `SO_PEERCRED` on Linux) and the pipe ACL is SYSTEM-only. `ListenTray(wts, sid)` makes the tray host pipe: a random 128-bit name per launch (`<prefix>tray-<wts>-<32 hex>`), first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, ACL `D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;<user SID>)` (no network logons, user without `FILE_CREATE_PIPE_INSTANCE`); `AcceptSession` also checks `ProcessIdToSessionId`; a tray connection is limited to `TrayMaxFrame` (64 KiB, `ErrFrameTooLarge`) |
-| `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates) |
+| `core/requests/` | the PC user ↔ support request channel (`PROTOCOL.md` "Support requests"): per-SID routing between the tray hosts and the relay, the in-memory outbox (20 per user, one `request_msg` in flight, 15 s ack timeout, a stalled head resent with the same `cmid` on the same tunnel after 30 s then every 60 s and at once after the next welcome; any `ok:false` ack is final), `request_sync` (at most one per 5 s per SID, coalesced) / `request_shown`, the in-memory full name and company per SID (validated by `ValidName` / `ValidCompany` on every use) and the untrusted-input rules for tray frames (`cmid` uuid, text rules, rates); the `access_notice` message (`wire.go`) |
 | `core/winusers/` | the PC's logged-on Windows users (`PROTOCOL.md` "Target user (multi-user PCs)"): the `WinUser` list from WTS (active and disconnected sessions with a user), `Pick` (the target's Windows session by SID and/or session id), and the reporter that sends `hello.win_users` and a full `win_users` snapshot on every change (WTS events, re-read after 3 s and 15 s because the token is not ready at logon, plus a 60 s poll; forced once after every welcome). Feature `target_user`: listed only by the installed Windows service, and `multi_session` (parallel sessions, one per Windows user) with it |
 | `core/winfs/` | Windows file handles for the state directory check, `--install-service` and uploads: open relative to an open folder, links and owners, rename by handle, and a check of owner and rights (it only reads; the caller names the trusted accounts) |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
-| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`clipboard.go` / `clipboard_windows.go` `clip_get` and `clip_set`, `paste.go` / `paste_windows.go` a text entered through the clipboard, `tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the access notices for the tray hosts (`access.go`: 1 s delay, routing by Windows session, replay), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
+| `helper/` | the helper and the tray host (`clipboard.go` / `clipboard_windows.go` `clip_get` and `clip_set`, `paste.go` / `paste_windows.go` a text entered through the clipboard, `tray.go` runner, `chatmodel.go` chat state, `notice.go` the text of the access notifications, `screenreader_windows.go` / `screenreader_other.go` whether a screen reader is on, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -372,6 +383,11 @@ pipe proves only "some process of this user in this session". Daemon-side rules:
   relay that gets none from an older daemon treats it as an empty company (`PROTOCOL.md`).
 - The tray host never serves a support session: the classic SYSTEM `--helper` is spawned for every session, as
   before. No frame of the tray pipe can abort, close or deny a session.
+- `access_notice` (S→T only) tells the tray host of the session's Windows session that access was asked for,
+  refused, timed out or closed, that an operator is connected, or that the session ended. The service
+  (`core/svchost/access.go`, facts from `core/session/access.go`) sends it 1 s after a prompt went up, whatever the
+  screen reader state, replays the running session and the open request to a restarted tray host, and never waits
+  for the tray host.
 - The feature `support_requests` is listed in the hello of the installed service only (`link.Config.ExtraFeatures`;
   `link.DefaultFeatures` and the quick hello never list it). `request_*` frames are routed before the session
   manager. Old relay (no `welcome.features`): the tray and the window work, the chat says it is not available.
@@ -393,6 +409,11 @@ failed line replaces that line. The status under a message is "Waiting for conne
 `tray_config.chat` is `offline`, otherwise "Sending…". The icon is re-added when Explorer restarts (walk's form
 window procedure handles `TaskbarCreated` for every `NotifyIcon`; a same-integrity process receives it
 normally), shows an unread variant, and its menu has "Chat with support" and "Exit".
+
+On `access_notice` the tray host checks for a screen reader and, if one is on, shows a notification in the Windows
+display language (texts: `helper/notice.go`, English and Russian). While an announced request is open, a chat
+notification waits and is shown once after the outcome, if the reply is still unread. A notification that could not
+be shown is reported in `tray_state.error` and so in `daemon.log`, without title, name or purpose.
 
 The SYSTEM helper's consent dialog and indicator (`ui_windows.go`) are separate compact windows (about 360
 logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure geometry is unit tested) at the
@@ -504,6 +525,10 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    session ends within about 15 s and `daemon.log` shows the policy on with its full path. A new `no_prompt` session
    shows the consent prompt; a session at the logon screen is refused. Delete the value: the prompt still comes until
    the service is restarted; after the restart a session on the logon screen opens again.
+10. Access notices, by ear with Narrator on (**not yet done**): allow, deny, let the time run out, abort, and abort while
+    a join request is open; press the spoken keys on the real prompt and on the indicator, and note what is heard when
+    a join prompt opens while "To end the session" is being spoken; restart the tray host during a session; switch Do
+    Not Disturb on; click a notification (nothing happens); with Narrator off nothing new appears.
 
 ## Build
 
@@ -619,7 +644,8 @@ Tests: `cd daemon && go test ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
   - In an allowed session a command can run as SYSTEM, and such a command can remove the policy. Programs and scheduled
     tasks left by a command outlive the session.
   - On a PC with several users, one user's "Allow" gives SYSTEM rights over the whole PC.
-  - The operator name and purpose in the prompt come from the relay. A compromised relay can show false ones and ask
+  - The operator name and purpose in the prompt come from the relay. A compromised relay can show false ones (a screen
+    reader also hears them from the tray program, the purpose marked as the requester's words) and ask
     again right after "Deny" or a timeout; there is no pause between prompts. Inside an allowed session it can still
     press "Allow" for a further operator with a command run as SYSTEM (remote input presses nothing on the prompt of
     an agent with `input_guard`; on an older one it can), or add the second place of an allowed operator, which shows

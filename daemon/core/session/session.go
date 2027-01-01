@@ -277,6 +277,8 @@ type Manager struct {
 	consentSeen, consentRead bool // the last read, for logging a change
 	consentNote              string
 
+	access func(Access) // told what happens to access (access.go); nil = nobody listens; guarded by mu
+
 	teardown teardownGroup // helper teardowns started by end() that have not finished
 	down     bool          // Shutdown is draining: no new sessions (guarded by mu)
 

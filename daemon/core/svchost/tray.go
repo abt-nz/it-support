@@ -62,6 +62,8 @@ type trayMgr struct {
 	tm   trayTimes
 	now  func() time.Time
 
+	access *accessNotices // what each session's tray host is told about access
+
 	mu    sync.Mutex
 	ctx   context.Context
 	slots map[uint32]*traySlot
@@ -80,7 +82,7 @@ type traySlot struct {
 }
 
 func newTrayMgr(pf trayPlatform, rt *requests.Router, logf func(string, ...any)) *trayMgr {
-	return &trayMgr{pf: pf, rt: rt, logf: logf, tm: defaultTrayTimes, now: time.Now, slots: map[uint32]*traySlot{}, exits: map[uint32]bool{}}
+	return &trayMgr{pf: pf, rt: rt, logf: logf, tm: defaultTrayTimes, now: time.Now, access: newAccessNotices(), slots: map[uint32]*traySlot{}, exits: map[uint32]bool{}}
 }
 
 // Start spawns a tray host into every session with a logged-on user and arms the manager for events.
@@ -311,8 +313,10 @@ func (m *trayMgr) runOnce(ctx context.Context, s *traySlot) error {
 	}
 	ref := m.rt.Attach(id, host, stored, storedCompany)
 	m.setHost(s, host)
+	m.access.attach(s.wts, host)
 	m.logf("svchost: tray host pid %d of session %d is up", proc.PID(), s.wts)
 	defer func() {
+		m.access.detach(s.wts, host)
 		m.setHost(s, nil)
 		m.rt.Detach(ref)
 		host.close()
@@ -384,6 +388,15 @@ func (h *trayHost) Send(v any) error {
 	default:
 		h.close() // 128 frames behind: fail closed, the tray respawns
 		return errTrayBusy
+	}
+}
+
+// offer hands v to the writer without waiting. A tray host that is 128 frames behind is given up, as in Send.
+func (h *trayHost) offer(v any) {
+	select {
+	case h.out <- v:
+	default:
+		go h.close() // the caller holds locks, and closing a pipe waits for the cancelled write
 	}
 }
 

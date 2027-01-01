@@ -4,6 +4,7 @@
 package session
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -115,6 +116,9 @@ func (m *Manager) join(req joinReq) {
 	defer func() {
 		m.mu.Lock()
 		s.joining = false
+		if s.state != stEnded { // the join's request, if still open, is over
+			m.accessLocked(s, Access{Kind: AccessClosed, Join: true})
+		}
 		m.mu.Unlock()
 	}()
 	m.logf("session %s: join requested mode=%s requested=%q kind=%s operator=%q", s.id, mode, cleanText(req.Mode, 20), kind, name)
@@ -132,6 +136,8 @@ func (m *Manager) join(req joinReq) {
 			m.replyErr(req.ID, "helper_failed")
 			return
 		}
+		m.tellAccess(s, Access{Kind: AccessRequest, Join: true, Operator: AccessOperator{name, kind},
+			Purpose: cleanText(req.Purpose, 500), Until: time.Now().Add(time.Duration(timeoutS) * time.Second)})
 		timer := time.NewTimer(time.Duration(timeoutS)*time.Second + m.t.ConsentGrace)
 		var code string
 		select {
@@ -147,9 +153,16 @@ func (m *Manager) join(req joinReq) {
 		timer.Stop()
 		if code != "" {
 			m.logf("session %s: join refused: %s", s.id, code)
+			switch code {
+			case "denied":
+				m.tellAccess(s, Access{Kind: AccessRefused, Join: true})
+			case "timeout":
+				m.tellAccess(s, Access{Kind: AccessTimeout, Join: true})
+			}
 			m.replyErr(req.ID, code)
 			return
 		}
+		m.tellAccess(s, Access{Kind: AccessAnswered, Join: true})
 		if m.userLocked(win) { // read again: the screen may have been locked while the prompt was up
 			m.logf("session %s: join refused: allowed while Windows session %d is locked", s.id, win)
 			m.replyErrDetail(req.ID, "no_user", m.lockedDetail())
@@ -188,11 +201,17 @@ func (m *Manager) join(req joinReq) {
 	if err := m.confirmIndicator(s, hc, m.t.Indicator); err != nil {
 		m.logf("session %s: join: indicator not confirmed: %v", s.id, err)
 		m.removeOperator(s, pid)
+		m.tellAccess(s, Access{Kind: AccessNow}) // a leave meanwhile may have named the joiner
 		m.relabel(s, hc)
 		s.actions.changed()
 		m.replyErr(req.ID, "helper_failed")
 		return
 	}
+	m.mu.Lock()
+	if s.state == stActive && slices.ContainsFunc(s.operators, func(o opRec) bool { return o.pid == pid }) {
+		m.accessLocked(s, Access{Kind: AccessConnected, Operator: AccessOperator{name, kind}})
+	}
+	m.mu.Unlock()
 	s.actions.changed() // after the relabel: it reserved the rows, and names may be needed now
 	m.logf("session %s: operator joined (%d connected, consent=%s)", s.id, len(m.operatorNames(s)), consent)
 	res := map[string]any{"consent": consent}
@@ -309,6 +328,7 @@ func (m *Manager) leave(req leaveReq) {
 			}
 		}
 		s.actions.changed()
+		m.tellAccess(s, Access{Kind: AccessNow})
 	}
 	m.reply(req.ID, nil)
 }

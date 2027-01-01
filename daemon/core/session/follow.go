@@ -377,6 +377,7 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) {
 	s.state = stActive
 	s.indicatorOK = true
 	s.moving = false
+	m.accessLocked(s, Access{Kind: AccessNow}) // the place may have changed
 	win := s.win
 	m.mu.Unlock()
 	s.actions.changed() // the new helper has no rows' text yet

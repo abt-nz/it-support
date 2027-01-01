@@ -95,6 +95,30 @@ type TrayExit struct {
 	T string `json:"t"` // "tray_exit"
 }
 
+// AccessNotice is S->T: what happened to access in the tray host's Windows session. The tray host says it with a
+// notification while a screen reader is on; it can answer nothing.
+type AccessNotice struct {
+	T           string `json:"t"`                      // "access_notice"
+	Event       string `json:"event"`                  // the Access* values below
+	Join        bool   `json:"join,omitempty"`         // request, refused, timeout: of one more operator in a running session
+	Operator    string `json:"operator,omitempty"`     // request, connected
+	Kind        string `json:"kind,omitempty"`         // "manual" | "ai" of Operator
+	Purpose     string `json:"purpose,omitempty"`      // request: the requester's words
+	LeftS       int    `json:"left_s,omitempty"`       // request: whole seconds left to answer, when sent (rounded down)
+	More        int    `json:"more,omitempty"`         // connected: how many others are connected
+	RequestOpen bool   `json:"request_open,omitempty"` // connected: a request is open, so nothing may say how to abort
+}
+
+// AccessNotice.Event values.
+const (
+	AccessRequest   = "request"
+	AccessRefused   = "refused"
+	AccessTimeout   = "timeout"
+	AccessClosed    = "closed" // the request is over, with no outcome of its own
+	AccessConnected = "connected"
+	AccessEnded     = "ended"
+)
+
 // ProfileSet is T->S.
 type ProfileSet struct {
 	T        string `json:"t"` // "profile_set"

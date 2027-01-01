@@ -10,15 +10,19 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/abt-nz/it-support/daemon/core/requests"
 )
 
 // The tray host (`<exe> --tray --pipe <name>`): ONE resident process per logged-on Windows session, started
 // only by the service and running under the USER's own token. It owns the notification-area icon and the chat
 // window, and talks to the service over the tray pipe (PROTOCOL.md "Service <-> tray host pipe"). It has NO
-// consent, indicator or session role: it never dials a §E session pipe, never receives a session frame and
-// has no way to abort, close or deny a support session (those stay in the SYSTEM `--helper`).
+// consent, indicator or session role: it never dials a §E session pipe, never receives a §E frame and has no
+// way to allow, abort, close or deny a support session (those stay in the SYSTEM `--helper`). What it hears of
+// one is access_notice, which only informs: it says it while a screen reader is on.
 
 // WinEvent is something the PC user did in the window or at the icon.
 type WinEvent struct {
@@ -36,6 +40,11 @@ type SupportSurface interface {
 	SetView(v ChatView)
 	// Notify signals a new support reply: unread icon variant and one balloon.
 	Notify()
+	// Announce takes our notification away and puts up another. build runs at the moment of showing; an empty
+	// text changes nothing.
+	Announce(build func() (title, text string))
+	// Retract takes our notification away.
+	Retract()
 	// Events delivers what the user did. Closed when the surface is closed.
 	Events() <-chan WinEvent
 	// Close removes the window and the icon (idempotent).
@@ -53,6 +62,9 @@ var errNameWrite = errors.New("helper: name store write refused")
 
 // maxHelloName caps the stored name and company sent in tray_hello (the service validates them again).
 const maxHelloName = 1024
+
+// screenReader is how a tray host asks whether a screen reader is on (tests replace it).
+var screenReader = screenReaderOn
 
 // trayLogf is the tray host's local log (a failed HKCU write is only logged here). Silent by default.
 var trayLogf = func(format string, args ...any) {}
@@ -77,13 +89,18 @@ type trayApp struct {
 	model *chatModel
 	names nameStore
 	quit  context.CancelFunc
+
+	reader func() bool // read anew for every access_notice
+	// Used only by the goroutine that calls dispatch.
+	announced bool // an announced request is open
+	chatHeld  bool // a chat notification waits for its outcome
 }
 
 // runTray is RunTray over an established connection and surface (tests). It closes conn and win on return.
 func runTray(ctx context.Context, conn net.Conn, win SupportSurface, wts uint32, names nameStore) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	a := &trayApp{conn: &safeConn{c: conn}, win: win, model: newChatModel(), names: names, quit: cancel}
+	a := &trayApp{conn: &safeConn{c: conn}, win: win, model: newChatModel(), names: names, quit: cancel, reader: screenReader}
 	defer win.Close()
 	defer conn.Close()
 	hello := TrayHelloMsg{T: "tray_hello", PID: os.Getpid(), WTSSession: wts}
@@ -151,14 +168,14 @@ func (a *trayApp) dispatch(payload []byte) {
 			fresh := a.model.Thread(m)
 			a.redraw()
 			if fresh > 0 {
-				a.win.Notify() // ONE signal per chat_thread, however many unseen replies it holds
+				a.notifyChat() // ONE signal per chat_thread, however many unseen replies it holds
 			}
 		}
 	case "chat_msg":
 		var m ChatMsgMsg
 		if json.Unmarshal(payload, &m) == nil && a.model.Msg(m) {
 			a.redraw()
-			a.win.Notify()
+			a.notifyChat()
 		}
 	case "chat_state":
 		var m ChatStateMsg
@@ -172,7 +189,63 @@ func (a *trayApp) dispatch(payload []byte) {
 			a.model.Ack(m)
 			a.redraw()
 		}
+	case "access_notice":
+		var m AccessNoticeMsg
+		if json.Unmarshal(payload, &m) == nil {
+			a.access(m)
+		}
 	}
+}
+
+// access says what happened to access, while a screen reader is on. An announced request's notification is
+// taken away or replaced when the request is over, whether or not the reader is still on.
+func (a *trayApp) access(m AccessNoticeMsg) {
+	on := a.reader()
+	switch m.Event {
+	case requests.AccessRequest:
+		if on && m.LeftS >= minNoticeLeftS {
+			a.announced = true
+			until := time.Now().Add(time.Duration(m.LeftS) * time.Second)
+			a.announce(m, until)
+		}
+		return
+	case requests.AccessRefused, requests.AccessTimeout, requests.AccessClosed, requests.AccessConnected, requests.AccessEnded:
+	default:
+		return
+	}
+	was := a.announced
+	if !m.RequestOpen {
+		a.announced = false
+	}
+	switch {
+	case on && (m.Event != requests.AccessClosed || was): // "closed" only after a request that was said
+		a.announce(m, time.Time{})
+	case was && !a.announced:
+		a.win.Retract()
+	}
+	if !a.announced && a.chatHeld {
+		a.chatHeld = false
+		if a.model.View(Current()).Unread {
+			a.win.Notify()
+		}
+	}
+}
+
+// announce shows m; the seconds left until the deadline are counted when the notification is shown.
+func (a *trayApp) announce(m AccessNoticeMsg, until time.Time) {
+	a.win.Announce(func() (string, string) {
+		left := int((time.Until(until) + time.Second - 1) / time.Second) // round up, as the prompt's countdown
+		return Current().AccessNoticeText(m, left)
+	})
+}
+
+// notifyChat signals a reply; while an announced request is open it waits, so as not to take its place.
+func (a *trayApp) notifyChat() {
+	if a.announced {
+		a.chatHeld = true
+		return
+	}
+	a.win.Notify()
 }
 
 // events turns what the user did in the window into pipe messages.

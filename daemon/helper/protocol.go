@@ -347,13 +347,24 @@ type PasteResultMsg struct {
 	Clipboard string `json:"clipboard,omitempty"`
 	Asked     string `json:"asked,omitempty"`
 	Reader    string `json:"reader,omitempty"`
+
+	ClipboardRetry string `json:"clipboard_retry,omitempty"` // link.PasteRetryPending: not_restored, but the helper goes on trying
+	TextLeft       bool   `json:"text_left,omitempty"`       // with ClipboardRetry, for the PC's log only
+}
+
+// PasteRestoreMsg is the later result of a restore that went on after its paste_result (ClipboardRetry). Once for each.
+type PasteRestoreMsg struct {
+	T        string `json:"t"` // "paste_restore"
+	Req      string `json:"req"`
+	Result   string `json:"result"` // one of link.PasteRestoreResults
+	TextLeft bool   `json:"text_left,omitempty"`
 }
 
 type ClipMsg struct {
 	T    string `json:"t"` // "clip"
 	Text string `json:"text"`
-	// Error is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a paste has the clipboard (Text
-	// is then empty).
+	// Error is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a paste has the clipboard, and
+	// while the restore of an earlier paste waits and the clipboard is still closed (Text is then empty).
 	Error string `json:"error,omitempty"`
 }
 

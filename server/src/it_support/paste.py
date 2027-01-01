@@ -11,6 +11,7 @@ CODES = ("secure_desktop", "prompt_open", "own_window", "no_focus", "modifier_he
          "clipboard_failed", "keys_failed", "not_read", "busy")
 CLIPBOARD = ("restored", "changed_by_other", "not_restored")  # what became of the user's clipboard
 READERS = ("unverified",)  # of a success: the text was handed over to a program the PC could not tell
+RETRIES = ("pending",)  # of a clipboard that was not put back: the PC goes on trying
 REFUSED_EARLY = ("bad_request", "too_large", "no_session", "not_active", "unsupported")  # "<code>: <text>", nothing was entered
 
 WHY = {
@@ -37,6 +38,16 @@ CLIPBOARD_WHY = {
     "not_restored": ". The user's clipboard could not be put back; the text may still be on it: support_clipboard_set replaces it",
 }
 NOTE_NOT_RESTORED = "the user's clipboard could not be put back; the text of the paste may still be on it: support_clipboard_set replaces it"
+NOTE_RETRY = ("the user's clipboard could not be put back yet, for example because the screen is locked. The PC goes on trying and puts "
+              "the old text back when it can, for at most 30 minutes; it stops when the session ends or the PC's Windows session reconnects "
+              "(the quick-support program: at the lock itself). Until then the text of the paste may "
+              "still be on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while "
+              "the screen is locked), and its ok does not prove it: check with support_clipboard_get")
+# in place of CLIPBOARD_WHY["not_restored"] in a refusal of a PC that goes on trying
+RETRY_WHY = (". The user's clipboard could not be put back yet; the PC goes on trying, for at most 30 minutes; it stops when the session "
+             "ends or the PC's Windows session reconnects (the quick-support program: at the lock itself). Until then the text may still be "
+             "on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while the screen is "
+             "locked), and its ok does not prove it: check with support_clipboard_get")
 NOTE_UNVERIFIED = ("the PC could not tell which program read the text, so it was only handed over: the field may be empty or hold "
                    "the user's previous clipboard text. Look at the screen before you go on")
 

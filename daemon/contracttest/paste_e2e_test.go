@@ -262,3 +262,69 @@ func TestE2EPasteOnAPCThatCannot(t *testing.T) {
 		t.Errorf("sent to the PC: input %v, paste %v", in, p)
 	}
 }
+
+// A PC whose clipboard stays closed says that it goes on trying: the relay passes that on, and what becomes of the
+// restore is written to the PC's log only.
+func TestE2EPasteRestoreThatWaits(t *testing.T) {
+	const (
+		secret = "invented-Secret \u043f\u0430\u0440\u043e\u043b\u044c"
+		other  = "invented-replacement"
+	)
+	log := filepath.Join(t.TempDir(), "helper.log")
+	t.Setenv("CONFHELPER_LOG", log)
+	t.Setenv("CONFHELPER_PASTE", "pending,not_read:pending")
+	e := startRelay(t)
+	agent := startPastingAgent(t, e)
+	sid := openPasteSession(e)
+	logged := func(line string) int {
+		return strings.Count(agent.String(), fmt.Sprintf("session %v: %s\n", sid, line))
+	}
+	args := jm{"session_id": sid, "text": secret, "method": "paste"}
+
+	res := e.mcpOK("support_type", args)
+	note, _ := res["clipboard_note"].(string)
+	if res["ok"] != true || res["clipboard"] != "not_restored" || res["clipboard_retry"] != "pending" {
+		t.Fatalf("paste: %v", res)
+	}
+	if !strings.Contains(note, "goes on trying") {
+		t.Errorf("clipboard_note = %q, want one that says the PC goes on trying", note)
+	}
+	if v, ok := res["text_left"]; ok {
+		t.Errorf("text_left = %v reached the agent", v)
+	}
+	if n := logged("paste: ok clipboard=not_restored asked=- clipboard_retry=pending"); n != 1 {
+		t.Errorf("the line of the paste %d times in the agent's log, want once", n)
+	}
+
+	e.mcpOK("support_clipboard_set", jm{"session_id": sid, "text": other})
+	waitFor(t, 5*time.Second, "the replaced restore in the agent's log", func() bool {
+		return logged("paste: restore replaced entered_text=not_left") == 1
+	})
+
+	isErr, data := e.mcp("support_type", args, op1)
+	refusal := fmt.Sprint(data)
+	if !isErr || !strings.Contains(refusal, "not_read: ") || !strings.Contains(refusal, "goes on trying") {
+		t.Errorf("support_type: isError=%v %s", isErr, refusal)
+	}
+	if n := logged("paste: not_read clipboard=not_restored asked=- clipboard_retry=pending"); n != 1 {
+		t.Errorf("the line of the refused paste %d times in the agent's log, want once", n)
+	}
+
+	// the helper run ends with the session, while the second restore waits
+	e.mcpOK("support_session_close", jm{"session_id": sid})
+	waitFor(t, 5*time.Second, "the run that ended in the agent's log", func() bool {
+		return logged("paste: restore run_ended entered_text=not_left") > 0
+	})
+	if a, b := logged("paste: restore run_ended entered_text=not_left"), logged("paste: restore replaced entered_text=not_left"); a != 1 || b != 1 {
+		t.Errorf("run_ended %d times and replaced %d times, want once each", a, b)
+	}
+	if n := strings.Count(agent.String(), "paste: restore "); n != 2 {
+		t.Errorf("%d lines about a restore, want one for each paste", n)
+	}
+	all := strings.Join(append(append(e.journal(), refusal, fmt.Sprint(res)), agent.String()), "\n")
+	for _, secretPart := range []string{"invented-Secret", "\u043f\u0430\u0440\u043e\u043b\u044c", other} {
+		if strings.Contains(all, secretPart) {
+			t.Errorf("%q is in the journal, an answer, an error or the agent's log", secretPart)
+		}
+	}
+}

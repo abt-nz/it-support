@@ -4,6 +4,12 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The user's clipboard comes back after a screen lock.** When the clipboard could not be opened after a paste (the
+  screen was locked right after it, for example), the PC gave up after about three seconds and the user's old text was
+  lost. It now goes on trying until it works, at most 30 minutes and not after the session's helper ends, unless
+  somebody else changes the clipboard. The answer says so with `clipboard_retry=pending`; `support_clipboard_get` and
+  the next paste try the restore first; `support_clipboard_set` replaces the text for good once the clipboard can be opened (not while the screen is locked; check with `support_clipboard_get`). Needs a relay and an agent
+  from a version with this support; with an older relay the field is missing.
 - **Paste works in Edge, Chrome and other Chromium-based windows.** These programs read the clipboard without a window,
   so the PC cannot tell who read the text, and until now answered `not_read`. It now hands the text over while such a
   window is in front or has the focus, and the answer of `support_type` and of a `type` step has `reader=unverified`:

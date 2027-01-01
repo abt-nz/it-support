@@ -566,6 +566,9 @@ type helperConn struct {
 
 	paste    chan pasteAnswer // the answer to paste pasteReq
 	pasteReq string           // guarded by Manager.mu
+
+	restoring   string // req of the paste whose restore waits, "" = none; guarded by Manager.mu
+	restoreLeft bool   // the text_left of its paste_result; guarded by Manager.mu
 }
 
 func newHelperConn(h Helper, gen int) *helperConn {

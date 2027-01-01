@@ -36,6 +36,9 @@ type pasteAnswer struct {
 	Clipboard string `json:"clipboard"`
 	Asked     string `json:"asked"`
 	Reader    string `json:"reader"`
+
+	ClipboardRetry string `json:"clipboard_retry"`
+	TextLeft       bool   `json:"text_left"`
 }
 
 // pasteText serves R->D paste_text. It answers the request exactly once.
@@ -54,7 +57,7 @@ func (m *Manager) pasteText(req request) {
 		return
 	}
 	if !lockWithin(s.ctx, &s.clipMu, pasteLockWait) {
-		m.logPaste(s, link.PasteBusy, "", "", "")
+		m.logPaste(s, link.PasteBusy, "", "", "", "")
 		m.replyErr(req.ID, link.PasteBusy)
 		return
 	}
@@ -80,7 +83,7 @@ func (m *Manager) pasteText(req request) {
 	t := time.NewTimer(m.t.pasteWait())
 	defer t.Stop()
 	fail := func(word, reply string) {
-		m.logPaste(s, word, "", "", "")
+		m.logPaste(s, word, "", "", "", "")
 		m.replyErr(req.ID, reply)
 	}
 	if hc.send(map[string]any{"t": "paste", "req": id, "text": *req.Text, "expires": now.Add(pasteExpires).UnixMilli()}) != nil {
@@ -109,6 +112,10 @@ func (m *Manager) pasteDone(s *sess, id string, a pasteAnswer) {
 	if slices.Contains(pasteAsked, a.Asked) {
 		asked = a.Asked
 	}
+	retry := ""
+	if clip == link.PasteNotRestored && slices.Contains(link.PasteRetries, a.ClipboardRetry) {
+		retry = a.ClipboardRetry
+	}
 	word, reply := a.Error, a.Error
 	switch {
 	case a.Error == "" && clip != "":
@@ -117,8 +124,11 @@ func (m *Manager) pasteDone(s *sess, id string, a pasteAnswer) {
 			reader = a.Reader
 			ok["reader"] = reader
 		}
+		if retry != "" {
+			ok["clipboard_retry"] = retry
+		}
 		if clip != link.PasteRestored || reader != "" {
-			m.logPaste(s, "ok", clip, asked, reader)
+			m.logPaste(s, "ok", clip, asked, reader, retry)
 		}
 		m.reply(id, ok)
 		return
@@ -127,17 +137,20 @@ func (m *Manager) pasteDone(s *sess, id string, a pasteAnswer) {
 	case !slices.Contains(link.PasteErrors, a.Error):
 		word, reply = "failed", "failed: the PC's program gave no usable answer to the paste"
 	}
-	m.logPaste(s, word, clip, asked, "")
+	m.logPaste(s, word, clip, asked, "", retry)
 	var extra map[string]any
 	if clip != "" {
 		extra = map[string]any{"clipboard": clip}
+		if retry != "" {
+			extra["clipboard_retry"] = retry
+		}
 	}
 	m.replyErrFields(id, reply, extra)
 }
 
 // logPaste writes what went wrong, or could not be told, to the PC's log, in fixed words: no text, no length, no
-// window or program. " reader=" is there only with a reader.
-func (m *Manager) logPaste(s *sess, word, clipboard, asked, reader string) {
+// window or program. " reader=" is there only with a reader, " clipboard_retry=" only with a retry.
+func (m *Manager) logPaste(s *sess, word, clipboard, asked, reader, retry string) {
 	or := func(v string) string {
 		if v == "" {
 			return "-"
@@ -148,10 +161,14 @@ func (m *Manager) logPaste(s *sess, word, clipboard, asked, reader string) {
 	if reader != "" {
 		tail = " reader=" + reader
 	}
+	if retry != "" {
+		tail += " clipboard_retry=" + retry
+	}
 	m.logf("session %s: paste: %s clipboard=%s asked=%s%s", s.id, word, or(clipboard), or(asked), tail)
 }
 
-// onPasteResult offers the answer to the request it belongs to.
+// onPasteResult offers the answer to the request it belongs to. A restore that goes on is noted first, also of an
+// answer that came too late for its request.
 func (m *Manager) onPasteResult(hc *helperConn, raw []byte) {
 	var a pasteAnswer
 	if json.Unmarshal(raw, &a) != nil {
@@ -159,9 +176,58 @@ func (m *Manager) onPasteResult(hc *helperConn, raw []byte) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if a.Req != "" && a.Clipboard == link.PasteNotRestored && slices.Contains(link.PasteRetries, a.ClipboardRetry) {
+		hc.restoring, hc.restoreLeft = a.Req, a.TextLeft
+	}
 	if a.Req != "" && a.Req == hc.pasteReq {
 		offer(hc.paste, a)
 	}
+}
+
+// onPasteRestore logs the later result of a restore that waited, once and only for the paste that announced it.
+func (m *Manager) onPasteRestore(s *sess, hc *helperConn, raw []byte) {
+	var a struct {
+		Req      string `json:"req"`
+		Result   string `json:"result"`
+		TextLeft bool   `json:"text_left"`
+	}
+	if json.Unmarshal(raw, &a) != nil {
+		return
+	}
+	m.mu.Lock()
+	waited := a.Req != "" && a.Req == hc.restoring
+	if waited {
+		hc.restoring = ""
+	}
+	m.mu.Unlock()
+	if !waited {
+		return
+	}
+	result := "unknown"
+	if slices.Contains(link.PasteRestoreResults, a.Result) {
+		result = a.Result
+	}
+	m.logRestore(s, result, a.TextLeft)
+}
+
+// restoreCut logs a restore that was still waiting when its helper run ended.
+func (m *Manager) restoreCut(s *sess, hc *helperConn) {
+	m.mu.Lock()
+	waited, left := hc.restoring != "", hc.restoreLeft
+	hc.restoring = ""
+	m.mu.Unlock()
+	if waited {
+		m.logRestore(s, "run_ended", left)
+	}
+}
+
+// logRestore writes the end of a restore that waited; left: the entered text may be on the clipboard.
+func (m *Manager) logRestore(s *sess, result string, left bool) {
+	text := "not_left"
+	if left {
+		text = "may_be_left"
+	}
+	m.logf("session %s: paste: restore %s entered_text=%s", s.id, result, text)
 }
 
 // lockWithin takes mu, giving up after wait or when ctx ends.

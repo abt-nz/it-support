@@ -761,6 +761,7 @@ func deadlineOf(ctx context.Context) time.Time {
 // is seen at once.
 func (m *Manager) readHelper(s *sess, hc *helperConn) {
 	defer func() {
+		m.restoreCut(s, hc) // every end of a helper generation passes here
 		close(hc.lost)
 		m.helperGone(s, hc)
 	}()
@@ -832,6 +833,8 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		m.onPlaceResult(s, hc, raw)
 	case "paste_result":
 		m.onPasteResult(hc, raw)
+	case "paste_restore":
+		m.onPasteRestore(s, hc, raw)
 	case "cursor":
 		m.onCursor(s, hc, env.X, env.Y)
 	case "screen_error":

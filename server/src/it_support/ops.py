@@ -456,33 +456,40 @@ PASTE_TIMEOUT_S = 15.0  # longer than the PC waits for its own helper (12 s) aft
 
 class PasteRefused(OpError):
     """The PC did not enter the text and said why. ``code``: a word of ``paste.CODES``; ``clipboard``: one of ``paste.CLIPBOARD``,
-    "" when the PC had not changed it. The message is the relay's own."""
+    "" when the PC had not changed it; ``retry``: one of ``paste.RETRIES``, set when the PC goes on trying to put it back, "" otherwise.
+    The message is the relay's own."""
 
-    def __init__(self, code: str, clipboard: str) -> None:
-        super().__init__(f"{code}: {paste.WHY[code]}{paste.CLIPBOARD_WHY.get(clipboard, '')}")
+    def __init__(self, code: str, clipboard: str, retry: str = "") -> None:
+        why = paste.RETRY_WHY if retry else paste.CLIPBOARD_WHY.get(clipboard, "")
+        super().__init__(f"{code}: {paste.WHY[code]}{why}")
         self.code = code
         self.clipboard = clipboard
+        self.retry = retry
 
 
 class Pasted(NamedTuple):
     """A paste the PC reports as done. ``clipboard``: one of ``paste.CLIPBOARD``; ``reader``: one of ``paste.READERS``, set when the text
-    was handed over to a program the PC could not tell, "" otherwise."""
+    was handed over to a program the PC could not tell, "" otherwise; ``retry``: one of ``paste.RETRIES``, set when the clipboard is
+    ``not_restored`` and the PC goes on trying, "" otherwise."""
 
     clipboard: str
     reader: str = ""
+    retry: str = ""
 
 
 async def paste_text(s: Session, text: str, *, ai_action: dict[str, str] | None = None) -> Pasted:
-    """Enter ``text`` by paste: what became of the user's clipboard, and who was handed the text. An OpError with ``maybe_sent`` means that the outcome is not
-    known. ``text`` may be a password: it goes into the request only."""
+    """Enter ``text`` by paste: what became of the user's clipboard, whether the PC goes on trying to put it back, and who was handed
+    the text. An OpError with ``maybe_sent`` means that the outcome is not known. ``text`` may be a password: it goes into the request
+    only."""
     res = await _req(s, "paste_text", PASTE_TIMEOUT_S, text=text, **_ai(ai_action))
     word = res.get("clipboard") if res.get("clipboard") in paste.CLIPBOARD else ""
+    # compared with the items of a tuple: a list or another type from the PC is dropped, not raised on
+    retry = res["clipboard_retry"] if word == "not_restored" and res.get("clipboard_retry") in paste.RETRIES else ""
     if res.get("ok"):
         if word:
-            # compared with the items of a tuple: a list or another type from the PC is dropped, not raised on
-            return Pasted(word, res["reader"] if res.get("reader") in paste.READERS else "")
+            return Pasted(word, res["reader"] if res.get("reader") in paste.READERS else "", retry)
     elif res.get("error") in paste.CODES:
-        raise PasteRefused(res["error"], word)
+        raise PasteRefused(res["error"], word, retry)
     elif str(res.get("error")).partition(":")[0] in paste.REFUSED_EARLY:
         raise _fail(res, "paste_text failed")
     raise _unanswered(paste.UNKNOWN)  # timeout, helper_lost, session_ended, failed, or a word the relay does not know

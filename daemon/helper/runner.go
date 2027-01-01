@@ -179,6 +179,7 @@ type runner struct {
 	pasting atomic.Bool
 	pasteWG sync.WaitGroup
 	pasteT  pasteTimes
+	waiting *waitingRestore // touched in jobs of the desktop worker only, so it needs no lock
 
 	// gate stops remote input while a consent prompt is up (inputgate.go).
 	gate inputGate
@@ -357,7 +358,11 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 		var msg ClipSetMsg
 		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
 			// synchronous: a clip_get right behind it must see this text
-			r.deskDo(func() { _ = r.backend.SetClipboardText(msg.Text) })
+			r.deskDo(func() {
+				if r.backend.SetClipboardText(msg.Text) == nil {
+					r.settleRestore(link.PasteRestoreReplaced)
+				}
+			})
 		}
 	}
 }
@@ -593,8 +598,11 @@ func (r *runner) handleClipGet() {
 	busy := false
 	// Looked at in the job: a paste that came first has set the flag by now, and what is on the clipboard is its own.
 	if !r.deskDo(func() {
-		if busy = r.pasting.Load(); !busy {
+		waited := r.waiting != nil
+		if busy = r.pasting.Load() || !r.tryRestore(); !busy {
 			text, err = r.backend.GetClipboardText()
+			// Programs that watch the clipboard look at it right after our restore: not read is not "empty" then.
+			busy = waited && err != nil
 		}
 	}) {
 		err = errDeskStopped

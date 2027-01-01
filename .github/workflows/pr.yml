@@ -204,7 +204,7 @@ jobs:
           log="$(cygpath -u "$RUNNER_TEMP")/protected-folder.log"
           go test ./core/ops -run '^TestProtectedFolder' -count=1 -v -timeout 15m 2>&1 | tee "$log"
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
-          for t in FullLanguage ConstrainedLanguage AsSystem WithAUserSignedIn Cleaning ConcurrentAndInterrupted Refusals ProgramFiles; do
+          for t in FullLanguage ConstrainedLanguage AsSystem WithAUserSignedIn Cleaning ConcurrentAndInterrupted Refusals ProgramFiles UnpackFullLanguage UnpackConstrainedLanguage UnpackAsSystem; do
             grep -q -- "--- PASS: TestProtectedFolder$t" "$log" || { echo "::error::TestProtectedFolder$t did not run"; exit 1; }
           done
       - name: The job-object accounting of a running command (a skipped test fails the job)

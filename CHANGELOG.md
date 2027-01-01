@@ -4,6 +4,16 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **An agent can keep its place while it waits for a person.** With the new tool `support_session_hold` (`minutes`)
+  the caller's place does not leave as idle until the time in `held_until`, also without a call. The relay setting
+  `hold_max_s` is the longest hold (1800 s by default, 0 = the tool is not offered). A hold can be extended, is journaled
+  as `PLACE_HOLD` and is shown as `held_until` in `you_idle` of `support_session_status`. Abort on the PC, the longest
+  session and the end of access still end the session.
+- **The tool texts say how to bring several files and what a look shows.** In a new session the same file can be pushed
+  again while the relay keeps it (an upload: 23 h). Several files for SYSTEM go as one zip, unpacked in the protected
+  folder by one command (Windows 10 1803 / Server 2019 or later; names inside the zip are to be ASCII), and a failed
+  unpack removes the folder it made. A program run as SYSTEM has no window on the user's desktop: a program with a
+  window runs with `run_as=user`. A `look` without `region` takes the whole monitor.
 - **Access requests are announced to a person who uses a screen reader.** While a screen reader is on (the Windows
   screen reader flag, or Narrator in the same Windows session), the tray program of the installed agent says with a
   Windows notification who asks for access, how to answer (Alt+Shift+Tab to the prompt, Tab and Space allow, Esc

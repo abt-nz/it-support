@@ -788,6 +788,7 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 		}
 		if look != nil {
 			noFocusOnShow(mw, look.allow, look.deny)
+			describeButton(mw, look.allow, look.texts[0]) // who asks, for a screen reader
 			dropFrameButtons(mw.Handle(), win.WS_MINIMIZEBOX|win.WS_MAXIMIZEBOX)
 			// A held prompt keeps the thread as a held indicator does. Its place is neither clamped nor kept.
 			// Unlike the indicator it is activated by a press on it.
@@ -899,6 +900,7 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny f
 		return nil, nil, nil, err
 	}
 	noFocusOnShow(mw, allowBtn, denyBtn)
+	describeButton(mw, allowBtn, texts[0]) // who asks, for a screen reader
 	// 8 pt: walk's default font
 	return mw, func(text string) { _ = label.SetText(text) }, promptParts(shown, texts, [3]int{8, 8, 8}), nil
 }

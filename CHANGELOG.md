@@ -4,6 +4,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The focused button of the PC's windows is marked.** On the session indicator, the consent prompt and the
+  quick-support windows, Tab, and now also Shift+Tab, draws a thick frame inside the button that has the focus (in high
+  contrast in the system's button text colour). There is no frame before that, and it goes when the window is left;
+  the windows keep their size. Allow in the consent prompts has a description, not on the screen, that says who asks
+  for access. Narrator has been heard only in the quick-support window before a session; the window during a session
+  and the quick-support prompt, with that description, are not yet checked. Narrator does not read the two windows of
+  the installed agent, because they run as SYSTEM, so a person who cannot see the screen cannot hear who asks for
+  access there. NVDA is not checked. This needs an agent or quick-support program built from a version that includes this
+  support.
 - **Access that ends while the relay is still working on a call now refuses the call.** When a gateway agent's access
   ends, or its pool is suspended or closed, while the journal is being read, `support_journal_read` and
   `support_journal_export` now fail instead of returning it; a refused export leaves no file and keeps an earlier export

@@ -22,6 +22,7 @@ type rgb struct{ R, G, B uint8 }
 type helperColors struct {
 	System                                             bool
 	IndicatorBg, IndicatorText, Countdown, Allow, Deny rgb
+	FocusFrame                                         rgb // inside the focused button, on the button's face
 }
 
 // colorsFor returns our colours, or the request for system colours when Windows high contrast is on. The
@@ -36,6 +37,44 @@ func colorsFor(highContrast bool) helperColors {
 		Countdown:     rgb{0x5f, 0x5f, 0x5f},
 		Allow:         rgb{0x1e, 0x7e, 0x34},
 		Deny:          rgb{0xc6, 0x28, 0x28},
+		FocusFrame:    rgb{0x0a, 0x3d, 0x91},
+	}
+}
+
+// nextButton is the button that Tab, or with back Shift+Tab, moves to among n buttons. focused is the button that
+// has the focus, -1 none of them.
+func nextButton(n, focused int, back bool) int {
+	switch {
+	case focused < 0 && back:
+		return n - 1
+	case focused < 0:
+		return 0
+	case back:
+		return (focused + n - 1) % n
+	}
+	return (focused + 1) % n
+}
+
+// The frame of the focused button, in logical (96 dpi) pixels: off the edges of the button, clear of its rounded
+// corners, and so wholly on its face.
+const (
+	focusInset = 3
+	focusThick = 2
+)
+
+// focusFrame is the frame inside a button of w x h px at dpi, as four bars: top, bottom, left and right. In a
+// button too small for it they are empty.
+func focusFrame(w, h, dpi int) (bars [4]image.Rectangle) {
+	px := func(v int) int { return (v*dpi + 48) / 96 } // rounded as walk does it
+	in, thick := px(focusInset), px(focusThick)
+	if w <= 2*(in+thick) || h <= 2*(in+thick) {
+		return bars
+	}
+	return [4]image.Rectangle{
+		image.Rect(in, in, w-in, in+thick),
+		image.Rect(in, h-in-thick, w-in, h-in),
+		image.Rect(in, in+thick, in+thick, h-in-thick),
+		image.Rect(w-in-thick, in+thick, w-in, h-in-thick),
 	}
 }
 

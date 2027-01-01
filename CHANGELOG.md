@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **Nothing is shown on the helper of a session that has ended.** An operator who leaves at the moment the session ends
+  no longer updates the PC's indicator. This needs an agent or quick-support program built from a version that includes
+  this support.
 - **The journal tells how an abandoned join ended.** When the relay itself gives up on an operator's join of a running
   session, it now writes `PARTICIPANT_LEAVE by=relay` with `reason=timeout` (no answer from the PC), `join_failed` (a
   failure inside the relay) or `cancelled` (the join was cancelled). The relay's record of a cancelled join also says

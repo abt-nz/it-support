@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -167,6 +168,34 @@ func TestIndicatorLostIsHandledBeforeTheWaitIsWoken(t *testing.T) {
 			t.Fatal("a refused start leaves no session")
 		}
 	})
+}
+
+// A leave that waits for its turn while the session ends sends nothing: the pipe of an ended session's helper stays
+// open until the teardown closes it. The test holds indMu as a join would.
+func TestLeaveSendsNoIndicatorAfterTheSessionEnded(t *testing.T) {
+	m, up, l := newTest(t, granted)
+	h := activeMulti(t, m, up, l, "s_1")
+	sendJoin(t, m, "j2", "s_1", "ask", "p2", "Anna Smirnova", "manual")
+	if res := up.waitRes(t, "j2"); res["ok"] != true {
+		t.Fatalf("join res = %v", res)
+	}
+	shown := len(h.sentOf("indicator_show"))
+	s := liveSess(t, m, "s_1")
+	s.indMu.Lock()
+	unlock := sync.OnceFunc(s.indMu.Unlock)
+	defer unlock() // a failed wait must not leave the leave stuck
+	sendLeave(t, m, "l1", "s_1", "p2")
+	waitFor(t, 5*time.Second, "the leave waiting for its turn", func() bool {
+		return parked("goroutine ", "sync.Mutex.Lock", "confirmIndicator")
+	})
+	s.cancel() // the session's context is done, its helper is not closed yet
+	unlock()
+	if res := up.waitRes(t, "l1"); res["ok"] != true {
+		t.Fatalf("leave res = %v", res)
+	}
+	if n := len(h.sentOf("indicator_show")); n != shown {
+		t.Fatalf("%d indicator_show, want %d: an ended session is not relabelled", n, shown)
+	}
 }
 
 // The report of a respawned helper races the rest of the respawn, hence the repeats.

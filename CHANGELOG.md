@@ -14,6 +14,15 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   folder by one command (Windows 10 1803 / Server 2019 or later; names inside the zip are to be ASCII), and a failed
   unpack removes the folder it made. A program run as SYSTEM has no window on the user's desktop: a program with a
   window runs with `run_as=user`. A `look` without `region` takes the whole monitor.
+- **Access requests are announced to a person who uses a screen reader.** While a screen reader is on (the Windows
+  screen reader flag, or Narrator in the same Windows session), the tray program of the installed agent says with a
+  Windows notification who asks for access, how to answer (Alt+Shift+Tab to the prompt, Tab and Space allow, Esc
+  refuses), the seconds left and the start of the purpose; then that the request was refused, timed out or closed,
+  who is connected and how to end the session, and that it ended. The announcement only informs: nothing can be
+  allowed or ended through it. There is none without the tray program, under Do Not Disturb or with notifications
+  off, or for a request with less than 10 seconds left, and a chat notification waits while an announced request is
+  open. It is not yet checked by ear, and NVDA is not checked. This needs an agent built from a version that includes
+  this support; quick support is unchanged.
 - **The PC's log says when a command could not be started.** `daemon.log` now gets one line for a command or
   background job that Windows did not start: the step that failed, the program (`powershell.exe` or `cmd.exe`),
   `run_as`, the Windows session and the Windows error number, and on "access denied" whether the program file could be
@@ -25,8 +34,8 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
   the windows keep their size. Allow in the consent prompts has a description, not on the screen, that says who asks
   for access. Narrator reads the quick-support window, before and during a session: its title, and its button on Tab; the
   quick-support prompt, with that description, is not yet checked. Narrator does not read the two windows of the
-  installed agent, because they run as SYSTEM, so a person who cannot see the screen cannot hear who asks for access
-  there. NVDA is not checked. This needs an agent or quick-support program built from a version that includes this
+  installed agent, because they run as SYSTEM (a request is announced by the tray program instead, see the first item).
+  NVDA is not checked. This needs an agent or quick-support program built from a version that includes this
   support.
 - **Setting the PC's clipboard answers ok only when Windows took the text.** `support_clipboard_set` used to answer ok
   as soon as the request had reached the PC, also when the clipboard then could not be written. Success now has

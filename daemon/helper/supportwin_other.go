@@ -14,6 +14,8 @@ type stubSupport struct {
 	view     ChatView
 	notified int
 	closed   bool
+	title    string // the access notification that is up
+	text     string
 	events   chan WinEvent
 }
 
@@ -30,6 +32,22 @@ func (s *stubSupport) SetView(v ChatView) {
 func (s *stubSupport) Notify() {
 	s.mu.Lock()
 	s.notified++
+	s.mu.Unlock()
+}
+
+func (s *stubSupport) Announce(build func() (title, text string)) {
+	title, text := build()
+	if text == "" {
+		return
+	}
+	s.mu.Lock()
+	s.title, s.text = title, text
+	s.mu.Unlock()
+}
+
+func (s *stubSupport) Retract() {
+	s.mu.Lock()
+	s.title, s.text = "", ""
 	s.mu.Unlock()
 }
 

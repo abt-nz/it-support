@@ -12,6 +12,7 @@ type (
 	TrayConfigMsg    = requests.TrayConfig
 	TrayStateMsg     = requests.TrayState
 	TrayExitMsg      = requests.TrayExit
+	AccessNoticeMsg  = requests.AccessNotice
 	ProfileSetMsg    = requests.ProfileSet
 	ProfileResultMsg = requests.ProfileResult
 	ChatOpenMsg      = requests.ChatOpen

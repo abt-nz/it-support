@@ -397,6 +397,8 @@ func (m *Manager) start(req startReq) {
 			fail("helper_failed")
 			return
 		}
+		m.tellAccess(s, Access{Kind: AccessRequest, Operator: AccessOperator{s.operator, s.kind}, Purpose: s.purpose,
+			Until: time.Now().Add(time.Duration(timeoutS) * time.Second)})
 		timer := time.NewTimer(time.Duration(timeoutS)*time.Second + m.t.ConsentGrace)
 		var code string
 		select {
@@ -411,9 +413,18 @@ func (m *Manager) start(req startReq) {
 		}
 		timer.Stop()
 		if code != "" {
+			// A session that ended meanwhile reads as timeout here; tellAccess then says nothing.
+			switch code {
+			case "denied":
+				m.tellAccess(s, Access{Kind: AccessRefused})
+			case "timeout":
+				m.tellAccess(s, Access{Kind: AccessTimeout})
+			}
 			fail(code)
 			return
 		}
+		// told at once: the indicator may take a while, and the prompt is gone
+		m.tellAccess(s, Access{Kind: AccessAnswered})
 		if m.userLocked(s.win) { // read again: the screen may have been locked while the prompt was up
 			m.logf("session %s: allowed while Windows session %d is locked: refused", s.id, s.win)
 			failDetail("no_user", m.lockedDetail())
@@ -455,6 +466,11 @@ func (m *Manager) start(req startReq) {
 	}
 	s.state = stActive
 	s.indicatorOK = true
+	if len(s.operators) > 0 { // the opener may have been told to leave during the start
+		m.accessLocked(s, Access{Kind: AccessConnected, Operator: AccessOperator{s.operators[0].name, s.operators[0].kind}})
+	} else {
+		m.accessLocked(s, Access{Kind: AccessClosed}) // nobody to name: the answered request is over
+	}
 	cfg := s.cfg
 	aiActions := m.aiActions
 	m.mu.Unlock()
@@ -612,6 +628,7 @@ func (m *Manager) end(s *sess, by string, notify bool) {
 		return
 	}
 	s.state = stEnded
+	m.accessLocked(s, Access{Kind: AccessEnded}) // under this lock: nothing is told after it
 	s.indicatorOK = false
 	hc := s.hc
 	shots := s.shots

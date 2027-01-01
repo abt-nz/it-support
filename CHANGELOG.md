@@ -4,6 +4,11 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The PC's log says when a command could not be started.** `daemon.log` now gets one line for a command or
+  background job that Windows did not start: the step that failed, the program (`powershell.exe` or `cmd.exe`),
+  `run_as`, the Windows session and the Windows error number, and on "access denied" whether the program file could be
+  opened. It holds no command text and no account. What the operator gets back is unchanged. This needs an agent or
+  quick-support program built from a version that includes this support.
 - **The focused button of the PC's windows is marked.** On the session indicator, the consent prompt and the
   quick-support windows, Tab, and now also Shift+Tab, draws a thick frame inside the button that has the focus (in high
   contrast in the system's button text colour). There is no frame before that, and it goes when the window is left;

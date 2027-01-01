@@ -386,6 +386,7 @@ func (m *Manager) exec(req request) {
 	res, err := ops.Exec(s.ctx, er)
 	done() // before the reply: the relay's next action must not come first
 	if err != nil {
+		m.logStartFailure(s, "exec", err)
 		m.replyErr(req.ID, err.Error())
 		return
 	}
@@ -440,6 +441,21 @@ func logText(err error) string {
 		return e.Code
 	}
 	return fmt.Sprintf("%s errno=%d", e.Code, uintptr(e.Errno))
+}
+
+// logStartFailure writes what could not be started, when err is a failed start of a command (kind "exec" or "job").
+// The line never holds the command, an account or the error text.
+func (m *Manager) logStartFailure(s *sess, kind string, err error) {
+	var e *ops.Error
+	if !errors.As(err, &e) || e.Start == nil {
+		return
+	}
+	image := ""
+	if e.Start.Image != "" {
+		image = " image=" + e.Start.Image
+	}
+	m.logf("session %s: command not started: kind=%s step=%s program=%s run_as=%s win_session=%d errno=%d%s",
+		s.id, kind, e.Start.Step, e.Start.Program, e.Start.RunAs, e.Start.WinSession, uintptr(e.Errno), image)
 }
 
 func (m *Manager) filePut(req request) {

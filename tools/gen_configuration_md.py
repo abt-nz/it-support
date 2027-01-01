@@ -43,7 +43,7 @@ SECTIONS: list[tuple[str, str, list[str]]] = [
      ["brand_product", "brand_manufacturer", "brand_service", "brand_exe", "brand_upgrade_code", "brand_registry_key",
       "brand_service_component_guid", "brand_enroll_component_guid"]),
     ("Consent", "See https://abt.nz/it-support/en/docs/security/.", ["require_consent"]),
-    ("Session timing", "", ["heartbeat_s", "dead_after_s", "hello_timeout_s", "proof_timeout_s", "consent_timeout_s", "open_wait_s", "idle_s",
+    ("Session timing", "", ["heartbeat_s", "dead_after_s", "hello_timeout_s", "proof_timeout_s", "consent_timeout_s", "open_wait_s", "idle_s", "hold_max_s",
                             "max_session_s", "stream_start_s", "ticket_ttl_s", "link_reuse_window_s", "installer_ticket_ttl_s"]),
     ("Quick support", "One-shot EXE for a PC without the service (`PROTOCOL.md`, \"Quick support\").",
      ["quick_ticket_ttl_s", "quick_max_pending", "quick_max_downloads", "quick_orphan_s"]),

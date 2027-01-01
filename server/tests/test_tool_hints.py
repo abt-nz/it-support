@@ -40,6 +40,7 @@ HINTS = {
     "support_journal_export": READ_ONLY,
     "support_recordings": READ_ONLY,
     "support_session_link": ADDITIVE,
+    "support_session_hold": ADDITIVE,
     "support_scroll": ADDITIVE,
     "support_indicator_place": ADDITIVE,
     "support_request_read": ADDITIVE,

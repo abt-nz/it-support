@@ -86,6 +86,7 @@ STEPS_MAX = 20  # of one support_steps call
 STEP_WAIT_MS = 5000  # the longest wait of one step without `window`
 STEPS_WAIT_MS = 20000  # the waits of one call together, and the longest wait with `window`
 STEPS_LOOK_S = 8.0  # kept for the look after the steps, beside its delay
+HOLD_MINUTES_MAX = 1440  # of support_session_hold: the largest legal hold_max_s
 READ_MARGIN_S = 1.0  # OCR stops this long before the deadline: the answer is still made in time
 READ_LIMIT = 100
 READ_LIMIT_MAX = 300
@@ -134,7 +135,8 @@ def _region(desc: str) -> dict[str, Any]:
     return _s("object", desc, properties={k: _s("integer") for k in ("x", "y", "w", "h")}, required=["x", "y", "w", "h"])
 
 
-_LOOK = _s("object", "Also show the effect in this answer, after delay_ms", additionalProperties=False, required=["mode"], properties={
+_LOOK = _s("object", "Also show the effect in this answer, after delay_ms. Pass `region`: without it the whole monitor is taken, "
+           "with the user's private windows, for mode=text too", additionalProperties=False, required=["mode"], properties={
     "mode": _s(enum=["text", "image"], desc="text = the lines on the screen with click points (as support_read_text, but it reads one image: light text on dark, a focused field or a coloured button may be missing there, call support_read_text); image = the picture"),
     "delay_ms": _s("integer", f"Wait before the look, 0..{LOOK_DELAY_MAX_MS} (default {LOOK_DELAY_MS})", minimum=0, maximum=LOOK_DELAY_MAX_MS),
     "monitor": _s("integer", "Monitor index (default: the one clicked, else the streamed one)", minimum=0),
@@ -229,8 +231,19 @@ TOOLS: list[dict[str, Any]] = [
           ["pc", "purpose"], rw="write", tier="high", category="admin"),
     _tool("support_session_link", "A fresh viewer link (open it within ticket_ttl_s; afterwards reusable by the same browser and IP for an hour after its last disconnect) for your place in an open session (pass `kind` when you hold both a manual and an ai place).",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="write", tier="low"),
-    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. input_refused [{window, by, count, at}] (null = none, or the program on the PC cannot tell) = mouse and keys the PC dropped on its own windows: prompt or indicator, from the viewer or an agent. input_failed [{kind, by, count, errno, at}] (null = none, or the program on the PC cannot tell) = input that Windows did not take: count = presses and characters not entered (0 = only a move or a release), kind = where it began, errno as above. Look at the screen, clear the field, type again. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job, held_by_call}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; such a call also holds it while it runs (held_by_call) and the clock starts again when it ends. A running background job holds it too (held_by_job). ended_at = when the session ended.",
+    _tool("support_session_status", "State of a session: who is connected (participants) and how many places are free. `you` is your place per kind: {manual: pid, ai: pid}. target.login is reported by the PC, also when shown plain (wrapped when it has not the shape of a name). last_error.detail is the PC's text, wrapped as untrusted. screen_error {code, step, errno, at} (null = none) is why the PC sends no picture now; errno is the Windows error number, 0 = not given. When end_reason is no_screen_stream, end_cause says: reported (see screen_error), none_reported, agent_too_old (update the program on the PC). picture_late {since, at, age_s, dropped} (null = not late, or the program on the PC cannot tell) = the viewer and the recording show an older screen; support_screenshot does not pass that queue. input_refused [{window, by, count, at}] (null = none, or the program on the PC cannot tell) = mouse and keys the PC dropped on its own windows: prompt or indicator, from the viewer or an agent. input_failed [{kind, by, count, errno, at}] (null = none, or the program on the PC cannot tell) = input that Windows did not take: count = presses and characters not entered (0 = only a move or a release), kind = where it began, errno as above. Look at the screen, clear the field, type again. idle_limit_s (null = no limit): a place without a call for this many seconds leaves (reason idle); the last one out ends the session. The clock is per place: you_idle {kind: {idle_s, held_by_job, held_by_call, held_until}} is yours, the top-level idle_s is the whole session's. Any call on the session restarts it except support_session_status and support_session_link; such a call also holds it while it runs (held_by_call) and the clock starts again when it ends. A running background job holds it too (held_by_job). held_until (null = no hold): your place does not leave as idle before it. The request tools are no call on a session. ended_at = when the session ended.",
           {"session_id": _SID, "kind": _KIND_PLACE}, ["session_id"], rw="read", tier="low"),
+    _tool("support_session_hold",
+          "Keep your place while you wait for a person: until held_until it does not leave as idle, also without a call. "
+          "Needed only for a wait longer than idle_limit_s (support_session_status). These calls do not keep a place: support_session_status, "
+          "support_session_link and the request tools (support_requests_list, support_request_read, support_request_reply, support_request_close); "
+          "any other call on the session does, for idle_limit_s. The hold counts from now and never makes the time shorter; call again to extend it. "
+          "hold_too_long names the longest hold of this relay. When it is over and idle_limit_s has passed since your last call, "
+          "the place leaves at once: call before held_until. It is for one place, other places keep their own clocks. "
+          "Refused while your place still waits for the PC user's consent. Abort on the PC, expires_at (the longest session) "
+          "and the end of your access still end the session. Journaled. Close the session when you are done.",
+          {"session_id": _SID, "minutes": _s("integer", "Whole minutes from now", minimum=1, maximum=HOLD_MINUTES_MAX), "kind": _KIND_PLACE},
+          ["session_id", "minutes"], rw="write", tier="low"),
     _tool("support_session_close", "Leave the session with one place; the last place leaving ends it (ended=true). Pass `kind` when you hold both a manual and an ai place. Returns journal and recording paths. Also ends the place's viewer links; for a place that already left a running session it only does that (links_closed). Refused with jobs_running while a background job that this close would kill is still running; pass kill_jobs=true to kill it.",
           {"session_id": _SID, "kind": _KIND_PLACE,
            "kill_jobs": _s("boolean", "true = close even though background jobs are running: they are killed (default false: refused with jobs_running)")},
@@ -238,6 +251,7 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_exec", "Run a command on the PC (default as SYSTEM; on a quick-help PC (quick:true) only as the user). Prefer it over clicking. Output is capped. note = what the PC user reads about it. "
           "A program to run as SYSTEM: upload it with support_file_push without dest_path and start it from the path returned; never start a file from the Desktop or a user's profile as SYSTEM. "
           "Pass run_as=user for anything that does not need SYSTEM. "
+          "A program run as SYSTEM has no window on the user's desktop (it would give the user a way to SYSTEM rights): run a program with a window with run_as=user. "
           "Its powershell.exe is DPI-unaware: screen size, DPI and scale it reads are virtualised, not what the user sees. kind=ai sessions only. "
           "shell=powershell (default): `command` is PowerShell SOURCE, run inside powershell.exe like a .ps1 body. Never wrap it in `powershell -Command \"...\"` / `pwsh`: "
           "the outer shell expands `$var` inside double quotes, the inner one gets garbage. Write the script itself: `$u='https://x'; (Invoke-WebRequest $u -UseBasicParsing).StatusCode`. "
@@ -442,6 +456,10 @@ TOOLS: list[dict[str, Any]] = [
           "or ask the operator to upload it in the web viewer. "
           "Without dest_path it goes into this session's protected folder under Program Files, "
           "which only SYSTEM and Administrators can open: use that for a program to run as SYSTEM, and do not move or copy files into it. For run_as=user pass dest_path. "
+          "The folder is new in each session; old ones are removed after 7 days. In a new session push the same file_path again while the relay keeps the file (an upload: 23 h). "
+          "Several files for SYSTEM: make one zip on your own machine (ASCII names in it, no links; no quote or % in its name), push it without dest_path and run exactly this with support_exec as SYSTEM, "
+          "<path> = that path:\n" + protected_folder.UNPACK_COMMAND + "\nIt unpacks into a new folder beside the zip and prints it. "
+          "Unpack there only an archive pushed there. A failed unpack removes that folder: push file by file, use nothing left (tar.exe: Windows 10 1803 / Server 2019 on). "
           "path in the answer is the path asked for (without dest_path it is wrapped as untrusted when the PC's Program Files path is not the usual one); "
           "pc_path (untrusted) is added when the PC answered another one. A folder reached through a link is refused with path_redirected. "
           "not_found names the first missing folder; none is created. kind=ai sessions only.",
@@ -456,7 +474,8 @@ TOOLS: list[dict[str, Any]] = [
     _tool("support_file_link",
           "One-time link to move a file between your own machine and the relay's storage with curl (on Windows curl.exe). No session is needed and no PC is touched.\n"
           "direction=upload: pass `name`, run `command` with your file; the answer that curl prints has the executor_path: pass it to support_file_push as file_path. "
-          "sha256 (optional): a file that differs is refused. The relay deletes an uploaded file within 24 h.\n"
+          "sha256 (optional): a file that differs is refused. The relay keeps an uploaded file for 23 h and deletes it within 24 h: until then push the same executor_path again in a new session, "
+          "with no new link or curl. Several files: one zip, one link, one curl, one push (support_file_push says how to unpack it).\n"
           "Your uploaded files, running uploads included, are limited to 100 files and, in total, 10 times max_bytes: past that "
           "direction=upload answers upload_limit, or curl prints it with frees_at (null: wait for your running uploads). "
           "Nothing is deleted to make room.\n"
@@ -546,6 +565,7 @@ def _consent_tools() -> list[dict[str, Any]]:
 TOOLS_CONSENT = _consent_tools()
 TOOL_NAMES = {t["name"] for t in TOOLS}
 FILE_LINK_TOOL = "support_file_link"
+HOLD_TOOL = "support_session_hold"
 
 
 def _without_file_links(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -557,7 +577,8 @@ def _without_file_links(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
             ("Your own machine has no way into that storage except through support_file_link: file_path is",
              "Your own machine has no way into that storage: file_path is"),
             ("A file of your own: put it there with support_file_link (direction=upload), write small text with support_exec,",
-             "A file of your own: write small text with support_exec,")]),
+             "A file of your own: write small text with support_exec,"),
+            ("make one zip on your own machine (", "put them into one zip (")]),
         ("support_file_pull", [
             ("Your own machine cannot fetch that path itself: support_file_link (direction=download) gives a one-time link; support_file_push and tools on the relay's host read it.",
              "Your own machine cannot fetch that path: only support_file_push and tools on the relay's host read it.")]),
@@ -726,7 +747,7 @@ class Ctx:
 
         One operator may hold a manual and an AI place here. ``kind`` picks one of them (``not_a_participant`` when the caller
         has no place of that kind). Without it the caller acts as its AI place when it has one, else its manual place;
-        with ``need_kind`` (link, close: a choice that must not be guessed) holding both places and omitting ``kind``
+        with ``need_kind`` (link, close, hold: a choice that must not be guessed) holding both places and omitting ``kind``
         is ``ambiguous_place``."""
         s = self.find_session(session_id)
         if kind is None and need_kind:
@@ -983,11 +1004,26 @@ async def t_support_session_status(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
     s = c.session(_str(a, "session_id", max_len=64), touch=False, allow_joining=True, kind=_kind_arg(a))
     you = {k: q.pid for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None}
     # the idle clock of each admitted place, as the watchdog reads it: a joining place is not counted, nor any of an ended session
-    you_idle = {k: {"idle_s": int(time.monotonic() - q.last_activity), "held_by_job": c.relay.jobs.has_running(q.pid), "held_by_call": q.calls > 0}
+    you_idle = {k: {"idle_s": int(time.monotonic() - q.last_activity), "held_by_job": c.relay.jobs.has_running(q.pid), "held_by_call": q.calls > 0,
+                    "held_until": _iso(q.hold_until) if q.hold_until > time.time() else None}
                 for k in ("manual", "ai") if (q := s.participant_for(c.op, k)) is not None and q.state == "active"}
     return {**s.info(c.mid), "target": s.target_public(_login_mark(c.mid)), "you": you,
             "you_idle": you_idle, "idle_limit_s": seconds(c.relay.settings.idle_s),
             **({"file_note": FILE_NOTE} if s.recording_rel else {})}
+
+
+async def t_support_session_hold(c: Ctx, a: dict[str, Any]) -> dict[str, Any]:
+    """Keeps the caller's place from leaving as idle (SessionManager._idle); nothing else that ends a place or a session changes."""
+    s = c.session(_str(a, "session_id", max_len=64), kind=_kind_arg(a), need_kind=True)
+    s.require_active(c.who)
+    minutes, longest = _int(a, "minutes", None, 1, HOLD_MINUTES_MAX), c.relay.settings.hold_max_s
+    if minutes * 60 > longest:
+        raise ToolError(f"hold_too_long: this relay holds a place for at most {int(longest // 60)} minutes at a time; call again to extend the hold")
+    until = max(c.who.hold_until, time.time() + minutes * 60)
+    c.log(s, "PLACE_HOLD", f"pid={c.who.pid} minutes={minutes} until={_iso(until)}")  # before it counts: no line, no hold
+    c.who.hold_until = until
+    return {"session_id": s.id, "kind": c.who.kind, "held_until": _iso(until), "idle_limit_s": seconds(c.relay.settings.idle_s),
+            "expires_at": _iso(s.expires_at)}
 
 
 def _admitted_places(c: Ctx, s: Session, kind: str | None) -> list[Participant]:

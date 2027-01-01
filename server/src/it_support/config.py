@@ -198,6 +198,7 @@ class Settings:
     # = consent + 25 s. from_env derives it as consent_timeout_s + 30 s and refuses an override <= consent + 20 s.
     open_wait_s: float = 90.0
     idle_s: float = 30 * 60.0
+    hold_max_s: float = 1800.0  # longest hold of support_session_hold; 0 = the tool is off
     max_session_s: float = 8 * 3600.0
     stream_start_s: float = 20.0
     ticket_ttl_s: float = 600.0
@@ -342,6 +343,9 @@ class Settings:
                 kw[name] = kw[name].upper()
         if not 0 <= kw.get("link_reuse_window_s", cls.link_reuse_window_s) <= 86400:
             raise ValueError("link_reuse_window_s (IT_SUPPORT_LINK_REUSE_WINDOW_S) must be within 0..86400 (0 = single-use viewer links)")
+        hold = kw.get("hold_max_s", cls.hold_max_s)
+        if hold != 0 and not 60 <= hold <= 86400:
+            raise ValueError("hold_max_s (IT_SUPPORT_HOLD_MAX_S) must be 0 (off) or within 60..86400")
         job_max = kw.get("job_max_timeout_s", cls.job_max_timeout_s)
         if not 1 <= job_max <= 7200:
             raise ValueError(f"job_max_timeout_s (IT_SUPPORT_JOB_MAX_TIMEOUT_S)={job_max} must be within 1..7200 (the PC's agent caps a job at 2 h)")

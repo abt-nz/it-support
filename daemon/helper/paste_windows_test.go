@@ -515,11 +515,7 @@ func runPasteProgram(t *testing.T, kind string) {
 		}
 		win.PostMessage(h, win.WM_CLOSE, 0, 0)
 	}()
-	var m win.MSG
-	for win.GetMessage(&m, 0, 0, 0) > 0 {
-		win.TranslateMessage(&m)
-		win.DispatchMessage(&m)
-	}
+	focusLoop()
 }
 
 // ---- the test's side ----

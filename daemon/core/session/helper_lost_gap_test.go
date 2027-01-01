@@ -179,6 +179,7 @@ var upCases = []struct {
 }{
 	{"helper lost", true, false, upLost},
 	{"indicator not shown", false, true, upHidden},
+	{"helper lost, indicator not shown", true, true, upHidden}, // the report decides: no new helper
 	{"live helper", false, false, upActive},
 }
 
@@ -348,7 +349,7 @@ func settled(t *testing.T, m *Manager, ran <-chan struct{}) (active bool) {
 	return active
 }
 
-// Which of the two confirmIndicator takes is random, hence the repeats.
+// Which of the two confirmIndicator takes is random and the outcome is the same either way, hence the repeats.
 func TestRespawnedHelperThatEndsBehindItsConfirmation(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		var m *Manager
@@ -356,12 +357,11 @@ func TestRespawnedHelperThatEndsBehindItsConfirmation(t *testing.T) {
 		m, up, l, _ := newSlowTest(t, granted, ending, granted)
 		h := activate(t, m, up, l, "s_1")
 		_ = h.Close()
-		if settled(t, m, ran) {
-			if n := up.count("session_ended"); n != 0 || l.launches() != 3 {
-				t.Fatalf("active with %d session_ended, launches = %d", n, l.launches())
-			}
-		} else {
-			wantHelperLost(t, m, up, l, 2)
+		if !settled(t, m, ran) {
+			t.Fatal("the session ended: another helper was to be brought up")
+		}
+		if n := up.count("session_ended"); n != 0 || l.launches() != 3 {
+			t.Fatalf("active with %d session_ended, launches = %d", n, l.launches())
 		}
 		m.Close()
 	}
@@ -380,16 +380,15 @@ func TestMovedHelperThatEndsBehindItsConfirmation(t *testing.T) {
 		l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateActive, false))
 		l.setConsole(2, true)
 		m.SessionEvent(EvConnect, 2)
-		if settled(t, m, ran) {
-			waitTarget(t, up, 2, "desktop")
-			if got := r.kinds(); !reflect.DeepEqual(got, []AccessKind{AccessConnected, AccessNow}) {
-				t.Fatalf("access kinds = %v: one notice, for the helper that is there", got)
-			}
-			if n := up.count("session_ended"); n != 0 || len(l.wins()) != 3 {
-				t.Fatalf("active with %d session_ended, launches = %v", n, l.wins())
-			}
-		} else {
-			wantHelperLost(t, m, up, l.fakeLauncher, 2)
+		if !settled(t, m, ran) {
+			t.Fatal("the session ended: another helper was to be brought up")
+		}
+		waitTarget(t, up, 2, "desktop")
+		if got := r.kinds(); !reflect.DeepEqual(got, []AccessKind{AccessConnected, AccessNow}) {
+			t.Fatalf("access kinds = %v: one notice, for the helper that is there", got)
+		}
+		if n := up.count("session_ended"); n != 0 || len(l.wins()) != 3 {
+			t.Fatalf("active with %d session_ended, launches = %v", n, l.wins())
 		}
 		m.Close()
 	}
@@ -405,27 +404,17 @@ func TestRespawnEndsWhenEveryHelperEndsBehindItsConfirmation(t *testing.T) {
 		if settled(t, m, ran) {
 			t.Fatal("no helper stayed: the session cannot be active")
 		}
-		if e := waitEnded(t, up); e["by"] != "helper_lost" {
-			t.Fatalf("session_ended = %v", e)
-		}
-		m.teardown.Wait()
-		if n := up.count("session_ended"); n != 1 {
-			t.Fatalf("%d session_ended", n)
-		}
-		if n := l.launches(); n < 2 || n > 1+MaxRespawns {
-			t.Fatalf("launches = %d", n)
-		}
+		wantHelperLost(t, m, up, l, 1+MaxRespawns)
 		m.Close()
 	}
 }
 
-// In a move a helper that was not confirmed is tried again until FollowWait is over, so the session may end for
-// either reason.
+// The move itself is not counted toward MaxRespawns, so it takes one helper more than a respawn does.
 func TestMoveEndsWhenEveryHelperEndsBehindItsConfirmation(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		var m *Manager
 		ending, ran := endingHelper(t, &m)
-		m, up, l := newLogonTest(t, grantedNoPrompt, ending)
+		m, up, l, _ := newSlowLogonTest(t, grantedNoPrompt, ending) // the last script repeats
 		l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateDisconnected, false))
 		startLogon(t, m, "r1", "s_1", "no_prompt", nil)
 		up.waitRes(t, "r1")
@@ -435,20 +424,119 @@ func TestMoveEndsWhenEveryHelperEndsBehindItsConfirmation(t *testing.T) {
 		if settled(t, m, ran) {
 			t.Fatal("no helper stayed: the session cannot be active")
 		}
-		if e := waitEnded(t, up); e["by"] != "helper_lost" && e["by"] != "user_logoff" {
-			t.Fatalf("session_ended = %v", e)
-		}
-		m.teardown.Wait()
-		if n := up.count("session_ended"); n != 1 {
-			t.Fatalf("%d session_ended", n)
-		}
-		// one launch a poll for the whole wait, each time the move starts again
-		tm := logonTimeouts()
-		most := 1 + (MaxRespawns+1)*(int(tm.FollowWait/tm.FollowPoll)+1)
-		if n := len(l.wins()); n < 2 || n > most {
-			t.Fatalf("launches = %d, want at most %d", n, most)
-		}
+		wantHelperLost(t, m, up, l.fakeLauncher, 2+MaxRespawns)
 		m.Close()
+	}
+}
+
+func TestLostBeforeActiveEndsOverMaxRespawns(t *testing.T) {
+	for name, c := range map[string]struct {
+		before int
+		again  bool
+	}{"at the limit": {MaxRespawns - 1, true}, "over the limit": {MaxRespawns, false}} {
+		t.Run(name, func(t *testing.T) {
+			m, up, l := newTest(t, granted)
+			activate(t, m, up, l, "s_1")
+			s, hc, h := swapHelper(t, m, true, func(s *sess) {
+				respawning(s)
+				s.respawns = c.before
+			})
+			if got := m.lostBeforeActive(s, hc); got != c.again {
+				t.Fatalf("lostBeforeActive = %v, want %v", got, c.again)
+			}
+			m.mu.Lock()
+			n := s.respawns
+			m.mu.Unlock()
+			if n != c.before+1 {
+				t.Errorf("respawns = %d, want %d", n, c.before+1)
+			}
+			if !c.again {
+				wantHelperLost(t, m, up, l, 1)
+				return
+			}
+			if !h.isClosed() {
+				t.Error("the lost helper is not closed")
+			}
+			if n := up.count("session_ended"); n != 0 || !m.Active() {
+				t.Errorf("%d session_ended, active = %v", n, m.Active())
+			}
+		})
+	}
+}
+
+// ---- end to end: the indicator goes behind its confirmation ----
+
+// confirmThenNotShown answers indicator_show with the confirmation and `shown:false` behind it, and with ends also
+// ends the helper's run, all before the sender looks for the confirmation.
+func (h *fakeHelper) confirmThenNotShown(t *testing.T, m *Manager, ends bool) {
+	m.mu.Lock()
+	var hc *helperConn
+	if s := curSess(m); s != nil && s.hc != nil && s.hc.h == Helper(h) {
+		hc = s.hc
+	}
+	m.mu.Unlock()
+	if hc == nil {
+		return // the session ended meanwhile
+	}
+	h.push(map[string]any{"t": "indicator_state", "shown": true})
+	h.push(notShown)
+	gapWait(t, "the report to be noted", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return hc.notShown
+	})
+	if !ends {
+		return
+	}
+	_ = h.Close()
+	select {
+	case <-hc.lost:
+	case <-time.After(3 * time.Second):
+		t.Error("helper loss not seen")
+	}
+}
+
+var behindCases = map[string]bool{"helper stays": false, "helper ends": true}
+
+func notShownBehind(t *testing.T, m **Manager, ends bool) script {
+	return script{consent: "granted", onShow: func(h *fakeHelper) { h.confirmThenNotShown(t, *m, ends) }}
+}
+
+func TestRespawnEndsWhenTheIndicatorGoesBehindItsConfirmation(t *testing.T) {
+	for name, ends := range behindCases {
+		t.Run(name, func(t *testing.T) {
+			var m *Manager
+			m, up, l, _ := newSlowTest(t, granted, notShownBehind(t, &m, ends))
+			h := activate(t, m, up, l, "s_1")
+			_ = h.Close()
+			wantHelperLost(t, m, up, l, 2)
+		})
+	}
+}
+
+func TestMoveEndsWhenTheIndicatorGoesBehindItsConfirmation(t *testing.T) {
+	for name, ends := range behindCases {
+		t.Run(name, func(t *testing.T) {
+			var m *Manager
+			m, up, l, _ := newSlowLogonTest(t, grantedNoPrompt, notShownBehind(t, &m, ends))
+			r := hookAccess(m)
+			l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateDisconnected, false))
+			startLogon(t, m, "r1", "s_1", "no_prompt", nil)
+			up.waitRes(t, "r1")
+			r.wait(t, AccessConnected)
+			l.setUsers(lw(2, "1003", `EXAMPLE\bob`, winusers.StateActive, false))
+			l.setConsole(2, true)
+			m.SessionEvent(EvConnect, 2)
+			wantHelperLost(t, m, up, l.fakeLauncher, 2)
+			if got := r.kinds(); slices.Contains(got, AccessNow) {
+				t.Errorf("access kinds = %v: no notice for a helper without an indicator", got)
+			}
+			for _, tg := range up.targets() {
+				if to, _ := tg["target"].(map[string]any); to != nil && to["win_session"] == float64(2) {
+					t.Errorf("session_target for the new place: %v", tg)
+				}
+			}
+		})
 	}
 }
 

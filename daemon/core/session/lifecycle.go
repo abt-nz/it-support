@@ -585,6 +585,20 @@ func (m *Manager) indicatorShow(s *sess) map[string]any {
 // errIndicatorNotShown is confirmIndicator's error when the helper says it could not show the indicator.
 var errIndicatorNotShown = errors.New("helper reported the indicator is not shown")
 
+// errConfirmedThenLost is confirmIndicator's error when the helper confirmed and was lost, and the wait took the loss
+// first.
+var errConfirmedThenLost = errors.New("helper lost")
+
+// confirmNew is confirmIndicator for the new helper of a respawn or a move. Its confirmation counts also when the
+// loss is right behind it: the activation step sees the loss, whichever of the two the wait took first.
+func (m *Manager) confirmNew(s *sess, hc *helperConn, timeout time.Duration) error {
+	err := m.confirmIndicator(s, hc, timeout)
+	if errors.Is(err, errConfirmedThenLost) {
+		return nil
+	}
+	return err
+}
+
 // confirmIndicator shows the indicator and waits for the helper's positive
 // confirmation. Anything else (shown:false, abort, lost helper, timeout,
 // session ended) is an error.
@@ -612,6 +626,7 @@ func (m *Manager) confirmIndicator(s *sess, hc *helperConn, timeout time.Duratio
 			if !ok {
 				return errIndicatorNotShown
 			}
+			return errConfirmedThenLost
 		default:
 		}
 		return errors.New("helper lost")
@@ -746,7 +761,7 @@ func (m *Manager) respawn(s *sess, why string, counted bool) {
 			hc, err := m.bringUp(ctx, s)
 			if err == nil {
 				left := time.Until(deadlineOf(ctx))
-				err = m.confirmIndicator(s, hc, left)
+				err = m.confirmNew(s, hc, left)
 			}
 			cancel()
 			if err != nil {

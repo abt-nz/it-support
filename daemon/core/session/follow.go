@@ -29,7 +29,7 @@ import (
 //	the target Windows session is taken        -> end user_logoff, detail target_taken
 //
 // Every move re-confirms the indicator and sends session_target. When FollowWait is over and the last helper
-// could not show the indicator or was lost before the session was active again, the session ends helper_lost.
+// could not show the indicator or was lost after it had confirmed it, the session ends helper_lost.
 //
 // A following session was opened without consent, so the PC's consent policy (consent.go) ends it. The policy is read
 // again before the session takes a user or moves, and a session it no longer allows does neither.
@@ -368,7 +368,7 @@ func (m *Manager) bringUpFollow(s *sess) (*helperConn, error) {
 	defer cancel()
 	hc, err := m.bringUp(ctx, s)
 	if err == nil {
-		err = m.confirmIndicator(s, hc, time.Until(deadlineOf(ctx)))
+		err = m.confirmNew(s, hc, time.Until(deadlineOf(ctx)))
 		if err != nil {
 			hc.close()
 		}

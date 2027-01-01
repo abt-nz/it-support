@@ -825,8 +825,8 @@ func (m *Manager) onHelperJSON(s *sess, hc *helperConn, raw []byte) {
 		m.onDesktop(s, hc, env.Desktop)
 	case "abort":
 		m.onAbort(s, hc)
-	case "clip":
-		offer(hc.clip, clipAnswer{text: env.Text, err: env.Error})
+	case "clip", "clip_set_result":
+		m.onClipAnswer(hc, env.Req, clipAnswer{text: env.Text, err: env.Error})
 	case "probe_windows_result":
 		m.onProbeResult(hc, raw)
 	case "indicator_place_result":

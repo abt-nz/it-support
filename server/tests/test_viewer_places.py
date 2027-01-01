@@ -153,17 +153,16 @@ def test_a_place_is_free_as_soon_as_the_connection_is_gone(env, monkeypatch, by)
     async def go():
         entered, release = [], asyncio.Event()
 
-        async def held(s):
+        async def held(s, p, events):  # input holds the reader; the clipboard runs beside it
             entered.append(1)
             await release.wait()
-            return "held-text"
-        monkeypatch.setattr(ops, "clip_get", held)
+        monkeypatch.setattr(ops, "send_viewer_input", held)
         d, _pc, data = await open_quiet(env)
         s, p = session_of(env, data), place_of(env, data)
         v = await attached(env, by_ticket(ticket_of(data)))
         (sv,) = await on_loop(env, lambda: set(s.viewers))
         (link,) = env.relay.sessions.links.values()
-        await v.send({"t": "clip_fetch"})
+        await v.send({"t": "input", "ev": [{"k": "move", "x": 1, "y": 1}]})
         await until(lambda: entered)
         try:
             if by == "the_tab":

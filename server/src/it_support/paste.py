@@ -42,12 +42,13 @@ NOTE_RETRY = ("the user's clipboard could not be put back yet, for example becau
               "the old text back when it can, for at most 30 minutes; it stops when the session ends or the PC's Windows session reconnects "
               "(the quick-support program: at the lock itself). Until then the text of the paste may "
               "still be on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while "
-              "the screen is locked), and its ok does not prove it: check with support_clipboard_get")
+              "the screen is locked). Only an answer with confirmed=true proves that it was replaced, otherwise check with "
+              "support_clipboard_get")
 # in place of CLIPBOARD_WHY["not_restored"] in a refusal of a PC that goes on trying
 RETRY_WHY = (". The user's clipboard could not be put back yet; the PC goes on trying, for at most 30 minutes; it stops when the session "
              "ends or the PC's Windows session reconnects (the quick-support program: at the lock itself). Until then the text may still be "
              "on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while the screen is "
-             "locked), and its ok does not prove it: check with support_clipboard_get")
+             "locked). Only an answer with confirmed=true proves that it was replaced, otherwise check with support_clipboard_get")
 NOTE_UNVERIFIED = ("the PC could not tell which program read the text, so it was only handed over: the field may be empty or hold "
                    "the user's previous clipboard text. Look at the screen before you go on")
 

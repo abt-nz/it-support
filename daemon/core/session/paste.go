@@ -21,7 +21,7 @@ import (
 // lands inside, and passes on fixed words only: the text may be a password, so it is in no log and no answer.
 
 const (
-	pasteLockWait  = 2 * time.Second // for another clipboard action of the session to end
+	pasteLockWait  = 2 * time.Second // for the session's clipboard lock: paste, clip_get, clip_set
 	pasteLockEvery = 50 * time.Millisecond
 	pasteExpires   = 1500 * time.Millisecond // the helper sends no ctrl+v after this
 )

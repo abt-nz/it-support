@@ -172,7 +172,7 @@ another helper program for integration tests.
 | `core/winfs/` | Windows file handles for the state directory check, `--install-service` and uploads: open relative to an open folder, links and owners, rename by handle, and a check of owner and rights (it only reads; the caller names the trusted accounts) |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`paste.go` / `paste_windows.go` a text entered through the clipboard, `tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`clipboard.go` / `clipboard_windows.go` `clip_get` and `clip_set`, `paste.go` / `paste_windows.go` a text entered through the clipboard, `tray.go` runner, `chatmodel.go` chat state, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -209,7 +209,9 @@ another helper program for integration tests.
   wrapper's own code, and one error, warning, verbose or debug record longer than 64 KiB stays XML.
   `shell=cmd` is not wrapped. Not verified on Windows PowerShell 5.1, see `docs/ci.md`.
 
-`clip_get` answers `too_large` for clipboard text over 1 MiB, the same limit as `clip_set`.
+`clip_get` answers `too_large` for clipboard text over 1 MiB, the same limit as `clip_set`; exactly 1 MiB is taken both
+ways. A clipboard that could not be opened is `clipboard_busy`, never an empty text, and `clip_set` answers `confirmed`
+only when Windows took the text (`PROTOCOL.md` §A "Clipboard").
 
 ## Service ↔ helper additions to §E
 
@@ -217,6 +219,10 @@ another helper program for integration tests.
 error?}`. The helper sends `shown:true` once the indicator is up with the operator lines and Abort. It sends
 `shown:false` when the window cannot be shown, and also during a session when it cannot be kept on screen, and then
 ends its run. The service treats a missing `indicator_state` as "not shown".
+
+The helper answers every `clip_get` and `clip_set` exactly once, with its `req`: `clip {req, text, error?}` and H→S
+`clip_set_result {req, error?}` (PROTOCOL.md §E). `core/session/handlers.go` waits for that answer under the session's
+clipboard lock and drops one with another `req`.
 
 Stall detection of background jobs adds S→H `probe_windows {req, pids}` and `probe_shot {req, monitor, transfer_id}` and H→S
 `probe_windows_result {req, windows, desktops, monitors, error?}` (PROTOCOL.md §A "Stall detection", §E). The helper answers

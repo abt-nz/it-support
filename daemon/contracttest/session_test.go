@@ -616,7 +616,7 @@ func TestClipboardRoundTripAfterOpenAndSessionBinding(t *testing.T) {
 	h := r.l.helper(0)
 	r.deliver(jm{"t": "clip_get", "id": "c1", "session_id": "s1"})
 	waitFor(t, 2*time.Second, "clip_get at helper", func() bool { return len(h.got("clip_get")) == 1 })
-	h.push(jm{"t": "clip", "text": "from the PC"})
+	h.push(jm{"t": "clip", "req": h.got("clip_get")[0]["req"], "text": "from the PC"})
 	res := r.waitRes("c1")
 	if !isOK(res) || res["text"] != "from the PC" {
 		t.Fatalf("clip_get res: %v", res)
@@ -629,6 +629,10 @@ func TestClipboardRoundTripAfterOpenAndSessionBinding(t *testing.T) {
 	waitFor(t, 2*time.Second, "clip_set at helper", func() bool { return len(h.got("clip_set")) == 1 })
 	if h.got("clip_set")[0]["text"] != "to the PC" {
 		t.Errorf("clip_set: %v", h.got("clip_set")[0])
+	}
+	h.push(jm{"t": "clip_set_result", "req": h.got("clip_set")[0]["req"]})
+	if m := r.waitRes("c3"); !isOK(m) || m["confirmed"] != true {
+		t.Errorf("clip_set res: %v", m)
 	}
 }
 

@@ -355,10 +355,21 @@ func TestWindowsPasteRestoreAndTheOtherUsers(t *testing.T) {
 		s, h := held(t)
 		s.tell(t, s.other, "unlock")
 		// a set that a watcher of the clipboard keeps out replaces nothing and is sent again
-		replaced := false
-		for i := 0; i < 5 && !replaced; i++ {
-			s.pipe.send(t, map[string]any{"t": "clip_set", "text": text})
-			replaced = waitFor(time.Second, func() bool { return s.pipe.first(h.mark, "paste_restore") >= 0 })
+		var res map[string]any
+		mark := 0
+		for i := 0; i < 5; i++ {
+			mark = s.pipe.mark()
+			s.pipe.send(t, map[string]any{"t": "clip_set", "req": "set-" + strconv.Itoa(i), "text": text})
+			res = s.pipe.await(t, mark, "clip_set_result", 10*time.Second)
+			if res["error"] != link.PasteClipboardBusy {
+				break
+			}
+		}
+		if res["error"] != nil {
+			t.Fatalf("DEFECT: clip_set after the release: %v", res)
+		}
+		if at, i := s.pipe.first(mark, "clip_set_result"), s.pipe.first(h.mark, "paste_restore"); i < 0 || i > at {
+			t.Errorf("DEFECT: the later result is at %d, the clip_set_result at %d: want the restore first", i, at)
 		}
 		ptRestored(t, s, h, link.PasteRestoreReplaced)
 		wantClipboard(t, "after clip_set", text, false)

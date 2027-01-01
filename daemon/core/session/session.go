@@ -554,12 +554,14 @@ type helperConn struct {
 	hello     chan helloMsg
 	consent   chan string
 	indicator chan bool
-	clip      chan clipAnswer
 	lost      chan struct{}
 	closeOnce sync.Once
 
 	probeMu sync.Mutex
 	probes  map[string]chan probeAnswer // probe_windows requests in flight, by req
+
+	clip    chan clipAnswer // the answer to clip_get or clip_set clipReq
+	clipReq string          // guarded by Manager.mu
 
 	place    chan placeAnswer // the answer to indicator_place placeReq
 	placeReq string           // guarded by Manager.mu
@@ -595,7 +597,7 @@ type helloMsg struct {
 	Monitors  json.RawMessage `json:"monitors"`
 }
 
-// clipAnswer is the helper's reply to clip_get: the text, or an error code (e.g. too_large).
+// clipAnswer is the helper's reply to clip_get or clip_set: the text of a clip_get, or an error word (e.g. too_large).
 type clipAnswer struct {
 	text string
 	err  string

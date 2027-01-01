@@ -499,7 +499,9 @@ func TestE2EEnrollAskSessionJournalAndClose(t *testing.T) {
 	}
 
 	// clipboard round trip through the helper
-	e.mcpOK("support_clipboard_set", jm{"session_id": sid, "text": "hello clip"})
+	if set := e.mcpOK("support_clipboard_set", jm{"session_id": sid, "text": "hello clip"}); set["confirmed"] != true {
+		t.Errorf("support_clipboard_set: %v, want confirmed", set)
+	}
 	got := e.mcpOK("support_clipboard_get", jm{"session_id": sid})
 	if b, _ := json.Marshal(got); !strings.Contains(string(b), "hello clip") {
 		t.Errorf("clipboard round trip: %s", b)

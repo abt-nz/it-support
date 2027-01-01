@@ -132,6 +132,8 @@ type script struct {
 	wrongSessionID bool
 	clipText       string // clip_get answer ("" -> "from-pc")
 	clipErr        string // when set, clip_get is answered with clip{error: clipErr}
+	clipSetErr     string // the error of every clip_set_result; "" = taken
+	noClip         bool   // clip_get and clip_set are not answered: the test pushes
 	// stall probes (stall_test.go): probe_windows is answered with probeWindows (nil = never), probe_shot with the PNG chunks
 	probeWindows map[string]any
 	shotPNG      []byte
@@ -246,15 +248,22 @@ func (h *fakeHelper) Send(v any) error {
 			}()
 		}
 	case "clip_get":
+		if h.sc.noClip {
+			return nil
+		}
 		if h.sc.clipErr != "" {
-			go h.push(map[string]any{"t": "clip", "error": h.sc.clipErr})
+			go h.push(map[string]any{"t": "clip", "req": m["req"], "error": h.sc.clipErr})
 			return nil
 		}
 		text := h.sc.clipText
 		if text == "" {
 			text = "from-pc"
 		}
-		go h.push(map[string]any{"t": "clip", "text": text})
+		go h.push(map[string]any{"t": "clip", "req": m["req"], "text": text})
+	case "clip_set":
+		if !h.sc.noClip {
+			go h.push(map[string]any{"t": "clip_set_result", "req": m["req"], "error": h.sc.clipSetErr})
+		}
 	}
 	return nil
 }

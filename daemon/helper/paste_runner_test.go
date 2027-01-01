@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	"github.com/abt-nz/it-support/daemon/core/link"
 )
 
 // The runner's part of a paste (PROTOCOL.md "Entering text by paste"): the two jobs of the desktop worker, the wait
@@ -1321,10 +1323,10 @@ func TestPasteClipGetTriesTheWaitingRestoreFirst(t *testing.T) {
 	g.clipGet()
 	g.restoreMsg(g.frame(3*time.Second, "clip", "paste_restore"), req, "restored", false)
 	g.wantClipBusy(g.frame(3*time.Second, "clip"))
-	// with nothing waiting it is answered as before
+	// with nothing waiting a read that fails is a refusal, never an empty clipboard
 	g.clipGet()
-	if m := g.frame(3*time.Second, "clip"); m["error"] != nil {
-		t.Errorf("a read that fails with no restore before it: %v", m)
+	if m := g.frame(3*time.Second, "clip"); m["error"] != link.PasteClipboardFailed || m["text"] != "" {
+		t.Errorf("a read that fails with no restore before it: %v, want clipboard_failed", m)
 	}
 }
 
@@ -1333,9 +1335,9 @@ func TestPasteClipSetReplacesTheWaitingRestore(t *testing.T) {
 	b := newPasteBackend(pasteScript{})
 	g := startPasteRig(t, b, waitTimes(20*time.Millisecond), true)
 	p, req := g.waiting(pasteScript{})
-	clipSet := func() {
+	clipSet := func(req string) {
 		t.Helper()
-		g.send(map[string]any{"t": "clip_set", "text": text})
+		g.send(map[string]any{"t": "clip_set", "req": req, "text": text})
 		select {
 		case got := <-b.setc:
 			if got != text {
@@ -1348,7 +1350,11 @@ func TestPasteClipSetReplacesTheWaitingRestore(t *testing.T) {
 
 	// a set that failed replaced nothing
 	b.clipErrors(errors.New("refused"), nil)
-	clipSet()
+	clipSet("set-1")
+	want := map[string]any{"t": "clip_set_result", "req": "set-1", "error": link.PasteClipboardFailed}
+	if m := g.frame(3*time.Second, "clip_set_result"); !reflect.DeepEqual(m, want) {
+		t.Errorf("clip_set_result = %v, want %v", m, want)
+	}
 	g.clipGet()
 	g.wantClipBusy(g.frame(3*time.Second, "clip", "paste_restore"))
 	if _, ends := p.done(); ends != 0 {
@@ -1356,8 +1362,13 @@ func TestPasteClipSetReplacesTheWaitingRestore(t *testing.T) {
 	}
 
 	b.clipErrors(nil, nil)
-	clipSet()
-	g.restore(req, "replaced", false)
+	clipSet("set-2")
+	// the restore that it ends is told first
+	g.restoreMsg(g.frame(3*time.Second, "paste_restore", "clip_set_result"), req, "replaced", false)
+	want = map[string]any{"t": "clip_set_result", "req": "set-2"}
+	if m := g.frame(3*time.Second, "clip_set_result"); !reflect.DeepEqual(m, want) {
+		t.Errorf("clip_set_result = %v, want %v", m, want)
+	}
 	p.waitEnd(t)
 	puts, _ := p.done()
 	g.quiet(100*time.Millisecond, "paste_restore")

@@ -556,10 +556,13 @@ func TestRunClipboardRoundTrip(t *testing.T) {
 	p := startHelper(t, "s4")
 	p.readJSON("hello")
 	p.showIndicator()
-	p.send(helper.ClipSetMsg{T: "clip_set", Text: "héllo\nworld"})
-	p.send(helper.ClipGetMsg{T: "clip_get"})
+	p.send(helper.ClipSetMsg{T: "clip_set", Req: "set-1", Text: "héllo\nworld"})
+	p.send(helper.ClipGetMsg{T: "clip_get", Req: "get-1"})
+	if m := p.readJSON("clip_set_result"); m["req"] != "set-1" || m["error"] != nil {
+		t.Fatalf("clip_set_result %v", m)
+	}
 	m := p.readJSON("clip")
-	if m["text"] != "héllo\nworld" {
+	if m["req"] != "get-1" || m["text"] != "héllo\nworld" || m["error"] != nil {
 		t.Fatalf("clip %v", m)
 	}
 }
@@ -577,21 +580,20 @@ func TestRunSurvivesIndicatorAndInput(t *testing.T) {
 	p.readJSON("clip")
 }
 
-// Fail closed: with no indicator shown, stream_start, screenshot and the
-// clipboard messages are ignored. clip_get is the probe that proves the
-// helper is alive and processed the earlier messages in order.
+// Fail closed: with no indicator shown, stream_start and screenshot are ignored and the clipboard messages are
+// refused with not_done. The second clip_get proves that the refused clip_set changed nothing.
 func TestRunIgnoresEverythingUntilIndicatorShown(t *testing.T) {
 	p := startHelper(t, "s8")
 	p.readJSON("hello")
-	p.send(helper.ClipSetMsg{T: "clip_set", Text: "secret"})
+	p.send(helper.ClipSetMsg{T: "clip_set", Req: "early-set", Text: "secret"})
 	p.send(helper.StreamStartMsg{T: "stream_start", Monitor: 0, FPSMax: 20, Quality: 50})
 	p.send(helper.ScreenshotMsg{T: "screenshot", Monitor: 0, TransferID: "01020304-0506-0708-090a-0b0c0d0e0f10"})
-	p.send(helper.ClipGetMsg{T: "clip_get"})
+	p.send(helper.ClipGetMsg{T: "clip_get", Req: "early-get"})
 	time.Sleep(400 * time.Millisecond)
 	p.showIndicator()
-	p.send(helper.ClipGetMsg{T: "clip_get"})
-	// Everything the helper sent before the second clip_get must contain no
-	// tile, no chunk and no clip frame for the first (ungated-would-be) one.
+	p.send(helper.ClipGetMsg{T: "clip_get", Req: "get"})
+	// Everything the helper sends before the answer to the last clip_get holds no tile and no chunk.
+	refused := 0
 	for i := 0; i < 500; i++ {
 		k, pl := p.read()
 		if k == 0x01 || k == 0x02 {
@@ -601,11 +603,25 @@ func TestRunIgnoresEverythingUntilIndicatorShown(t *testing.T) {
 		if err := json.Unmarshal(pl, &m); err != nil {
 			t.Fatal(err)
 		}
-		if m["t"] == "clip" {
-			if m["text"] != "" {
-				t.Fatalf("clip_set before the indicator must be ignored, clipboard = %q", m["text"])
+		if m["t"] != "clip" && m["t"] != "clip_set_result" {
+			continue
+		}
+		switch m["req"] {
+		case "early-set", "early-get":
+			if m["error"] != "not_done" || m["t"] == "clip" && m["text"] != "" {
+				t.Fatalf("before the indicator: %v, want not_done", m)
+			}
+			refused++
+		case "get":
+			if m["error"] != nil || m["text"] != "" {
+				t.Fatalf("clip_set before the indicator must change nothing: %v", m)
+			}
+			if refused != 2 {
+				t.Fatalf("%d requests refused before the indicator, want 2", refused)
 			}
 			return
+		default:
+			t.Fatalf("an answer to no request: %v", m)
 		}
 	}
 	t.Fatal("no clip answer")

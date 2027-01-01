@@ -231,12 +231,16 @@ type ProbeShotMsg struct {
 	TransferID string `json:"transfer_id"`
 }
 
+// ClipGetMsg asks for the clipboard text. Answered once, by clip with the same Req.
 type ClipGetMsg struct {
-	T string `json:"t"` // "clip_get"
+	T   string `json:"t"` // "clip_get"
+	Req string `json:"req"`
 }
 
+// ClipSetMsg replaces the clipboard text. Answered once, by clip_set_result with the same Req.
 type ClipSetMsg struct {
 	T    string `json:"t"` // "clip_set"
+	Req  string `json:"req"`
 	Text string `json:"text"`
 }
 
@@ -360,11 +364,22 @@ type PasteRestoreMsg struct {
 	TextLeft bool   `json:"text_left,omitempty"`
 }
 
+// ClipSetResultMsg answers clip_set. No Error: Windows took the text. Error is link.PasteClipboardBusy (not opened,
+// the content is as before), link.PasteClipboardFailed (the old text may be gone) or link.ClipNotDone.
+type ClipSetResultMsg struct {
+	T     string `json:"t"` // "clip_set_result"
+	Req   string `json:"req"`
+	Error string `json:"error,omitempty"`
+}
+
+// ClipMsg answers clip_get.
 type ClipMsg struct {
 	T    string `json:"t"` // "clip"
+	Req  string `json:"req"`
 	Text string `json:"text"`
-	// Error is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a paste has the clipboard, and
-	// while the restore of an earlier paste waits and the clipboard is still closed (Text is then empty).
+	// With Error the Text is empty. It is "too_large" when the clipboard text is over MaxClipBytes, "busy" while a
+	// paste has the clipboard and while the restore of an earlier paste waits and the clipboard is still closed, else
+	// link.PasteClipboardBusy, link.PasteClipboardFailed or link.ClipNotDone.
 	Error string `json:"error,omitempty"`
 }
 

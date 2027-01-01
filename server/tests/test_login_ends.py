@@ -103,17 +103,16 @@ def test_the_tabs_close_answer_is_read_while_messages_wait(relay, monkeypatch, c
     async def go():
         entered, release = [], asyncio.Event()
 
-        async def held(s):
+        async def held(s, p, events):  # input holds the reader; the clipboard runs beside it
             entered.append(1)
             await release.wait()
-            return "held-text"
-        monkeypatch.setattr(ops, "clip_get", held)
+        monkeypatch.setattr(ops, "send_viewer_input", held)
         d, _pc, data = await open_quiet(env)
         s = session_of(env, data)
         ws = await viewer_up(env, data)
         proto = await server_side(env, ws)
         (sv,) = await on_loop(env, lambda: set(s.viewers))
-        await ws.send_json({"t": "clip_fetch"})
+        await ws.send_json({"t": "input", "ev": [{"k": "move", "x": 1, "y": 1}]})
         await until(lambda: entered)
         try:
             waiting = frame(TEXT, padded_json({"t": "noop"}, 8 * KIB)) * 5

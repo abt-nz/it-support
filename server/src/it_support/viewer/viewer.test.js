@@ -532,6 +532,26 @@ tdom('clipboard: a refusal of sending is listed each time, the sent line stays',
   assert.equal(count('Ошибка: unknown monitor'), 1)
 })
 
+tdom('clipboard: a refusal of fetching is listed each time, other repeated errors stay folded', async () => {
+  const env = boot()
+  const ws = await attach(env, { state: 'active' })
+  const count = (text) => Array.from(env.d.getElementById('transfers').children).filter((li) => li.textContent === text).length
+  const refusal = { t: 'error', reason: "clipboard_busy: the PC's clipboard could not be opened", ref: 'clip_fetch' }
+  const other = { t: 'error', reason: 'unknown monitor', ref: 'input' }
+  const bare = { t: 'error', reason: 'no such session' }
+  ws.push(other)
+  for (let i = 0; i < 2; i++) {
+    env.d.getElementById('clipFetch').click()
+    ws.push(refusal)
+  }
+  assert.equal(count('Ошибка: ' + refusal.reason), 2)
+  ws.push(other) // the refusals in between do not unfold an error of another request
+  assert.equal(count('Ошибка: unknown monitor'), 1)
+  ws.push(bare)
+  ws.push(bare)
+  assert.equal(count('Ошибка: no such session'), 1)
+})
+
 tdom('upload: file_put with sha256, then in-order chunks of <=256 KiB, last flagged', async () => {
   const env = boot()
   const ws = await attach(env, { state: 'active' })

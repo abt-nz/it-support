@@ -1312,7 +1312,7 @@
         addTransfer(T.downloadNotLocal, 'error') // answers one request: never folded into the line before
         return
       }
-      if (m.ref === 'clip_send') {
+      if (m.ref === 'clip_send' || m.ref === 'clip_fetch') {
         addTransfer(T.errorLine(reason), 'error') // answers one request: never folded into the line before
         return
       }

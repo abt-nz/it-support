@@ -265,7 +265,6 @@ func (m *Manager) relocate(s *sess, why string, gone, counted bool) {
 		s.respawns++
 	}
 	n := s.respawns
-	cfg := s.cfg
 	m.mu.Unlock()
 	s.gate.reset()
 	m.resetScreen(s)
@@ -281,22 +280,23 @@ func (m *Manager) relocate(s *sess, why string, gone, counted bool) {
 		if old != nil {
 			old.close() // may take seconds: not on the caller's thread (the SCM's session-change callback)
 		}
-		m.followLoop(s, oldWin, wasConsole, gone, cfg)
+		m.followLoop(s, oldWin, wasConsole, gone)
 	}()
 }
 
 // followLoop is relocate's goroutine: decide the place, pin it, launch, retry until FollowWait is over.
-func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool, cfg *streamCfg) {
+func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool) {
 	cl, _ := m.launcher.(ConsoleLauncher)
 	started := time.Now()
 	deadline := started.Add(m.t.followWait())
 	step := min(m.t.followPoll(), 250*time.Millisecond)
 	var lastErr error
+	placed := false // a place was found and pinned by an earlier try
 	for {
 		if s.ctx.Err() != nil {
 			return
 		}
-		u, onConsole, verdict := m.followPlace(cl, s, oldWin, wasConsole, gone, time.Since(started))
+		u, onConsole, verdict := m.followPlace(cl, s, oldWin, wasConsole, gone, placed, time.Since(started))
 		switch verdict {
 		case placeEnd:
 			m.endNoted(s, "user_logoff", "")
@@ -316,9 +316,10 @@ func (m *Manager) followLoop(s *sess, oldWin uint32, wasConsole, gone bool, cfg 
 				m.endNoted(s, "user_logoff", DetailTargetTaken)
 				return
 			}
+			placed = true
 			hc, err := m.bringUpFollow(s)
 			if err == nil {
-				switch m.followUp(s, hc, cfg) {
+				switch m.followUp(s, hc) {
 				case upLost:
 					if !m.lostBeforeActive(s, hc) {
 						return
@@ -378,7 +379,7 @@ func (m *Manager) bringUpFollow(s *sess) (*helperConn, error) {
 
 // followUp marks the relocated session active again, tells the relay and re-arms the stream, unless hc is lost or its
 // indicator is not shown by now.
-func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
+func (m *Manager) followUp(s *sess, hc *helperConn) upResult {
 	m.mu.Lock()
 	if s.state != stRespawning || s.hc != hc {
 		m.mu.Unlock()
@@ -398,19 +399,22 @@ func (m *Manager) followUp(s *sess, hc *helperConn, cfg *streamCfg) upResult {
 	s.moving = false
 	m.accessLocked(s, Access{Kind: AccessNow}) // the place may have changed
 	win := s.win
+	stale := hc.listVer != s.opsVer
 	m.mu.Unlock()
 	s.actions.changed() // the new helper has no rows' text yet
+	if stale {
+		m.relabelBehind(s, hc)
+	}
 	m.logf("session %s: now in Windows session %d (%s)", s.id, win, m.screenOf(s))
 	m.sendTarget(s, false)
-	if cfg != nil {
-		m.startStream(s, hc, *cfg, true, restartRespawn)
-	}
+	m.startActivated(s, hc, restartRespawn)
 	return upActive
 }
 
 // followPlace decides where a follow session goes: the console session (its user, or nobody), or an end.
-// onConsole says whether the place is the console. waited is how long the relocation has been trying.
-func (m *Manager) followPlace(cl ConsoleLauncher, s *sess, oldWin uint32, wasConsole, gone bool, waited time.Duration) (u winusers.User, onConsole bool, v placeVerdict) {
+// onConsole says whether the place is the console. placed says an earlier try of this relocation found a place.
+// waited is how long the relocation has been trying.
+func (m *Manager) followPlace(cl ConsoleLauncher, s *sess, oldWin uint32, wasConsole, gone, placed bool, waited time.Duration) (u winusers.User, onConsole bool, v placeVerdict) {
 	c, cok := cl.ConsoleSession()
 	if !cok {
 		return winusers.User{}, false, placeWait
@@ -421,7 +425,7 @@ func (m *Manager) followPlace(cl ConsoleLauncher, s *sess, oldWin uint32, wasCon
 		if r != nil {
 			return winusers.User{}, false, placeWait
 		}
-		if gone && c == oldWin {
+		if gone && !placed && c == oldWin {
 			// The console id still names the Windows session that left. ASSUMPTION, not yet seen live (scenario 3 of the
 			// design: logoff during a session): Windows gives the logon screen after a logoff a NEW session id, so the
 			// id staying put means the old session is still being torn down and we wait. It may also REUSE the id; then
@@ -429,6 +433,8 @@ func (m *Manager) followPlace(cl ConsoleLauncher, s *sess, oldWin uint32, wasCon
 			//  - another SID is on that id now (a different user signed in there);
 			//  - nobody is on it and the id has not changed for a third of the wait (the teardown would have shown by
 			//    then): the logon screen of the reused id.
+			// A retry after a place was found (placed) does not wait again: the session that left was seen to be gone,
+			// and the pin names who was found then, so neither sign would show.
 			m.mu.Lock()
 			before := s.targetSID
 			m.mu.Unlock()

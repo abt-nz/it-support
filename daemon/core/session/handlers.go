@@ -212,10 +212,15 @@ func (m *Manager) screenConfig(req request) {
 	cfg := streamCfg{Monitor: mon, FPSMax: clamp(req.FPSMax, 1, 30, 2), Quality: clamp(req.Quality, 1, 100, 60)}
 	m.mu.Lock()
 	s := m.lookupLocked(req.SessionID)
+	m.mu.Unlock()
 	if s == nil {
-		m.mu.Unlock()
 		return
 	}
+	// Stored and sent under one hold of startMu: no other stream_start comes between the two, so the keyframe and the
+	// cause decided here are those of the settings that are sent.
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	m.mu.Lock()
 	// A keyframe is due when the relay asks for one or the monitor changes; an fps/quality-only change keeps the stream.
 	newMonitor := s.cfg == nil || s.cfg.Monitor != cfg.Monitor
 	keyframe := req.Keyframe || newMonitor
@@ -238,12 +243,12 @@ func (m *Manager) screenConfig(req request) {
 		// A full picture of the running stream: the pump asks for it when the path is free, and one does for all who
 		// ask meanwhile. New settings go to the helper at once.
 		if changed {
-			m.startStream(s, hc, cfg, false, cause)
+			m.startStreamLocked(s, hc, cfg, false, cause, false)
 		}
 		s.gate.requestKey(cause)
 		return
 	}
-	m.startStream(s, hc, cfg, keyframe, cause)
+	m.startStreamLocked(s, hc, cfg, keyframe, cause, false)
 }
 
 func (m *Manager) input(req request) {

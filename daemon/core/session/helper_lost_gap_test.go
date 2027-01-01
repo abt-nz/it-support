@@ -205,7 +205,10 @@ func TestRespawnUpActivatesOnlyALiveShownHelper(t *testing.T) {
 				reportNotShown(t, m, s, hc)
 			}
 			cfg := gapStream
-			if got := m.respawnUp(s, hc, &cfg); got != c.want {
+			m.mu.Lock()
+			s.cfg = &cfg
+			m.mu.Unlock()
+			if got := m.respawnUp(s, hc); got != c.want {
 				t.Errorf("respawnUp = %d, want %d", got, c.want)
 			}
 			active := c.want == upActive
@@ -249,7 +252,10 @@ func TestFollowUpActivatesOnlyALiveShownHelper(t *testing.T) {
 				reportNotShown(t, m, s, hc)
 			}
 			cfg := gapStream
-			if got := m.followUp(s, hc, &cfg); got != c.want {
+			m.mu.Lock()
+			s.cfg = &cfg
+			m.mu.Unlock()
+			if got := m.followUp(s, hc); got != c.want {
 				t.Errorf("followUp = %d, want %d", got, c.want)
 			}
 			active := c.want == upActive

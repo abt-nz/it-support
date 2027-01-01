@@ -53,20 +53,29 @@ func (m *Manager) waitScreen(s *sess) error {
 	return nil
 }
 
-// startStream asks the helper to (re)start the tile stream. With keyframe a
+// startActivated starts the picture of a helper whose session was just marked active, with the settings stored at the
+// moment of sending. Nothing is sent when none are stored, or when hc already got a full picture (a screen_config or a
+// request for one came first).
+func (m *Manager) startActivated(s *sess, hc *helperConn, cause restartCause) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	m.mu.Lock()
+	cfg := s.cfg
+	m.mu.Unlock()
+	if cfg == nil || s.fullStarted == hc {
+		return
+	}
+	m.startStreamLocked(s, hc, *cfg, true, cause, false)
+}
+
+// startStreamLocked asks the helper to (re)start the tile stream. With keyframe a
 // restart begins with a full picture (the helper diffs against nothing) and the
 // gate and the window of the stream forget their state. Without it (an
 // fps/quality-only change) the helper changes the running stream in place, keeps
 // its previous frame and sends no keyframe, so both stay as they are.
-// cause is counted for a restart with a full picture.
-func (m *Manager) startStream(s *sess, hc *helperConn, cfg streamCfg, keyframe bool, cause restartCause) {
-	s.startMu.Lock()
-	defer s.startMu.Unlock()
-	m.startStreamLocked(s, hc, cfg, keyframe, cause, false)
-}
-
-// startStreamLocked is startStream under s.startMu, so two stream_start cannot pass each other on the way to the
-// helper. repeat marks a full picture that is asked for again.
+// cause is counted for a restart with a full picture. repeat marks a full picture that is asked for again.
+// The caller holds s.startMu (and not Manager.mu), and took cfg from s.cfg under that hold, so two stream_start cannot
+// pass each other on the way to the helper and the last one carries the last settings.
 func (m *Manager) startStreamLocked(s *sess, hc *helperConn, cfg streamCfg, keyframe bool, cause restartCause, repeat bool) {
 	if !m.current(s, hc, true) {
 		return
@@ -75,6 +84,7 @@ func (m *Manager) startStreamLocked(s *sess, hc *helperConn, cfg streamCfg, keyf
 		s.gate.restart(cause, repeat)
 		m.resetScreen(s)
 		s.meter.restarted(cause)
+		s.fullStarted = hc
 	}
 	_ = hc.send(map[string]any{"t": "stream_start", "monitor": cfg.Monitor, "fps_max": cfg.FPSMax, "quality": cfg.Quality,
 		"keyframe": keyframe, "paced": true})

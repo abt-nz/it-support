@@ -132,7 +132,8 @@ type ptHeldPaste struct {
 	result map[string]any
 }
 
-func ptPasteHeld(t *testing.T, s *ptScene, b *ptRestoreBackend) (h ptHeldPaste) {
+// beforeTries runs while the clipboard is held and before the first restore.
+func ptPasteHeld(t *testing.T, s *ptScene, b *ptRestoreBackend, beforeTries ...func(*winPaste)) (h ptHeldPaste) {
 	t.Helper()
 	s.setText(t, "set", ptOld)
 	h.req, h.mark = s.send(t, ptTyped)
@@ -143,6 +144,9 @@ func ptPasteHeld(t *testing.T, s *ptScene, b *ptRestoreBackend) (h ptHeldPaste) 
 	}
 	lock := s.tell(t, s.other, "lock")
 	h.locked = s.want(t, s.other, lock, "locked ")
+	for _, f := range beforeTries {
+		f(h.window)
+	}
 	select {
 	case b.goOn <- struct{}{}:
 	case <-time.After(5 * time.Second):
@@ -237,6 +241,53 @@ func TestWindowsPasteRestoreWaitsForTheClipboard(t *testing.T) {
 					t.Errorf("DEFECT: a text in a message of the runner: %s", frame)
 				}
 			}
+		})
+	}
+}
+
+// Any program may post WM_DESTROYCLIPBOARD to the paste window, the message filter lets it through: the clipboard is
+// still ours by its owner, so the old text comes back, and the log is not told that the text is gone.
+func TestWindowsPasteRestoreAfterAForgedDestroyClipboard(t *testing.T) {
+	other := startPasteProgram(t, "other")
+	forge := func(t *testing.T, p *winPaste) {
+		t.Helper()
+		if win.PostMessage(p.hwnd, win.WM_DESTROYCLIPBOARD, 0, 0) == 0 {
+			t.Fatal("PRECONDITION: the message is not posted")
+		}
+		select {
+		case <-p.Lost():
+		case <-time.After(2 * time.Second):
+			t.Fatal("PRECONDITION: the forged message does not arrive")
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		before bool
+	}{{"before the tries", true}, {"while it waits", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			s, b := ptRestoreRun(t, other, []uint32{uint32(other.cmd.Process.Pid)}, 100*time.Millisecond)
+			var early []func(*winPaste)
+			if c.before {
+				early = append(early, func(p *winPaste) { forge(t, p) })
+			}
+			h := ptPasteHeld(t, s, b, early...)
+			if left, _ := h.result["text_left"].(bool); !left {
+				t.Errorf("DEFECT: text_left = %v, want true: the text was read and is still there", h.result["text_left"])
+			}
+			if !c.before {
+				forge(t, h.window)
+			}
+			// some tries: nothing to wait for but that nothing comes
+			time.Sleep(500 * time.Millisecond)
+			if i := s.pipe.first(h.mark, "paste_restore"); i >= 0 {
+				t.Fatalf("DEFECT: a later result while the clipboard is held: %v", s.pipe.since(i))
+			}
+			if !h.window.Left() {
+				t.Error("DEFECT: Left is false and the text is on the clipboard")
+			}
+			s.tell(t, s.other, "unlock")
+			ptRestored(t, s, h, link.PasteRestored)
+			wantClipboard(t, "after the release", ptOld, true)
 		})
 	}
 }

@@ -128,7 +128,7 @@ type winPaste struct {
 	putting    atomic.Bool  // our own restore is emptying the clipboard
 	asked      atomic.Int32 // who was last refused
 	kept       atomic.Bool  // Keep has been done: the text is gone and the restore waits
-	left       atomic.Bool  // the text was rendered and nobody has emptied the clipboard since
+	left       atomic.Bool  // the text was rendered and nobody is known to have emptied the clipboard since
 
 	read, lost, end, done chan struct{}
 	readOnce, lostOnce    sync.Once
@@ -316,7 +316,8 @@ func pasteWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		case win.WM_RENDERALLFORMATS:
 			return 0 // a text that nobody was given dies with the window
 		case win.WM_DESTROYCLIPBOARD:
-			p.left.Store(false) // whoever empties it, our rendered text is gone
+			// A wake-up only: any program may post it. Nothing is decided here, as the owner still reads as our window
+			// while another program's EmptyClipboard runs; PutBack and Left look at the owner later.
 			if !p.putting.Load() {
 				p.lostOnce.Do(func() { close(p.lost) })
 			}
@@ -447,7 +448,8 @@ func (p *winPaste) keep(contentFree []uintptr) (code string) {
 // knows the clipboard as ours by its owner alone.
 func (p *winPaste) PutBack() string {
 	kept := p.kept.Load()
-	if kept && signalled(p.lost) {
+	// The owner is told also of a closed clipboard. One that we left without an owner is looked at below, once it is open.
+	if owner := pasteOwner(); kept && signalled(p.lost) && owner != p.hwnd && !(p.emptied && owner == 0) {
 		return link.PasteChangedByOther
 	}
 	// After a switch to another desktop (lock, UAC) the worker may be refused our window: the clipboard is then opened
@@ -461,10 +463,10 @@ func (p *winPaste) PutBack() string {
 		return link.PasteNotRestored
 	}
 	defer func() { _, _, _ = procPasteCloseClipboard.Call() }()
-	owner, _, _ := procPasteGetClipboardOwner.Call()
+	owner := pasteOwner()
 	count, _, _ := procPasteCountClipboardFormats.Call()
 	// Empty after an earlier try of ours that could not set the old text: still ours to fill.
-	if win.HWND(owner) != p.hwnd && !(p.emptied && count == 0) {
+	if owner != p.hwnd && !(p.emptied && count == 0) {
 		if kept { // the text is gone: nothing to compare with
 			return link.PasteChangedByOther
 		}
@@ -499,7 +501,7 @@ func (p *winPaste) PutBack() string {
 		return link.PasteNotRestored
 	}
 	p.emptied = true
-	p.left.Store(false) // also when the window was not told
+	p.left.Store(false)
 	if p.hadText {
 		// The text first: when it is refused the clipboard stays empty, which the next try knows as ours. All under one
 		// open, so nobody sees the text without the marks.
@@ -522,7 +524,17 @@ func (p *winPaste) Keep() bool {
 	return r != 0 && result == pasteKept
 }
 
-func (p *winPaste) Left() bool { return p.left.Load() }
+// Left looks at the owner after a WM_DESTROYCLIPBOARD: only another owner has emptied the clipboard. A window that
+// is gone tells nothing: what it rendered stays.
+func (p *winPaste) Left() bool {
+	if p.left.Load() && signalled(p.lost) {
+		// the window is looked at after the owner: still there now, it was there then
+		if owner := pasteOwner(); owner != p.hwnd && windows.IsWindow(windows.HWND(p.hwnd)) {
+			p.left.Store(false)
+		}
+	}
+	return p.left.Load()
+}
 
 func (p *winPaste) Read() <-chan struct{} { return p.read }
 
@@ -601,6 +613,12 @@ func pasteFormats() (ids []uintptr, ok bool) {
 		ids = append(ids, id)
 	}
 	return ids, true
+}
+
+// pasteOwner is the window that owns the clipboard, 0 for none. It needs no open clipboard.
+func pasteOwner() win.HWND {
+	owner, _, _ := procPasteGetClipboardOwner.Call()
+	return win.HWND(owner)
 }
 
 // pasteOpenNow is one try to open the clipboard for hwnd.

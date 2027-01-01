@@ -65,12 +65,14 @@ ENDINGS = {
 NOTE = "the user's clipboard could not be put back; the text of the paste may still be on it: support_clipboard_set replaces it"
 # of a PC that goes on trying (clipboard_retry=pending): the note of a success and the end of a refusal
 NOTE_RETRY = ("the user's clipboard could not be put back yet, for example because the screen is locked. The PC goes on trying and puts "
-              "the old text back when it can, for at most 30 minutes and not after the session ends. Until then the text of the paste may "
+              "the old text back when it can, for at most 30 minutes; it stops when the session ends or the PC's Windows session reconnects "
+              "(the quick-support program: at the lock itself). Until then the text of the paste may "
               "still be on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while "
               "the screen is locked), and its ok does not prove it: check with support_clipboard_get")
-RETRY_WHY = (". The user's clipboard could not be put back yet; the PC goes on trying, for at most 30 minutes and not after the session "
-             "ends. Until then the text may still be on it: support_clipboard_set replaces it for good, but only once the clipboard "
-             "can be opened (not while the screen is locked), and its ok does not prove it: check with support_clipboard_get")
+RETRY_WHY = (". The user's clipboard could not be put back yet; the PC goes on trying, for at most 30 minutes; it stops when the session "
+             "ends or the PC's Windows session reconnects (the quick-support program: at the lock itself). Until then the text may still be "
+             "on it: support_clipboard_set replaces it for good, but only once the clipboard can be opened (not while the screen is "
+             "locked), and its ok does not prove it: check with support_clipboard_get")
 UNKNOWN = ("paste_unknown: the PC gave no usable answer about the paste: the text may or may not have been entered, and it may still be "
            "on the PC's clipboard. Look at the screen before you repeat")
 TOO_OLD = "pc_too_old: the program on this PC cannot paste; nothing was entered. Update it, or use method=keys"

@@ -34,7 +34,7 @@ type Paster interface {
 // PasteRun is one paste that has changed the clipboard.
 type PasteRun interface {
 	Read() <-chan struct{}       // closed when the text has been handed to a reader that may have it
-	Lost() <-chan struct{}       // closed when another program has emptied or replaced the clipboard
+	Lost() <-chan struct{}       // a wake-up: closed when the clipboard may not be ours any more; PutBack tells
 	PutBack() (clipboard string) // one try; link.PasteNotRestored: try again
 	Asked() string               // "", "other", "unknown": who was refused the text
 	Reader() string              // "" or link.PasteReaderUnverified: who was handed the text could not be told
@@ -181,11 +181,10 @@ func (r *runner) finishPaste(ctx context.Context, req string, run PasteRun, code
 	keep := false
 	// In a run that ends there is nothing to wait for.
 	if clipboard == link.PasteNotRestored && ctx.Err() == nil && run.Keep() {
-		if signalled(run.Lost()) { // somebody has replaced it before we could look
-			clipboard = link.PasteChangedByOther
-		} else {
-			keep = true
+		if signalled(run.Lost()) { // somebody may have replaced it before we could look
+			r.deskDo(func() { clipboard = run.PutBack() })
 		}
+		keep = clipboard == link.PasteNotRestored
 	}
 	if !keep {
 		run.End()

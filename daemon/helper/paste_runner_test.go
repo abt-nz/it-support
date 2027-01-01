@@ -1197,6 +1197,7 @@ func TestPasteRestoreEndsWhenAnotherChangesTheClipboard(t *testing.T) {
 		}
 	})
 	// before the waiting begins: the answer says it, and nothing waits
+	tries := slices.Repeat([]string{"not_restored"}, 8) // of the paste; the look after Keep finds the change
 	for name, c := range map[string]struct {
 		s    pasteScript
 		code string
@@ -1205,7 +1206,7 @@ func TestPasteRestoreEndsWhenAnotherChangesTheClipboard(t *testing.T) {
 		"lost before the read": {pasteScript{lost: 20 * time.Millisecond}, "not_read"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c.s.backs = []string{"not_restored"}
+			c.s.backs = append(slices.Clone(tries), "changed_by_other")
 			b := newPasteBackend(c.s)
 			g := startPasteRig(t, b, waitTimes(20*time.Millisecond), true)
 			req := g.paste("a", 5*time.Second)
@@ -1216,6 +1217,31 @@ func TestPasteRestoreEndsWhenAnotherChangesTheClipboard(t *testing.T) {
 			if _, ends := p.done(); ends != 1 {
 				t.Errorf("End %d times", ends)
 			}
+		})
+	}
+}
+
+// A wake-up that any program may forge: the clipboard is still the paste's when PutBack does not say otherwise.
+func TestPasteRestoreGoesOnAfterAFalseLoss(t *testing.T) {
+	for name, s := range map[string]pasteScript{
+		"before the tries":   {lost: time.Millisecond},
+		"when it is kept":    {atKeep: (*fakePaste).lose},
+		"before and at once": {lost: time.Millisecond, atKeep: (*fakePaste).lose},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newPasteBackend(pasteScript{})
+			g := startPasteRig(t, b, waitTimes(20*time.Millisecond), true)
+			s.left = true
+			s.backs, s.read = []string{"not_restored"}, time.Millisecond
+			b.set(s)
+			req := g.paste("a", 5*time.Second)
+			p := g.begun()
+			g.pending(req, "", true)
+			p.waitTries(t, 12) // it goes on trying
+			g.quiet(0, "paste_restore")
+			p.setBacks("restored")
+			g.restore(req, "restored", true)
+			p.waitEnd(t)
 		})
 	}
 }

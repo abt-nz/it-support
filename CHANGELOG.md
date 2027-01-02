@@ -4,6 +4,14 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The windows of the installed agent are shown by a process of their own.** The helper starts one more process of
+  the same program in each supported Windows session for the consent prompt and the session indicator. They look and
+  work as before, that process runs as SYSTEM too, and Narrator still does not read them. If it ends by itself, the
+  helper is replaced as one that died and the session goes on once the new indicator is confirmed. If it hangs, an
+  open prompt counts as refused and the session ends, after about 5 s, at the latest about 16 s. If it cannot be
+  started, no session starts and a prompt counts as refused; `daemon.log` says why. A command or file request that
+  arrives when the helper is already gone is refused (`not_active`). Quick support keeps its one process. This needs
+  an agent built from a version that includes this support.
 - **Nothing is shown on the helper of a session that has ended.** An operator who leaves at the moment the session ends
   no longer updates the PC's indicator. This needs an agent or quick-support program built from a version that includes
   this support.

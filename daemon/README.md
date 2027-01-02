@@ -8,7 +8,8 @@ server side. Release tooling: `tools/` (`sign_manifest.py`, `publish.sh`).
 
 These are product rules, not options. Each one fails closed. On an installed PC two things run in the user's
 session and they are separate: the consent prompt, the indicator and the Abort button are windows of the
-SYSTEM `--helper` (compact, anchored near the tray, topmost); the chat with support is the tray host's own
+SYSTEM helper, shown by a process of their own that it starts (see "The process of the helper's windows"; compact,
+anchored near the tray, topmost); the chat with support is the tray host's own
 window, which runs under the user's own token and is not topmost (see "The tray host (chat) and the helper
 windows"). The rules below apply to the helper's windows. A quick-support exe keeps its own single window.
 
@@ -37,8 +38,12 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   If the indicator cannot be kept on screen during a session for about 3 seconds, the session ends (`helper_lost`).
   A change of the displays (docking, resolution, a remote desktop reconnect, a locked screen) does not end a
   session by itself; a disconnect of the Windows session still ends a session that does not follow the console, as
-  a logoff does. A helper whose window thread stops ends its process. The quick-support window follows the
-  same rules.
+  a logoff does. If the process of these windows ends by itself (a crash, Task Manager, a Windows sign-out), the
+  helper ends too and is replaced like a helper that died; until the new indicator is confirmed the PC performs
+  nothing new (picture, input, command, file or clipboard request). If that process hangs, or can no longer keep a
+  window, the helper ends it: an open prompt counts as Deny and the session ends. A hang is noticed after about
+  5 s, at the latest after about 16 s; until then remote control goes on while Abort does not answer. The
+  quick-support window follows the same rules for the indicator; its windows stay in its one process.
   One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
   screens; it stays on the user's desktop.
 - **The indicator says what an AI agent is doing.** While an AI operator is connected, the installed service's
@@ -72,7 +77,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   it) never touches another, nothing of one session lands in another user's Windows session, and a second
   session cannot stop or take over the first one's helper. A second support session for a Windows session that
   already has one is refused (`busy`) before anything is shown.
-- **Two separate windows, same fail-closed rules.** The SYSTEM helper's consent prompt and indicator are
+- **Two separate windows, same fail-closed rules.** The SYSTEM helper's consent prompt and indicator (both in one
+  process of their own, which runs as SYSTEM too) are
   compact (about 360 logical px wide, DPI aware) windows at the bottom-right corner of the work area
   of the monitor that holds the notification area (the primary monitor when there is none), fully on screen,
   always on top. The PC user can drag the indicator elsewhere inside the work area, and an AI agent can ask for
@@ -94,7 +100,7 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   there, the prompt sits directly above it, or beside it when there is no room above, without overlap. A moved
   indicator that would leave the prompt no room is shown at the usual corner while the prompt is up. The prompt has no Minimize and no
   Maximize button and is shown again if something minimizes or hides it (Win+D); [X], Esc and Alt+F4 count
-  as Deny. Once a helper process (the installed service's or the quick exe) keeps 200 closed windows, a new
+  as Deny. Once the process that shows them (of the installed agent, or the quick exe) keeps 200 closed windows, a new
   consent prompt is not shown and counts as Deny. Allow (green check) and Deny (red cross) are equal in size
   and neither is the default. The
   indicator has no [X]: Abort is the only way to end the session from it, and Alt+F4 does nothing. It cannot
@@ -159,7 +165,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
 | Invocation | What runs |
 |---|---|
 | started by the SCM | the branded service (`ItSupport` by default; LocalSystem, auto start): relay link, enrollment, session state machine, exec/files, signed self-update |
-| `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does the consent dialog, the indicator, capture, input and the clipboard |
+| `--helper --pipe <name>` | the per-session helper. The service starts it in the target user's Windows session (the relay names the user; without one, the console session if active, else the first active one) (SYSTEM token with `TokenSessionId`, `winsta0\default`). It does capture, input and the clipboard, and decides on consent and the indicator |
+| `--session-windows [--ui-lang <tag>] [--crash-log <file>]` | the consent dialog and the indicator of one helper, in the helper's Windows session with the helper's token. Started only by the helper; its channel is its standard input and output |
 | `--tray --pipe <name> [--ui-lang <tag>]` | the resident tray host of the INSTALLED service, one per logged-on Windows session, started only by the service under the logged-on USER's own token (`WTSQueryUserToken`, filtered, `CreateProcessAsUser` with the user's environment). It owns the notification-area icon and the chat window only (not topmost) and keeps the full name and the company in its own `HKCU`; it has no consent, indicator or session role (it only announces access, `access_notice`). Never used by the quick-support exe |
 | `--install-service` / `--uninstall-service` | MSI fallback: register and start, or stop and delete, the service (needs administrator rights). A service that is already running is registered but not restarted. `--install-service` only accepts an exe in a folder of its own below the 64-bit `Program Files` that no ordinary account may change (see "Place of the service program" below); the program files and the folder for uploaded programs stay |
 | `--version` | prints the build stamp |
@@ -187,7 +194,7 @@ another helper program for integration tests.
 | `core/winfs/` | Windows file handles for the state directory check, `--install-service` and uploads: open relative to an open folder, links and owners, rename by handle, and a check of owner and rights (it only reads; the caller names the trusted accounts) |
 | `core/ops/` | exec (PowerShell `-EncodedCommand` or `cmd /d /s /c`, as SYSTEM or as the logged-on user, with a timeout that kills the process tree, 1 MiB output cap per stream) and files (list, put and get, 256 KiB CHUNKs, 100 MiB cap, temp file plus sha256 check, then rename) |
 | `core/svchost/` | SCM host (recovery actions, session-change notifications), the helper launcher, the consent policy (`consent_policy*.go`: the Windows code reads the raw registry value, the portable code decides), the tray manager (`tray.go`, `tray_windows.go`: spawn under the user's token, respawn backoff, identity from WTS), the access notices for the tray hosts (`access.go`: 1 s delay, routing by Windows session, replay), the check of the exe's place for `--install-service` (`place_windows.go`), the agent wiring, `daemon.log` |
-| `helper/` | the helper and the tray host (`clipboard.go` / `clipboard_windows.go` `clip_get` and `clip_set`, `paste.go` / `paste_windows.go` a text entered through the clipboard, `tray.go` runner, `chatmodel.go` chat state, `notice.go` the text of the access notifications, `screenreader_windows.go` / `screenreader_other.go` whether a screen reader is on, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
+| `helper/` | the helper and the tray host (`clipboard.go` / `clipboard_windows.go` `clip_get` and `clip_set`, `paste.go` / `paste_windows.go` a text entered through the clipboard, `tray.go` runner, `chatmodel.go` chat state, `notice.go` the text of the access notifications, `screenreader_windows.go` / `screenreader_other.go` whether a screen reader is on, `profile_windows.go` the name in HKCU, `supportwin_windows.go` chat-only window, `trayicon_windows.go` icon, `ui_windows.go` the helper's consent and indicator, `winmsg.go` / `winserve.go` / `winhost.go` / `winproc_windows.go` the process of those windows: the messages, its loop, the helper's end and its start, `wincheck.go` / `wincheck_windows.go` the check that a prompt and an indicator are completely shown, `anchor.go` / `anchor_windows.go` window placement, `drag_windows.go` the move and menu loops of a window the person holds, `inputguard.go` / `ownwindows_windows.go` / `inputgate.go` / `refusals.go` remote input and these windows, `texts_actions.go` and `actionpace.go` the indicator's action rows and their redraw pace, `look.go` / `look_windows.go` their colours, wrapping, icons and the keep-visible guard); UI texts in `texts.go`, English by default, Russian for a Russian Windows UI language (`<EnvPrefix>LANG` overrides) |
 | `winres/winres.json.tmpl` | the template of the exe manifest (common controls v6, which lxn/walk needs; per-monitor-v2 DPI) and the version info; build.sh fills it from the brand |
 
 ### Exec on Windows
@@ -233,7 +240,12 @@ only when Windows took the text (`PROTOCOL.md` §A "Clipboard").
 §E is the service-helper pipe section of `PROTOCOL.md`. The service needs one H→S message that it does not list: `indicator_state {shown:bool,
 error?}`. The helper sends `shown:true` once the indicator is up with the operator lines and Abort. It sends
 `shown:false` when the window cannot be shown, and also during a session when it cannot be kept on screen, and then
-ends its run. The service treats a missing `indicator_state` as "not shown".
+performs nothing more. The service treats a missing `indicator_state` as "not shown".
+
+The service also sends S→H `still_there`, which the helper ignores: before a command, a job, a file request or
+Ctrl+Alt+Del, which it performs without the helper, it writes this to the pipe. A helper that has closed the pipe
+(the write fails, or is not taken within 2 s) gets the request refused `not_active`, or Ctrl+Alt+Del dropped, also
+while its end has not been read yet. A quick PC writes nothing.
 
 The helper answers every `clip_get` and `clip_set` exactly once, with its `req`: `clip {req, text, error?}` and H→S
 `clip_set_result {req, error?}` (PROTOCOL.md §E). `core/session/handlers.go` waits for that answer under the session's
@@ -271,7 +283,8 @@ windows") adds `viewer` on S→H `input` and H→S `input_refused` (`core/sessio
 two layers that do not depend on each other:
 
 - Every event it sends has a `dwExtraInfo` mark, remote or viewer (`helper/inputguard.go`, which also has the rules).
-  `helper/ownwindows_windows.go` puts two hooks on the window thread: `WH_MOUSE` eats marked mouse messages and
+  `helper/ownwindows_windows.go` puts two hooks on the window thread (in the installed agent that of the process of
+  the windows, which sends its counts to the helper): `WH_MOUSE` eats marked mouse messages and
   `WH_GETMESSAGE` turns marked key messages into `WM_NULL`, before a window is activated, before walk's shortcuts and
   any window procedure, also in the move and menu loops. A process that cannot install them shows no indicator and no
   prompt: the session is refused, a prompt counts as Deny.
@@ -349,6 +362,27 @@ older. When a fast line suddenly drops to 1 Mbit/s with frames of 200 kB, the pi
 two sessions about twice that, and a full picture of 1 MB asked for just then takes about 10 s.
 A field is `-` when the link keeps no such numbers. 1 kB and 1 MB are 1000 and 1000000 bytes.
 
+## The process of the helper's windows
+
+The helper of the installed service shows no window itself. It starts the same exe once more with `--session-windows`
+(`helper/winproc_windows.go`): with its own token, so as SYSTEM in the same Windows session, on `winsta0\default`,
+with two anonymous pipes as standard input and output and no other handle, a fixed environment, no console, and in a
+job that ends the process when the helper is gone. One process per helper, never restarted within it. The channel
+is described in `PROTOCOL.md` §E.
+
+The helper takes what that process says as a claim. It gives Allow, lets remote input through again after a prompt
+and reports the indicator shown only after its own look at the window from outside, and it goes on looking. Capture,
+input, clipboard, paste, the consent countdown and the pipe to the service stay in the helper. The quick-support exe
+has no second process.
+
+A start that fails (an antivirus or a policy may refuse the second start although it let the helper start) has no
+fallback: the helper connects, a prompt counts as Deny without being on the screen, and the indicator is reported as
+not shown, so no session starts (a following session tries again for a while, as for any helper that fails). The
+reason is in `daemon.log` only, in the line `helper pid ... exited`, which quotes the crash log: for example
+`window process: CreateProcess: win32 error 5`. The same line holds `window process: ...` when the process ended by
+itself (with its exit code) or was ended by the helper (why), and the Go runtime's trace of a crash in it, which the
+process appends to the same file.
+
 ## Service ↔ tray host pipe
 
 `--tray` hosts speak `PROTOCOL.md` "Service ↔ tray host pipe" on `\\.\pipe\<ProductName>-tray-<wts_session_id>-<32 hex random>` (framing as §E).
@@ -415,7 +449,7 @@ display language (texts: `helper/notice.go`, English and Russian). While an anno
 notification waits and is shown once after the outcome, if the reply is still unread. A notification that could not
 be shown is reported in `tray_state.error` and so in `daemon.log`, without title, name or purpose.
 
-The SYSTEM helper's consent dialog and indicator (`ui_windows.go`) are separate compact windows (about 360
+The SYSTEM helper's consent dialog and indicator (`ui_windows.go`, run by the process of the helper's windows) are separate compact windows (about 360
 logical px wide, DPI aware), placed by `anchor.go` / `anchor_windows.go` (pure geometry is unit tested) at the
 bottom-right of the work area of the `Shell_TrayWnd` monitor, the consent prompt directly above the indicator
 (beside it when there is no room above). The indicator can be moved from there (above). Their height follows their content. The exception are the action rows of the
@@ -491,7 +525,7 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    screenshot, and check the running row, the note and the past lines; they are gone when the AI place leaves. Switch high
    contrast on and off while each window is up: system colours, then ours, within about half a second. Change
    the display scaling while they are up: the icons and marks are back. Open and close sessions many times: the
-   helper's GDI object count (Task Manager) does not keep growing. Try to click Allow or send keys to the
+   GDI object count of the `--session-windows` process (Task Manager) does not keep growing. Try to click Allow or send keys to the
    helper's windows from a user program: nothing happens (UIPI). Through the web viewer and through an agent, on the
    prompt and the indicator: clicks on Allow, Deny, Abort and the title bar, and Tab, Space, Enter, Esc and Alt+F4 with
    the window in front, do nothing, and a click does not bring the window to the front; only the viewer drags the
@@ -508,7 +542,7 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
    on: the thread history returns, but replies already handed to any tray host of that user count as shown, so their unread mark is not restored.
 6. Parallel sessions (RDS or two interactive users, both active): open a session for user A and, while it runs, one
    for user B. Each user sees only their own consent prompt and indicator; each helper runs in its own Windows
-   session (Task Manager: two helpers, one per session). Both streams are watched at once, each showing its own
+   session (Task Manager: two helpers and two processes of their windows, one of each per session). Both streams are watched at once, each showing its own
    user's screen only (check the recordings too). Abort in A: only A's session ends, B's indicator, stream and
    input go on. Lock and unlock B's session: only B's helper restarts. Log A off: only A's session ends. Open for
    B again while B's session runs: the relay joins it (a second operator line in B's indicator, nothing in A's).
@@ -529,6 +563,9 @@ Texts (English and Russian, chosen like the Abort label by `--ui-lang` or `<EnvP
     a join request is open; press the spoken keys on the real prompt and on the indicator, and note what is heard when
     a join prompt opens while "To end the session" is being spoken; restart the tray host during a session; switch Do
     Not Disturb on; click a notification (nothing happens); with Narrator off nothing new appears.
+11. The process of the helper's windows on a real PC, under SYSTEM (CI does not cover this, **not yet done**): a
+    prompt, Allow and Abort; lock and unlock; end the `--session-windows` process in Task Manager during a prompt (never
+    allowed) and during a session (a new indicator comes); sign out with a session that follows the console.
 
 ## Build
 

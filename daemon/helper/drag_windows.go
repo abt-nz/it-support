@@ -72,9 +72,12 @@ type watchedWindow struct {
 
 // drag is the state of the one hold that can run on the window thread.
 var drag struct {
-	held    atomic.Uintptr // the window that is held; 0: none
-	refuse  atomic.Int32   // > 0: no new hold begins
-	ended   atomic.Bool    // this hold was ended by the program
+	held   atomic.Uintptr // the window that is held; 0: none
+	refuse atomic.Int32   // > 0: no new hold begins
+	ended  atomic.Bool    // this hold was ended by the program
+	// frame counts the presses on a window's frame that Windows is following itself, as with the [X] held down: a loop
+	// without an end by the program. It is only told (windowsBackend.Held).
+	frame   atomic.Int32
 	windows map[win.HWND]*watchedWindow
 }
 
@@ -219,6 +222,11 @@ var dragProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintp
 		moved := w.last != (pxRect{}) && (at.L != w.start.L || at.T != w.start.T)
 		w.release(hwnd)
 		w.dropped(at, moved)
+		return out
+	case win.WM_NCLBUTTONDOWN, win.WM_NCRBUTTONDOWN:
+		drag.frame.Add(1)
+		out := win.CallWindowProc(w.old, h, uint32(msg), wParam, lParam)
+		drag.frame.Add(-1)
 		return out
 	}
 	return win.CallWindowProc(w.old, h, uint32(msg), wParam, lParam)

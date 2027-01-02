@@ -127,14 +127,14 @@ func readStanding(h win.HWND) standing {
 	return s
 }
 
-// readDisplays is what the screens look like to mw.
-func readDisplays(mw *walk.MainWindow) displays {
+// readDisplays is what the screens look like to a window of the DPI dpi.
+func readDisplays(dpi int) displays {
 	metric := func(i int32) int { return int(win.GetSystemMetrics(i)) }
 	return displays{
 		n: metric(win.SM_CMONITORS),
 		x: metric(win.SM_XVIRTUALSCREEN), y: metric(win.SM_YVIRTUALSCREEN),
 		w: metric(win.SM_CXVIRTUALSCREEN), h: metric(win.SM_CYVIRTUALSCREEN),
-		dpi: mw.DPI(),
+		dpi: dpi,
 	}
 }
 

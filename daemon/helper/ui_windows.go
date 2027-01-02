@@ -646,6 +646,16 @@ func (ind *indicatorWindow) hideLocked(u *uiThread) {
 	})
 }
 
+// window is the handle of the indicator window, 0 without one. It waits for a show that is under way.
+func (ind *indicatorWindow) window() uint32 {
+	ind.mu.Lock()
+	defer ind.mu.Unlock()
+	if ind.look == nil {
+		return 0
+	}
+	return uint32(ind.look.mw.Handle())
+}
+
 // place asks for the indicator in another corner. It answers by until at the latest and moves nothing after it. It
 // does not take ind.mu, which show() holds.
 func (ind *indicatorWindow) place(corner string, waitS int, until time.Time) (result, reason string) {
@@ -697,14 +707,10 @@ type consentDialog struct {
 	mw      *walk.MainWindow
 	stop    chan struct{} // non-nil from show() to close(), closed by close()
 	gone    chan struct{} // of the latest close() that had a window: closed once that is off the screen
+	// onShown is called on the UI thread once the prompt of the next show() is on the screen, with its handle. It must
+	// not wait. nil: nobody asks.
+	onShown func(window uint32)
 }
-
-// noPrompt is what close() gives when there was never a prompt to wait for.
-var noPrompt = func() chan struct{} {
-	c := make(chan struct{})
-	close(c)
-	return c
-}()
 
 func newConsentDialog() *consentDialog { return &consentDialog{compact: true, gone: noPrompt} }
 
@@ -719,6 +725,7 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 	}
 	stop := make(chan struct{})
 	cd.stop = stop
+	shown := cd.onShown
 	// Same effective timeout runner.go waits for, so the label and the
 	// real deadline agree (timeout_s<=0 means the 60 s default).
 	deadline := time.Now().Add(ConsentWait(req.TimeoutS))
@@ -807,6 +814,9 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 			win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
 		own.prompt = true // before it is on the screen: from here on the hooks take no remote input
 		mw.SetVisible(true)
+		if shown != nil {
+			shown(uint32(mw.Handle()))
+		}
 		cd.mw = mw
 		if look == nil {
 			watchQuick(mw, false) // after the first show, which stays as it is
@@ -859,6 +869,13 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 			}
 		}()
 	})
+}
+
+// setOnShown sets onShown for the next show().
+func (cd *consentDialog) setOnShown(f func(window uint32)) {
+	cd.mu.Lock()
+	defer cd.mu.Unlock()
+	cd.onShown = f
 }
 
 // promptParts are the texts a prompt must show: who asks, who is connected already (a join) and why. The

@@ -313,7 +313,7 @@ func keepVisible(mw *walk.MainWindow, stop <-chan struct{}, g guard) {
 			if g.gen != nil {
 				gen = g.gen()
 			}
-			moved, lost = count.tick(gen, readDisplays(mw), found)
+			moved, lost = count.tick(gen, readDisplays(mw.DPI()), found)
 		}
 		h := mw.Handle()
 		restored := raise(h)

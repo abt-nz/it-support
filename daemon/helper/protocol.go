@@ -35,16 +35,26 @@ type Envelope struct {
 // the whole §B frame, marker byte included, since the §B frame already
 // starts with its own type byte.
 func ReadFrame(r io.Reader) (kind byte, payload []byte, err error) {
+	return readFrameMax(r, maxFrameBytes)
+}
+
+// frameError is a frame that breaks the rules of a channel, as against an error of its reader.
+type frameError string
+
+func (e frameError) Error() string { return string(e) }
+
+// readFrameMax is ReadFrame with a limit of its own. The body of a frame over the limit is not read.
+func readFrameMax(r io.Reader, limit int) (kind byte, payload []byte, err error) {
 	var lenBuf [4]byte
 	if _, err = io.ReadFull(r, lenBuf[:]); err != nil {
 		return 0, nil, err
 	}
 	n := binary.BigEndian.Uint32(lenBuf[:])
 	if n == 0 {
-		return 0, nil, fmt.Errorf("helper: empty frame")
+		return 0, nil, frameError("helper: empty frame")
 	}
-	if n > maxFrameBytes {
-		return 0, nil, fmt.Errorf("helper: frame too large: %d bytes", n)
+	if int64(n) > int64(limit) {
+		return 0, nil, frameError(fmt.Sprintf("helper: frame too large: %d bytes", n))
 	}
 	buf := make([]byte, n)
 	if _, err = io.ReadFull(r, buf); err != nil {
@@ -56,7 +66,7 @@ func ReadFrame(r io.Reader) (kind byte, payload []byte, err error) {
 	case frameKindTile, frameKindChunk:
 		return buf[0], buf, nil
 	default:
-		return 0, nil, fmt.Errorf("helper: unknown frame marker 0x%02x", buf[0])
+		return 0, nil, frameError(fmt.Sprintf("helper: unknown frame marker 0x%02x", buf[0]))
 	}
 }
 

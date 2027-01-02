@@ -103,6 +103,10 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 			w.userClose()
 		})
 		win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
+		if claimed.Load() {
+			retire(mw) // the caller gave up while the window was made: it is never shown
+			return
+		}
 		mw.SetVisible(true)
 		if !claimed.CompareAndSwap(false, true) {
 			retire(mw) // the caller gave up: nobody would close this window

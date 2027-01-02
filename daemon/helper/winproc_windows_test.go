@@ -38,7 +38,11 @@ import (
 
 func init() { fakeWindowProcess = wpFake }
 
-const wpMarker = "written-through-an-inherited-handle"
+const (
+	wpMarker = "written-through-an-inherited-handle"
+	// wpSettled is how long a window and its buttons stay where they are before a test reads places and clicks.
+	wpSettled = 300 * time.Millisecond
+)
 
 var (
 	wpGetConsoleCP  = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleCP")
@@ -551,14 +555,30 @@ func (r *wpRig) show(t *testing.T, ai bool, names ...string) {
 
 func (r *wpRig) ask(t *testing.T) (mark int, prompt win.HWND) {
 	t.Helper()
+	// a prompt that an earlier part left up would be taken for the one asked for here
+	if !waitFor(5*time.Second, func() bool { return len(wpVisible(r.pid, Current().ConsentWindowTitle())) == 0 }) {
+		t.Fatal("PRECONDITION: a prompt is up before the request")
+	}
 	mark = r.pipe.mark()
 	r.pipe.send(t, ConsentRequestMsg{T: "consent_request", Operator: "Bob", Mode: "ask", Kind: "manual", TimeoutS: 60,
 		Join: true})
-	return mark, r.window(t, Current().ConsentWindowTitle())
+	prompt = r.window(t, Current().ConsentWindowTitle(), 2)
+	t.Logf("the prompt: %s", wpState(prompt))
+	return mark, prompt
 }
 
 func (r *wpRig) answered(t *testing.T, mark int, want ConsentResult) {
 	t.Helper()
+	defer func() { // also when the wait for the result ends the test
+		if !t.Failed() {
+			return
+		}
+		all := wpVisible(r.pid, Current().ConsentWindowTitle())
+		t.Logf("prompts up: %d, cursor %v, in front %#x", len(all), cursorNow(), win.GetForegroundWindow())
+		for _, h := range all {
+			t.Logf("prompt up: %s", wpState(h))
+		}
+	}()
 	if m := r.pipe.await(t, mark, "consent_result", 10*time.Second); m["result"] != string(want) {
 		t.Errorf("DEFECT: consent_result %v, want %s", m, want)
 	}
@@ -587,23 +607,87 @@ func wpVisible(pid uint32, title string) (out []win.HWND) {
 	return out
 }
 
-func (r *wpRig) window(t *testing.T, title string) (h win.HWND) {
+// wpState is what a log needs to explain a wait or a click: the window and its buttons.
+func wpState(h win.HWND) string {
+	var buttons []string
+	for _, b := range focusDescendants(h, "Button") {
+		buttons = append(buttons, fmt.Sprintf("%#x %q %v visible=%t", b, wpText(b), rectOfWindow(b), win.IsWindowVisible(b)))
+	}
+	return fmt.Sprintf("window %#x %v ex %#x, buttons %s", h, rectOfWindow(h),
+		uint32(win.GetWindowLong(h, win.GWL_EXSTYLE)), strings.Join(buttons, "; "))
+}
+
+// wpReady says where h and its buttons are, "" while the window cannot be finished: it is to be topmost, which the
+// program makes it after it has styled it, its thread is to take a sent message, and at least buttons buttons are to be
+// in its client area, none over another.
+func wpReady(h win.HWND, buttons int) string {
+	if uint32(win.GetWindowLong(h, win.GWL_EXSTYLE))&win.WS_EX_TOPMOST == 0 {
+		return ""
+	}
+	var answer uintptr
+	if ok, _, _ := procPasteSendMessageTimeout.Call(uintptr(h), win.WM_NULL, 0, 0, 2, // SMTO_ABORTIFHUNG
+		1000, uintptr(unsafe.Pointer(&answer))); ok == 0 {
+		return ""
+	}
+	var client win.RECT
+	var origin win.POINT
+	win.GetClientRect(h, &client)
+	win.ClientToScreen(h, &origin)
+	area := pxRect{int(origin.X), int(origin.Y), int(origin.X + client.Right), int(origin.Y + client.Bottom)}
+	var found []pxRect
+	for _, b := range focusDescendants(h, "Button") {
+		if !win.IsWindowVisible(b) {
+			continue
+		}
+		at := rectOfWindow(b)
+		if at.L >= at.R || at.T >= at.B || at.L < area.L || at.T < area.T || at.R > area.R || at.B > area.B {
+			return ""
+		}
+		for _, o := range found {
+			if at.L < o.R && o.L < at.R && at.T < o.B && o.T < at.B {
+				return ""
+			}
+		}
+		found = append(found, at)
+	}
+	if len(found) < buttons {
+		return ""
+	}
+	return fmt.Sprint(rectOfWindow(h), found)
+}
+
+// window waits for the window with this title to be ready, not only visible: walk shows a window as soon as it is
+// made, before the program has styled and placed it, and lays it out later. A read from another process waits for
+// none of that, so a place read or a click made then misses.
+func (r *wpRig) window(t *testing.T, title string, buttons int) (h win.HWND) {
 	t.Helper()
+	var last string
+	var since time.Time
 	if !waitFor(10*time.Second, func() bool {
 		all := wpVisible(r.pid, title)
-		if len(all) == 1 {
-			h = all[0]
+		if len(all) != 1 {
+			last = ""
+			return false
 		}
-		return len(all) == 1
+		at := wpReady(all[0], buttons)
+		if at == "" || at != last || all[0] != h {
+			h, last, since = all[0], at, time.Now()
+			return false
+		}
+		return time.Since(since) >= wpSettled
 	}) {
-		t.Fatalf("DEFECT: the window process %d shows no window %q", r.pid, title)
+		var seen []string
+		for _, w := range wpVisible(r.pid, title) {
+			seen = append(seen, wpState(w))
+		}
+		t.Fatalf("DEFECT: the window process %d shows no ready window %q: %q", r.pid, title, seen)
 	}
 	return h
 }
 
 func (r *wpRig) indicator(t *testing.T) win.HWND {
 	t.Helper()
-	return r.window(t, Current().IndicatorWindowTitle())
+	return r.window(t, Current().IndicatorWindowTitle(), 1)
 }
 
 // wpShows reports whether a control of the window holds part in its text.
@@ -637,7 +721,10 @@ func wpPoint(t *testing.T, h win.HWND, x, y int) {
 	t.Helper()
 	win.SetCursorPos(int32(x), int32(y))
 	root := win.GetAncestor(h, win.GA_ROOT)
-	if !waitFor(3*time.Second, func() bool { return focusRootAt(x, y) == root }) {
+	there := waitFor(3*time.Second, func() bool { return focusRootAt(x, y) == root })
+	t.Logf("point %d,%d for %#x: there is %#x, in front %#x, %s", x, y, h, focusWindowAt(x, y), win.GetForegroundWindow(),
+		wpState(root))
+	if !there {
 		t.Fatalf("PRECONDITION: at %d,%d is %#x, not the window %#x", x, y, focusRootAt(x, y), root)
 	}
 }

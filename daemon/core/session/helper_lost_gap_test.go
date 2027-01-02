@@ -654,7 +654,8 @@ func TestNoOwnWorkOnceTheHelperHasClosedItsPipe(t *testing.T) {
 		put, transfer = filepath.Join(dir, tag+"-put"), uuid.New()
 		m.OnMessage(msg(t, map[string]any{"t": "exec", "id": tag + "x", "session_id": "s_1", "shell": "powershell",
 			"command": fmt.Sprintf(`echo up > "%s"`, ran), "run_as": "user", "timeout_s": 10}))
-		jobStartMsg(t, m, tag+"a", "s_1", uuid.NewString(), "p1", fmt.Sprintf(`echo up > "%s"`, job), 10)
+		jid := map[string]string{"before": j1, "gone": j2, "after": j3}[tag] // an id of another form is refused
+		jobStartMsg(t, m, tag+"a", "s_1", jid, "p1", fmt.Sprintf(`echo up > "%s"`, job), 10)
 		m.OnMessage(msg(t, map[string]any{"t": "file_list", "id": tag + "l", "session_id": "s_1", "path": dir}))
 		m.OnMessage(msg(t, map[string]any{"t": "file_get", "id": tag + "g", "session_id": "s_1",
 			"transfer_id": uuid.NewString(), "path": source, "max_bytes": 1 << 20}))

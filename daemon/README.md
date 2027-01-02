@@ -374,7 +374,9 @@ is described in `PROTOCOL.md` §E.
 The helper takes what that process says as a claim. It gives Allow, lets remote input through again after a prompt
 and reports the indicator shown only after its own look at the window from outside, and it goes on looking. Remote
 input comes back after a prompt only when the window named for it is not visible and no other window of the process
-but the indicator is (a tooltip does not count), or when the process has exited. A process that hangs or breaks the
+but the indicator is (a tooltip does not count), or when the process has exited. Known limit, not tried: a tool
+that puts visible windows of its own into every program would keep remote input paused after a prompt, and after
+about 5 s the session ends. A process that hangs or breaks the
 channel is ended and waited for (0.3 s at most) before the prompt counts as Deny and the indicator as lost. Capture,
 input, clipboard, paste, the consent countdown and the pipe to the service stay in the helper. The quick-support exe
 has no second process.

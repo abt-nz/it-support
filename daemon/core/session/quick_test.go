@@ -345,3 +345,27 @@ func countSent(h *fakeHelper, typ string) int {
 	}
 	return n
 }
+
+// On a quick PC the helper's pipe is inside the process: nothing is written to ask whether it is there.
+func TestQuickDoesNotAskWhetherTheHelperIsThere(t *testing.T) {
+	dir := t.TempDir()
+	for name, quick := range map[string]bool{"quick": true, "service": false} {
+		t.Run(name, func(t *testing.T) {
+			m, up, l := newTest(t, grantedNoPrompt)
+			if quick {
+				m.SetQuick(func(string) {})
+			}
+			if res := startQuick(t, m, up, "r1", "s_1"); res["ok"] != true {
+				t.Fatalf("start = %v", res)
+			}
+			m.OnMessage(msg(t, map[string]any{"t": "file_list", "id": "l1", "session_id": "s_1", "path": dir}))
+			if res := up.waitRes(t, "l1"); res["ok"] != true {
+				t.Fatalf("file_list = %v", res)
+			}
+			// the control: the service does ask, so the message is there to be seen
+			if asked := l.helper(0).hasSent("still_there"); asked == quick {
+				t.Errorf("still_there sent: %v", asked)
+			}
+		})
+	}
+}

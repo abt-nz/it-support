@@ -565,7 +565,6 @@ func startPasteProgram(t *testing.T, kind string) *focusProgram {
 type ptScene struct {
 	hook, boxes, other *focusProgram
 	box                map[string]win.HWND
-	ui                 *uiThread
 	pipe               *ownPipe
 	stop               func() // ends the runner and waits for it
 	n                  int
@@ -710,12 +709,17 @@ func (s *ptScene) focus(t *testing.T, name string) {
 
 func (s *ptScene) connect(t *testing.T) {
 	t.Helper()
+	// as the installed agent runs: the windows are in a process of their own, paste in this one
+	backend := newServiceBackend()
+	if err := backend.(*serviceBackend).Err(); err != nil {
+		t.Fatalf("PRECONDITION: no window process: %v", err)
+	}
 	service, helper := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		t.Logf("the runner ended: %v", RunConn(ctx, helper, "paste"))
+		t.Logf("the runner ended: %v", runService(ctx, helper, "paste", backend))
 	}()
 	s.pipe = &ownPipe{conn: service}
 	p := s.pipe
@@ -836,20 +840,17 @@ func wantClipboard(t *testing.T, what, want string, marked bool) {
 	}
 }
 
-func (s *ptScene) promptShown(t *testing.T) (shown bool) {
-	t.Helper()
-	done := make(chan struct{})
-	s.ui.root.Synchronize(func() {
-		mw := helperWins.consent
-		shown = mw != nil && win.IsWindowVisible(mw.Handle())
-		close(done)
-	})
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the window thread does not answer")
+// promptShown reports whether the window process shows a prompt.
+func (s *ptScene) promptShown() bool {
+	return len(wpVisible(windowPID.Load(), Current().ConsentWindowTitle())) != 0
+}
+
+// indicator is the indicator of the window process, 0 without one.
+func (s *ptScene) indicator() win.HWND {
+	if all := wpVisible(windowPID.Load(), Current().IndicatorWindowTitle()); len(all) == 1 {
+		return all[0]
 	}
-	return shown
+	return 0
 }
 
 func TestPasteOnWindows(t *testing.T) {
@@ -858,10 +859,6 @@ func TestPasteOnWindows(t *testing.T) {
 		return
 	}
 	useLocale(t, LocaleEN)
-	ui, err := getUIThread()
-	if err != nil {
-		t.Fatalf("PRECONDITION: no window thread: %v", err)
-	}
 	cursor := cursorNow()
 	t.Cleanup(func() { win.SetCursorPos(cursor.X, cursor.Y) })
 	// without injected input there is no click, no typing and no ctrl+v
@@ -872,7 +869,7 @@ func TestPasteOnWindows(t *testing.T) {
 		t.Fatal("no injected input: nothing here can be proved")
 	}
 
-	s := &ptScene{ui: ui}
+	s := &ptScene{}
 	s.other = startPasteProgram(t, "other")
 	s.hook = startPasteProgram(t, "hook")
 	beside := &ptScene{boxes: startPasteProgram(t, "beside")} // the second program with boxes, for the test's side
@@ -1139,15 +1136,7 @@ func TestPasteOnWindows(t *testing.T) {
 	t.Run("our own window has the keyboard", func(t *testing.T) {
 		s.reset(t)
 		s.focus(t, "plain") // the last input is ours, so we may bring a window of ours to the front
-		var indicator win.HWND
-		done := make(chan struct{})
-		s.ui.root.Synchronize(func() {
-			if mw := helperWins.ind; mw != nil {
-				indicator = mw.Handle()
-			}
-			close(done)
-		})
-		<-done
+		indicator := s.indicator()
 		if indicator != 0 {
 			s.tell(t, s.boxes, "front", strconv.FormatUint(uint64(indicator), 10))
 		}
@@ -1169,13 +1158,13 @@ func TestPasteOnWindows(t *testing.T) {
 		s.focus(t, "plain")
 		mark := s.pipe.mark()
 		s.pipe.send(t, ConsentRequestMsg{T: "consent_request", Operator: "Bob", Mode: "ask", Kind: "manual", TimeoutS: 8, Join: true})
-		if !waitFor(5*time.Second, func() bool { return s.promptShown(t) }) {
+		if !waitFor(5*time.Second, s.promptShown) {
 			t.Fatal("PRECONDITION: no prompt")
 		}
 		s.paste(t, ptTyped, "prompt_open", "")
 		wantClipboard(t, "prompt up", ptOld, false)
 		s.pipe.await(t, mark, "consent_result", 20*time.Second)
-		if !waitFor(5*time.Second, func() bool { return !s.promptShown(t) }) {
+		if !waitFor(5*time.Second, func() bool { return !s.promptShown() }) {
 			t.Fatal("PRECONDITION: the prompt stays")
 		}
 		time.Sleep(200 * time.Millisecond) // the runner takes input again

@@ -35,8 +35,12 @@ func Run(ctx context.Context, pipe string) error {
 	if err != nil {
 		return fmt.Errorf("helper: dial %s: %w", pipe, err)
 	}
-	backend := newServiceBackend()
-	err = runConn(ctx, conn, sessionIDFromPipe(pipe), backend)
+	return runService(ctx, conn, sessionIDFromPipe(pipe), newServiceBackend())
+}
+
+// runService is Run over a connection that is already there, with the helper's backend.
+func runService(ctx context.Context, conn net.Conn, sessionID string, backend Backend) error {
+	err := runConn(ctx, conn, sessionID, backend)
 	// Why the windows failed is what has to reach the log: the run itself ends as after a closed pipe or an Abort.
 	if w, ok := backend.(interface{ Err() error }); ok {
 		if werr := w.Err(); werr != nil {

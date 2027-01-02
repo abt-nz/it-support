@@ -6,6 +6,7 @@ package crashlog
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -137,5 +138,65 @@ func TestInstallWritesCrashOutputHandle(t *testing.T) {
 	t.Cleanup(func() { resetCrashOutput() })
 	if _, err := os.Stat(p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A note of a helper and the trace of the process of its windows, which writes no header of its own, are quoted as
+// that helper's, also when another helper's header came between.
+func TestCrashLogNoteAndJoin(t *testing.T) {
+	const joinedEnv = "IT_SUPPORT_TEST_CRASHLOG_JOIN"
+	if path := os.Getenv(joinedEnv); path != "" { // this process is the one that joins and dies
+		if err := Join(path); err != nil {
+			os.Exit(3)
+		}
+		go func() { panic("trace-of-the-joined-process") }()
+		select {}
+	}
+	p := filepath.Join(t.TempDir(), FileName)
+	if err := Install(p); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resetCrashOutput() })
+	headers := func() int {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(b), headerPrefix)
+	}
+	quoted := func() string { return Describe(p, os.Getpid(), Snapshot{}) }
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashLogNoteAndJoin$")
+	cmd.Env = append(os.Environ(), joinedEnv+"="+p)
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the joined process did not die: %s", out)
+	}
+	if got := quoted(); !strings.Contains(got, "trace-of-the-joined-process") || headers() != 1 {
+		t.Fatalf("%d headers, quoted %q", headers(), got)
+	}
+
+	if err := Note(p, "first-note"); err != nil {
+		t.Fatal(err)
+	}
+	if got := quoted(); !strings.Contains(got, "first-note") || headers() != 1 {
+		t.Fatalf("behind its own header: %d headers, quoted %q", headers(), got)
+	}
+
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(header(os.Getpid()+1, time.Now().UTC()) + "trace-of-another-helper\n")
+	if cerr := f.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+	if got := quoted(); got != "" {
+		t.Fatalf("another helper's trace is quoted: %q", got)
+	}
+	if err := Note(p, "second-note"); err != nil {
+		t.Fatal(err)
+	}
+	if got := quoted(); !strings.Contains(got, "second-note") || strings.Contains(got, "another-helper") || headers() != 3 {
+		t.Fatalf("%d headers, quoted %q", headers(), got)
 	}
 }

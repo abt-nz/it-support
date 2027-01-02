@@ -12,10 +12,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/abt-nz/it-support/daemon/core/ipc"
+	"github.com/abt-nz/it-support/daemon/core/link"
 	"github.com/abt-nz/it-support/daemon/core/winusers"
 )
 
@@ -614,4 +618,213 @@ func TestAcceptedWorkGoesOnOverARespawn(t *testing.T) {
 	if n := up.count("session_ended"); n != 0 || l.launches() != 2 {
 		t.Fatalf("%d session_ended, launches = %d", n, l.launches())
 	}
+}
+
+// ---- what the service does itself ----
+
+// A helper that has closed its pipe may stay unnoticed while its reader waits for the relay. Commands, files and
+// Ctrl+Alt+Del are the service's own work: none of it is to start in that time.
+func TestNoOwnWorkOnceTheHelperHasClosedItsPipe(t *testing.T) {
+	up := &holdUp{fakeUp: newFakeUp()}
+	tl := &fakeTL{fakeLauncher: &fakeLauncher{scripts: []script{grantedNoPrompt}}, gone: map[uint32]bool{},
+		tokens: map[uint32]string{}}
+	l := &indConsole{fakeTL: tl, id: 3, ok: true}
+	m := New(up, l, replaceTimeouts(), t.Logf)
+	t.Cleanup(m.Close)
+	var sas atomic.Int32
+	m.SetSAS(func() error { sas.Add(1); return nil })
+	l.users(indUser(3, "1002", winusers.StateActive, false))
+	// pinned to the console's user: Ctrl+Alt+Del can be sent, and a lost helper is replaced in place
+	indStart(t, m, "r1", "s_1", "no_prompt", false, tgt("1002", 3))
+	if res := up.waitRes(t, "r1"); res["ok"] != true {
+		t.Fatalf("start = %v", res)
+	}
+	h := l.helper(0)
+
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.txt")
+	if err := os.WriteFile(source, []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("uploaded")
+	// work sends one of each; the names of what they leave behind begin with tag.
+	work := func(tag string) (ran, job, put string, transfer uuid.UUID) {
+		t.Helper()
+		ran, job = filepath.Join(dir, tag+"-exec"), filepath.Join(dir, tag+"-job")
+		put, transfer = filepath.Join(dir, tag+"-put"), uuid.New()
+		m.OnMessage(msg(t, map[string]any{"t": "exec", "id": tag + "x", "session_id": "s_1", "shell": "powershell",
+			"command": fmt.Sprintf(`echo up > "%s"`, ran), "run_as": "user", "timeout_s": 10}))
+		jid := map[string]string{"before": j1, "gone": j2, "after": j3}[tag] // an id of another form is refused
+		jobStartMsg(t, m, tag+"a", "s_1", jid, "p1", fmt.Sprintf(`echo up > "%s"`, job), 10)
+		m.OnMessage(msg(t, map[string]any{"t": "file_list", "id": tag + "l", "session_id": "s_1", "path": dir}))
+		m.OnMessage(msg(t, map[string]any{"t": "file_get", "id": tag + "g", "session_id": "s_1",
+			"transfer_id": uuid.NewString(), "path": source, "max_bytes": 1 << 20}))
+		m.OnMessage(msg(t, map[string]any{"t": "file_put", "id": tag + "p", "session_id": "s_1",
+			"transfer_id": transfer.String(), "path": put, "size": len(data), "sha256": sha256Hex(data),
+			"overwrite": false}))
+		m.OnMessage(msg(t, map[string]any{"t": "input", "session_id": "s_1", "ev": []any{map[string]any{"k": "sas"}}}))
+		return ran, job, put, transfer
+	}
+	served := func(tag string, sasWant int32) {
+		t.Helper()
+		ran, job, put, transfer := work(tag)
+		chunk, err := link.EncodeChunk([16]byte(transfer), 0, data, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.OnBinary(chunk)
+		for _, id := range []string{"x", "a", "l", "g", "p"} {
+			if res := up.waitRes(t, tag+id); res["ok"] != true {
+				t.Fatalf("%s%s: res = %v, want served", tag, id, res)
+			}
+		}
+		for _, path := range []string{ran, job, put} {
+			waitFor(t, 5*time.Second, path, func() bool { _, err := os.Stat(path); return err == nil })
+		}
+		waitFor(t, 2*time.Second, "SendSAS", func() bool { return sas.Load() == sasWant })
+	}
+
+	entered, release := up.arm(t, func(m map[string]any) bool { return m["t"] == "monitors" })
+	h.push(map[string]any{"t": "monitors", "list": []any{map[string]any{"i": 0}}})
+	recvWithin(t, entered, "the helper's reader to be held")
+
+	// The control: the reader is held and the helper is there, so all of it is done.
+	served("before", 1)
+	waitFor(t, 5*time.Second, "the download", func() bool { return up.binCount() > 0 })
+	bins := up.binCount()
+
+	_ = h.Close()
+	ran, job, put, _ := work("gone")
+	for _, id := range []string{"x", "a", "l", "g", "p"} {
+		res := up.waitRes(t, "gone"+id)
+		if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, "not_active") {
+			t.Errorf("gone%s: res = %v, want not_active", id, res)
+		}
+	}
+	// Ctrl+Alt+Del is dropped before OnMessage returns, and what was refused started nothing.
+	if n := sas.Load(); n != 1 {
+		t.Errorf("SendSAS called %d times, want the one of before", n)
+	}
+	if n := up.binCount(); n != bins {
+		t.Errorf("%d pieces of a file were sent after the helper closed its pipe", n-bins)
+	}
+	for _, path := range []string{ran, job, put} {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s exists: work started without a helper", path)
+		}
+	}
+
+	release()
+	waitFor(t, 5*time.Second, "active with the new helper", func() bool {
+		next := l.helper(1)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return next != nil && sessActive(m) && curSess(m).hc.h == Helper(next)
+	})
+	served("after", 2)
+}
+
+// A helper that takes nothing leaves the write hanging: after stillThereWait it counts as not there. A batch with
+// several Ctrl+Alt+Del waits for that once.
+func TestNoOwnWorkForAHelperThatTakesNothing(t *testing.T) {
+	stuck := make(chan struct{})
+	sc := grantedNoPrompt
+	sc.notTaken = stuck
+	m, up, l := indMgr(t, sc)
+	defer close(stuck)
+	l.users(indUser(3, "1002", winusers.StateActive, false))
+	var sas atomic.Int32
+	m.SetSAS(func() error { sas.Add(1); return nil })
+	// pinned to the console's user: a command can be run and Ctrl+Alt+Del can be sent
+	indStart(t, m, "r1", "s_1", "no_prompt", false, tgt("1002", 3))
+	if res := up.waitRes(t, "r1"); res["ok"] != true {
+		t.Fatalf("start = %v", res)
+	}
+	h := l.helper(0)
+
+	// handled gives OnMessage a goroutine of its own: without a limit it does not return.
+	handled := func(req map[string]any) <-chan struct{} {
+		in, done := msg(t, req), make(chan struct{})
+		go func() {
+			defer close(done)
+			m.OnMessage(in)
+		}()
+		return done
+	}
+	marker := filepath.Join(t.TempDir(), "exec")
+	start := time.Now()
+	handled(map[string]any{"t": "exec", "id": "x1", "session_id": "s_1", "shell": "powershell",
+		"command": fmt.Sprintf(`echo up > "%s"`, marker), "run_as": "user", "timeout_s": 10})
+	res := up.waitRes(t, "x1")
+	if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, "not_active") {
+		t.Fatalf("res = %v, want not_active", res)
+	}
+	if took := time.Since(start); took < stillThereWait {
+		t.Errorf("refused after %v, before the limit of %v", took, stillThereWait)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the command ran")
+	}
+
+	asked := countSent(h, "still_there")
+	sasEv := map[string]any{"k": "sas"}
+	done := handled(map[string]any{"t": "input", "session_id": "s_1", "ev": []any{sasEv, sasEv, sasEv}})
+	select {
+	case <-done:
+	case <-time.After(2 * stillThereWait):
+		t.Fatal("the batch waits more than once")
+	}
+	if n := countSent(h, "still_there") - asked; n != 1 {
+		t.Errorf("asked %d times for one batch", n)
+	}
+	if n := sas.Load(); n != 0 {
+		t.Errorf("SendSAS called %d times", n)
+	}
+}
+
+// Helpers that confirm the indicator, serve and then close their pipe without a word are replaced MaxRespawns times.
+// Between one and the confirmation of the next nothing is served.
+func TestHelpersLostInSessionAreReplacedMaxRespawnsTimes(t *testing.T) {
+	shows := make(chan *fakeHelper, 4*MaxRespawns)
+	held := script{consent: "granted", onShow: func(h *fakeHelper) { shows <- h }} // the test confirms
+	m, up, l, _ := newSlowTest(t, held)
+	dir := t.TempDir()
+	list := func(id string) map[string]any {
+		t.Helper()
+		m.OnMessage(msg(t, map[string]any{"t": "file_list", "id": id, "session_id": "s_1", "path": dir}))
+		return up.waitRes(t, id)
+	}
+	refused := func(id string) {
+		t.Helper()
+		res := list(id)
+		if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, "not_active") {
+			t.Errorf("%s: res = %v, want not_active", id, res)
+		}
+	}
+	m.OnMessage(startMsg(t, "r1", "s_1", "ask"))
+	for i := 0; i <= MaxRespawns; i++ {
+		h := recvWithin(t, shows, "the next helper to be shown its indicator")
+		if i > 0 {
+			refused(fmt.Sprintf("unconfirmed%d", i))
+		}
+		h.push(shownMsg)
+		waitFor(t, 3*time.Second, "active", func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return sessActive(m) && curSess(m).hc.h == Helper(h)
+		})
+		if i == 0 {
+			if res := up.waitRes(t, "r1"); res["ok"] != true {
+				t.Fatalf("start = %v", res)
+			}
+		}
+		if res := list(fmt.Sprintf("served%d", i)); res["ok"] != true {
+			t.Fatalf("served%d: res = %v", i, res)
+		}
+		_ = h.Close()
+		if i < MaxRespawns {
+			refused(fmt.Sprintf("closed%d", i))
+		}
+	}
+	wantHelperLost(t, m, up, l, 1+MaxRespawns)
 }

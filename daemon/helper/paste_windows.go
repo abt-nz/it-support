@@ -234,10 +234,9 @@ func pasteTarget() (pids []uint32, code string) {
 	}
 	// A click or a key sent just before moves the focus only once its program has handled it: look again for a moment
 	// before saying that no window, or one of ours, has the keyboard.
-	self := windows.GetCurrentProcessId()
 	for end := time.Now().Add(pasteFocusWait); ; time.Sleep(pasteFocusEvery) {
 		pids = pasteInFront()
-		ours := slices.Contains(pids, self) // remote keys die in our own windows
+		ours := slices.ContainsFunc(pids, ourProcess) // remote keys die in our own windows
 		if len(pids) > 0 && !ours {
 			break
 		}
@@ -372,7 +371,7 @@ func (p *winPaste) render() {
 	win.GetWindowThreadProcessId(win.HWND(opener), &pid)
 	// Or in front now: a click sent right before the paste may have brought its program to the front only after the job
 	// looked, and ctrl+v went there. Never a window of ours.
-	if !slices.Contains(p.targets, pid) && (pid == windows.GetCurrentProcessId() || !slices.Contains(pasteInFront(), pid)) {
+	if !slices.Contains(p.targets, pid) && (ourProcess(pid) || !slices.Contains(pasteInFront(), pid)) {
 		p.asked.Store(pasteAskedOther)
 		return
 	}

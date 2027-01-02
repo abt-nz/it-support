@@ -11,14 +11,20 @@ import (
 	"time"
 )
 
-// windowsBackend is the real Backend: GDI capture, SendInput, the system
-// clipboard, and the walk consent dialog / indicator (ui_windows.go).
+// windowsBackend is the real Backend: desktopBackend and the walk consent dialog / indicator (ui_windows.go). It is
+// also the windowSurface of a process that shows windows for a helper.
 type windowsBackend struct {
+	desktopBackend
 	ui        *uiThread
 	uiErr     error
 	indicator *indicatorWindow
 	consent   *consentDialog
 }
+
+var _ windowSurface = (*windowsBackend)(nil)
+
+// desktopBackend is the part of a Backend that needs no window: GDI capture, SendInput and the system clipboard.
+type desktopBackend struct{}
 
 func newBackend() Backend {
 	b := &windowsBackend{
@@ -39,7 +45,7 @@ func newQuickBackend() Backend {
 	return b
 }
 
-func (b *windowsBackend) Hello() (pid int, desktop string, monitors []Monitor) {
+func (desktopBackend) Hello() (pid int, desktop string, monitors []Monitor) {
 	mons, err := enumMonitors()
 	if err != nil {
 		mons = nil // the caller still gets pid/desktop; an empty list is visible in the hello itself
@@ -47,11 +53,11 @@ func (b *windowsBackend) Hello() (pid int, desktop string, monitors []Monitor) {
 	return os.Getpid(), currentDesktopName(), mons
 }
 
-func (b *windowsBackend) CurrentMonitors() ([]Monitor, error) {
+func (desktopBackend) CurrentMonitors() ([]Monitor, error) {
 	return enumMonitors()
 }
 
-func (b *windowsBackend) CaptureMonitor(monitor int) (*image.RGBA, error) {
+func (desktopBackend) CaptureMonitor(monitor int) (*image.RGBA, error) {
 	mons, err := enumMonitors()
 	if err != nil {
 		return nil, err
@@ -64,20 +70,20 @@ func (b *windowsBackend) CaptureMonitor(monitor int) (*image.RGBA, error) {
 	return nil, &ScreenError{Code: "monitors", Step: "missing"}
 }
 
-// AttachInputDesktop makes windowsBackend a DesktopFollower: the runner's desktop worker calls it on its own
+// AttachInputDesktop makes the backend a DesktopFollower: the runner's desktop worker calls it on its own
 // locked thread before every capture / input / cursor / clipboard job.
-func (b *windowsBackend) AttachInputDesktop() (string, error) { return attachInputDesktopKind() }
+func (desktopBackend) AttachInputDesktop() (string, error) { return attachInputDesktopKind() }
 
-func (b *windowsBackend) SendInputEvents(evs []ResolvedInputEvent) error {
+func (desktopBackend) SendInputEvents(evs []ResolvedInputEvent) error {
 	return sendInputEventsWindows(evs)
 }
 
-func (b *windowsBackend) GetClipboardText() (string, error)  { return clipboardGetText() }
-func (b *windowsBackend) SetClipboardText(text string) error { return clipboardSetText(text) }
-func (b *windowsBackend) CursorPos() (int, int, error)       { return getCursorPos() }
+func (desktopBackend) GetClipboardText() (string, error)  { return clipboardGetText() }
+func (desktopBackend) SetClipboardText(text string) error { return clipboardSetText(text) }
+func (desktopBackend) CursorPos() (int, int, error)       { return getCursorPos() }
 
-// BeginPaste makes windowsBackend a Paster (paste_windows.go).
-func (b *windowsBackend) BeginPaste(text []uint16, until time.Time, send func(chord func() error) (bool, error)) (PasteRun, string) {
+// BeginPaste makes the backend a Paster (paste_windows.go).
+func (desktopBackend) BeginPaste(text []uint16, until time.Time, send func(chord func() error) (bool, error)) (PasteRun, string) {
 	return beginPasteWindows(text, until, send)
 }
 
@@ -138,3 +144,21 @@ func (b *windowsBackend) Close() {
 	b.indicator.hide(b.ui)
 	b.consent.close(b.ui)
 }
+
+func (b *windowsBackend) ThreadError() error { return b.uiErr }
+
+func (b *windowsBackend) OnPromptShown(f func(window uint32)) { b.consent.setOnShown(f) }
+
+// IndicatorWindow is the handle of the indicator window, 0 without one. It waits for a show that is under way.
+func (b *windowsBackend) IndicatorWindow() uint32 { return b.indicator.window() }
+
+func (b *windowsBackend) OnWindowThread(f func()) {
+	if b.uiErr != nil {
+		return
+	}
+	b.ui.root.Synchronize(f)
+}
+
+// Held reports whether the person holds a window: a move, a resize, a menu, or a press on the frame that Windows
+// follows itself (drag_windows.go).
+func (b *windowsBackend) Held() bool { return drag.held.Load() != 0 || drag.frame.Load() > 0 }

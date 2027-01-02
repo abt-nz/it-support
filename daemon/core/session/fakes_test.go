@@ -148,6 +148,8 @@ type script struct {
 	// helper loss (helper_lost_gap_test.go): when set, indicator_show is answered by it, on the sender's
 	// goroutine, instead of `indicator`
 	onShow func(*fakeHelper)
+	// not nil: the write of still_there hangs until it or the helper is closed
+	notTaken chan struct{}
 }
 
 type fakeHelper struct {
@@ -217,6 +219,14 @@ func (h *fakeHelper) Send(v any) error {
 			}()
 		case "abort":
 			go h.push(map[string]any{"t": "abort"})
+		}
+	case "still_there":
+		if h.sc.notTaken != nil { // a helper that takes nothing: the write does not return
+			select {
+			case <-h.sc.notTaken:
+			case <-h.closed:
+			}
+			return io.ErrClosedPipe
 		}
 	case "probe_windows":
 		if h.sc.probeWindows != nil {

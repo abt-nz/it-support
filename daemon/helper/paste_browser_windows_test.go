@@ -323,14 +323,9 @@ func (r *pbRun) pbStart(t *testing.T, name, path, version string, flags ...strin
 func (r *pbRun) place(t *testing.T, b *pbBrowser) {
 	t.Helper()
 	var indicator pxRect
-	done := make(chan struct{})
-	r.s.ui.root.Synchronize(func() {
-		if mw := helperWins.ind; mw != nil {
-			indicator = rectOfWindow(mw.Handle())
-		}
-		close(done)
-	})
-	<-done
+	if h := r.s.indicator(); h != 0 {
+		indicator = rectOfWindow(h)
+	}
 	work, _ := trayWorkArea()
 	want := pxRect{rectOfWindow(r.s.boxes.h).R + 8, work.T + 8, work.R - 4, work.B - 8}
 	if indicator.R > want.L && indicator.L < want.R && indicator.B > want.T && indicator.T < want.B {
@@ -884,10 +879,6 @@ func (r *pbRun) browser(t *testing.T, name, exe string) {
 
 func TestPasteIntoBrowsers(t *testing.T) {
 	useLocale(t, LocaleEN)
-	ui, err := getUIThread()
-	if err != nil {
-		t.Fatalf("PRECONDITION: no window thread: %v", err)
-	}
 	cursor := cursorNow()
 	t.Cleanup(func() { win.SetCursorPos(cursor.X, cursor.Y) })
 	win.SetCursorPos(10, 10)
@@ -896,8 +887,9 @@ func TestPasteIntoBrowsers(t *testing.T) {
 	if !waitFor(2*time.Second, func() bool { return cursorNow() != before }) {
 		t.Fatal("PRECONDITION: no injected input: nothing here can be proved")
 	}
-	r := &pbRun{s: &ptScene{ui: ui}, repeats: pbRepeats, got: map[string]map[string][]pbAttempt{}}
+	r := &pbRun{s: &ptScene{}, repeats: pbRepeats, got: map[string]map[string][]pbAttempt{}}
 	if v := os.Getenv(pbRepeatsEnv); v != "" {
+		var err error
 		if r.repeats, err = strconv.Atoi(v); err != nil || r.repeats < 1 {
 			t.Fatalf("PRECONDITION: %s=%q", pbRepeatsEnv, v)
 		}

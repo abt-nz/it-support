@@ -140,7 +140,7 @@ func (r *runner) streamLoop(ctx context.Context, h *streamHandle) {
 				h.pace.sent(last, time.Now())
 			}
 		}
-		if ctx.Err() != nil || errors.Is(err, errDeskStopped) {
+		if ctx.Err() != nil || errors.Is(err, errDeskStopped) || errors.Is(err, errRunOver) {
 			return // a cancelled loop or the end of the run: not a failure to report
 		}
 		if err != nil {
@@ -163,7 +163,13 @@ func (r *runner) streamLoop(ctx context.Context, h *streamHandle) {
 		case <-cursorT.C:
 			var x, y int
 			var err error
-			if !r.deskDo(func() { x, y, err = r.backend.CursorPos() }) {
+			if !r.deskDo(func() {
+				if r.over.Load() {
+					err = errRunOver
+					return
+				}
+				x, y, err = r.backend.CursorPos()
+			}) {
 				err = errDeskStopped
 			}
 			if err == nil {

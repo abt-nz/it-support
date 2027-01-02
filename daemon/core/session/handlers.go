@@ -173,9 +173,46 @@ func (m *Manager) gate(sessionID string) (*sess, *helperConn, string) {
 		return nil, nil, "no_session: no such session on this PC"
 	}
 	if !s.servingLocked() {
-		return nil, nil, "not_active: the session is not active on the PC (indicator not confirmed)"
+		return nil, nil, notActive
 	}
 	return s, s.hc, ""
+}
+
+const notActive = "not_active: the session is not active on the PC (indicator not confirmed)"
+
+// gateOwn is gate for what the service does itself, without the helper (commands and files): it also asks whether
+// the helper is still there.
+func (m *Manager) gateOwn(sessionID string) (*sess, string) {
+	s, hc, code := m.gate(sessionID)
+	if code == "" && !m.helperThere(hc) {
+		return nil, notActive
+	}
+	return s, code
+}
+
+// stillThereWait is how long helperThere waits for its write: a helper that takes nothing counts as not there.
+const stillThereWait = 2 * time.Second
+
+// helperThere writes to the helper's pipe. That the helper has closed it may stay unread for as long as readHelper
+// waits for the relay, while a write to it fails at once. The helper ignores the message. On a quick PC the pipe is
+// inside the process and nothing is written.
+func (m *Manager) helperThere(hc *helperConn) bool {
+	m.mu.Lock()
+	quick := m.quick
+	m.mu.Unlock()
+	if quick {
+		return true
+	}
+	sent := make(chan error, 1)
+	go func() { sent <- hc.send(map[string]any{"t": "still_there"}) }()
+	limit := time.NewTimer(stillThereWait)
+	defer limit.Stop()
+	select {
+	case err := <-sent:
+		return err == nil
+	case <-limit.C:
+		return false
+	}
 }
 
 func (m *Manager) stop(req request) {
@@ -289,6 +326,7 @@ func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage, view
 		return
 	}
 	var keep []json.RawMessage
+	there := true // once false it is not asked again: every question may take stillThereWait, on the link's reader
 	flush := func() {
 		if len(keep) == 0 {
 			return
@@ -304,7 +342,10 @@ func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage, view
 		}
 		if json.Unmarshal(e, &k) == nil && k.K == "sas" {
 			flush()
-			m.sendSAS(s)
+			// the service sends it itself: dropped, as input without an indicator is
+			if there = there && m.helperThere(hc); there {
+				m.sendSAS(s)
+			}
 			continue
 		}
 		keep = append(keep, e)
@@ -363,7 +404,7 @@ func execTargetSID(s *sess) string {
 }
 
 func (m *Manager) exec(req request) {
-	s, _, code := m.gate(req.SessionID)
+	s, code := m.gateOwn(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return
@@ -400,7 +441,7 @@ func (m *Manager) exec(req request) {
 }
 
 func (m *Manager) fileList(req request) {
-	s, _, code := m.gate(req.SessionID)
+	s, code := m.gateOwn(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return
@@ -418,7 +459,7 @@ func (m *Manager) fileList(req request) {
 }
 
 func (m *Manager) fileGet(req request) {
-	s, _, code := m.gate(req.SessionID)
+	s, code := m.gateOwn(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return
@@ -464,7 +505,7 @@ func (m *Manager) logStartFailure(s *sess, kind string, err error) {
 }
 
 func (m *Manager) filePut(req request) {
-	s, _, code := m.gate(req.SessionID)
+	s, code := m.gateOwn(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return

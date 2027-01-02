@@ -763,11 +763,25 @@ func TestAFailedReleaseDoesNotStopTheOthers(t *testing.T) {
 	}
 }
 
+// A second request waits its turn: its prompt comes only once the first was closed, and input stays off throughout.
 func TestASecondPromptKeepsInputPaused(t *testing.T) {
 	p := startPromptRun(t)
-	first, second := p.ask(), p.ask()
-	close(p.answer(first))
-	time.Sleep(100 * time.Millisecond)
+	first := p.ask()
+	p.send(map[string]any{"t": "consent_request", "operator": "Carol", "mode": "ask", "kind": "manual", "timeout_s": 60,
+		"join": true})
+	select {
+	case <-p.b.shown:
+		t.Fatal("a second prompt while the first is open")
+	case <-time.After(200 * time.Millisecond):
+	}
+	gone := p.answer(first)
+	var second *ConsentCountdown
+	select {
+	case second = <-p.b.shown: // the control of the wait above: it was only waiting
+	case <-time.After(3 * time.Second):
+		t.Fatal("no second prompt")
+	}
+	close(gone)
 	p.input(false, downMsg)
 	if got := p.b.events(); len(got) != 0 {
 		t.Fatalf("input while the second prompt is up: %+v", got)

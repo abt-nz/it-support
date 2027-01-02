@@ -17,7 +17,8 @@ import (
 )
 
 // What the check of the helper's windows reads from Windows (wincheck.go judges it). Everything here runs on the
-// UI thread, except awaitShown, and makes no USER or GDI object. A call that fails gives no text, false, an empty
+// UI thread, except awaitShown, and readStanding and readDisplays, with which the helper also looks at a window of
+// its window process (winproc_windows.go). It makes no USER or GDI object. A call that fails gives no text, false, an empty
 // rectangle or no measurement, and each of these fails the check.
 
 // procSendMessageW is for WM_GETTEXT: the window writes into a Go buffer while the message runs, and the message
@@ -127,14 +128,14 @@ func readStanding(h win.HWND) standing {
 	return s
 }
 
-// readDisplays is what the screens look like to mw.
-func readDisplays(mw *walk.MainWindow) displays {
+// readDisplays is what the screens look like to a window of the DPI dpi.
+func readDisplays(dpi int) displays {
 	metric := func(i int32) int { return int(win.GetSystemMetrics(i)) }
 	return displays{
 		n: metric(win.SM_CMONITORS),
 		x: metric(win.SM_XVIRTUALSCREEN), y: metric(win.SM_YVIRTUALSCREEN),
 		w: metric(win.SM_CXVIRTUALSCREEN), h: metric(win.SM_CYVIRTUALSCREEN),
-		dpi: mw.DPI(),
+		dpi: dpi,
 	}
 }
 

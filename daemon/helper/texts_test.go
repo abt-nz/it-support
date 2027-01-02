@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -11,12 +12,46 @@ import (
 	"time"
 
 	"github.com/abt-nz/it-support/daemon/brand"
+	"github.com/abt-nz/it-support/daemon/core/crashlog"
 )
 
 // TestMain pins the process locale to English so no test depends on the LANG of the machine that runs it.
 func TestMain(m *testing.M) {
 	UseLocale(LocaleEN)
+	// A test of the helper's windows starts this binary as it starts the product's exe: before any flag of the tests.
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "--session-windows") {
+		os.Exit(runAsWindowProcess(os.Args[1:]))
+	}
 	os.Exit(m.Run())
+}
+
+// fakeWindowProcess stands in for the window process in the tests of its start; set on Windows.
+var fakeWindowProcess func(mode string, args []string) int
+
+// runAsWindowProcess is this binary as the window process of a test: what main.go runs, or a stand-in.
+func runAsWindowProcess(args []string) int {
+	if mode, fake := strings.CutPrefix(args[0], "--session-windows-fake="); fake {
+		if fakeWindowProcess == nil {
+			return 5
+		}
+		return fakeWindowProcess(mode, args[1:])
+	}
+	for i := 1; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--ui-lang":
+			SetUILanguage(args[i+1])
+		case "--crash-log":
+			if err := crashlog.Join(args[i+1]); err != nil {
+				fmt.Fprintln(os.Stderr, "session windows: crash log:", err)
+			}
+		}
+	}
+	in, out := os.Stdin, os.Stdout
+	os.Stdout = os.Stderr
+	if err := RunWindows(in, out); err != nil {
+		return 4
+	}
+	return 0
 }
 
 // useLocale switches the process locale for one test.

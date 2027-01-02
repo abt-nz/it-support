@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Andrei Shvechkov
 
-// Package crashlog is the helper's crash trace. The helper runs with no stdio, so the message of a Go fatal error
-// ("fatal error: too many callback functions", a runtime throw, an unrecovered panic in a non-main goroutine) used to
-// vanish with the process, leaving only an exit code. The service passes `--crash-log <path>` to the helper; the
-// helper points runtime/debug.SetCrashOutput at that file, and the service quotes its tail when the helper dies.
+// Package crashlog is the helper's crash trace, and that of the process that shows its windows. The helper runs with
+// no stdio, so the message of a Go fatal error ("fatal error: too many callback functions", a runtime throw, an
+// unrecovered panic in a non-main goroutine) used to vanish with the process, leaving only an exit code. The service
+// passes `--crash-log <path>` to the helper; the helper points runtime/debug.SetCrashOutput at that file, and the
+// service quotes its tail when the helper dies.
 package crashlog
 
 import (
@@ -51,6 +52,40 @@ func Install(path string) error {
 		return err
 	}
 	return nil
+}
+
+// Join makes the file at path the Go runtime's crash output of this process without a header of its own: its trace
+// lands behind the header of the helper that started it, and is quoted as that helper's.
+func Join(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return nil
+}
+
+// Note appends text to the crash log at path as this process's own, so that Describe quotes it for its pid: as it is
+// when the newest header is this process's, else behind a new header (another helper may have started since).
+func Note(path, text string) error {
+	f, err := open(path, MaxBytes)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	win, err := Tail(path, MaxBytes)
+	if err != nil {
+		return err
+	}
+	line, pid := text+"\n", os.Getpid()
+	if i := strings.LastIndex(win, headerPrefix); i < 0 || !strings.HasPrefix(win[i:], fmt.Sprintf("%s%d ", headerPrefix, pid)) {
+		line = header(pid, time.Now().UTC()) + line
+	}
+	_, err = f.WriteString(line)
+	return err
 }
 
 const headerPrefix = "--- helper pid="

@@ -5,6 +5,9 @@ package main
 
 import (
 	"errors"
+	"os"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/abt-nz/it-support/daemon/core/quick"
@@ -80,5 +83,35 @@ func TestTrayModeNeedsAPipeAndNeverRunsQuickOrDaemon(t *testing.T) {
 	}
 	if rc := run([]string{"--helper"}); rc != 2 {
 		t.Fatalf("--helper without --pipe: rc=%d, want 2", rc)
+	}
+}
+
+// --session-windows is a mode of its own: it runs neither the daemon nor quick support, and off Windows it is an
+// error.
+func TestSessionWindowsMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("on Windows the mode shows windows: the helper package tests it")
+	}
+	state := t.TempDir()
+	said, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer said.Close()
+	stdout, stderr := os.Stdout, os.Stderr
+	t.Cleanup(func() { os.Stdout, os.Stderr = stdout, stderr })
+	os.Stderr = said
+	rc := run([]string{"--session-windows", "--state-dir", state})
+	os.Stdout, os.Stderr = stdout, stderr
+
+	text, err := os.ReadFile(said.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc == 0 || !strings.Contains(string(text), "session windows:") || !strings.Contains(string(text), "only on Windows") {
+		t.Errorf("rc = %d, said %q", rc, text)
+	}
+	if left, err := os.ReadDir(state); err != nil || len(left) != 0 {
+		t.Errorf("the state directory holds %v (%v): another mode ran", left, err)
 	}
 }

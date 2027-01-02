@@ -73,6 +73,27 @@ type Backend interface {
 	Close()
 }
 
+// noPrompt is what CloseConsentDialog gives when there was never a prompt to wait for.
+var noPrompt = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// WindowsEnder is a Backend whose windows are in a process of their own. f is called once when that process has
+// ended by itself or was ended (winhost.go), on the goroutine that saw it and before anything else is done about it;
+// at once when that was before the call. f must not call the Backend.
+type WindowsEnder interface {
+	OnWindowsEnd(f func(windowsEnd))
+}
+
+// windowsEnd is how the windows of a process of their own stopped.
+type windowsEnd struct {
+	ended   bool  // the process went away by itself; else it broke and is being ended
+	aborted bool  // an Abort of the local user was read from it
+	err     error // why
+}
+
 // ActionShower is a Backend whose indicator has rows for the actions of an AI agent. The rows are optional: neither
 // call can fail, and nothing about them is part of what ShowIndicator confirms.
 type ActionShower interface {

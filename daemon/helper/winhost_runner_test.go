@@ -477,6 +477,46 @@ func TestNothingNewAfterTheWindowsEnded(t *testing.T) {
 	}
 }
 
+// A paste that was queued before the end of the windows may have its turn while the run's context still lives, as
+// with broken windows until the loss of the indicator is told.
+func TestNoPasteOnceTheRunIsOver(t *testing.T) {
+	for name, c := range map[string]struct {
+		over  bool
+		calls []string
+		error any
+	}{
+		"control":         {false, []string{"paste_begin", "ctrl+v", "put_back"}, nil},
+		"the run is over": {true, nil, link.PasteBusy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, helperEnd := net.Pipe()
+			defer func() { _ = svc.Close() }()
+			_ = svc.SetReadDeadline(time.Now().Add(3 * time.Second))
+			d := newWrDesk()
+			r := &runner{conn: &safeConn{c: helperEnd}, backend: wrDeskLevel{d},
+				pasteT: pasteTimes{read: 50 * time.Millisecond, settle: time.Millisecond, unverified: time.Millisecond}}
+			r.over.Store(c.over)
+			go r.handlePaste(context.Background(), // no desktop worker: its jobs run here
+				PasteMsg{Req: "p1", Text: "abc", Expires: time.Now().Add(time.Minute).UnixMilli()})
+			_, payload, err := ReadFrame(svc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res map[string]any
+			if err := json.Unmarshal(payload, &res); err != nil {
+				t.Fatal(err)
+			}
+			r.pasteWG.Wait()
+			if res["t"] != "paste_result" || res["error"] != c.error {
+				t.Errorf("%v, want the error %v", res, c.error)
+			}
+			if got := d.since(0); !slices.Equal(got, c.calls) {
+				t.Errorf("performed: %q, want %q", got, c.calls)
+			}
+		})
+	}
+}
+
 func TestWindowsThatEndDuringAShow(t *testing.T) {
 	// The control: the same show, with the process alive, is confirmed.
 	t.Run("control", func(t *testing.T) {

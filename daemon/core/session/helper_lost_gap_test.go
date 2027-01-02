@@ -723,6 +723,64 @@ func TestNoOwnWorkOnceTheHelperHasClosedItsPipe(t *testing.T) {
 	served("after", 2)
 }
 
+// A helper that takes nothing leaves the write hanging: after stillThereWait it counts as not there. A batch with
+// several Ctrl+Alt+Del waits for that once.
+func TestNoOwnWorkForAHelperThatTakesNothing(t *testing.T) {
+	stuck := make(chan struct{})
+	sc := grantedNoPrompt
+	sc.notTaken = stuck
+	m, up, l := indMgr(t, sc)
+	defer close(stuck)
+	l.users(indUser(3, "1002", winusers.StateActive, false))
+	var sas atomic.Int32
+	m.SetSAS(func() error { sas.Add(1); return nil })
+	// pinned to the console's user: a command can be run and Ctrl+Alt+Del can be sent
+	indStart(t, m, "r1", "s_1", "no_prompt", false, tgt("1002", 3))
+	if res := up.waitRes(t, "r1"); res["ok"] != true {
+		t.Fatalf("start = %v", res)
+	}
+	h := l.helper(0)
+
+	// handled gives OnMessage a goroutine of its own: without a limit it does not return.
+	handled := func(req map[string]any) <-chan struct{} {
+		in, done := msg(t, req), make(chan struct{})
+		go func() {
+			defer close(done)
+			m.OnMessage(in)
+		}()
+		return done
+	}
+	marker := filepath.Join(t.TempDir(), "exec")
+	start := time.Now()
+	handled(map[string]any{"t": "exec", "id": "x1", "session_id": "s_1", "shell": "powershell",
+		"command": fmt.Sprintf(`echo up > "%s"`, marker), "run_as": "user", "timeout_s": 10})
+	res := up.waitRes(t, "x1")
+	if e, _ := res["error"].(string); res["ok"] != false || !strings.HasPrefix(e, "not_active") {
+		t.Fatalf("res = %v, want not_active", res)
+	}
+	if took := time.Since(start); took < stillThereWait {
+		t.Errorf("refused after %v, before the limit of %v", took, stillThereWait)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the command ran")
+	}
+
+	asked := countSent(h, "still_there")
+	sasEv := map[string]any{"k": "sas"}
+	done := handled(map[string]any{"t": "input", "session_id": "s_1", "ev": []any{sasEv, sasEv, sasEv}})
+	select {
+	case <-done:
+	case <-time.After(2 * stillThereWait):
+		t.Fatal("the batch waits more than once")
+	}
+	if n := countSent(h, "still_there") - asked; n != 1 {
+		t.Errorf("asked %d times for one batch", n)
+	}
+	if n := sas.Load(); n != 0 {
+		t.Errorf("SendSAS called %d times", n)
+	}
+}
+
 // Helpers that confirm the indicator, serve and then close their pipe without a word are replaced MaxRespawns times.
 // Between one and the confirmation of the next nothing is served.
 func TestHelpersLostInSessionAreReplacedMaxRespawnsTimes(t *testing.T) {

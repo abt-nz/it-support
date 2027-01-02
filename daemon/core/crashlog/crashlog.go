@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Andrei Shvechkov
 
-// Package crashlog is the helper's crash trace, and that of the process that shows its windows. The helper runs with no stdio, so the message of a Go fatal error
-// ("fatal error: too many callback functions", a runtime throw, an unrecovered panic in a non-main goroutine) used to
-// vanish with the process, leaving only an exit code. The service passes `--crash-log <path>` to the helper; the
-// helper points runtime/debug.SetCrashOutput at that file, and the service quotes its tail when the helper dies.
+// Package crashlog is the helper's crash trace, and that of the process that shows its windows. The helper runs with
+// no stdio, so the message of a Go fatal error ("fatal error: too many callback functions", a runtime throw, an
+// unrecovered panic in a non-main goroutine) used to vanish with the process, leaving only an exit code. The service
+// passes `--crash-log <path>` to the helper; the helper points runtime/debug.SetCrashOutput at that file, and the
+// service quotes its tail when the helper dies.
 package crashlog
 
 import (

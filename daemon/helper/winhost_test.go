@@ -658,6 +658,20 @@ func TestWindowHostAbortRightBeforeTheEnd(t *testing.T) {
 	}
 }
 
+// A write that fails first must not lose an Abort that is still in the channel.
+func TestWindowHostAbortBehindAFailedWrite(t *testing.T) {
+	p := newWhPeer(t, func(ts *hostTimes) { ts.drain = 3 * time.Second })
+	n := p.show(20)
+	_ = p.fromHost.Close() // only the way to the process breaks
+	p.h.ShowActions(IndicatorActionsMsg{})
+	time.Sleep(100 * time.Millisecond) // the write has failed by now
+	p.send(&winAbort{T: "abort", N: n})
+	_ = p.toHost.Close()
+	if e := p.ended(hostEnded); !e.aborted {
+		t.Fatal("the Abort is not in the end")
+	}
+}
+
 func TestWindowHostBroken(t *testing.T) {
 	stopped := func(ts *hostTimes) { // the rate limit gets nothing back
 		ts.now = func() time.Time { return time.Unix(1000, 0) }
@@ -775,6 +789,8 @@ func TestWindowHostAHoldIsNoHang(t *testing.T) {
 	p.running()
 }
 
+// A PC that wakes has one late tick. tick reads no clock, so the hour here reaches only the rate limit of the frames:
+// what is checked is that one late tick makes no hang and that frames are taken after a long gap.
 func TestWindowHostSleepIsNoHang(t *testing.T) {
 	p := newWhPeer(t)
 	p.round(false, true)

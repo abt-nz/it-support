@@ -382,10 +382,21 @@ func (h *windowHost) write() {
 			return
 		case frame := <-h.queue:
 			if _, err := h.p.out.Write(frame); err != nil {
+				h.awaitReader()
 				h.stop(hostEnded, fmt.Errorf("it ended by itself: %w", err))
 				return
 			}
 		}
+	}
+}
+
+// awaitReader gives the reader a moment for what a process that is going wrote before, an Abort among it: a stopped
+// host takes nothing.
+func (h *windowHost) awaitReader() {
+	select {
+	case <-h.read:
+	case <-h.dead:
+	case <-time.After(h.t.drain):
 	}
 }
 
@@ -396,10 +407,7 @@ func (h *windowHost) watchExit() {
 		return
 	case <-h.p.done:
 	}
-	select {
-	case <-h.read:
-	case <-time.After(h.t.drain):
-	}
+	h.awaitReader()
 	h.stop(hostEnded, errors.New("it ended by itself"))
 }
 

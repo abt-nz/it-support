@@ -15,9 +15,16 @@
 // in-memory clipboard) so the rest of the stack can be exercised on Linux
 // (a headless dev host).
 //
+// The dialog and the indicator of the installed service's helper are shown by
+// a process of their own, which the helper starts and asks over pipes
+// (winhost.go is the helper's end, winserve.go the other one). A helper run
+// inside the service's own process (quick support) shows them itself.
+//
 // Platform split:
 //   - dial_windows.go / dial_other.go: connect to the pipe as a client.
 //   - backend_windows.go / backend_other.go: the Backend implementation.
+//   - winproc_windows.go / winproc_other.go: the start of the window process
+//     and its entry.
 //   - everything else in this package is platform-independent and unit-tested
 //     without a Windows host: protocol framing, the SCREEN_TILE/CHUNK binary
 //     headers (§B), the 64x64 tile diff, the DOM-code→VK keymap, the

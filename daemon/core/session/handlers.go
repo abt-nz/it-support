@@ -326,6 +326,7 @@ func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage, view
 		return
 	}
 	var keep []json.RawMessage
+	there := true // once false it is not asked again: every question may take stillThereWait, on the link's reader
 	flush := func() {
 		if len(keep) == 0 {
 			return
@@ -341,7 +342,8 @@ func (m *Manager) inputWithSAS(s *sess, hc *helperConn, ev json.RawMessage, view
 		}
 		if json.Unmarshal(e, &k) == nil && k.K == "sas" {
 			flush()
-			if m.helperThere(hc) { // the service sends it itself: dropped, as input without an indicator is
+			// the service sends it itself: dropped, as input without an indicator is
+			if there = there && m.helperThere(hc); there {
 				m.sendSAS(s)
 			}
 			continue

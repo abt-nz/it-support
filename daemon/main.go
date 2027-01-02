@@ -4,10 +4,11 @@
 // The remote-support daemon for Windows PCs. Names (service, exe, state dir,
 // environment prefix) come from package brand.
 //
-// One binary, five modes:
+// One binary, six modes:
 //
 //	(no flags, started by the SCM)  the branded Windows service
 //	--helper --pipe <name> [--ui-lang <tag>] [--crash-log <file>]  the per-session helper in the user's session
+//	--session-windows [--ui-lang <tag>] [--crash-log <file>]  the windows of a helper, started by it
 //	--tray --pipe <name> [--ui-lang <tag>]    the resident tray host (icon, chat window; user token), started by the service
 //	--install-service | --uninstall-service | --version   CLI (MSI fallback)
 //	(no flags, not the SCM, a quick trailer appended to the exe)  quick support: core/quick
@@ -55,12 +56,13 @@ func run(args []string) int {
 	var (
 		helperMode    = fs.Bool("helper", false, "run the per-session helper (started by the service)")
 		trayMode      = fs.Bool("tray", false, "run the resident tray host (started by the service)")
+		windowsMode   = fs.Bool("session-windows", false, "show the session windows of a helper (started by the helper)")
 		pipe          = fs.String("pipe", "", "helper / tray: the service's pipe name")
-		uiLang        = fs.String("ui-lang", "", "helper / tray: the PC user's UI language resolved by the service (e.g. ru-RU)")
+		uiLang        = fs.String("ui-lang", "", "helper / tray / session windows: the PC user's UI language, resolved by the service (e.g. ru-RU)")
 		install       = fs.Bool("install-service", false, "register and start the "+brand.ServiceName+" service; a running one is not restarted (the exe must lie in a folder of its own below Program Files)")
 		uninstall     = fs.Bool("uninstall-service", false, "stop and remove the "+brand.ServiceName+" service")
 		version       = fs.Bool("version", false, "print the version")
-		crashLog      = fs.String("crash-log", "", "helper: file that receives the Go runtime's crash trace (set by the service)")
+		crashLog      = fs.String("crash-log", "", "helper / session windows: file that receives the Go runtime's crash trace (set by the service)")
 		stateDir      = fs.String("state-dir", "", "state directory (default: the platform one)")
 		allowInsecure = fs.Bool("allow-insecure", false, "allow ws:// / http:// to a non-loopback relay (dev/test only)")
 	)
@@ -84,12 +86,38 @@ func run(args []string) int {
 			if err := crashlog.Install(*crashLog); err != nil {
 				fmt.Fprintln(os.Stderr, "helper: crash log:", err)
 			}
+			helper.SetCrashLog(*crashLog)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := helper.Run(ctx, *pipe); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintln(os.Stderr, "helper:", err)
+			// A failure of the windows' process has no other way to the service's log. A normal end of the pipe
+			// is an error too, and stays silent.
+			var windowsErr *helper.WindowsError
+			if *crashLog != "" && errors.As(err, &windowsErr) {
+				if err := crashlog.Note(*crashLog, windowsErr.Error()); err != nil {
+					fmt.Fprintln(os.Stderr, "helper: crash log:", err)
+				}
+			}
 			return 1
+		}
+		return 0
+	case *windowsMode:
+		if *uiLang != "" {
+			helper.SetUILanguage(*uiLang)
+		}
+		if *crashLog != "" {
+			if err := crashlog.Join(*crashLog); err != nil {
+				fmt.Fprintln(os.Stderr, "session windows: crash log:", err)
+			}
+		}
+		// The standard streams are the channel to the helper: no stray print may reach it.
+		in, out := os.Stdin, os.Stdout
+		os.Stdout = os.Stderr
+		if err := helper.RunWindows(in, out); err != nil {
+			fmt.Fprintln(os.Stderr, "session windows:", err)
+			return 4
 		}
 		return 0
 	case *trayMode:

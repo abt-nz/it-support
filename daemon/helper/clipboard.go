@@ -23,7 +23,7 @@ func clipError(err error) string {
 		return ""
 	case errors.Is(err, errClipboardNotOpen):
 		return link.PasteClipboardBusy
-	case errors.Is(err, errDeskStopped):
+	case errors.Is(err, errDeskStopped), errors.Is(err, errRunOver):
 		return link.ClipNotDone
 	}
 	return link.PasteClipboardFailed
@@ -44,6 +44,10 @@ func clipText(u []uint16) string {
 func (r *runner) handleClipSet(msg ClipSetMsg) {
 	var err error
 	if !r.deskDo(func() {
+		if r.over.Load() {
+			err = errRunOver
+			return
+		}
 		if err = r.backend.SetClipboardText(msg.Text); err == nil {
 			r.settleRestore(link.PasteRestoreReplaced)
 		}
@@ -63,6 +67,10 @@ func (r *runner) handleClipGet(req string) {
 	busy := false
 	// Looked at in the job: a paste that came first has set the flag by now, and what is on the clipboard is its own.
 	if !r.deskDo(func() {
+		if r.over.Load() {
+			err = errRunOver
+			return
+		}
 		waited := r.waiting != nil
 		if busy = r.pasting.Load() || !r.tryRestore(); !busy {
 			text, err = r.backend.GetClipboardText()

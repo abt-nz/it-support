@@ -17,7 +17,8 @@ import (
 )
 
 // What the check of the helper's windows reads from Windows (wincheck.go judges it). Everything here runs on the
-// UI thread, except awaitShown, and makes no USER or GDI object. A call that fails gives no text, false, an empty
+// UI thread, except awaitShown, and readStanding and readDisplays, with which the helper also looks at a window of
+// its window process (winproc_windows.go). It makes no USER or GDI object. A call that fails gives no text, false, an empty
 // rectangle or no measurement, and each of these fails the check.
 
 // procSendMessageW is for WM_GETTEXT: the window writes into a Go buffer while the message runs, and the message

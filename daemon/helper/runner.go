@@ -28,18 +28,27 @@ import (
 // Run connects to the service's §E pipe and serves one support session
 // until the pipe closes, ctx is cancelled, or the local operator hits
 // Abort. It is the one entry point main.go calls as
-// `<exe> --helper --pipe <name>`.
+// `<exe> --helper --pipe <name>`. On Windows its windows are in a process
+// of their own; when that failed, the error is a *WindowsError.
 func Run(ctx context.Context, pipe string) error {
 	conn, err := dialWithRetry(ctx, pipe)
 	if err != nil {
 		return fmt.Errorf("helper: dial %s: %w", pipe, err)
 	}
-	return RunConn(ctx, conn, sessionIDFromPipe(pipe))
+	backend := newServiceBackend()
+	err = runConn(ctx, conn, sessionIDFromPipe(pipe), backend)
+	// Why the windows failed is what has to reach the log: the run itself ends as after a closed pipe or an Abort.
+	if w, ok := backend.(interface{ Err() error }); ok {
+		if werr := w.Err(); werr != nil {
+			return werr
+		}
+	}
+	return err
 }
 
 // RunConn serves one support session over an already connected §E connection and closes it on return.
-// Run dials the service's pipe and calls it; the quick-support exe (core/quick) has no separate helper
-// process and calls it with one end of an in-process net.Pipe.
+// The quick-support exe (core/quick) has no separate helper process and calls it with one end of an
+// in-process net.Pipe; its windows are in this process.
 func RunConn(ctx context.Context, conn net.Conn, sessionID string) error {
 	return runConn(ctx, conn, sessionID, newBackend())
 }
@@ -184,6 +193,14 @@ type runner struct {
 
 	// gate stops remote input while a consent prompt is up (inputgate.go).
 	gate inputGate
+	// promptMu: one consent prompt at a time.
+	promptMu sync.Mutex
+	// over: nothing new is performed any more. Set when the windows of a process of their own stopped and when the
+	// indicator failed, never cleared: a request that was read, or a job that was queued, before that must not run
+	// after it.
+	over atomic.Bool
+	// windows is how the windows of a process of their own stopped, nil: they did not.
+	windows atomic.Pointer[windowsEnd]
 	// refusals reports what was dropped (refusals.go); set by run() before anything is dispatched.
 	refusals *refusals
 	// failures reports what Windows did not take (inputfailed.go); set by run() as refusals is.
@@ -192,6 +209,9 @@ type runner struct {
 
 // errDeskStopped is what a desktop job reports when the worker has already been stopped (the run is ending).
 var errDeskStopped = errors.New("helper: desktop worker stopped")
+
+// errRunOver is what a job reports that came too late: nothing new is performed any more.
+var errRunOver = errors.New("helper: the run is over")
 
 // deskDo runs fn on the desktop worker thread and waits for it. It reports false when the worker is stopped.
 func (r *runner) deskDo(fn func()) bool {
@@ -216,6 +236,10 @@ func (r *runner) deskPost(fn func()) {
 // input desktop returns the attach error, the root cause; an attach failure with a good capture is not an error.
 func (r *runner) capture(monitor int) (img *image.RGBA, err error) {
 	if !r.deskDo(func() {
+		if r.over.Load() {
+			err = errRunOver
+			return
+		}
 		img, err = r.backend.CaptureMonitor(monitor)
 		if err != nil && r.desk != nil && r.desk.attachErr != nil {
 			err = r.desk.attachErr
@@ -230,6 +254,10 @@ func (r *runner) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r.cancelRun = cancel
+	// Before the hello: windows that stopped by now call back at once.
+	if w, ok := r.backend.(WindowsEnder); ok {
+		w.OnWindowsEnd(r.windowsEnded)
+	}
 
 	pid, desktop, monitors := r.backend.Hello()
 	monitors = MarkPrimary(monitors)
@@ -314,58 +342,98 @@ func (r *runner) dispatch(ctx context.Context, payload []byte) {
 		}
 	case "stream_start":
 		var msg StreamStartMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) == nil && r.serving() {
 			r.startStream(ctx, msg)
 		}
 	case "frame_left":
 		var msg FrameLeftMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) == nil && r.serving() {
 			r.frameLeft(msg.Seq)
 		}
 	case "stream_stop":
 		r.stopStream()
 	case "input":
 		var msg InputMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) == nil && r.serving() {
 			r.handleInput(msg)
 		}
 	case "paste":
 		var msg PasteMsg
 		ok := json.Unmarshal(payload, &msg) == nil
 		clear(payload) // it holds the text, and the frame's buffer is ours alone
-		if ok && r.indicatorUp.Load() {
+		if ok && r.serving() {
 			r.handlePaste(ctx, msg) // queues from here: input before and after it keeps its order
 		}
 	case "screenshot":
 		var msg ScreenshotMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) == nil && r.serving() {
 			go r.handleScreenshot(msg)
 		}
 	case "probe_windows":
 		var msg ProbeWindowsMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) == nil && r.serving() {
 			go r.handleProbeWindows(ctx, msg)
 		}
 	case "probe_shot":
 		var msg ProbeShotMsg
-		if json.Unmarshal(payload, &msg) == nil && r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) == nil && r.serving() {
 			go r.handleScreenshot(ScreenshotMsg{T: "screenshot", Monitor: msg.Monitor, TransferID: msg.TransferID})
 		}
 	case "clip_get":
 		var msg ClipGetMsg
-		if json.Unmarshal(payload, &msg) != nil || !r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) != nil || !r.serving() {
 			_ = r.conn.WriteJSON(ClipMsg{T: "clip", Req: msg.Req, Error: link.ClipNotDone})
 		} else {
 			go r.handleClipGet(msg.Req)
 		}
 	case "clip_set":
 		var msg ClipSetMsg
-		if json.Unmarshal(payload, &msg) != nil || !r.indicatorUp.Load() {
+		if json.Unmarshal(payload, &msg) != nil || !r.serving() {
 			r.clipSetResult(msg.Req, link.ClipNotDone)
 		} else {
 			r.handleClipSet(msg) // synchronous: a clip_get right behind it must see this text
 		}
 	}
+}
+
+// serving reports whether something new may be performed: the indicator is confirmed and the run is not over.
+func (r *runner) serving() bool { return r.indicatorUp.Load() && !r.over.Load() }
+
+// abortWait is how long the end of the windows waits for an abort to be written: the pipe is closed then.
+const abortWait = 200 * time.Millisecond
+
+// windowsEnded is what WindowsEnder calls: from its return on nothing new is performed. It runs inside the host's
+// stop: it takes no indMu, which showIndicator holds while it waits for that host, and calls nothing of the backend.
+//
+// Windows that went away by themselves end the run without a word about the indicator or an open prompt: the pipe is
+// closed, and the service replaces the helper as one that died. Broken windows lose the indicator, which is reported
+// as usual (watchIndicator, showIndicator).
+func (r *runner) windowsEnded(e windowsEnd) {
+	r.windows.Store(&e) // before over: whoever finds the run over finds why
+	r.over.Store(true)
+	r.stopStream()
+	if !e.ended {
+		return
+	}
+	if e.aborted { // the PC user's own end of the session, pressed right before
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			_ = r.conn.WriteJSON(AbortMsg{T: "abort"})
+		}()
+		select {
+		case <-sent:
+		case <-time.After(abortWait):
+		}
+	}
+	_ = r.conn.c.Close()
+	r.cancelRun()
+}
+
+// windowsGone reports whether the windows went away by themselves.
+func (r *runner) windowsGone() bool {
+	e := r.windows.Load()
+	return e != nil && e.ended
 }
 
 // showIndicator shows (or re-labels) the indicator. Fail closed: when the
@@ -380,7 +448,15 @@ func (r *runner) showIndicator(msg IndicatorShowMsg) {
 	if s, ok := r.backend.(ActionShower); ok {
 		s.ReserveActions(msg.AIActions) // before the show: the rows are part of the same re-label
 	}
-	if err := r.backend.ShowIndicator(msg.List()); err != nil {
+	err := r.backend.ShowIndicator(msg.List())
+	if errors.Is(err, errWindowsEnded) || r.windowsGone() {
+		return // nothing is said about an indicator whose windows went away by themselves
+	}
+	// Windows that broke after the show: the loss that is offered finds no indicator up, so it is told here.
+	if end := r.windows.Load(); err == nil && end != nil {
+		err = fmt.Errorf("helper: indicator lost: %w", &WindowsError{end.err})
+	}
+	if err != nil {
 		r.indicatorFailed(err)
 		return
 	}
@@ -418,6 +494,7 @@ func (r *runner) handleIndicatorPlace(msg IndicatorPlaceMsg) {
 // r.indMu is held.
 func (r *runner) indicatorFailed(err error) {
 	r.indicatorDead = true
+	r.over.Store(true)
 	r.indicatorUp.Store(false)
 	r.stopStream()
 	_ = r.conn.WriteJSON(IndicatorStateMsg{T: "indicator_state", Shown: false, Error: err.Error()})
@@ -514,7 +591,8 @@ func monitorsEqual(a, b []Monitor) bool {
 	return true
 }
 
-// handleConsentRequest shows the prompt. No remote input is sent from before it is shown until it is gone.
+// handleConsentRequest shows the prompt. No remote input is sent from before it is shown until it is gone. A second
+// request waits until the first prompt was closed.
 func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg) {
 	if release := r.gate.pause(); len(release) > 0 {
 		// the desktop worker is attached to the input desktop; a full queue must not hold the prompt
@@ -527,11 +605,13 @@ func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg
 			}
 		})
 	}
-	countdown := NewConsentCountdown()
-	r.backend.ShowConsentDialog(msg, countdown)
-	timeout := ConsentWait(msg.TimeoutS)
-	result := countdown.Wait(ctx, timeout)
-	gone := r.backend.CloseConsentDialog()
+	result, gone := r.askConsent(ctx, msg)
+	if gone == nil || r.windowsGone() {
+		return // the run is over, and remote input stays off
+	}
+	if result == ConsentGranted && r.over.Load() {
+		result = ConsentDenied
+	}
 	// the answer is not held up by a prompt that is still on the screen
 	_ = r.conn.WriteJSON(ConsentResultMsg{T: "consent_result", Result: string(result)})
 	select {
@@ -539,6 +619,23 @@ func (r *runner) handleConsentRequest(ctx context.Context, msg ConsentRequestMsg
 		r.gate.resume()
 	case <-ctx.Done():
 	}
+}
+
+// askConsent puts the prompt up and returns its result, with what CloseConsentDialog gave. With a run that is over
+// nothing is shown: the result is a refusal, and gone is closed; it is nil when the run's context has ended.
+func (r *runner) askConsent(ctx context.Context, msg ConsentRequestMsg) (result ConsentResult, gone <-chan struct{}) {
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	switch {
+	case ctx.Err() != nil:
+		return ConsentDenied, nil
+	case r.over.Load():
+		return ConsentDenied, noPrompt
+	}
+	countdown := NewConsentCountdown()
+	r.backend.ShowConsentDialog(msg, countdown)
+	result = countdown.Wait(ctx, ConsentWait(msg.TimeoutS))
+	return result, r.backend.CloseConsentDialog()
 }
 
 func (r *runner) handleInput(msg InputMsg) {
@@ -556,7 +653,8 @@ func (r *runner) sendOne(ev ResolvedInputEvent) error {
 
 // sendInput sends a batch one event at a time through the gate (on the desktop worker thread). After the first event
 // that Windows does not take, or from the start with noMonitor (a move named a monitor that is not there), only
-// releases of what remote input holds down are sent. What a prompt held back and what was not entered are reported;
+// releases of what remote input holds down are sent; the same once the run is over, so that no key stays down on the
+// PC. What a prompt held back and what was not entered are reported;
 // a press or a character is counted in one of the two, once. Nothing is sent again.
 func (r *runner) sendInput(evs []ResolvedInputEvent, viewer, noMonitor bool) {
 	refused, lost := 0, 0
@@ -565,6 +663,9 @@ func (r *runner) sendInput(evs []ResolvedInputEvent, viewer, noMonitor bool) {
 		failed = link.InputFailedMove
 	}
 	for _, ev := range byCharacter(evs) {
+		if r.over.Load() && !r.gate.holds(ev) {
+			continue
+		}
 		if failed != "" && !r.gate.holds(ev) {
 			if countsAsRefused(ev) {
 				lost++

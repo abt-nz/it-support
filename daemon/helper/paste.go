@@ -126,7 +126,7 @@ func (r *runner) beginPaste(ctx context.Context, p Paster, req string, text []ui
 	var run PasteRun
 	code := ""
 	switch {
-	case ctx.Err() != nil || !time.Now().Before(until): // the run ends, or the service has given up
+	case ctx.Err() != nil || r.over.Load() || !time.Now().Before(until): // the run ends, or the service has given up
 		code = link.PasteBusy
 	case r.desk != nil && (r.desk.attachErr != nil || r.desk.last == "winlogon"): // the worker's own fields
 		code = link.PasteSecureDesktop
@@ -135,7 +135,18 @@ func (r *runner) beginPaste(ctx context.Context, p Paster, req string, text []ui
 	case !r.tryRestore(): // what is on the clipboard is not the user's: it would be kept as if it were
 		code = link.PasteClipboardBusy
 	default:
-		run, code = p.BeginPaste(text, until, r.gate.chord)
+		late := false // the run was over by the time of ctrl+v: none is sent, and the old content goes back
+		run, code = p.BeginPaste(text, until, func(chord func() error) (bool, error) {
+			return r.gate.chord(func() error {
+				if late = r.over.Load(); late {
+					return errRunOver
+				}
+				return chord()
+			})
+		})
+		if late {
+			code = link.PasteBusy
+		}
 		text = nil // the backend's now
 	}
 	clear(text)

@@ -25,6 +25,12 @@ import (
 //     the indicator is lost.
 // A process that did not start leaves a dead host: every request fails, and there is no other way to show a window.
 
+// crashLogPath is the crash log that the window process joins, "" = none.
+var crashLogPath string
+
+// SetCrashLog names the crash log of this helper, before Run: the process of its windows writes into the same file.
+func SetCrashLog(path string) { crashLogPath = path }
+
 // windowProc is the window process as its host needs it: the two ends of the channel, how to end it and to see that
 // it has ended, and the looks at its windows from outside. None of these sends a window message.
 type windowProc struct {

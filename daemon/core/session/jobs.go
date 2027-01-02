@@ -68,7 +68,7 @@ func (t *jobTable) runningLocked() int {
 }
 
 func (m *Manager) jobStart(req request) {
-	s, _, code := m.gate(req.SessionID)
+	s, code := m.gateOwn(req.SessionID)
 	if code != "" {
 		m.replyErr(req.ID, code)
 		return

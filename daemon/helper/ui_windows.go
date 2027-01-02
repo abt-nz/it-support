@@ -477,6 +477,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		err := MainWindow{
 			AssignTo: &mw,
 			Title:    Current().IndicatorWindowTitle(),
+			Visible:  false, // until it has its colour, place and size
 			Size:     Size{Width: IndicatorWidth, Height: 1},
 			Layout: VBox{
 				Margins: Margins{Left: indicatorMarginH, Top: indicatorMarginV, Right: indicatorMarginH, Bottom: indicatorMarginV},
@@ -530,6 +531,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 			_ = mw.SetIcon(icon)
 		}
 		look.mw = mw
+		sizeAsShown(mw)
 		look.fit()
 		helperWins.ind, helperWins.look = mw, look
 		helperWins.place = placement{}
@@ -809,6 +811,8 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 			}
 			helperWins.consent = mw
 			look.fit() // bottom-right, next to the indicator when that stands there
+		} else {
+			watchQuick(mw, false) // before the first show: the window has its styles there
 		}
 		win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0,
 			win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE)
@@ -818,9 +822,7 @@ func (cd *consentDialog) show(u *uiThread, req ConsentRequestMsg, countdown *Con
 			shown(uint32(mw.Handle()))
 		}
 		cd.mw = mw
-		if look == nil {
-			watchQuick(mw, false) // after the first show, which stays as it is
-		} else {
+		if look != nil {
 			look.fit() // the DPI may differ from the creation-time layout
 			go keepVisible(mw, stop, guard{after: func(restored, _ bool) {
 				if restored || viewStateOf(mw) != look.state {
@@ -901,6 +903,7 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny f
 	err := MainWindow{
 		AssignTo: &mw,
 		Title:    Current().ConsentWindowTitle(),
+		Visible:  false, // show() shows it
 		Size:     Size{Width: 420, Height: consentHeightQuick(req)},
 		Layout:   VBox{},
 		Children: []Widget{
@@ -920,6 +923,7 @@ func createQuickConsent(req ConsentRequestMsg, deadline time.Time, grant, deny f
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	sizeAsShown(mw)
 	noFocusOnShow(mw, allowBtn, denyBtn)
 	describeButton(mw, allowBtn, texts[0]) // who asks, for a screen reader
 	// 8 pt: walk's default font
@@ -954,6 +958,7 @@ func createCompactConsent(req ConsentRequestMsg, deadline time.Time) (*consentLo
 	err := MainWindow{
 		AssignTo: &l.mw,
 		Title:    Current().ConsentWindowTitle(),
+		Visible:  false, // show() shows it once fit() has run
 		Size:     Size{Width: consentWidth, Height: 1},
 		Layout: VBox{
 			Margins: Margins{Left: consentMargin, Top: consentMargin, Right: consentMargin, Bottom: consentMargin},
@@ -977,6 +982,7 @@ func createCompactConsent(req ConsentRequestMsg, deadline time.Time) (*consentLo
 		return nil, err
 	}
 	notByItself(l.mw.Handle()) // a press by the person still activates it: show() sets pressActivates
+	sizeAsShown(l.mw)
 	return l, nil
 }
 

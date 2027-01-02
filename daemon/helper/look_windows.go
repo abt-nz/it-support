@@ -168,6 +168,13 @@ func writeText(h win.HWND, text string) {
 	}
 }
 
+// sizeAsShown makes walk size a window that is not shown yet as it sizes a shown one: never smaller than its content.
+// walk does that only once it has a size to lay the window out at, which SetBoundsPixels and Show give it and the Size
+// of the declaration does not: Create applies that one while the window is suspended. Call it after Create, before
+// the first fit and the first show: else fit() reads the least height Windows allows as that of the content, and the
+// window grows while it is being shown.
+func sizeAsShown(mw *walk.MainWindow) { _ = mw.SetBoundsPixels(mw.BoundsPixels()) }
+
 // dropFrameButtons removes style bits of the title bar (minimize, maximize, system menu).
 func dropFrameButtons(h win.HWND, bits int32) {
 	win.SetWindowLong(h, win.GWL_STYLE, win.GetWindowLong(h, win.GWL_STYLE)&^bits)

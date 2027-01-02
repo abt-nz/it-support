@@ -217,7 +217,7 @@ jobs:
           grep -q -- "--- PASS: TestJobStatsOfARunningCommand" "$log" || { echo "::error::TestJobStatsOfARunningCommand did not run"; exit 1; }
       # walk needs the common controls v6 manifest: the .syso must lie in the package of the test (see build.sh). The name
       # does not start with TestWindows: that step's tests run without the manifest.
-      - name: The indicator's check holds over its action rows, its place over real drags, the helper windows leave the keyboard alone, remote input leaves them alone, their focused button is seen and read, a paste enters its text exactly, and the windows of the installed agent in a process of their own answer, end and hang as they should, in real windows (a skipped test fails the job)
+      - name: The indicator's check holds over its action rows, its place over real drags, the helper windows leave the keyboard alone, remote input leaves them alone, their focused button is seen and read, a paste enters its text exactly, and the windows of the installed agent in a process of their own answer, end and hang as they should, and each helper window is ready when it is first shown, in real windows (a skipped test fails the job)
         env:
           IT_SUPPORT_TEST_SHOTS: ${{ runner.temp }}/focus-shots
         run: |
@@ -232,12 +232,12 @@ jobs:
           if proof="$("$exitcode" cmd //c exit -1073741819)"; then echo "::error::the exit code wrapper did not fail"; exit 1; fi
           grep -q '^test binary exit code 0xC0000005 ' <<<"$proof" || { echo "::error::the exit code wrapper printed: $proof"; exit 1; }
           go test ./helper -exec "$exitcode" -gcflags='github.com/lxn/walk=-d=variablemakehash=qn' \
-            -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows|TestRemoteInputLeavesOurWindows|TestFocusIsSeenAndRead|TestPasteOnWindows|TestWindowProcess)$' -count=1 -v -timeout 20m 2>&1 | tee "$log"
+            -run '^(TestActionRowsKeepTheGuard|TestHelperWindowsLeaveTheKeyboard|TestIndicatorPlaceOnWindows|TestRemoteInputLeavesOurWindows|TestFocusIsSeenAndRead|TestPasteOnWindows|TestWindowProcess|TestFirstShowOfHelperWindows)$' -count=1 -v -timeout 20m 2>&1 | tee "$log"
           rm helper/zz-winres.json helper/rsrc_windows_amd64.syso
           grep -q '^test binary exit code 0x00000000 ' "$log" || { echo "::error::no exit code line of the test binary"; exit 1; }
           if grep -Eq '^ *--- SKIP' "$log"; then echo "::error::a test was skipped"; exit 1; fi
           if grep -q 'NOT CHECKED' "$log"; then echo "::warning::a part of the keyboard test was not checked: see the NOT CHECKED lines"; fi
-          for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows TestRemoteInputLeavesOurWindows TestFocusIsSeenAndRead TestPasteOnWindows TestWindowProcess; do
+          for t in TestActionRowsKeepTheGuard TestHelperWindowsLeaveTheKeyboard TestIndicatorPlaceOnWindows TestRemoteInputLeavesOurWindows TestFocusIsSeenAndRead TestPasteOnWindows TestWindowProcess TestFirstShowOfHelperWindows; do
             grep -q -- "--- PASS: $t " "$log" || { echo "::error::$t did not run"; exit 1; }
           done
       - name: Upload the pictures of the focused buttons

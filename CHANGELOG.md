@@ -4,6 +4,10 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **The helper's windows appear ready.** The consent prompt, the session indicator and the quick-support window are
+  first shown with their colour, place and size; the prompt is no longer seen for a moment as a bare title bar. Texts
+  and buttons may follow a moment later. This needs an agent or quick-support program built from a version that
+  includes this support.
 - **The windows of the installed agent are shown by a process of their own.** The helper starts one more process of
   the same program in each supported Windows session for the consent prompt and the session indicator. They look and
   work as before, that process runs as SYSTEM too, and Narrator still does not read them. If it ends by itself, the

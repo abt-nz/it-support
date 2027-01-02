@@ -81,6 +81,7 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 		err := MainWindow{
 			AssignTo: &mw,
 			Title:    Current().QuickWindowTitle(),
+			Visible:  false, // until it is topmost
 			Size:     Size{Width: quickPlainWidth, Height: quickPlainHeight},
 			Layout:   VBox{},
 			Children: []Widget{
@@ -92,6 +93,7 @@ func NewQuickWindow(text string) (QuickWindow, error) {
 			result <- fmt.Errorf("helper: quick window: %w", err)
 			return
 		}
+		sizeAsShown(mw)
 		noFocusOnShow(mw, btn)
 		mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 			// The user closed it ([X], Alt+F4). The close itself is always cancelled: Close, which the quick

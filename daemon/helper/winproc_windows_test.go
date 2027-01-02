@@ -396,6 +396,28 @@ func TestWindowsWindowProcessStart(t *testing.T) {
 		}
 	})
 
+	t.Run("popups", func(t *testing.T) {
+		runtime.LockOSThread() // a window is destroyed by the thread that made it
+		defer runtime.UnlockOSThread()
+		icc := win.INITCOMMONCONTROLSEX{DwICC: win.ICC_BAR_CLASSES} // the tooltip class among them
+		icc.DwSize = uint32(unsafe.Sizeof(icc))
+		win.InitCommonControlsEx(&icc)
+		for class, popup := range map[string]bool{"STATIC": false, "tooltips_class32": true} {
+			name, err := windows.UTF16PtrFromString(class)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := win.CreateWindowEx(win.WS_EX_TOOLWINDOW, name, nil, win.WS_POPUP, 40, 40, 100, 40, 0, 0, 0, nil)
+			if h == 0 {
+				t.Fatalf("PRECONDITION: no window of class %s", class)
+			}
+			if got := isPopup(h); got != popup {
+				t.Errorf("DEFECT: a window of class %s is a popup: %t", class, got)
+			}
+			win.DestroyWindow(h)
+		}
+	})
+
 	t.Run("parent killed", func(t *testing.T) {
 		cmd := exec.Command(exe, "--session-windows-fake=parent")
 		in, err := cmd.StdinPipe()
@@ -933,6 +955,26 @@ func TestWindowProcess(t *testing.T) {
 		at(false)
 	})
 
+	// A hidden indicator is shown again (PROTOCOL.md "Helper window placement"), so no loss is told.
+	t.Run("hidden from outside", func(t *testing.T) {
+		r := wpStart(t)
+		r.show(t, false, "Dana")
+		ind := r.indicator(t)
+		mark := r.pipe.mark()
+		win.ShowWindow(ind, win.SW_HIDE)
+		if win.IsWindowVisible(ind) {
+			t.Fatal("PRECONDITION: the indicator could not be hidden")
+		}
+		if !waitFor(lostAfter, func() bool { return win.IsWindowVisible(ind) }) {
+			t.Fatal("DEFECT: the hidden indicator is not put back")
+		}
+		time.Sleep(lostAfter + 2*guardEvery) // a loss would have been told by then
+		r.running(t, mark, "after the indicator was hidden")
+		if now := r.indicator(t); now != ind {
+			t.Errorf("DEFECT: the indicator is another window, %#x, was %#x", now, ind)
+		}
+	})
+
 	t.Run("answers", func(t *testing.T) {
 		r := wpStart(t)
 		r.show(t, false, "Dana")
@@ -1166,8 +1208,8 @@ func TestWindowProcess(t *testing.T) {
 		if took := time.Since(since); took < 4*time.Second {
 			t.Errorf("DEFECT: %s after %v", typ, took)
 		}
-		if !wpSignalled(r.proc, 2*time.Second) {
-			t.Error("DEFECT: the suspended process was not ended")
+		if !wpSignalled(r.proc, 0) { // the helper says it only once the process is gone
+			t.Errorf("DEFECT: %s while the suspended process had not exited", typ)
 		}
 		return m
 	}
@@ -1371,8 +1413,8 @@ func TestWindowProcess(t *testing.T) {
 		if took := time.Since(since); m["shown"] != false || took < 4*time.Second {
 			t.Errorf("DEFECT: indicator_state %v after %v", m, took)
 		}
-		if !wpSignalled(r.proc, 2*time.Second) {
-			t.Error("DEFECT: the window process with a stuck thread was not ended")
+		if !wpSignalled(r.proc, 0) {
+			t.Error("DEFECT: the loss was told while the window process with a stuck thread had not exited")
 		}
 	})
 }

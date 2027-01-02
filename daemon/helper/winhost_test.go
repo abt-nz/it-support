@@ -556,6 +556,71 @@ func TestWindowHostShownAfterTheClose(t *testing.T) {
 	p.ended(hostBroken)
 }
 
+// The handle the process names is a claim: a prompt that is still visible beside the named window keeps the gate shut.
+func TestWindowHostGateNeedsNoOtherWindow(t *testing.T) {
+	p := newWhPeer(t)
+	p.show(20)
+	p.set(10, whGood)     // the prompt
+	p.set(11, standing{}) // the hidden window that the process names for it
+	p.h.ShowConsentDialog(wsRequest, NewConsentCountdown())
+	n := whNext[winPromptOpen](p).N
+	p.shown(n, 11)
+	p.settle()
+	gone := p.h.CloseConsentDialog()
+	whNext[winPromptClose](p)
+	p.closed(n)
+	p.settle()
+	whShut(t, gone)
+	p.set(10, standing{}) // closed in truth: what is left is the indicator
+	whClosed(t, gone)
+	p.running()
+}
+
+// A broken process is waited for before the prompt is refused and the indicator is offered as lost.
+func TestWindowHostBrokenWaitsForTheExit(t *testing.T) {
+	// broken has a process with an indicator and an open prompt break the protocol, and returns once the runner is told.
+	broken := func(t *testing.T, exit time.Duration) (*whPeer, *ConsentCountdown) {
+		p := newWhPeer(t, func(ts *hostTimes) { ts.exit = exit })
+		p.show(20)
+		countdown, _ := p.prompt(10)
+		p.answer(0, false) // a number that was never given
+		select {
+		case <-p.ends:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the runner is not told")
+		}
+		return p, countdown
+	}
+	t.Run("it exits", func(t *testing.T) {
+		p, countdown := broken(t, time.Minute)
+		whShut(t, p.h.dead)
+		if p.kills.Load() == 0 {
+			t.Fatal("the process is waited for and was not ended")
+		}
+		whWant(t, countdown, "")
+		p.noLoss()
+		p.exited()
+		whClosed(t, p.h.dead) // long before the limit
+		whWant(t, countdown, ConsentDenied)
+		p.loss()
+	})
+	t.Run("it never exits", func(t *testing.T) {
+		const limit = 500 * time.Millisecond
+		start := time.Now()
+		p, countdown := broken(t, limit)
+		whClosed(t, p.h.dead)
+		if took := time.Since(start); took < limit {
+			t.Fatalf("given up on after %v, before the limit", took)
+		}
+		whWant(t, countdown, ConsentDenied)
+		p.loss()
+		gone := p.h.CloseConsentDialog()
+		whShut(t, gone)
+		p.exited()
+		whClosed(t, gone)
+	})
+}
+
 func TestWindowHostGateWithoutAHandle(t *testing.T) {
 	p := newWhPeer(t)
 	p.show(20)

@@ -41,7 +41,8 @@ windows"). The rules below apply to the helper's windows. A quick-support exe ke
   a logoff does. If the process of these windows ends by itself (a crash, Task Manager, a Windows sign-out), the
   helper ends too and is replaced like a helper that died; until the new indicator is confirmed the PC performs
   nothing new (picture, input, command, file or clipboard request). If that process hangs, or can no longer keep a
-  window, the helper ends it: an open prompt counts as Deny and the session ends. A hang is noticed after about
+  window, the helper ends it and waits for its exit (0.3 s at most): then an open prompt counts as Deny and the
+  session ends. Nothing new is performed from the moment the helper finds the fault. A hang is noticed after about
   5 s, at the latest after about 16 s; until then remote control goes on while Abort does not answer. The
   quick-support window follows the same rules for the indicator; its windows stay in its one process.
   One exception: the indicator, and with it the Abort button, is not visible on the Windows logon, lock and UAC
@@ -371,7 +372,10 @@ job that ends the process when the helper is gone. One process per helper, never
 is described in `PROTOCOL.md` §E.
 
 The helper takes what that process says as a claim. It gives Allow, lets remote input through again after a prompt
-and reports the indicator shown only after its own look at the window from outside, and it goes on looking. Capture,
+and reports the indicator shown only after its own look at the window from outside, and it goes on looking. Remote
+input comes back after a prompt only when the window named for it is not visible and no other window of the process
+but the indicator is (a tooltip does not count), or when the process has exited. A process that hangs or breaks the
+channel is ended and waited for (0.3 s at most) before the prompt counts as Deny and the indicator as lost. Capture,
 input, clipboard, paste, the consent countdown and the pipe to the service stay in the helper. The quick-support exe
 has no second process.
 

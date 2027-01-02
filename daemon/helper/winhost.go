@@ -21,8 +21,8 @@ import (
 // The process is never restarted. It fails in one of two ways:
 //   - ended: it went away by itself. The run ends without a word about the indicator, and the service replaces the
 //     helper as it replaces one that died;
-//   - broken: it hangs, breaks the protocol or cannot keep a window. The helper ends it, the prompt is refused and
-//     the indicator is lost.
+//   - broken: it hangs, breaks the protocol or cannot keep a window. The helper ends it and waits for its exit, then
+//     refuses the prompt and offers the indicator as lost.
 // A process that did not start leaves a dead host: every request fails, and there is no other way to show a window.
 
 // crashLogPath is the crash log that the window process joins, "" = none.
@@ -41,7 +41,8 @@ type windowProc struct {
 	exit func() uint32   // its exit code, after done
 	// look reads the window with this handle and the screens; false: there is no such window of the process.
 	look func(window uint32) (standing, displays, bool)
-	// othersVisible reports whether a top-level window of the process other than except is visible.
+	// othersVisible reports whether a top-level window of the process other than except is visible; a tooltip and its
+	// shadow do not count.
 	othersVisible func(except uint32) bool
 	// hung reports whether Windows holds the thread of the window for hung.
 	hung func(window uint32) bool
@@ -260,8 +261,13 @@ func (h *windowHost) fail(err error) {
 
 func (h *windowHost) shut() { h.deadOnce.Do(func() { close(h.dead) }) }
 
-// stop is the one way a running host fails; the first call counts. The runner is told first, so that it performs
-// nothing after it: only then is the prompt refused and what waits woken. Never called with mu held.
+// stop is the one way a running host fails; the first call counts, and a later one returns at once. The runner is told
+// first, so that it performs nothing new after it. A broken process is then ended and waited for, for t.exit at most,
+// and only after that is the indicator offered as lost, the prompt refused and what waits woken. Never called with mu
+// held.
+//
+// The reader, the writer, the ticker and the exit watcher call it, and the wait is for none of them: done is closed by
+// what watches the process itself (windowChild.wait), which needs no goroutine and no lock of the host.
 func (h *windowHost) stop(ended bool, why error) {
 	h.mu.Lock()
 	if h.stopped {
@@ -281,16 +287,25 @@ func (h *windowHost) stop(ended bool, why error) {
 	if tell != nil {
 		tell(end)
 	}
-	if !ended && up {
+	if !ended {
+		h.p.kill()
 		select {
-		case h.lostCh <- fmt.Errorf("helper: indicator lost: %w", &WindowsError{why}):
-		default:
+		case <-h.p.done:
+		case <-time.After(h.t.exit):
+		}
+		if up {
+			select {
+			case h.lostCh <- fmt.Errorf("helper: indicator lost: %w", &WindowsError{why}):
+			default:
+			}
 		}
 	}
 	if countdown != nil {
 		countdown.Deny()
 	}
-	h.p.kill() // also one that is gone: then the end of its job is sure
+	if ended {
+		h.p.kill() // it is gone: then the end of its job is sure
+	}
 	h.shut()
 }
 
@@ -371,6 +386,7 @@ func (h *windowHost) send(msg any) error {
 	default:
 	}
 	h.stop(hostBroken, errors.New("it takes no messages"))
+	<-h.dead // also when another goroutine is the one that stops
 	return h.failure()
 }
 
@@ -783,7 +799,8 @@ func (h *windowHost) CloseConsentDialog() <-chan struct{} {
 }
 
 // openGate closes p.gone once the process has ended, or has said that the prompt is closed and the helper finds it
-// so: its window not visible or not there, and with no window ever reported no visible window but the indicator.
+// so: the window it named for the prompt, if it named one, not visible or not there, and no window of the process
+// visible but the indicator. The name alone is not enough: it is a claim, and may be of another window.
 func (h *windowHost) openGate(p *hostPrompt) {
 	t := time.NewTicker(h.t.gate)
 	defer t.Stop()
@@ -804,7 +821,8 @@ func (h *windowHost) openGate(p *hostPrompt) {
 			if st, _, found := h.p.look(window); found && st.visible {
 				continue
 			}
-		} else if h.p.othersVisible(indicator) {
+		}
+		if h.p.othersVisible(indicator) {
 			continue
 		}
 		close(p.gone)
@@ -870,7 +888,7 @@ func (h *windowHost) ShowIndicator(operators []IndicatorOperator) error {
 	case <-h.dead:
 		return h.failure()
 	case <-limit.C:
-		return errors.New("helper: indicator: the window process did not answer in time")
+		return h.overdue(errors.New("helper: indicator: the window process did not answer in time"))
 	}
 	if shown.Error != "" {
 		return errors.New(shown.Error)
@@ -885,7 +903,7 @@ func (h *windowHost) ShowIndicator(operators []IndicatorOperator) error {
 		case <-h.dead:
 			return h.failure()
 		case <-limit.C:
-			return err
+			return h.overdue(err)
 		case <-time.After(h.t.look):
 		}
 	}
@@ -899,6 +917,19 @@ func (h *windowHost) ShowIndicator(operators []IndicatorOperator) error {
 	h.ind.up, h.ind.window = true, shown.Window
 	h.mu.Unlock()
 	return nil
+}
+
+// overdue is what a show that ran out of time returns: err, but for a host that stopped meanwhile why it did, once it
+// is done with the process.
+func (h *windowHost) overdue(err error) error {
+	h.mu.Lock()
+	stopped := h.stopped
+	h.mu.Unlock()
+	if !stopped {
+		return err
+	}
+	<-h.dead
+	return h.failure()
 }
 
 // HideIndicator takes the indicator away.

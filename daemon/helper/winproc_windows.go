@@ -309,8 +309,19 @@ func (c *windowChild) hung(h uint32) bool {
 	return r != 0
 }
 
-// othersVisible reports whether a top-level window of the process other than except is visible. When the windows
-// cannot be listed it says yes: a prompt that may be there keeps remote input off.
+// popupClasses are what Windows puts up beside a window for a moment: a tooltip, as of a title bar button, and its
+// shadow. Neither is a prompt, and how long one stays is the person's setting.
+var popupClasses = []string{"tooltips_class32", "SysShadow"}
+
+// isPopup reports whether h is of one of popupClasses.
+func isPopup(h win.HWND) bool {
+	var name [32]uint16
+	n, err := win.GetClassName(h, &name[0], len(name))
+	return err == nil && slices.Contains(popupClasses, windows.UTF16ToString(name[:n]))
+}
+
+// othersVisible reports whether a top-level window of the process other than except is visible, popups aside. When the
+// windows cannot be listed it says yes: a prompt that may be there keeps remote input off.
 func (c *windowChild) othersVisible(except uint32) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -324,7 +335,7 @@ func (c *windowChild) othersVisible(except uint32) bool {
 	return slices.ContainsFunc(all, func(hwnd win.HWND) bool {
 		var pid uint32
 		return uint32(hwnd) != except && win.GetWindowThreadProcessId(hwnd, &pid) != 0 && pid == c.pid &&
-			win.IsWindowVisible(hwnd)
+			win.IsWindowVisible(hwnd) && !isPopup(hwnd)
 	})
 }
 

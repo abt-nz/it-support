@@ -4,6 +4,9 @@ Changes that users of it-support can see. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- **A window the helper has given up on is not shown.** A session indicator or quick-support window that the helper has
+  given up waiting for is no longer shown for a moment. This needs an agent or quick-support program built from a
+  version that includes this support.
 - **The helper's windows appear ready.** The consent prompt, the session indicator and the quick-support window are
   first shown with their colour, place and size; the prompt is no longer seen for a moment as a bare title bar. Texts
   and buttons may follow a moment later. This needs an agent or quick-support program built from a version that

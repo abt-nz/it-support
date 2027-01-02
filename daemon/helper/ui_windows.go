@@ -432,7 +432,7 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 	}
 
 	// Claimed once, by whoever is first: the closure to publish its window, or show() to give up. After show()
-	// gave up, a closure creates nothing, or retires the window it was still making.
+	// gave up, a closure creates nothing, or retires the window it was still making without showing it.
 	var claimed atomic.Bool
 	result := make(chan error, 1)
 	u.root.Synchronize(func() {
@@ -545,6 +545,10 @@ func (ind *indicatorWindow) show(u *uiThread, operators []IndicatorOperator) err
 		if !win.SetWindowPos(mw.Handle(), win.HWND_TOPMOST, 0, 0, 0, 0,
 			win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE) {
 			fail("topmost failed")
+			return
+		}
+		if claimed.Load() { // show() gave up while the window was made: it is never shown
+			fail("creation timed out")
 			return
 		}
 		mw.SetVisible(true)

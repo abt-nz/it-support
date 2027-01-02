@@ -119,11 +119,16 @@ var firstShowHook = syscall.NewCallback(func(code, wParam, lParam uintptr) uintp
 	return r
 })
 
-// noteShow keeps h as it is now, if this is its first show. UI thread only.
-func noteShow(h win.HWND) {
+// isWalkMainWindow reports whether h is a main window of walk. It sends no message.
+func isWalkMainWindow(h win.HWND) bool {
 	var class [64]uint16
 	win.GetClassName(h, &class[0], len(class))
-	if windows.UTF16ToString(class[:]) != walkMainWindowClass {
+	return windows.UTF16ToString(class[:]) == walkMainWindowClass
+}
+
+// noteShow keeps h as it is now, if this is its first show. UI thread only.
+func noteShow(h win.HWND) {
+	if !isWalkMainWindow(h) {
 		return
 	}
 	firstShows.Lock()
@@ -189,6 +194,26 @@ func firstShowUnavailable(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
+// onWindowThread runs f on the window thread of u and waits for it.
+func onWindowThread(t *testing.T, u *uiThread, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	u.root.Synchronize(func() { f(); close(done) })
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PRECONDITION: the window thread does not answer")
+	}
+}
+
+// awaitGone waits for h, a window that was told to go, to be off the screen; 0 is no window.
+func awaitGone(t *testing.T, h win.HWND) {
+	t.Helper()
+	if h != 0 && !waitFor(3*time.Second, func() bool { return !win.IsWindowVisible(h) }) {
+		t.Errorf("PRECONDITION: the window %#x does not go", h)
+	}
+}
+
 func TestFirstShowOfHelperWindows(t *testing.T) {
 	useLocale(t, LocaleEN)
 	u, err := guardedUIThread()
@@ -197,13 +222,7 @@ func TestFirstShowOfHelperWindows(t *testing.T) {
 	}
 	onUI := func(t *testing.T, f func()) {
 		t.Helper()
-		done := make(chan struct{})
-		u.root.Synchronize(func() { f(); close(done) })
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("PRECONDITION: the window thread does not answer")
-		}
+		onWindowThread(t, u, f)
 	}
 
 	// The hook is on before any window of a case is made.
@@ -257,12 +276,7 @@ func TestFirstShowOfHelperWindows(t *testing.T) {
 				showDiff(first, settled), first, settled)
 		}
 	}
-	gone := func(t *testing.T, h win.HWND) {
-		t.Helper()
-		if h != 0 && !waitFor(3*time.Second, func() bool { return !win.IsWindowVisible(h) }) {
-			t.Errorf("PRECONDITION: the window %#x does not go", h)
-		}
-	}
+	gone := awaitGone
 	shows := func(h win.HWND) bool { return win.IsWindowVisible(h) && !win.IsIconic(h) }
 	backendOf := func(t *testing.T, backend Backend) *windowsBackend {
 		t.Helper()
@@ -338,5 +352,199 @@ func TestFirstShowOfHelperWindows(t *testing.T) {
 			gone(t, h)
 		})
 		judge(t, h, visible)
+	})
+}
+
+// A window that its caller gave up on while it was being made is never shown, not even for the moment until it is
+// retired. A hook holds the window thread at the WM_CREATE of the case's window: the closure that makes it has by then
+// looked whether the caller still waits, and nothing has shown the window yet. The thread is held until the call has
+// given up and returned, and every show of the window is noted. Real windows, in the same CI step as
+// TestFirstShowOfHelperWindows (docs/ci.md). No input is sent: the input hooks of the window thread are held too.
+
+// heldLimit is the longest hold, so that a call which waits for the window thread does not hang the run.
+const heldLimit = 15 * time.Second
+
+// held is the scene of one case of TestAbandonedWindowIsNeverShown. The hook writes it on the window thread and the
+// test reads it on its own goroutine: under the lock.
+var held struct {
+	sync.Mutex
+	release chan struct{} // not nil: the next main window of walk that is made is held until this is closed
+	window  win.HWND      // the window that was held; 0: none
+	expired bool          // the hold lasted heldLimit: the test did not end it
+	shows   []string      // the messages that showed window
+}
+
+var heldHook = syscall.NewCallback(func(code, wParam, lParam uintptr) uintptr {
+	if int32(code) >= 0 {
+		m := *(**cwpStruct)(unsafe.Pointer(&lParam))
+		switch {
+		case m.message == win.WM_CREATE:
+			holdMaking(m.hwnd)
+		case m.message == win.WM_SHOWWINDOW && m.wParam != 0:
+			noteHeldShow(m.hwnd, "WM_SHOWWINDOW")
+		case m.message == win.WM_WINDOWPOSCHANGED &&
+			(*(**win.WINDOWPOS)(unsafe.Pointer(&m.lParam))).Flags&win.SWP_SHOWWINDOW != 0:
+			noteHeldShow(m.hwnd, "SWP_SHOWWINDOW")
+		}
+	}
+	r, _, _ := procCallNextHookEx.Call(0, code, wParam, lParam)
+	return r
+})
+
+// holdMaking keeps the window thread in the making of h, if h is the window a case waits for. UI thread only.
+func holdMaking(h win.HWND) {
+	held.Lock()
+	release := held.release
+	if release == nil || !isWalkMainWindow(h) {
+		held.Unlock()
+		return
+	}
+	held.release, held.window = nil, h // one window for a case
+	held.Unlock()
+	select {
+	case <-release:
+	case <-time.After(heldLimit):
+		held.Lock()
+		held.expired = true
+		held.Unlock()
+	}
+}
+
+func noteHeldShow(h win.HWND, by string) {
+	held.Lock()
+	defer held.Unlock()
+	if h == held.window {
+		held.shows = append(held.shows, by)
+	}
+}
+
+func TestAbandonedWindowIsNeverShown(t *testing.T) {
+	useLocale(t, LocaleEN)
+	u, err := guardedUIThread()
+	if err != nil {
+		firstShowUnavailable(t, "no window thread: %v", err)
+	}
+	var hook uintptr
+	var hookErr error
+	onWindowThread(t, u, func() {
+		hook, _, hookErr = procSetWindowsHookEx.Call(whCallWndProc, heldHook, 0, uintptr(windows.GetCurrentThreadId()))
+	})
+	if hook == 0 {
+		firstShowUnavailable(t, "SetWindowsHookEx: %v", hookErr)
+	}
+	t.Cleanup(func() { onWindowThread(t, u, func() { procOwnUnhookWindowsHookEx.Call(hook) }) })
+
+	// abandon runs call, which makes a window, and holds the window thread in the making until call has returned. It
+	// wants the timeout error of call and gives the window that call gave up on, as it is once the making has ended.
+	abandon := func(t *testing.T, call func() error) win.HWND {
+		t.Helper()
+		release := make(chan struct{})
+		free := sync.OnceFunc(func() { close(release) })
+		held.Lock()
+		held.release, held.window, held.expired, held.shows = release, 0, false, nil
+		held.Unlock()
+		disarm := func() {
+			held.Lock()
+			held.release = nil
+			held.Unlock()
+		}
+		defer free()
+		defer disarm()
+		err := call()
+		disarm()
+		free()
+		// The closure that makes the window goes on; a round trip ends after it. What walk has still queued by then,
+		// such as a layout of the window, is applied before a later one.
+		onWindowThread(t, u, func() {})
+		time.Sleep(firstShowSettled)
+		onWindowThread(t, u, func() {})
+		held.Lock()
+		h, expired := held.window, held.expired
+		held.Unlock()
+		if h == 0 {
+			t.Fatalf("PRECONDITION: no new main window of walk was held, nothing is proved (the call returned: %v)", err)
+		}
+		if expired {
+			t.Fatalf("DEFECT: the call did not return while the window thread was held (it returned: %v)", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "creation timed out") {
+			t.Errorf("DEFECT: the call does not return its timeout error: %v", err)
+		}
+		var visible, retired bool
+		onWindowThread(t, u, func() {
+			visible = win.IsWindowVisible(h)
+			for mw := range retiredWindows {
+				retired = retired || mw.Handle() == h
+			}
+		})
+		if visible {
+			t.Errorf("DEFECT: the window %#x that was given up on is visible", h)
+		}
+		if !retired {
+			t.Errorf("DEFECT: the window %#x that was given up on is not retired", h)
+		}
+		return h
+	}
+	// neverShown is asked last, so that it covers what came after the window was given up too.
+	neverShown := func(t *testing.T, h win.HWND) {
+		t.Helper()
+		held.Lock()
+		defer held.Unlock()
+		if len(held.shows) > 0 {
+			t.Errorf("DEFECT: the window %#x that was given up on was shown: %s", h, strings.Join(held.shows, ", "))
+		}
+	}
+
+	t.Run("session indicator", func(t *testing.T) {
+		b := newBackend().(*windowsBackend)
+		if b.uiErr != nil {
+			t.Fatalf("PRECONDITION: no window thread: %v", b.uiErr)
+		}
+		var next win.HWND
+		t.Cleanup(func() {
+			b.HideIndicator()
+			awaitGone(t, next)
+		})
+		operators := []IndicatorOperator{{Name: "Alice Admin", Kind: "ai"}}
+		h := abandon(t, func() error { return b.ShowIndicator(operators) })
+		var kept bool
+		onWindowThread(t, u, func() {
+			kept = helperWins.ind != nil && helperWins.ind.Handle() == h ||
+				helperWins.look != nil && helperWins.look.mw.Handle() == h
+		})
+		if kept || b.IndicatorWindow() != 0 {
+			t.Errorf("DEFECT: the window %#x that was given up on is still held as the indicator", h)
+		}
+		if err := b.ShowIndicator(operators); err != nil {
+			t.Errorf("DEFECT: the next indicator is not shown: %v", err)
+		} else if next = win.HWND(b.IndicatorWindow()); !win.IsWindowVisible(next) {
+			t.Errorf("DEFECT: the next indicator %#x is reported as shown and is not visible", next)
+		}
+		neverShown(t, h)
+	})
+
+	t.Run("window of quick support", func(t *testing.T) {
+		var q QuickWindow
+		var next win.HWND
+		t.Cleanup(func() {
+			if q != nil {
+				q.Close()
+				awaitGone(t, next)
+			}
+		})
+		open := func() (err error) {
+			q, err = NewQuickWindow("Connecting")
+			return err
+		}
+		h := abandon(t, open)
+		if err := open(); err != nil {
+			t.Errorf("DEFECT: the next window is not shown: %v", err)
+		} else {
+			mw, _, _ := q.(*walkQuickWindow).parts()
+			if next = mw.Handle(); !win.IsWindowVisible(next) {
+				t.Errorf("DEFECT: the next window %#x is reported as shown and is not visible", next)
+			}
+		}
+		neverShown(t, h)
 	})
 }
